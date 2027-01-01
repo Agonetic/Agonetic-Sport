@@ -7,8 +7,14 @@ dependencies, or never got its database, cannot pass by skipping the scenarios i
 """
 
 import functools
+from importlib.util import find_spec
 import os
 import unittest
+
+
+def available(*packages):
+    """Probe optional packages without hiding errors importing an installed package or its users."""
+    return all(find_spec(name) is not None for name in packages)
 
 
 def in_ci():

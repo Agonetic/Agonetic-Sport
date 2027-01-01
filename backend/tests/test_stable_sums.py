@@ -29,7 +29,7 @@ STORED = ("player_season_stats", "team_season_stats")
 READ = ("player_match_stats", "player_match_advanced", "team_match_stats", "team_match_advanced")
 
 
-@unittest.skipUnless(required(psycopg is not None and DSN, "psycopg, VEGA_V2_AGG_TEST_DSN"), "PG18 required")
+@required(psycopg is not None and DSN, "psycopg, VEGA_V2_AGG_TEST_DSN")
 class StableSumsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

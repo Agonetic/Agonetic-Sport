@@ -2,10 +2,9 @@
 imported as it is): a player is joined to Wikidata only when his name and an observed team
 identify exactly one footballer, then his article's Honours section is read.
 
-Among the players of the two latest seasons, by turns the most-played and the one read
-longest ago (never read first), Lionel Messi always (his page shows the curated list), each
-at most weekly; a player whose name gives no unique identity is not rewritten, an error
-never erases.
+In the two latest seasons, rotate between the most played and the longest waiting.
+Messi is eligible daily, other players weekly. Hourly retries share the rotation.
+An ambiguous identity or a failed check leaves existing titles in place.
 """
 
 from datetime import timedelta

@@ -24,20 +24,20 @@ const props = (page, name) => page.find(byName(name))?.props;
 const component = (fn) => ({ __esModule: true, default: fn });
 const render = (node) => renderToStaticMarkup(node);
 
-function pages(t, { level = 1, season = "2017/2018", events = [], passData } = {}) {
+function pages(t, { level = 1, season = "2017/2018", events = [], passData, history } = {}) {
   const page = openPage(t);
   const asks = [];
   const load = tree({
     "i18n/I18nProvider.jsx": defaultI18nStub,
     "i18n/tools.js": { useTools: () => ({ ready: true, tl: (key, vars) => vars?.count ? key + " " + vars.count : key }) },
-    "hooks/FootballContext.jsx": { useFootballData: () => ({ manifest: { seasons: [] }, season }) },
+    "hooks/FootballContext.jsx": { useFootballData: () => ({ manifest: { seasons: history ? [{ id: "2016/2017" }] : [] }, season }) },
     "hooks/useAccess.js": { useAccess: (feature) => accessTo(feature, level) },
     "hooks/useMatchSection.js": component((match, section, enabled = true) => {
       if (enabled) asks.push(section);
       return { data: section === "events" ? { events } : null, loading: false, read: { value: null } };
     }),
     "hooks/useMatchPlayerStats.js": component(() => ({ data: null, loading: false })),
-    "hooks/useActorRead.js": component(() => ({})),
+    "hooks/useActorRead.js": component(() => ({ value: history })),
     "hooks/useWidth.js": component(() => [null, 640]),
     "services/resources.js": { useResource: (key, loader, enabled = true) => {
       if (enabled) asks.push(key);
@@ -50,9 +50,95 @@ function pages(t, { level = 1, season = "2017/2018", events = [], passData } = {
   });
   return {
     asks,
+    finishing: (tab) => {
+      const { type, props } = tab.find(byName("Finishing"));
+      return page.mount(type, props);
+    },
     board: (match, review = shotReview(match), past) => page.mount(load("components/MatchBoard.jsx").default, { match, review, past }),
     scout: (match, rows = [row]) => page.mount(load("components/PlayerScouting.jsx").default, { id, profile: { rows }, matches: [match].flat() }),
   };
+}
+
+test("the move card uses the same stoppage-time minute as the board", () => {
+  const { GoalMoves } = tree({
+    "components/UI.jsx": { Media: () => null },
+    "components/HomeCommon.jsx": { lastName: String },
+  })("components/MatchBoardBall.jsx");
+  const moves = [[47, "FirstHalf"], [94, "SecondHalf"], [45, "FirstHalf", 2]].map(([minute, period, minuteAdded], id) => ({
+    id, side: "home", row: { minute, period, minuteAdded, player: "One", score: "1–0" }, legs: [],
+  }));
+  const html = render(React.createElement(GoalMoves, { moves, match: fixture, photo: () => null, w: text, number: text }));
+  assert.deepEqual([...html.matchAll(/<small>([^<>]+)′/g)].map((hit) => hit[1]), ["45+2", "90+4", "45+2"]);
+});
+
+test("the board separates the extra-time halves even when both were labelled ExtraTime", async (t) => {
+  const { board } = pages(t);
+  const match = { ...fixture, away: team("Away", 1), shots: [
+    attempt(107, "ExtraTime"),
+    attempt(106, "extra_time", { teamId: "Away" }),
+  ] };
+  const page = await board(match);
+  const { moments, head } = props(page, "Controls");
+  assert.deepEqual(moments.map((m) => [m.minute, m.score]), [[107, "1–0"], [106, "1–1"]]);
+  assert.ok(moments[0].at < moments[1].at);
+  await React.act(async () => head.go(moments[0].at));
+  assert.equal(props(page, "Controls").score, "1–0");
+  await React.act(async () => head.go(moments[1].at));
+  assert.equal(props(page, "Controls").score, "1–1");
+});
+
+test("a missing shot minute cannot certify zero attempts during playback or hide a known card", async (t) => {
+  const { board } = pages(t, { events: [{ ...goal, event_type: "yellowcard" }] });
+  const miss = { type: "Miss", isGoal: false, isOnTarget: false, insideBox: true };
+  const draw = { ...fixture, home: team("Home", 0) };
+  for (const [minute, expected] of [[null, null], [12, 1]]) {
+    const page = await board({ ...draw, shots: [attempt(minute, "first_half", miss)] });
+    await React.act(async () => props(page, "Controls").head.go(75));
+    const { shots, box, cards } = props(page, "SoFar").totals.home;
+    assert.deepEqual([shots, box, cards], [expected, expected, 1]);
+  }
+});
+
+test("the board withholds partial shots and xG when the goals cannot make the final score", async (t) => {
+  const { board } = pages(t);
+  const page = await board({ ...fixture, home: team("Home", 2), shots: [attempt(12, "first_half")] });
+  const { shots, box, framed, xg } = props(page, "SoFar").totals.home;
+  assert.deepEqual([shots, box, framed, xg], [null, null, null, null]);
+});
+
+test("two late goals fit on the timeline without changing the last minute", async (t) => {
+  const { board } = pages(t);
+  const page = await board({ ...fixture, home: team("Home", 2), shots: [
+    attempt(90, "second_half", { minuteAdded: 4 }),
+    attempt(90, "second_half", { minuteAdded: 7 }),
+  ] });
+  const controls = page.find(byName("Controls"));
+  const positions = [...render(controls).matchAll(/<g transform="translate\(([\d.]+) [^>]+><rect [^>]*width="32"/g)].map((m) => +m[1]);
+  assert.equal(positions.length, 2);
+  assert.ok(positions[0] + 32 <= positions[1] && positions[1] + 32 <= 640);
+  assert.equal(controls.props.end, 92.7);
+});
+
+for (const equalizer of [false, true]) {
+  test("stoppage-time changes use the unshifted probabilities and one beneficiary, equalizer " + equalizer, async (t) => {
+    const { board } = pages(t);
+    const added = equalizer ? 1 : 4;
+    const match = { ...fixture, shots: [attempt(90, "second_half", { minuteAdded: added })] };
+    const events = [{ minute: 90, added, side: "home", kind: "goal" }];
+    if (equalizer) {
+      match.away = team("Away", 1);
+      match.shots.push(attempt(90, "second_half", { minuteAdded: 2, teamId: "Away" }));
+      events.push({ minute: 90, added: 2, side: "away", kind: "goal" });
+    }
+    const points = [
+      { minute: 89, home: 0.11, draw: 0.81, away: 0.08, score: [0, 0] },
+      { minute: 90, home: equalizer ? 0 : 1, draw: equalizer ? 1 : 0, away: 0, score: [1, +equalizer] },
+    ];
+    const page = await board(match, shotReview(match), { points, events });
+    const html = render(page.find(byName("Moment")));
+    if (equalizer) assert.doesNotMatch(html, /→/);
+    else assert.match(html, /11 → 100 %/);
+  });
 }
 
 test("the public board replays the goals a match without shots tells through events, and leaves xG unknown", async (t) => {
@@ -154,6 +240,17 @@ test("an unknown shot target does not become an off-target attempt in the scouti
   const finishing = render(page.find(byName("Finishing")));
   assert.doesNotMatch(finishing, /1\/1 |50\s*%|undefined|NaN|null/);
   assert.match(finishing, /1\/– /);
+  assert.doesNotMatch(finishing, /23′ scout\.(?:noGoal|saved)/);
+});
+
+test("the shot map announces a save and a miss with the same labels as the detail", async (t) => {
+  const { scout } = pages(t);
+  const page = await scout({ ...fixture, shots: [
+    attempt(27, "first_half", { isGoal: false, type: "AttemptSaved" }),
+    attempt(32, "first_half", { isGoal: false, type: "Miss", isOnTarget: false }),
+  ] });
+  assert.match(page.html(), /aria-label="27′ scout.saved"/);
+  assert.match(page.html(), /aria-label="32′ scout.noGoal"/);
 });
 
 test("a card or change with no known team does not go on the home side", async (t) => {
@@ -211,7 +308,47 @@ test("the scouting strip and verdict do not score unmeasured shots as zero xG", 
   const page = await scout({ ...fixture, shots: [attempt(22, "first_half", { xg: null })] });
   const { games, value } = props(page, "MatchStrip");
   assert.equal(value(games[0]).part, null);
+  assert.doesNotMatch(page.html(), /scout.none/);
   assert.doesNotMatch(render(page.find(byName("Finishing"))), /\+1[,.]0<|NaN|undefined/);
+});
+
+test("the scouting strip follows the same finishing filter as its goals and xG", async (t) => {
+  const { scout, finishing } = pages(t);
+  const page = await scout({ ...fixture, shots: [
+    attempt(22, "first_half", { isGoal: false }), attempt(72, "second_half", { situation: "Penalty", xg: 0.79 }),
+  ] });
+  const strip = () => {
+    const { games, value } = props(page, "MatchStrip");
+    const { goals, part } = value(games[0]);
+    return [goals, part];
+  };
+  assert.deepEqual(strip(), [0, 0.2]);
+  const verdict = await finishing(page);
+  await verdict.fire(byName("Filters"), "onFilter", "penalty");
+  assert.deepEqual(strip(), [1, 0.79]);
+  await verdict.fire(byName("Filters"), "onFilter", "all");
+  assert.deepEqual(strip(), [0, 0.2]);
+});
+
+test("the scouting map and intervals use the period and added time, and skip unknown minutes", async (t) => {
+  const { scout, finishing } = pages(t);
+  const page = await scout({ ...fixture, shots: [
+    attempt(48, "first_half", { minuteAdded: 3 }), attempt(45, "second_half", { isGoal:false }), attempt(null, null, { isGoal:false }),
+  ] });
+  const { shots, of } = (await finishing(page)).all(byName("Classes")).find(node => node.props.classes[0] === "0–15").props;
+  assert.deepEqual(shots.map(of), [2,3,-1]);
+  assert.match(page.html(), /45\+3′/);
+  assert.doesNotMatch(page.html(), /(?:null|undefined|48)′/);
+});
+
+test("the finishing history includes only completed appearances from prior seasons", async (t) => {
+  const matches = ["finished","cancelled","awarded","suspended"].map(status => ({
+    ...fixture, id:status, status, shots:[attempt(7,"first_half")],
+  }));
+  const { scout, finishing } = pages(t, { history:{ matches, appearances:matches.map(m => ({...row,matchId:m.id})) } });
+  const page = await scout({ ...fixture, shots:[attempt(4,"first_half")] });
+  const past = props(await finishing(page),"FinishingRun").seasons[0];
+  assert.deepEqual(past.games.map(g => g.id), ["finished"]);
 });
 
 test("a transfer without the right club is never attributed to the away team", async (t) => {
@@ -278,6 +415,7 @@ test("the passes count covers measured matches only, and selecting a gap never r
   assert.match(page.html(), /scout.matches 1/);
   await page.fire(byName("MatchStrip"), "onChoose", match2.id);
   assert.ok(!page.has(byName("PlayerPassing")));
+  assert.doesNotMatch(page.html(), /scout.none/);
 });
 
 test("passes from a prior season cannot populate this season's scouting report", async (t) => {
@@ -299,7 +437,8 @@ test("the scouting totals cover only measured games while the match selector kee
   assert.deepEqual(props(page, "Supply").scope.map((game) => game.id), [match2.id]);
   await page.fire(byName("MatchStrip"), "onChoose", fixture.id);
   assert.ok(!page.has(byName("Supply")));
-  assert.match(page.html(), /scout.none/);
+  assert.doesNotMatch(page.html(), /scout.none/);
+  assert.equal(props(page, "MatchStrip").chosen, fixture.id);
 });
 
 test("a paid viewer with no passes in the filtered competition sees the empty state", async (t) => {
@@ -320,4 +459,20 @@ test("the public replay keeps stoppage time distinct from the next period in the
   const feed = render(page.find(byName("Feed")));
   assert.deepEqual([...feed.matchAll(/<b>([^<>]+)′<\/b>/g)].map((hit) => hit[1]), ["45+2", "47", "90+6", "105+2", "120+3"]);
   assert.match(render(page.find(byName("Moment"))), /45\+2′/);
+});
+
+test("the board requires the linked attempts to match each reliable team total", async (t) => {
+  const { board } = pages(t);
+  for (const [home, away, reliable, complete] of [
+    [1, 0, true, true], [2, 0, false, true], [2, 0, true, false], [0, 1, true, false], [null, 1, true, false],
+  ]) {
+    const page = await board({
+      ...fixture, home: { ...fixture.home, shots: home }, away: { ...fixture.away, shots: away },
+      coverage: { shots: true, teamStatsReliable: reliable }, shots: [attempt(18, "first_half")],
+    });
+    const { shots, framed, box, xg } = props(page, "SoFar").totals.home;
+    assert.deepEqual([shots, framed, box, xg], complete ? [1, 1, 1, 0.2] : [null, null, null, null], [home, away, reliable].join());
+    assert.equal(props(page, "Controls").score, "1–0");
+    assert.equal(props(page, "Xg").coverage.xg, complete);
+  }
 });

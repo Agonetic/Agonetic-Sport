@@ -20,7 +20,7 @@ import s from "./MatchAlertButton.module.css";
  * Every toggle directly configures a real RFC 5545 VALARM inside the downloaded .ics file
  * (Apple Calendar, Google Calendar, Outlook). No undeliverable push toggles are shown.
  */
-export default function MatchAlertButton({ match }) {
+export default function MatchAlertButton({ match, now = Date.now() }) {
   const { td, locale } = useI18n();
   const timeZone = useVisitorTimeZone();
   const popId = useId();
@@ -58,6 +58,10 @@ export default function MatchAlertButton({ match }) {
   const homeName = match.home?.name || "";
   const awayName = match.away?.name || "";
   const kickoff = timedKickoff ? match.timeUtc || match.time_utc : null;
+  const expires = kickoff
+    ? Date.parse(kickoff)
+    : Date.parse(match.date) + 86_400_000;
+  if (expires <= now) return null;
   const kickoffDay = kickoff
     ? formatShortDate(kickoff, locale, timeZone)
     : formatShortDate(match.date, locale, "UTC");
@@ -70,6 +74,7 @@ export default function MatchAlertButton({ match }) {
   };
 
   const handleAddToCalendar = () => {
+    if (expires <= Date.now()) return;
     const alarms = [];
     if (timedKickoff) {
       if (prefs.lineups)

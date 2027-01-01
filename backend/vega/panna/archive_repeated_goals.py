@@ -126,14 +126,16 @@ def _result(sheet):
     return fields
 
 
-def displaced_keys(season, matches):
+def displaced_keys(season, matches, *, linked=None):
     """A changed ordinal or attachment cannot bypass the reviewed key.
 
     These hints may hold a possible copy. Only a full input seal can
     authorize a first import, and only the original key can carry it.
     """
-    fixtures, goals = {}, {}
-    for key, sheet in _book().items():
+    fixtures, goals, sequences = {}, {}, {}
+    for key, sheet in (_book() | (linked or {})).items():
+        signatures = tuple((time, actor, home, away) for _, time, actor, _, home, away in sheet["goals"])
+        sequences[sheet["file"], signatures] = key
         if sheet["season"] != season:
             continue
         home, away = sheet["clubs"]
@@ -144,10 +146,18 @@ def displaced_keys(season, matches):
         for line, clock, actor, *_ in sheet["goals"]:
             goals[sheet["file"], line, sheet["date"]] = (clock, actor, key)
     held = set()
-    if not fixtures:
-        return held
     days = {day for day, _, _ in fixtures}
+    files = {f for f, _ in sequences}
     for m in matches:
+        events = m.get("goals") or ()
+        if events and events[0].get("sourceFile") in files:
+            file = events[0]["sourceFile"]
+            signature = tuple((str(g.get("minute")), hashlib.sha256((g.get("player") or "").encode()).hexdigest(),
+                               *(g.get("score") or ())) for g in events if g.get("sourceFile") == file)
+            owner = sequences.get((file, signature))
+            if owner and owner != m["key"]:
+                held.add(m["key"])
+                continue
         if m.get("date") in days:
             pair = frozenset(sides.normalize(m.get(k) or "") for k in ("team1", "team2"))
             owner = fixtures.get((m["date"], m["competitionId"], pair))
@@ -162,34 +172,53 @@ def displaced_keys(season, matches):
     return held
 
 
-def first_import(loader, season, edition, match, row, provider, lock):
-    """Project a verified raw sheet only into an empty archive season.
+def _disputed(conn, aliases):
+    return {key for key, in conn.execute(
+        """SELECT provider_key FROM ops.identity_guard_blocks WHERE entity_type='team'
+           AND provider='vega' AND provider_key=ANY(%s::text[])""", (sorted(aliases),))}
 
-    The seal includes the edition, original header, club order, every goal
-    and its source coordinates. IDs from an existing database are not
-    portable. Check any local bindings before the normal loader creates sides.
-    """
+
+def missing_club_claims(loader, matches):
+    """Keep ordinary fixtures from recreating a retired or disputed alias as a new club."""
     from .archive_club_proof import _REGISTRY
 
-    sheet = _book()[match["key"]]
-    if (season != sheet["season"] or provider != sheet["source"]
-            or sides._digest([edition, match]) != sheet["input_sha256"]):
-        return
+    pending = {m["key"]: {sides._alias(m.get("country"), m[field]) for field in ("team1", "team2") if m.get(field)}
+               for m in matches if not m.get("held") and not m.get("sides")}
+    aliases = set().union(*pending.values())
+    if not aliases:
+        return set()
+    existing = {key for key, in loader.conn.execute(
+        """SELECT provider_key FROM core.provider_ids WHERE entity_type='team'
+           AND provider='vega' AND provider_key=ANY(%s::text[])""", (sorted(aliases),))}
+    missing = sorted(aliases - existing)
+    if not missing:
+        return set()
+    blocked = _disputed(loader.conn, missing)
+    for _, key, owner, _, correction, _, _, conflict, linked in loader.conn.execute(
+            _REGISTRY, (["vega"] * len(missing), missing)):
+        if owner is not None or correction or conflict or linked is not None:
+            blocked.add(key)
+    return {key for key, teams in pending.items() if not teams.isdisjoint(blocked)}
+
+
+def clear_owners(loader, season, keys, aliases, lock):
+    """Local aliases must be distinct, usable and free from retired or disputed claims."""
+    from .archive_club_proof import _REGISTRY
+
     if loader.conn.execute("""
-            SELECT 1 FROM ops.archive_removals WHERE season_id=%s AND kind='match' AND archive_key=%s LIMIT 1""",
-            (season, match["key"])).fetchone():
-        return
-    aliases = {sides._alias(sheet["country"], label): (label, name) for _, label, name, _ in sheet["clubs"]}
+            SELECT 1 FROM ops.archive_removals WHERE season_id=%s AND kind='match'
+            AND archive_key=ANY(%s::text[]) LIMIT 1""", (season, list(keys))).fetchone():
+        return False
     existing = {k: owner for k in aliases if (owner := loader._key("team", k)) is not None}
-    if len(aliases) != 2 or len(set(existing.values())) != len(existing):
-        return
+    if len(set(existing.values())) != len(existing) or _disputed(loader.conn, aliases):
+        return False
     # Missing is not synonymous with new. A removed alias can retain a
     # baseline, a correction or a disputed claim without a live binding.
     for _, key, owner, current, correction, _, _, blocked, linked in loader.conn.execute(
             _REGISTRY, (["vega"] * len(aliases), sorted(aliases))):
         if (correction or blocked or linked is not None
                 or owner is not None and (not current or owner != existing.get(key))):
-            return
+            return False
     if existing:
         links = loader.conn.execute(sides._LINKS + (" FOR SHARE OF p,t" if lock else ""),
                                     (sorted(existing.values()),))
@@ -197,7 +226,28 @@ def first_import(loader, season, edition, match, row, provider, lock):
                  if source == "vega" and current and not blocked and existing.get(key) == owner
                  and name in aliases[key]}
         if valid != existing.keys():
-            return
+            return False
+    return True
+
+
+def first_import(loader, season, edition, match, row, provider, lock, *, linked=None):
+    """Project a verified raw sheet only into an empty archive season.
+
+    The seal includes the edition, original header, club order, every goal
+    and its source coordinates. IDs from an existing database are not
+    portable. Check any local bindings before the normal loader creates sides.
+    """
+    sheet = linked if linked is not None else _book()[match["key"]]
+    if (season != sheet["season"] or provider != sheet["source"]
+            or sides._digest([edition, match]) != sheet["input_sha256"]):
+        return
+    aliases = {sides._alias(sheet["country"], label): (label, name) for _, label, name, _ in sheet["clubs"]}
+    if len(aliases) != 2 or not clear_owners(loader, season, [match["key"]], aliases, lock):
+        return
+    if linked is not None:
+        # A fresh database has no independently verified provider references.
+        # It may import the sealed raw sheet but cannot add its missing goal.
+        return match, row
     goals = [match["goals"][i] | dict(score=score, scoreDisagreement=False) for i, score in _retained(sheet)]
     return match | dict(goals=goals, score=sheet["final"].copy()), row | _result(sheet)
 
@@ -209,7 +259,7 @@ def _target(sheet, before):
     return dict(before=before, keep=sheet["keep"], fields=fields, events=kept)
 
 
-def _images(conn, rows, lock):
+def _images(conn, rows, lock, *, registered=None):
     """Complete before images from indexed fixture and season/fixture probes."""
     matches = {mid: dict(match=m, events=[]) for mid, m in conn.execute(
         "SELECT id,to_jsonb(m) FROM core.matches m WHERE id=ANY(%s::integer[]) ORDER BY id", (sorted(rows),))}
@@ -218,8 +268,13 @@ def _images(conn, rows, lock):
         by_season[row[2]].append(mid)
     blocked = set()
     for sid, ids in sorted(by_season.items()):
-        for check in (_OTHER, _EXTRA):
-            blocked.update(m for m, in conn.execute(check, {"sid": sid, "mids": ids}))
+        if registered is None:
+            for check in (_OTHER, _EXTRA):
+                blocked.update(m for m, in conn.execute(check, {"sid": sid, "mids": ids}))
+        else:
+            # _registered checks the same dependent tables, plus actions,
+            # reports and the exact original match and club registrations.
+            blocked.update(m for m in ids if not registered.get(m))
         for mid, event in conn.execute("""
                 SELECT match_id,to_jsonb(e) FROM core.match_events e
                 WHERE e.season_id=%s AND e.match_id=ANY(%s::integer[]) ORDER BY e.match_id,e.seq"""
@@ -230,6 +285,12 @@ def _images(conn, rows, lock):
 
 def _plan(conn, headers, lock):
     scope = {k: s for k, s in _book().items() if (len(s["goals"]) == len(s["keep"])) == headers}
+    kind = "archive_goal_scores" if headers else "archive_repeated_goals"
+    return review(conn, lock, scope, kind, _PROOF, _events, _target)
+
+
+def review(conn, lock, scope, kind, proof, events, target, *, linked=False):
+    """Bind the full preimage, versioned club evidence and every proposed event."""
     ids = sorted(sheet["mid"] for sheet in scope.values())
     rows = {r[0]: list(r) for r in conn.execute(
         _BY_ID + (" FOR UPDATE OF m FOR SHARE OF cs" if lock else ""), (ids,))}
@@ -237,7 +298,13 @@ def _plan(conn, headers, lock):
     teams = sorted({t for r in rows.values() for t in r[5:7] if t})
     links = conn.execute(sides._LINKS + (" FOR SHARE OF p,t" if lock else ""), (teams,)).fetchall()
     valid = {link[:5] for link in links if not link[-1]}
-    images, blocked = _images(conn, rows, lock)
+    registered, ownership = None, links
+    if linked:
+        from .archive_stage_proof import _registered
+        references = {k: sheet["registered"] for k, sheet in scope.items()}
+        registered, receipts = _registered(conn, list(rows.values()), references, lock)
+        ownership = [links, receipts]
+    images, blocked = _images(conn, rows, lock, registered=registered)
     blocked.update(mid for mid, in conn.execute("""
         SELECT entity_id FROM ops.identity_blocked_entities WHERE entity_type='match' AND entity_id=ANY(%s::integer[])
         UNION ALL SELECT id FROM ops.archive_removals WHERE kind='match' AND id=ANY(%s::integer[])""", (ids, ids)))
@@ -252,18 +319,20 @@ def _plan(conn, headers, lock):
                 or context.get(mid) != [sheet["country"], sheet["round"], sheet["position"], False]
                 or rows[mid] != _header(key, sheet, corrected)):
             held["fixture"] += 1
-        elif not _owners(sheet, valid):
+        elif not _owners(sheet, valid) or (linked and any(
+                ref and (ref, club[0], True, club[2], "opta") not in valid
+                for ref, club in zip(sheet["independent_clubs"], sheet["clubs"], strict=True))):
             held["identity"] += 1
-        elif not _events(sheet, images[mid]["events"], corrected):
+        elif not events(sheet, images[mid]["events"], corrected):
             held["goals"] += 1
         elif corrected:
             known.add(key)
         else:
-            changes[key] = _target(sheet, images[mid])
-    plan = dict(kind="archive_goal_scores" if headers else "archive_repeated_goals", evidence_sha256=_PROOF,
-                changes=changes, ownership_sha256=sides._digest(links), known=sorted(known), held=dict(held))
+            changes[key] = target(sheet, images[mid])
+    plan = dict(kind=kind, evidence_sha256=proof,
+                changes=changes, ownership_sha256=sides._digest(ownership), known=sorted(known), held=dict(held))
     report = dict(status="ok", matches=len(changes), known=len(known), absent=held.pop("absent", 0), held=dict(held),
-                  copies=sum(len(v["before"]["events"])-len(v["events"]) for v in changes.values()),
+                  copies=sum(max(0, len(v["before"]["events"])-len(v["events"])) for v in changes.values()),
                   seasons=sorted({v["before"]["match"]["season_id"] for v in changes.values()}),
                   plan_sha256=hashlib.sha256((archive_plans.canonical(plan)+"\n").encode()).hexdigest())
     return report, plan, {k: images[s["mid"]] for k, s in scope.items() if s["mid"] in images}
@@ -300,10 +369,16 @@ def _apply(conn, key, change):
          fields.get("home_penalty_score"), fields.get("away_penalty_score"), sid, mid, key, old["match"]["revision"]))
     if result.rowcount != 1:
         raise RuntimeError("archive match changed under lock")
+    return change["events"]
 
 
 def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None, headers=False):
     count = sum((len(s["goals"]) == len(s["keep"])) == headers for s in _book().values())
+    return execute(conn, count, lambda lock: _plan(conn, headers, lock), _apply, dry_run, at_most, plan_sha256)
+
+
+def execute(conn, count, plan_for, apply, dry_run, at_most, plan_sha256):
+    """Share the read-only preview, locked revalidation, receipt and version bump."""
     if (dry_run and (at_most is not None or plan_sha256 is not None)) or (not dry_run and (
             type(at_most) is not int or not 1 <= at_most <= count
             or not isinstance(plan_sha256, str) or not re.fullmatch("[0-9a-f]{64}", plan_sha256))):
@@ -317,7 +392,7 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None, headers=False
             if not dry_run and not conn.execute(f"""SELECT pg_try_advisory_xact_lock({_LOCK})
                       AND pg_try_advisory_xact_lock(hashtext('vega.archives.apply'))""").fetchone()[0]:
                 return {"status": "locked"}
-            report, plan, _ = _plan(conn, headers, not dry_run)
+            report, plan, _ = plan_for(not dry_run)
             report.update(dry_run=dry_run, updated=0)
             if dry_run:
                 return report
@@ -325,16 +400,14 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None, headers=False
                 return report | {"status": "plan_changed"}
             if not plan["changes"]:
                 return report
-            # Keep the canonical, complete original values before removing any
-            # duplicate. A stored or spent digest is never used for a second edit.
-            checked, _, _ = _plan(conn, headers, False)
+            # A stored or spent digest is never used for a second edit.
+            checked, _, _ = plan_for(False)
             if checked["plan_sha256"] != plan_sha256:
                 return report | {"status": "plan_changed"}
             if archive_plans.store_plan(conn, plan) != plan_sha256 or archive_plans._stored(conn, plan_sha256) != (plan, None):
                 raise RuntimeError("archive plan not stored intact")
-            for key, change in plan["changes"].items():
-                _apply(conn, key, change)
-            _, done, images = _plan(conn, headers, False)
+            expected_events = {k: apply(conn, k, v) for k, v in plan["changes"].items()}
+            _, done, images = plan_for(False)
             if (set(done["known"]) != set(plan["known"]) | set(plan["changes"]) or done["changes"]
                     or done["held"] != plan["held"] or done["ownership_sha256"] != plan["ownership_sha256"]):
                 raise RuntimeError("archive repair verification failed")
@@ -342,7 +415,7 @@ def repair(conn, *, dry_run=False, at_most=None, plan_sha256=None, headers=False
             for key, change in plan["changes"].items():
                 image = images[key]
                 expected = change["before"]["match"] | change["fields"] | {"updated_at": image["match"]["updated_at"]}
-                if image != dict(match=expected, events=change["events"]):
+                if image != dict(match=expected, events=expected_events[key]):
                     raise RuntimeError("unreviewed change to archive facts")
                 after[key] = image
             receipt = dict(kind=plan["kind"], after=after, after_sha256=sides._digest(after))

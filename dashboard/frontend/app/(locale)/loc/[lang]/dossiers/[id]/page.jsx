@@ -1,3 +1,4 @@
+import "../../assistant-styles.js";
 // /dossiers/<its name>: a match dossier written by Agon, read by whoever has its link (proxy.js).
 import { cache } from "react";
 import { notFound } from "next/navigation";

@@ -14,12 +14,13 @@ import {
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
-const root = path.resolve(
+export const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../..",
 );
-const requireLocal = createRequire(path.join(root, "dashboard/package.json"));
+export const requireLocal = createRequire(path.join(root, "dashboard/package.json"));
 const folder =
   process.env.VEGA_TEST_CACHE ||
   path.join(root, "dashboard/node_modules/.cache/vega-tests");
@@ -99,4 +100,14 @@ export function compileSource(source, filename, { jsx = true } = {}) {
   const code = compile(source, filename, jsx);
   keep(file, code);
   return code;
+}
+
+/** Reuse the compiled code, but evaluate it with a fresh module and the caller's own imports. */
+export function evaluateSource(filename, resolve, source = readFileSync(filename, "utf8")) {
+  const code = compileSource(source, filename);
+  const mod = { exports: {} };
+  vm.runInThisContext("(function(require,module,exports){" + code + "\n})", { filename })(
+    resolve, mod, mod.exports,
+  );
+  return mod.exports;
 }

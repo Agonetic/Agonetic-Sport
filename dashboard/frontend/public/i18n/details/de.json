@@ -840,10 +840,10 @@
   "comp.proj.winTitle": "Anteil mit Titelgewinn",
   "comp.race.afterRound": "Nach {round}",
   "comp.race.pagesAria": "Seiten der Wertung",
-  "comp.race.rankedNote": "{count} gelistete Spieler · durchschnittliche Agonetic-Spielnote, bei wenigen Einsätzen Richtung 50 geglättet",
+  "comp.race.rankedNote": "{count} gelistete Spieler · durchschnittliche Agonetic-Spielnote, bei wenigen Einsätzen Richtung 5 geglättet",
   "comp.race.tableAria": "Rennen um den Spieler der Saison",
   "comp.race.unavailable": "Wertung nicht verfügbar.",
-  "comp.round.afterRoundNote": "Nach {round} · durchschnittliche Agonetic-Spielnote, bei wenigen Einsätzen Richtung 50 geglättet",
+  "comp.round.afterRoundNote": "Nach {round} · durchschnittliche Agonetic-Spielnote, bei wenigen Einsätzen Richtung 5 geglättet",
   "comp.round.final": "Finale",
   "comp.round.finalPool": "Finalrunde",
   "comp.round.group": "Gruppe {name}",
@@ -3152,5 +3152,6 @@
   "match.network.estimated": "Empfänger aus Spielaktionen geschätzt.",
   "match.network.traces": "Passkarte",
   "match.network.passer": "Alle Passgeber",
-  "match.network.success": "{successful} von {total} angekommen · Punkte zeigen Fehlpässe"
+  "match.network.success": "{successful} von {total} angekommen · Punkte zeigen Fehlpässe",
+  "match.goalTimesMissing": "Die Spielminuten der Tore sind nicht verfügbar."
 }

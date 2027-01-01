@@ -79,8 +79,10 @@ export function useWholeRanking(
   };
   return useResource(
     `power-ranking:all:${season || "none"}:${universe}:${role || "all"}:${page}`,
-    () =>
-      again(() => json("/api/rankings/level?" + new URLSearchParams(query)))
+    ({ signal } = {}) =>
+      again(() =>
+        json("/api/rankings/level?" + new URLSearchParams(query), { signal }),
+      )
         .then(normalizeLevelBody)
         .catch(missing),
     Boolean(season),
@@ -91,11 +93,12 @@ export function useWholeRanking(
 export function useClubRanking(season) {
   return useResource(
     `power-ranking:clubs:${season || "none"}`,
-    () =>
+    ({ signal } = {}) =>
       again(() =>
         json(
           "/api/rankings/power?" +
             new URLSearchParams({ kind: "clubs", season, limit: "200" }),
+          { signal },
         ),
       )
         .then((body) => body.rows || null)

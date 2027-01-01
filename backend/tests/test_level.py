@@ -10,20 +10,15 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vega import level, power
+if __package__:
+    from .score_draws import poisson_draw
+else:
+    from score_draws import poisson_draw
 
 CF, AM, WG, WM = level.CENTRE_FORWARD, level.ATTACKING_MIDFIELDER, level.WINGER, level.WIDE_MIDFIELDER
 CM, DM, FB, CB, GK = level.CENTRAL_MIDFIELDER, level.DEFENSIVE_MIDFIELDER, level.FULL_BACK, level.CENTRE_BACK, level.GOALKEEPER
 NB = len(level.BLOCKS)
 DEFENCE = level.BLOCKS.index("defence")
-
-
-def poisson_draw(rng, mean):
-    limit, k, p = exp(-mean), 0, 1.0
-    while True:
-        p *= rng.random()
-        if p <= limit:
-            return k
-        k += 1
 
 
 def cell(minutes, sums=None, *, keeper=None):
@@ -305,6 +300,40 @@ class LevelsTest(unittest.TestCase):
         again = level.levels(now, {}, refs, people)
         self.assertAlmostEqual(again[1]["score"], out[1]["score"])
         self.assertEqual((again[5]["rank"], again[1]["rank"]), (1, 2))
+
+    def test_component_scales_follow_the_same_reference_group_as_the_score(self):
+        refs = references()
+        refs["block_corr"] = {"men": {CF: [[float(i == j) for j in range(NB)] for i in range(NB)]}}
+        now = {(p, CF, p): cell(1800.) for p in range(16)}
+        components = {(p, CF, p): {"npxg": [x, 10., 10., 1800.]} for p, x in enumerate([12., 10., 8.] * 5 + [2.])}
+
+        def scores(people):
+            out = level.levels(now, {}, refs, people, now_components=components)
+            return {p: r["score"] for p, r in out.items()}
+
+        peers = {p: person() for p in range(15)}
+        baseline = scores(peers)
+        outsider = dict(person(reference=False), linked=False, league_level=-1.)
+        augmented = scores({**peers, 15: outsider})
+        self.assertIn(15, augmented)
+        self.assertEqual({p: augmented[p] for p in peers}, baseline)
+        # Without a linked reference group, use eligible players, then everyone if none qualify.
+        eligible = {p: dict(person(reference=False), linked=False) for p in peers}
+        self.assertEqual(scores({**eligible, 15: dict(outsider, eligible=False)}), augmented)
+        self.assertEqual(scores({p: dict(r, eligible=False) for p, r in eligible.items()}), baseline)
+
+    def test_an_outsider_cannot_supply_a_missing_third_sample_for_role_correlations(self):
+        now = {(p, CF, p): cell(1800., [0., creation, 0., 0., 0.]) for p, creation in enumerate((15., 0., 8., 0.))}
+        components = {(p, CF, p): {"npxg": [x, 10., 10., 1800.]} for p, x in ((0, 12.), (1, 8.), (3, 2.))}
+
+        def correlation(people):
+            matrices = level.measure_block_correlations(now, {}, references(), people, now_components=components, min_players=3)
+            return matrices["men"][CF][0][1]
+
+        peers = {p: person() for p in range(3)}
+        baseline = correlation(peers)
+        self.assertGreater(baseline, 0.)
+        self.assertEqual(correlation({**peers, 3: dict(person(reference=False), linked=False)}), baseline)
 
     def test_54b_a_keeper_is_measured_when_goals_prevented_cover_half_his_year_in_goal(self):
         # Goals prevented are missing before 2024/25 and for one keeper in three since: without them a keeper's

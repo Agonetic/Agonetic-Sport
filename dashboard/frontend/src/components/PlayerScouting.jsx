@@ -6,6 +6,8 @@ import { useAccess } from "../hooks/useAccess.js";
 import useWidth from "../hooks/useWidth.js";
 import { actorReadParams } from "../services/actor-reads.js";
 import { clubLabel } from "../services/club-names.js";
+import { clockOf, halfOf, minuteOf } from "../services/match-clock.js";
+import { finishedReadAppearances } from "../services/season-player.js";
 import { advancedMetric } from "../services/scouting.js";
 import {
   averageFinisher,
@@ -135,6 +137,10 @@ function MatchStrip({ games, value, chosen, onChoose, onRead }) {
 }
 
 const across = (y) => 68 - y;
+const minute = (shot) =>
+  Number.isFinite(shot.minute) ? `${minuteOf(shot)}′` : "";
+const outcome = ({ goal, framed }, w) =>
+  goal ? w("goal") : framed == null ? "–" : w(framed ? "saved" : "noGoal");
 
 function ShotMap({ shots, read, onRead }) {
   const { w } = useScoutWords();
@@ -184,7 +190,7 @@ function ShotMap({ shots, read, onRead }) {
           r={0.55 + 1.45 * Math.sqrt(shot.xg)}
           tabIndex={0}
           role="img"
-          aria-label={`${shot.minute}′ ${shot.goal ? w("goal") : w("noGoal")}`}
+          aria-label={`${minute(shot)} ${outcome(shot, w)}`}
           onPointerEnter={() => onRead(shot.id)}
           onFocus={() => onRead(shot.id)}
           onClick={() => onRead(shot.id)}
@@ -333,7 +339,7 @@ function FinishingRun({ seasons, filter, current }) {
     cuts.push({ id, from, to: shots.length });
   }
   const points = finishingRun(shots);
-  if (!points) return <p className={s.none}>{w("none")}</p>;
+  if (!points) return "–";
   const height = 216,
     left = 30,
     right = 46,
@@ -455,9 +461,8 @@ function ShotLine({ shot, game }) {
   const { w, number } = useScoutWords();
   return (
     <>
-      <b>{shot.minute}′</b> {clubLabel(game.opponent.name)} · {w(shot.body)} ·{" "}
-      {number(shot.xg, 2)} xG ·{" "}
-      <b>{shot.goal ? w("goal") : shot.framed ? w("saved") : w("noGoal")}</b>
+      <b>{minute(shot)}</b> {clubLabel(game.opponent.name)} · {w(shot.body)} ·{" "}
+      {number(shot.xg, 2)} xG · <b>{outcome(shot, w)}</b>
     </>
   );
 }
@@ -533,10 +538,18 @@ function Filters({ shots, filter, onFilter }) {
   );
 }
 
-function Finishing({ games, scope, profile, cohorts, ready, id }) {
+function Finishing({
+  games,
+  scope,
+  profile,
+  cohorts,
+  ready,
+  id,
+  filter,
+  setFilter,
+}) {
   const { w, number, signed, share } = useScoutWords();
   const f = useFootballData();
-  const [filter, setFilter] = useState("all");
   const [read, setRead] = useState(null);
   const earlier = useMemo(
     () =>
@@ -553,10 +566,7 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
     usePastSeason(id, earlier[1]),
     usePastSeason(id, earlier[2]),
   ];
-  const mine = useMemo(
-    () => scope.flatMap((game) => game.shots.filter((shot) => shot.mine)),
-    [scope],
-  );
+  const mine = scope.flatMap((game) => game.shots.filter((shot) => shot.mine));
   const shots = mine.filter(passes(filter));
   const totals = totalsOf(shots);
   const gap = totals.xg == null ? null : totals.goals - totals.xg;
@@ -658,9 +668,17 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
         <Classes
           shots={shots}
           classes={["0–15", "16–30", "31–45", "46–60", "61–75", "76+"]}
-          of={(shot) =>
-            Math.min(5, Math.floor(Math.max(0, shot.minute - 1) / 15))
-          }
+          of={(shot) => {
+            if (!Number.isFinite(shot.minute)) return -1;
+            const half = halfOf(shot);
+            if (!half) return -1;
+            return Math.min(
+              5,
+              Math.floor(
+                Math.max(half === "second" ? 45 : 0, clockOf(shot) - 1) / 15,
+              ),
+            );
+          }}
         />
       </Tile>
       <Tile title={w("breakdown")} className={s.filterTile}>
@@ -704,7 +722,9 @@ function usePastSeason(id, season) {
             id: season,
             games: scoutingGames(
               data.matches,
-              (data.appearances || []).filter((row) => row.playerId === id),
+              finishedReadAppearances(data).filter(
+                (row) => row.playerId === id,
+              ),
               id,
             ),
           }
@@ -911,6 +931,7 @@ export default function PlayerScouting({
     profile.role?.group === "D" ? "ball" : "finishing",
   );
   const [chosen, setChosen] = useState(null);
+  const [filter, setFilter] = useState("all");
   const [readGame, setReadGame] = useState(null);
   const [metric, setMetric] = useState({
     creating: "xa",
@@ -958,11 +979,11 @@ export default function PlayerScouting({
   const key = metric[part];
   const strips = {
     finishing: (game) => {
-      const own = game.shots.filter((x) => x.mine && passes("all")(x));
-      return {
-        part: game.measured ? totalsOf(own).xg : null,
-        goals: own.filter((x) => x.goal).length,
-      };
+      if (!game.measured) return { part: null };
+      const { xg, goals } = totalsOf(
+        game.shots.filter((x) => x.mine && passes(filter)(x)),
+      );
+      return { part: xg, goals };
     },
     supply: (game) => {
       const team = game.shots.filter((x) => x.team && passes("all")(x));
@@ -1085,13 +1106,22 @@ export default function PlayerScouting({
       )}
       {part === "finishing" && measured.length > 0 && (
         <Finishing
-          {...{ games, scope: measured, profile, cohorts, ready, id }}
+          {...{
+            games,
+            scope: measured,
+            profile,
+            cohorts,
+            ready,
+            id,
+            filter,
+            setFilter,
+          }}
         />
       )}
       {part === "supply" && measured.length > 0 && (
         <Supply {...{ scope: measured, profile, cohorts, ready }} />
       )}
-      {!measured.length && (!passing || byMatch.size > 0) && (
+      {!measured.length && !passing && !kept && (
         <p className={s.none}>{w("none")}</p>
       )}
       {METRICS[part] && metric[part] && (

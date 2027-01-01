@@ -574,6 +574,7 @@ class Worker:
         self._highlights = None  # when official YouTube highlights were last polled (highlights.refresh)
         self._highlights_look = None  # when the matches just played may next be looked at in between
         self._highlights_looked = {}  # when each channel last was
+        self._highlights_rechecked = set()  # confirmed uploads while a channel spans multiple batches
         self._highlights_room = 0  # requests the day's whole passes have spared, that these looks may make
         self._highlights_lock = threading.Lock()
         self._highlights_day = None  # of YouTube's daily allowance
@@ -1327,7 +1328,8 @@ class Worker:
             ok, counts = self._daily_step(
                 ("match highlights",),
                 instant,
-                lambda: highlights.refresh(self.conn, self.source_get, instant, stop=stop, whole_at=self._highlights),
+                lambda: highlights.refresh(self.conn, self.source_get, instant, stop=stop, whole_at=self._highlights,
+                                           rechecked=self._highlights_rechecked),
                 persist_success=True,
             )
             if ok:
@@ -1570,19 +1572,16 @@ class Worker:
         # Round and the Player of the Season race, and the leagues' projections take it in.
         from . import forecast, rounds
 
+        if active_regions or not self.schedule_windows:
+            _, jobs = self._daily_step(("live seasons",), now, lambda: _round_jobs(self.calc_conn, now, active_regions))
         if self.schedule_windows:
             if active_regions:
-                _, live = self._daily_step(("live seasons",), now, lambda: [s for (s,) in self.calc_conn.execute(
-                    "SELECT DISTINCT season_id FROM core.matches WHERE kickoff_at > %s - interval '21 days' AND kickoff_at <= %s ORDER BY 1", (now, now)).fetchall()])
                 attempted_editions = defaultdict(set)
-                for season in live or []:
+                for season, options in jobs or []:
                     if stop():
                         return seasons
-                    allowed = _active_season_editions(self.calc_conn, season, active_regions)
-                    if not allowed:
-                        continue
                     ok, closed = self._daily_step(
-                        ("rounds", season), now, lambda s=season, eds=allowed: rounds.refresh(self.calc_conn, s, now, editions=eds)
+                        ("rounds", season), now, lambda s=season, opts=options: rounds.refresh(self.calc_conn, s, now, **opts)
                     )
                     if ok and closed:
                         print(f"rounds season={season} regions={','.join(sorted(active_regions))} closed_editions={len(closed)}", flush=True)
@@ -1607,13 +1606,13 @@ class Worker:
                         ("projections", season), now, lambda s=season, eds=remaining: forecast.refresh(self.calc_conn, s, editions=eds)
                     )
         else:
-            _, live = self._daily_step(("live seasons",), now, lambda: [s for (s,) in self.calc_conn.execute(
-                "SELECT DISTINCT season_id FROM core.matches WHERE kickoff_at > %s - interval '21 days' AND kickoff_at <= %s ORDER BY 1", (now, now)).fetchall()])
             attempted_projections = set()
-            for season in live or []:
+            for season, options in jobs or []:
                 if stop():
                     return seasons
-                ok, closed = self._daily_step(("rounds", season), now, lambda s=season: rounds.refresh(self.calc_conn, s, now))
+                ok, closed = self._daily_step(
+                    ("rounds", season), now, lambda s=season, opts=options: rounds.refresh(self.calc_conn, s, now, **opts)
+                )
                 if ok and closed:
                     print(f"rounds season={season} closed_editions={len(closed)}", flush=True)
                     attempted_projections.add(season)
@@ -2376,6 +2375,52 @@ def _active_season_editions(calc_conn, season, active_regions):
     return frozenset(eid for eid, code in rows if schedule.region_of(code) in active_regions)
 
 
+# Frozen elevens and withdrawal entries are the only dormant rounds that can
+# need repairs. Probe one grade per selected match, never a full grade history.
+_DORMANT_ROUNDS = """
+SELECT r.season_id, w.competition_season_id
+FROM agg.withdrawn_round_teams w JOIN agg.league_rounds r USING (competition_season_id, round_key)
+WHERE r.season_id <> ALL(%(live)s::smallint[])
+UNION
+SELECT t.season_id, t.competition_season_id
+FROM agg.round_teams t
+LEFT JOIN LATERAL (
+    SELECT g.match_id FROM agg.player_match_grades g
+    WHERE g.season_id = t.season_id AND g.match_id = t.match_id LIMIT 1
+) graded ON true
+WHERE t.season_id <> ALL(%(live)s::smallint[]) AND graded.match_id IS NULL"""
+
+
+def _round_jobs(conn, now, active_regions, blocked=None):
+    """Season and refresh options, shared by dispatch and execution.
+
+    Migration 309 left the race in place when it withdrew an eleven. Outside
+    the live window, only the affected editions need a repair pass.
+    """
+    live = {s for (s,) in conn.execute(
+        "SELECT DISTINCT season_id FROM core.matches WHERE kickoff_at > %s - interval '21 days' AND kickoff_at <= %s",
+        (now, now),
+    ).fetchall()}
+    pending = defaultdict(set)
+    for season, edition in conn.execute(_DORMANT_ROUNDS, {"live": sorted(live)}).fetchall():
+        pending[season].add(edition)
+    jobs = []
+    for season in sorted(live | pending.keys()):
+        if blocked and blocked(f"rounds {season}"):
+            continue
+        editions = _active_season_editions(conn, season, active_regions) if active_regions is not None else None
+        options = {}
+        if season not in live:
+            editions = pending[season] if editions is None else editions & pending[season]
+            options["repair_only"] = True
+        if editions is not None:
+            if not editions:
+                continue
+            options["editions"] = editions
+        jobs.append((season, options))
+    return jobs
+
+
 def rounds_due(calc_conn, now, *, blocked=None, schedule_windows=False):
     """Read-only check mirroring rounds.refresh() across live seasons (W11-12).
 
@@ -2390,57 +2435,25 @@ def rounds_due(calc_conn, now, *, blocked=None, schedule_windows=False):
     active_regions = schedule.active_regions(now) if schedule_windows else None
     if schedule_windows and not active_regions:
         return []
-    blocked = blocked or (lambda _name: False)
-    live = [
-        s
-        for (s,) in calc_conn.execute(
-            "SELECT DISTINCT season_id FROM core.matches WHERE kickoff_at > %s - interval '21 days' AND kickoff_at <= %s ORDER BY 1",
-            (now, now),
-        ).fetchall()
-    ]
     due = []
-    for season in live:
-        if blocked(f"rounds {season}"):
-            continue
-        allowed = _active_season_editions(calc_conn, season, active_regions) if schedule_windows else None
-        if schedule_windows and not allowed:
-            continue
-        raw_rows = rounds.match_rows(calc_conn, season, allowed)
+    for season, options in _round_jobs(calc_conn, now, active_regions, blocked):
+        allowed = options.get("editions")
+        raw_rows = [] if options.get("repair_only") else rounds.match_rows(calc_conn, season, allowed)
         by_edition = rounds.season_rounds(raw_rows)
         if allowed is not None:
             by_edition = {e: v for e, v in by_edition.items() if e in allowed}
-        if not by_edition:
-            continue
-        runs = rounds.ranked_at(calc_conn, season)
-        known = rounds.known_rounds(calc_conn, season, allowed)
+        rankings = rounds.match_rankings(calc_conn, season, raw_rows) if by_edition else {}
+        known = rounds.known_rounds(calc_conn, season, allowed) if by_edition else {}
         if rounds.vacated_open_rounds(known, by_edition):
             due.append(season)
             continue
         closed_keys = {ek for ek, row in known.items() if row[0] != "open"}
         pending_by_round = rounds.pending_round_matches(raw_rows, by_edition, closed_keys=closed_keys)
-        known_matches = {
-            (e, k): tuple(ids or ())
-            for e, k, ids in calc_conn.execute(
-                """SELECT m.competition_season_id, m.round_key, array_agg(m.match_id ORDER BY m.match_id)
-                     FROM agg.league_round_matches m
-                     JOIN agg.league_rounds r
-                       ON r.competition_season_id = m.competition_season_id AND r.round_key = m.round_key
-                    WHERE r.season_id = %s AND r.status = 'open'
-                    GROUP BY 1, 2""",
-                (season,),
-            ).fetchall()
-        }
+        known_matches = rounds.open_memberships(calc_conn, season) if by_edition else {}
         needs_work = False
         for edition, by_key in by_edition.items():
             for key, (_round_id, label, matches) in by_key.items():
-                last_end = max((k for _, s, k in matches if s == "finished" and k), default=None)
-                ran = runs.get(rounds.award_season_of(last_end)) if last_end else None
-                state = rounds.round_state(
-                    [(s, k) for _, s, k in matches],
-                    now,
-                    ran,
-                    pending=pending_by_round.get((edition, key), ()),
-                )
+                state = rounds.closure(matches, now, rankings, pending_by_round.get((edition, key), ()))
                 if state is None:
                     continue
                 status, played, excused, end = state

@@ -1,10 +1,8 @@
 // A page of a few tags for the script that stands in every page's head (services/early-tap.js): a click goes down and up, a
 // clock is run by hand, and React's real start can be made on it. Suites: early-tap.test.mjs, early-input.test.mjs.
-import path from "node:path";
-import { createRequire } from "node:module";
-import { React, root } from "./render-component.mjs";
+import { requireLocal as local } from "./compile.mjs";
+import { React } from "./render-component.mjs";
 
-const local = createRequire(path.join(root, "dashboard/package.json"));
 const { earlyTapScript } = await import("../../dashboard/frontend/src/services/early-tap.js").catch(() => ({}));
 
 export class Click {

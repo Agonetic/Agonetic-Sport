@@ -13,20 +13,21 @@ from unittest.mock import patch
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
-try:
+from prerequisites import available, required
+
+READY = available("numpy", "psycopg")
+if READY:
     import numpy
     import psycopg
-except ImportError:
-    psycopg = None
-else:
     from vega import forecast, past_odds, worker
+    from vega.sources import odds
     from template_base import fresh
 
 DSN = os.environ.get("VEGA_V2_SOURCES_TEST_DSN")
 FIRST = datetime(2027, 1, 9, 15, tzinfo=timezone.utc)
-Match = namedtuple("Match", "league kickoff home away finished home_score away_score computed_at home_goals away_goals rho chances "
+Match = namedtuple("Match", "league kickoff home away first_receipt finished home_score away_score computed_at home_goals away_goals rho chances "
                             "price_home price_draw price_away goals_line goals_over goals_under")
 
 
@@ -40,17 +41,28 @@ def prices(home, away, *, line=2.5, margin=1.06):
 def match(day, home, away, market=None, *, goals=(1.5, 1.2), score=(1, 0), league=1):
     kickoff = FIRST + timedelta(days=day)
     grid = forecast.score_grid(*goals, -0.08)
-    return Match(league, kickoff, home, away, score is not None, *(score or (None, None)), kickoff - timedelta(hours=10), *goals, -0.08,
+    receipt = kickoff - timedelta(days=1) if market and score is not None else None
+    return Match(league, kickoff, home, away, receipt, score is not None, *(score or (None, None)), kickoff - timedelta(hours=10), *goals, -0.08,
                  list(forecast.outcome(grid)), *(market or (None,) * 6))
 
 
-@unittest.skipUnless(psycopg, "requires numpy and psycopg")
+@required(READY, "requires numpy and psycopg")
 class ReadingTest(unittest.TestCase):
     def test_the_margin_goes_and_the_chances_stay(self):
         true = (0.62, 0.23, 0.15)
         for margin in (1, 1.03, 1.12):
             found = past_odds.fair([p ** (-1 / margin) for p in true])
             self.assertTrue(all(abs(a - b) < 1e-9 for a, b in zip(found, true)))
+
+    def test_market_chances_still_sum_to_one_outside_the_usual_margin_range(self):
+        for market in ((1.01, 6, 9), (16, 16)):
+            with self.subTest(market=market):
+                fair = past_odds.fair(market)
+                self.assertAlmostEqual(sum(fair), 1.0, places=12)
+                self.assertAlmostEqual(log(fair[0]) / log(market[0]), log(fair[1]) / log(market[1]))
+
+    def test_unrepresentable_price_ratios_do_not_supply_a_correction(self):
+        self.assertIsNone(past_odds.implied((1.0001, 1.0001, 100), (None, None, None), 2.6))
 
     def test_the_goals_that_give_the_prices_back(self):
         for home, away in ((1.5, 1.2), (3.4, 0.4), (0.3, 2.9)):
@@ -64,7 +76,7 @@ class ReadingTest(unittest.TestCase):
         self.assertIsNone(past_odds.implied((1.5, 1.2, 251), (None, None, None), 2.6))
 
 
-@unittest.skipUnless(psycopg, "requires numpy and psycopg")
+@required(READY, "requires numpy and psycopg")
 class CorrectionTest(unittest.TestCase):
     def test_nothing_past_nothing_corrected(self):
         at = FIRST
@@ -111,18 +123,19 @@ class CorrectionTest(unittest.TestCase):
         self.assertAlmostEqual(found[1], level - field / 2 + attack[5] + defence[2], places=9)
 
 
-@unittest.skipUnless(psycopg, "requires numpy and psycopg")
+@required(READY, "requires numpy and psycopg")
 class ReplayTest(unittest.TestCase):
-    rich = prices(2.2, 1.0)
-    season = [match(0, 1, 2, rich), match(7, 3, 1, prices(1.0, 1.9)), match(10, 2, 3, prices(1.5, 1.2)),
-              match(15, 1, 3, rich, score=(3, 1)), match(16, 2, 1, rich, score=(0, 2))]
+    if READY:
+        rich = prices(2.2, 1.0)
+        season = [match(0, 1, 2, rich), match(7, 3, 1, prices(1.0, 1.9)), match(10, 2, 3, prices(1.5, 1.2)),
+                  match(15, 1, 3, rich, score=(3, 1)), match(16, 2, 1, rich, score=(0, 2))]
 
     def test_only_the_matches_after_two_weeks_of_prices_count(self):
         self.assertEqual(len(past_odds.replay(self.season)), 2)
         to_come, other_league = match(20, 1, 2, score=None), match(21, 8, 9, league=2)
         late = match((past_odds.END - FIRST).days + 1, 1, 2)
         self.assertEqual(len(past_odds.replay([*self.season, to_come, other_league, late])), 3)
-        self.assertEqual(past_odds.replay([m._replace(price_home=None) for m in self.season]), [])
+        self.assertEqual(past_odds.replay([m._replace(price_home=None, first_receipt=None) for m in self.season]), [])
 
     def test_prices_that_agree_with_the_forecast_change_nothing(self):
         agreed = [m._replace(rho=past_odds.RHO, **dict(zip(Match._fields[-6:], prices(m.home_goals, m.away_goals)))) for m in self.season]
@@ -150,6 +163,11 @@ class ReplayTest(unittest.TestCase):
         self.assertAlmostEqual(goals, -log(sum(grid[i][j] for i in range(11) for j in range(11) if i + j >= 3)))
         self.assertLess(corrected, -log(self.season[4].chances[2]))  # 0-2: the away side is the one the prices rated higher
 
+    def test_a_fixture_that_never_started_contributes_no_price_gap(self):
+        first, _, *rest = self.season
+        canceled = match(7, 3, 1, self.rich, score=None)
+        self.assertEqual(past_odds.replay([first, canceled, *rest]), past_odds.replay([first, *rest]))
+
     def test_a_gap_and_its_interval(self):
         gap, low, high = past_odds.compare([1.0, 1.0, 1.0, 1.0], [0.9, 0.8, 0.9, 0.8])
         self.assertAlmostEqual(gap, -0.15)
@@ -157,7 +175,7 @@ class ReplayTest(unittest.TestCase):
         self.assertAlmostEqual(gap - low, high - gap)
 
 
-@unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB, numpy and psycopg")
+@required(DSN and READY, "requires disposable local sources DB, numpy and psycopg")
 class ReportTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -195,7 +213,7 @@ class ReportTest(unittest.TestCase):
 
     def report(self, now):
         """As the calculator, which may write nothing during it."""
-        with self.db.transaction():
+        with self.db.transaction(force_rollback=True):
             self.db.execute("SET LOCAL ROLE vega_calc")
             self.db.execute("SET LOCAL transaction_read_only = on")
             return past_odds.report(self.db, now)
@@ -215,6 +233,45 @@ class ReportTest(unittest.TestCase):
                 patch.object(worker, "_now", lambda: FIRST), patch.object(worker, "Worker", side_effect=AssertionError):
             self.assertEqual(worker.main(["--past-odds"]), 0)
         self.assertEqual(out.getvalue().splitlines(), self.report(FIRST))
+
+    def test_two_weeks_from_the_first_retained_price_even_without_a_fit(self):
+        # Match 702 kicks off exactly 14 days after this receipt. An older
+        # provider timestamp is not when the collector first had the price.
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""UPDATE core.market_odds SET fetched_at=kickoff_at-interval '4 days'+interval '1 second',
+                                updated_at=kickoff_at-interval '30 days' WHERE match_id=700""")
+            self.db.execute("DELETE FROM agg.match_forecast_log WHERE match_id=700")
+            self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=4 with_goals=4 scored=2")
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""UPDATE core.market_odds SET fetched_at=kickoff_at-interval '4 days',
+                                updated_at=kickoff_at-interval '30 days' WHERE match_id=700""")
+            self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=5 with_goals=5 scored=3")
+            with patch.object(past_odds, "implied", return_value=None):
+                self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=5 with_goals=5 scored=3")
+            self.db.execute("DELETE FROM agg.match_forecast_log WHERE match_id=700")
+            self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=4 with_goals=4 scored=3")
+
+    def test_a_fresher_quote_does_not_restart_the_two_weeks(self):
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("UPDATE core.market_odds SET fetched_at=kickoff_at-interval '4 days' WHERE match_id=700")
+            self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=5 with_goals=5 scored=3")
+            latest = FIRST - timedelta(hours=12)
+            with self.db.transaction():
+                self.db.execute("SET LOCAL ROLE vega_collect")
+                self.assertEqual(odds.write_market(self.db, 700, 2026, FIRST, (2, 3, 4, 5, None, None, None, 0),
+                                                   latest, (30, 1, 2, FIRST), latest - timedelta(hours=1)), 1)
+            self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=5 with_goals=4 scored=3")
+
+    def test_a_canceled_match_cannot_change_the_private_verdict_or_admit_a_league(self):
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("UPDATE core.matches SET status='canceled', home_score=NULL, away_score=NULL WHERE id=701")
+            before = self.report(past_odds.END)
+            self.db.execute("UPDATE core.market_odds SET home=1.5, draw=4, away=5 WHERE match_id=701")
+            self.assertEqual(self.report(past_odds.END), before)
+            self.db.execute("UPDATE core.matches SET competition_season_id=31 WHERE id=701")
+            self.db.execute("UPDATE core.market_odds SET quoted_edition_id=31 WHERE match_id=701")
+            self.assertEqual(self.report(past_odds.END), before)
+            self.assertEqual(before[0], "past odds: priced=4 with_goals=4 scored=2")
 
     def test_the_base_refuses_a_price_that_knows_the_score(self):
         for change in ("fetched_at = kickoff_at", "home = 1", "goals_line = NULL", "goals_bookmakers = 0"):

@@ -36,7 +36,8 @@ function timesOf(actions, minutes, end) {
     if (at !== undefined && at >= tied && lines[i] >= line)
       ties.push([i, lines[i], at]);
   });
-  ties.push([actions.length, Math.max(end, lines.at(-1)), end]);
+  // Reserve time for the last leg even if actions continue past the board's final minute.
+  ties.push([actions.length, Math.max(end, lines.at(-1) + 0.05), end]);
   let tie = 1,
     last = -1;
   return lines.map((line, i) => {

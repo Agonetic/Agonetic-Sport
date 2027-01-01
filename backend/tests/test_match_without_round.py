@@ -22,16 +22,6 @@ class Base(clubs.Base):
         self.edition = self.league("Conference League", 2021)
         self.four = [self.club(name) for name in ("Feyenoord", "Partizan", "Rennes", "Leicester")]
 
-    def play(self, home, away, day, score, name=None):
-        """A finished match; `name`: its round's, stored as the collector stores it."""
-        from vega.store import round_stage
-        match = self.match(self.edition, home, away, day, score, "pitchapi")
-        if name:
-            found = self.one("""INSERT INTO core.rounds(competition_season_id, name, stage) VALUES (%s, %s, %s)
-                                ON CONFLICT (competition_season_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id""", self.edition, name, round_stage(name))
-            self.x("UPDATE core.matches SET round_id = %s WHERE id = %s", found, match)
-        return match
-
     def phase(self, start=START, name="{}", unnamed=()):
         """The league phase: each club has six matches. `unnamed`: the places of the matches without a round. Its last day."""
         for i, (home, away) in enumerate(DOUBLE):
@@ -110,9 +100,6 @@ class PastTable(Base):
         self.play(a, b, last + timedelta(days=67), (3, 1))
         self.assertEqual(self.made(), self.every(6))
         self.x("UPDATE agg.standings SET played = 7 WHERE competition_season_id = %s AND team_id = ANY(%s)", self.edition, [a, b])
-
-    def asked(self):
-        return [edition for (edition,) in self.x("SELECT competition_season_id FROM ops.dirty_scopes WHERE scope_kind = 'competition_season'").fetchall()]
 
     def test_nr8_the_night_asks_for_it_once(self):
         before = self.state()

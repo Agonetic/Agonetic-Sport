@@ -102,6 +102,74 @@ for (const [name, cases] of Object.entries(FOUND))
     }
   });
 
+test("A disputed alias cannot reject a plausible search until both owners are clear", { skip }, async () => {
+  const player = id.benjamin;
+  const link = String(900000 + Object.keys(PEOPLE).indexOf("benjamin"));
+  try {
+    assert.deepEqual(who((await ask("bruno whitel")).players), []);
+    for (const [providerKey, ownerId] of [["retired", player], [link, id.jean]]) {
+      await owner.query(`INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+          release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+        VALUES ('player','transfermarkt',$1,$2,'prior','release',repeat('0',64),'forward','tier0a','opta','o','quarantined')`,
+        [providerKey, ownerId]);
+      assert.deepEqual(who((await ask("bruno whitel")).players), ["benjamin"]);
+      await owner.query("UPDATE ops.reep_links SET status='superseded' WHERE target_provider='transfermarkt' AND target_key=$1", [providerKey]);
+      assert.deepEqual(who((await ask("bruno whitel")).players), []);
+    }
+  } finally {
+    await owner.query("DELETE FROM ops.reep_links WHERE target_provider='transfermarkt' AND target_key IN ($1,'retired')", [link]);
+  }
+});
+
+test("A saved search and the directory follow changed aliases between publications", { skip }, async () => {
+  const handler = createHandler({ read: reader.read, clock: () => context.now, versions: { strict: true } });
+  const query = `season=${S}&q=bruno%20whitel`;
+  const directory = `/api/read/players?depth=full&limit=100&minutes=0&${query}`;
+  const generation = (await owner.query("SELECT generation::text AS n FROM api.publication")).rows[0].n;
+  for (const path of [`/api/search?${query}`, directory, `${directory}&generation=${generation}`]) {
+    const fetch = async (tag) => handler(new Request(`https://api.test${path}`, {
+      headers: tag ? { "if-none-match": tag } : {},
+    }));
+    const expectPlayers = async (res, wanted) => {
+      assert.equal(res.status, 200, path);
+      const body = await res.json();
+      assert.deepEqual(who((body.data ?? body).players), wanted, path);
+      const tag = res.headers.get("etag");
+      assert.ok(tag);
+      assert.equal((await fetch(tag)).status, 304, path);
+      return tag;
+    };
+    const before = await expectPlayers(await fetch(), []);
+    let held;
+    try {
+      await owner.query(`INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+          release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+        VALUES ('player','transfermarkt','old-alias',$1,'prior','release',repeat('0',64),'forward','tier0a','opta','o','quarantined')`,
+        [id.benjamin]);
+      held = await expectPlayers(await fetch(before), ["benjamin"]);
+    } finally {
+      await owner.query("DELETE FROM ops.reep_links WHERE target_provider='transfermarkt' AND target_key='old-alias'");
+    }
+    assert.equal(await expectPlayers(await fetch(held), []), before);
+  }
+});
+
+test("A stale page is rejected before resolving player aliases", { skip }, async () => {
+  const statements = [];
+  const read = (sql, values, options) => (statements.push(sql), reader.read(sql, values, options));
+  const handler = createHandler({ read, clock: () => context.now, versions: { strict: true } });
+  const query = `https://api.test/api/read/players?depth=full&season=${S}&minutes=0&q=bruno%20whitel`;
+  const stale = (await owner.query("SELECT (generation+1)::text AS n FROM api.publication")).rows[0].n;
+  for (const pin of ["v=0000000000000000", `generation=${stale}`]) {
+    for (const method of ["HEAD", "GET"]) {
+      statements.length = 0;
+      const res = await handler(new Request(`${query}&${pin}`, { method, headers: { "if-none-match": '"previous-page"' } }));
+      assert.equal(res.status, 409);
+      assert.ok(!statements.some((sql) => sql.includes("vega:v2:players:named")), `${method} ${pin}`);
+    }
+  }
+});
+
 test("A6: a club's name is the club's", { skip }, async () => {
   const { players } = await ask("stade vermeil");
   assert.ok(players.length > 0);

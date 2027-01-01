@@ -9,7 +9,8 @@ Six commands, around one input schema and one report:
       kick-off point of /api/forecasts/live: the curve computed with the current in-play model.
       This may read a kept forecast or rebuild one without a timestamp. A
       match whose point starts from the forecast read again with the line-ups is another forecast: left out and
-      counted. A played match whose goal events do not give its score has no point (404): counted missing;
+      counted. A played match whose goal events do not give its score has no point (404): counted missing.
+      For a game that went to extra time, use the minute-90 score including stoppage time;
   evaluate_forecast.py backtest --cutoff YYYY-MM-DD --write-input FILE [--no-form] [--observed FILE | --write-observed FILE]
       the Elo baseline (not the published v4 attack/defence hybrid) and the form's coefficients (forecast.fit_form) fitted on the leagues' matches strictly
       before the cutoff, as the nightly pass does, then every match from it forecast with them, the cups' too. The matches come from the base (VEGA_EVALUATE_DSN, the
@@ -59,6 +60,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from math import isfinite, log
 from pathlib import Path
 from urllib.parse import urlencode
@@ -70,7 +72,7 @@ from vega.sources import footballdata  # noqa: E402
 SCHEMA = "vega-forecast-evaluation-input/1"
 REPORT = "vega-forecast-evaluation-report/1"
 KINDS = ("log", "snapshot", "kickoff-point", "backtest", "synthetic")
-TOLERANCE = 0.01  # how far three chances may be from 1
+TOLERANCE = Decimal("0.01")  # how far three chances may be from 1
 MAX_LEAD = timedelta(days=15)  # a kept forecast older than this at the kick-off is stale (a postponed match)
 RESAMPLES, SEED = 1000, 89  # the bootstrap of a difference
 FAVOURITE = (0.0, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0)
@@ -110,7 +112,7 @@ def _chances(value, where):
     if not all(isinstance(p, (int, float)) and not isinstance(p, bool) and isfinite(p) and 0 < p < 1 for p in trio):
         raise Rejected("probability", f"{where}: a chance outside ]0, 1[")
     total = sum(trio)
-    if abs(total - 1) > TOLERANCE:
+    if abs(sum(Decimal(str(p)) for p in trio) - 1) > TOLERANCE:
         raise Rejected("probability", f"{where}: the three chances add up to {total:.4f}")
     return [p / total for p in trio]
 
@@ -145,6 +147,8 @@ def validate(data):
         if key in seen:
             raise Rejected("duplicate", key)
         seen.add(key)
+        if not isinstance(item.get("competition"), str) or not item["competition"].strip():
+            raise Rejected("schema", f"{key}: missing competition name")
         try:
             day = date.fromisoformat(item.get("date"))
         except (TypeError, ValueError):
@@ -155,10 +159,11 @@ def validate(data):
         chances = item.get("forecast")
         p = _chances(chances, key)
         rates = tuple(chances.get(name) for name in ("home_goals", "away_goals", "rho"))
-        if any(v is None for v in rates):
-            rates = None
-        elif not (all(isinstance(v, (int, float)) and isfinite(v) for v in rates) and rates[0] > 0 and rates[1] > 0):
+        if any(v is not None and (type(v) not in (int, float) or not isfinite(v) or (i < 2 and v <= 0))
+               for i, v in enumerate(rates)):
             raise Rejected("probability", f"{key}: expected goals that are no rates")
+        if None in rates:
+            rates = None
         market = item.get("market")
         over = market.get("over25") if isinstance(market, dict) else None
         if over is not None and not (isinstance(over, (int, float)) and 0 < over < 1):
@@ -166,7 +171,7 @@ def validate(data):
         version = item.get("model_version")
         if version is not None and (not isinstance(version, str) or not version.strip()):
             raise Rejected("schema", f"{key}: invalid model version")
-        out.append({"match": key, "date": day, "competition": str(item.get("competition") or ""), "goals": score[0] + score[1],
+        out.append({"match": key, "date": day, "competition": item["competition"], "goals": score[0] + score[1],
                     "country": str(item.get("country") or ""), "competition_id": str(item.get("competition_id") or ""),
                     "model_version": version, "published": _published(item, provenance["kind"]),
                     "actual": 0 if score[0] > score[1] else 1 if score[0] == score[1] else 2, "p": p, "rates": rates,
@@ -403,6 +408,36 @@ def http_get(base):
     return get
 
 
+def _fixture(row, league):
+    try:
+        score = (row["score_home"], row["score_away"])
+        if score == (None, None):
+            return False
+        if not all(type(n) is int and 0 <= n <= 30 for n in score):
+            raise ValueError("invalid score")
+        labels = (row["id"], row["league"]["name"], row["home_team"]["name"], row["away_team"]["name"])
+        if not all(isinstance(value, str) and value.strip() for value in labels):
+            raise ValueError("empty fixture identity")
+        if date.fromisoformat(row["date"]).isoformat() != row["date"]:
+            raise ValueError("invalid fixture date")
+    except (TypeError, KeyError, ValueError) as error:
+        raise ReadFailed(f"/api/fixtures of {league}: invalid fixture ({error})") from None
+    return True
+
+
+def _regulation_score(match, body):
+    final = match["score_home"], match["score_away"]
+    if not body.get("extraTime"):
+        return final
+    # The fixture totals include extra time. On a completed curve minute 90 includes stoppage time.
+    points = [p["score"] for p in body["points"] if p["minute"] == 90]
+    if len(points) != 1 or not isinstance(points[0], list) or len(points[0]) != 2 or not all(
+        type(n) is int and 0 <= n <= limit for n, limit in zip(points[0], final)
+    ):
+        raise ReadFailed(f"/api/forecasts/live of {match['id']}: missing or invalid regulation score")
+    return points[0]
+
+
 def from_api(get, leagues, start, end, workers=1):
     """The played matches of `leagues` ({league id: division}) between two days, each with its kick-off point.
     `get(path)` answers (status, body). A match without a point is counted missing, one whose point starts from the
@@ -410,16 +445,23 @@ def from_api(get, leagues, start, end, workers=1):
     fixtures = []
     for league, division in leagues.items():
         cursor = None
+        cursors = set()
         while True:
             query = {"league": league, "status": "played", "from": start, "to": end, "limit": "100", **({"cursor": cursor} if cursor else {})}
             status, body = get("/api/fixtures?" + urlencode(query))
             page = body.get("data", {}).get("matches") if status == 200 and isinstance(body, dict) and isinstance(body.get("data"), dict) else None
             if not isinstance(page, list):
                 raise ReadFailed(f"/api/fixtures of {league}: {status}")
-            fixtures += [(m, division) for m in page if isinstance(m.get("score_home"), int) and isinstance(m.get("score_away"), int)]
-            cursor = (body.get("pagination") or {}).get("nextCursor")
-            if not cursor:
+            fixtures.extend((m, division) for m in page if _fixture(m, league))
+            pagination = body.get("pagination")
+            if pagination is not None and not isinstance(pagination, dict):
+                raise ReadFailed(f"/api/fixtures of {league}: invalid pagination")
+            cursor = (pagination or {}).get("nextCursor")
+            if cursor is None:
                 break
+            if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                raise ReadFailed(f"/api/fixtures of {league}: invalid or repeated cursor")
+            cursors.add(cursor)
 
     def point(fixture):
         match, division = fixture
@@ -434,12 +476,13 @@ def from_api(get, leagues, start, end, workers=1):
             first, rates = body["points"][0], body["rates"]
             if first["minute"] != 0:
                 raise KeyError("minute")
+            home, away = _regulation_score(match, body)
             chances = {"home": first["home"], "draw": first["draw"], "away": first["away"],
                        "home_goals": rates["home"], "away_goals": rates["away"], "rho": body["rho"]}
             return {"match": match["id"], "date": match["date"], "competition": match["league"]["name"], "division": division,
                     "competition_id": match["league"].get("id"), "country": match["league"].get("country"),
-                    "home": match["home_team"]["name"], "away": match["away_team"]["name"], "home_goals": match["score_home"],
-                    "away_goals": match["score_away"], "forecast": chances}
+                    "home": match["home_team"]["name"], "away": match["away_team"]["name"], "home_goals": home,
+                    "away_goals": away, "forecast": chances}
         except (KeyError, IndexError, TypeError) as error:
             raise ReadFailed(f"/api/forecasts/live of {match['id']}: an answer of another shape ({error!r})") from None
 
@@ -449,12 +492,18 @@ def from_api(get, leagues, start, end, workers=1):
     else:
         points = [point(f) for f in fixtures]
     matches = [p for p in points if p and p is not LINEUPS]
-    return {"schema": SCHEMA,
-            "provenance": {"kind": "kickoff-point", "generated_by": "backend/tools/evaluate_forecast.py from-api", "from": start, "to": end, "leagues": leagues,
+    result = {"schema": SCHEMA,
+              "provenance": {"kind": "kickoff-point", "generated_by": "backend/tools/evaluate_forecast.py from-api", "from": start, "to": end, "leagues": leagues,
                            "api": {"played": len(fixtures), "missing": sum(1 for p in points if p is None), "with_lineups": sum(1 for p in points if p is LINEUPS)},
                            "description": "Kick-off points from the current in-play model, using stored or reconstructed rates. "
                                           "They cannot establish when a forecast was published. Missing curves and confirmed line-ups are excluded."},
-            "matches": matches}
+              "matches": matches}
+    if matches:
+        try:
+            validate(result)
+        except Rejected as error:
+            raise ReadFailed(f"invalid kick-off points ({error})") from None
+    return result
 
 
 # ----------------------------------------------------------------------------------------------------------- the base

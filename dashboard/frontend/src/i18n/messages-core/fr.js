@@ -292,7 +292,7 @@ export default {
   "ranking.nationsCount": "{count} sélections",
   "ranking.atThisPosition": " à ce poste",
   "ranking.playersFallbackNote":
-    "Tous les joueurs qui ont joué cette saison, classés par leur score Agonetic",
+    "Jusqu’à 30 joueurs ayant les meilleurs scores Agonetic de la saison",
   "ranking.playerScoreHint":
     "Score Agonetic sur 100 : ce qu’il apporte, corrigé du niveau où il joue. En début de saison, sa saison précédente compte encore un peu.",
   "ranking.context": "Contexte",
@@ -838,7 +838,7 @@ export default {
   "report.copied": "Texte copié",
   "report.copyText": "Copier le texte",
   "report.downloadAll": "Tout télécharger",
-  "report.imageAlt": "{title}, image {index} sur 6",
+  "report.imageAlt": "{title}, image {index} sur {total}",
   "report.download": "Télécharger",
   "report.printPdf": "Imprimer ou enregistrer en PDF",
   "report.generatedFooter":
@@ -885,7 +885,6 @@ export default {
   "report.leagueCol": "Championnat",
   "report.clubPowerLine":
     "{score} / 100 · {rank} sur {of} · Elo {elo} ({change})",
-  "report.outsideTop200": "Hors des 200 premiers",
   "report.recordCol": "Bilan",
   "report.clubRecordLine": "{matches} matchs · {wins} V, {draws} N, {losses} D",
   "report.clubGoalsLine": "{forGoals} marqués, {againstGoals} encaissés",
@@ -897,7 +896,7 @@ export default {
   "report.seasonGradeCol": "Note de saison",
   "report.endOfSeasonProjection": "Projection de fin de saison",
   "report.projectionNote":
-    "Après {played} matchs : {points} points, {position}. Points projetés : {projected}.",
+    "Matchs joués {played} · Points {points} · Place {position} · Points projetés {projected}",
   "report.nextMatches": "Prochains matchs",
   "report.theMatch": "Le match",
   "report.roundWord": "journée {round}",

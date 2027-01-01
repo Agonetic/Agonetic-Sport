@@ -1,10 +1,10 @@
 """Verify the bounded correction from the provider's shot sheet through the API views."""
 
 import json
-import os
 import subprocess
 import sys
 
+from template_base import repair_env
 from test_panna_halves_e2e import A, DSN, H, GOAL, SAVED, OptaFilesCase, shots_file
 from test_panna_kick_periods_e2e import conversion_match, conversions, series
 
@@ -135,9 +135,7 @@ class RepairKicks(OptaFilesCase):
 
         raw = raw_file(self.dir / "events_Ligue_1.parquet", [("other", 99, CARD, 2, 70, 0, H, "h1")])
         cmd = [sys.executable, "-m", "vega.panna", "--mode", "repair-opta-halves", "--opta-actions", str(raw)]
-        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
-                   V2_CALC_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_calc")
-        now = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+        now = subprocess.run(cmd, env=repair_env(DSN, dry_run=False), capture_output=True, text=True, timeout=30)
         self.assertEqual(now.returncode, 0 if status == "ok" else 1)
         out = json.loads(now.stdout)
         self.assertEqual(out["status"], status)
@@ -302,10 +300,7 @@ class RepairKicks(OptaFilesCase):
         self.assertEqual(self.command("--dry-run")["shots"], 0)
 
     def command(self, *args, status="ok"):
-        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
-                   V2_CALC_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_calc")
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        env = repair_env(DSN, dry_run="--dry-run" in args)
         proc = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-kick-periods",
                                "--opta-shot-events", str(self.dir / "opta_shot_events.parquet"), *args],
                               env=env, capture_output=True, text=True, timeout=30)
@@ -511,14 +506,12 @@ class RepairKicks(OptaFilesCase):
         self.seed()
         raw = raw_file(self.dir / "events_Ligue_1.parquet", [("decider", 99, CARD, 2, 70, 0, H, "h1")])
         cmd = [sys.executable, "-m", "vega.panna", "--mode", "repair-opta-halves", "--opta-actions", str(raw)]
-        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
-                   V2_CALC_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_calc")
         self.db.execute("REVOKE DELETE ON agg.shot_xg FROM vega_calc")
         before = self.state()
-        plan = subprocess.run([*cmd, "--dry-run"], env=env, capture_output=True, text=True, timeout=30)
+        plan = subprocess.run([*cmd, "--dry-run"], env=repair_env(DSN, dry_run=True), capture_output=True, text=True, timeout=30)
         self.assertEqual(plan.returncode, 0)
         self.assertGreater(json.loads(plan.stdout)["shoot_outs"], 0)
-        apply = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+        apply = subprocess.run(cmd, env=repair_env(DSN, dry_run=False), capture_output=True, text=True, timeout=30)
         self.assertNotIn(DSN, apply.stdout + apply.stderr)
         self.assertEqual(apply.returncode, 1)
         self.assertEqual(json.loads(apply.stdout)["status"], "calculation_access_required")

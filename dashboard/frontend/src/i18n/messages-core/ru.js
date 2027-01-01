@@ -300,7 +300,7 @@ export default {
   "ranking.nationsCount": "Сборных: {count}",
   "ranking.atThisPosition": " на этой позиции",
   "ranking.playersFallbackNote":
-    "Все игроки, выходившие на поле в этом сезоне, по рейтингу Agonetic",
+    "До 30 игроков с наивысшим рейтингом Agonetic в этом сезоне",
   "ranking.playerScoreHint":
     "Рейтинг Agonetic из 100: вклад игрока с поправкой на уровень лиги. В начале сезона прошлый сезон ещё немного учитывается.",
   "ranking.context": "Контекст",
@@ -843,7 +843,7 @@ export default {
   "report.copied": "Текст скопирован",
   "report.copyText": "Копировать текст",
   "report.downloadAll": "Скачать всё",
-  "report.imageAlt": "{title}, изображение {index} из 6",
+  "report.imageAlt": "{title}, изображение {index} из {total}",
   "report.download": "Скачать",
   "report.printPdf": "Печать или сохранить в PDF",
   "report.generatedFooter":
@@ -890,7 +890,6 @@ export default {
   "report.leagueCol": "Лига",
   "report.clubPowerLine":
     "{score} / 100 · {rank} из {of} · Elo {elo} ({change})",
-  "report.outsideTop200": "Вне топ-200",
   "report.recordCol": "Баланс",
   "report.clubRecordLine":
     "Матчей: {matches} · {wins} В, {draws} Н, {losses} П",
@@ -903,7 +902,7 @@ export default {
   "report.seasonGradeCol": "Оценка сезона",
   "report.endOfSeasonProjection": "Прогноз на конец сезона",
   "report.projectionNote":
-    "Сыграно матчей: {played}. Набрано {points} очк., {position}. Прогноз очков: {projected}.",
+    "Сыграно матчей {played} · Очки {points} · Место {position} · Прогноз очков {projected}",
   "report.nextMatches": "Ближайшие матчи",
   "report.theMatch": "Матч",
   "report.roundWord": "{round}-й тур",

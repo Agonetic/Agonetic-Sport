@@ -4,19 +4,15 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import v8 from "node:v8";
 import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { compileSource, requireLocal as local, root } from "./support/compile.mjs";
 import { createResourceCache } from "../dashboard/frontend/src/services/resource-cache.js";
 import { createPublicApiTransport } from "../dashboard/frontend/src/services/public-api-fetch.js";
 import {
   compactCatalogueSeedKey,
   resolveBootstrapResource,
 } from "../dashboard/frontend/src/services/bootstrap-manifest.js";
-import { compileSource } from "./support/compile.mjs";
 
 process.env.NODE_ENV = "development";
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const local = createRequire(path.join(root, "dashboard/package.json"));
 const React = local("react");
 const { renderToStaticMarkup } = local("react-dom/server");
 const h = React.createElement;

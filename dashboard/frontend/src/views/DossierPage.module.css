@@ -53,7 +53,7 @@
 }
 .dossier .share {
   flex: none;
-  height: 36px;
+  min-height: 40px;
   padding: 0 16px;
   border: 0;
   border-radius: 999px;
@@ -524,6 +524,9 @@
   gap: 8px 24px;
 }
 .foot a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
   color: var(--ink-strong);
   font-size: 14px;
   font-weight: 550;

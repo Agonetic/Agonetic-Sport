@@ -196,6 +196,24 @@ class Lineup(unittest.TestCase):
         sent = self.calls[0]["h_starters"]
         self.assertEqual([sent[i][1] for i in (4, 7, 10)], ["Defender", "Midfielder", "Striker"])
 
+    def test_a_first_start_with_no_location_uses_the_reported_slot(self):
+        roster = copy.deepcopy(ROSTER)
+        payload = copy.deepcopy(PAYLOAD)
+        for i, pos, x in ((4, 35, 0), (7, 75, None), (10, 105, 0)):
+            roster["h"][key("h", i)][2] = "Substitute"
+            payload["home"]["starters"][i].update(pitch_x=x, pitch_y=0, position_id=pos)
+        self.forecast(payload, dict(READY, roster=roster))
+        sent = self.calls[0]["h_starters"]
+        self.assertEqual([sent[i][1] for i in (4, 7, 10)], ["Defender", "Midfielder", "Striker"])
+
+    def test_no_role_or_location_leaves_the_lineup_forecast_unpublished(self):
+        roster = copy.deepcopy(ROSTER)
+        roster["h"][key("h", 10)][2] = "Substitute"
+        payload = self.broken(lambda p: p["home"]["starters"][10].update(pitch_x=0, pitch_y=0, position_id=None))
+        with self.assertRaisesRegex(lineup.LineupGap, "unknown_position"):
+            self.forecast(payload, dict(READY, roster=roster))
+        self.assertFalse(self.calls)
+
     def test_never_late_and_never_from_an_older_scorer(self):
         times = iter([NOW, KICK])
         self.assertIsNone(self.forecast(clock=lambda: next(times)))

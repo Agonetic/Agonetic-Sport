@@ -329,6 +329,63 @@ class ScoringCoherencePgE2ETest(unittest.TestCase):
                    home_score,away_score,match_date,is_neutral)
                   VALUES(9100,91,2025,'international_results','finished',910,911,1,0,'2026-03-27',false)""")
 
+    def test_an_international_counts_once_in_the_published_elo_summary(self):
+        with self.db.transaction(force_rollback=True):
+            self.national_match()
+            reported = power.refresh_elo(self.db)
+            self.assertEqual(self.x("SELECT count(*) FROM agg.team_elo WHERE match_id=9100").fetchone(), (2,))
+            recorded = self.x("SELECT matches FROM agg.power_runs WHERE kind='elo' AND status='published'").fetchone()
+            self.assertEqual((reported, recorded), (1, (1,)))
+
+    def test_a_womens_cup_or_a_club_flag_is_enough_to_keep_clubs_out_of_the_mens_ranks(self):
+        from vega.store import Store
+
+        with self.db.transaction(force_rollback=True):
+            Store(self.db).season("2025/2026")
+            self.x("INSERT INTO core.countries(code) VALUES('ENG') ON CONFLICT DO NOTHING")
+            self.x("""INSERT INTO core.competitions(id,name,country_code,kind,is_women) VALUES
+                      (92,'League','ENG','league',false),(93,'Women''s cup','ENG','cup',true),(94,'Shield','ENG','cup',false)""")
+            self.x("INSERT INTO core.competition_seasons(id,competition_id,season_id) VALUES (92,92,2025),(93,93,2025),(94,94,2025)")
+            self.x("""INSERT INTO core.teams(id,name,country_code,is_national,is_women,gender) VALUES
+                      (921,'Club A','ENG',false,false,'men'),(922,'Club B','ENG',false,false,'men'),
+                      (931,'County','ENG',false,false,DEFAULT),(932,'United','ENG',false,false,DEFAULT),
+                      (941,'City','ENG',false,true,DEFAULT),(942,'Town','ENG',false,false,'women')""")
+            self.x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,
+                           home_team_id,away_team_id,home_score,away_score,match_date)
+                      VALUES (9200,92,2025,'pitchapi','finished',921,922,1,0,'2026-03-01'),
+                             (9300,93,2025,'pitchapi','finished',931,932,3,0,'2026-03-02'),
+                             (9400,94,2025,'pitchapi','finished',941,942,4,0,'2026-03-03')""")
+            self.x("SET LOCAL ROLE vega_calc")
+            power.refresh_elo(self.db)
+            self.x("RESET ROLE")
+            ranks = self.x("""SELECT team_key, women, rank FROM api.power_clubs
+                              WHERE season_id=2025 AND scope='clubs' ORDER BY team_key""").fetchall()
+            self.assertEqual([(t, rank) for t, women, rank in ranks if not women], [(921, 1), (922, 2)])
+            self.assertEqual([t for t, women, _ in ranks if women], [931, 932, 941, 942])
+
+    def test_only_same_kind_opponents_count_after_pending_national_identity_merges(self):
+        from vega.sources import identity
+
+        with self.db.transaction(force_rollback=True):
+            self.national_match()
+            self.x("INSERT INTO core.teams(id,name,is_national) VALUES (921,'A',false),(922,'B',false),(923,'Local C',false)")
+            self.x("INSERT INTO core.competitions(id,name,kind) VALUES (92,'League','league'),(93,'Friendlies','international')")
+            self.x("INSERT INTO core.competition_seasons(id,competition_id,season_id) VALUES (92,92,2025),(93,93,2025)")
+            self.x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,
+                           home_team_id,away_team_id,home_score,away_score,match_date)
+                      VALUES (9200,92,2025,'pitchapi','finished',921,922,1,0,'2026-03-01'),
+                             (9201,93,2025,'pitchapi','finished',911,921,3,0,'2026-03-05'),
+                             (9202,93,2025,'pitchapi','finished',922,923,2,1,'2026-03-07'),
+                             (9203,93,2025,'pitchapi','finished',923,911,1,1,'2026-03-09')""")
+            # Nation C is linked before the surviving PitchAPI team has acquired its national flag.
+            with patch.object(identity, "pairs", return_value=([(910, 923, "international_results", "Nation C")], 1)):
+                self.x("SET LOCAL ROLE vega_calc")
+                power.refresh_elo(self.db)
+                self.x("RESET ROLE")
+            self.assertEqual(self.x("SELECT DISTINCT match_id FROM agg.team_elo ORDER BY 1").fetchall(), [(9100,), (9200,), (9203,)])
+            self.assertEqual(self.x("""SELECT team_key, matches FROM api.power_clubs
+                                        WHERE season_id=2025 AND scope='clubs' ORDER BY 1""").fetchall(), [(921, 1), (922, 1)])
+
     def test_national_elo_tracks_the_chosen_edition_but_not_its_metadata(self):
         from vega import worker
         from vega.sources import fifa

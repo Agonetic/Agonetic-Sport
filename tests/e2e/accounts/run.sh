@@ -16,7 +16,12 @@ ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 OUT=${1:?usage: run.sh <evidence dir> [captures dir]}
 CAPTURES=${2:-}
 FX=${VEGA_FX:?VEGA_FX: the folder of the recorded data replay (server.mjs)}
-mkdir -p "$OUT"
+mkdir -p "$OUT" || exit 1
+OUT=$(cd "$OUT" && pwd -P) || exit 1
+if [ -n "$CAPTURES" ]; then
+  mkdir -p "$CAPTURES" || exit 1
+  CAPTURES=$(cd "$CAPTURES" && pwd -P) || exit 1
+fi
 LOGS="$OUT/logs"
 mkdir -p "$LOGS"
 SECRET=e2e-cookie-secret-0123456789abcdef0123
@@ -45,7 +50,7 @@ phase() {
   echo "== $name: run"
   local script=accounts.e2e.mjs
   [ "$name" = paywall ] && script=paywall.e2e.mjs
-  (cd "$ROOT" && node "tests/e2e/accounts/$script" "$OUT" "$name" $CAPTURES 2>&1 | tee "$LOGS/e2e-$name.log")
+  (cd "$ROOT" && node "tests/e2e/accounts/$script" "$OUT" "$name" "$CAPTURES" 2>&1 | tee "$LOGS/e2e-$name.log")
   local code=${PIPESTATUS[0]}
   free_port 3100
   return "$code"

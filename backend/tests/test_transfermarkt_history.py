@@ -22,14 +22,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from vega import transfermarkt as tm
-from prerequisites import required
+from prerequisites import available, required
 from template_base import fresh, is_disposable_local_dsn
 
-try:
+HAS_PSYCOPG = available("psycopg")
+if HAS_PSYCOPG:
     import psycopg
-except ImportError:
-    psycopg = None
+    from vega import transfermarkt as tm
 
 DSN = os.environ.get("VEGA_V2_SOURCES_TEST_DSN")
 REPORT = os.environ.get("VEGA_TM_HISTORY_REPORT")
@@ -111,6 +110,7 @@ def record(key, club, joined, until, *, attributes=True, assignments=True, value
     return r
 
 
+@required(DSN and HAS_PSYCOPG, "requires disposable local sources DB and psycopg")
 class Base(unittest.TestCase):
     """A fresh schema per class: every migration, our clubs 11, 22 and 33 linked to the provider's
     keys 11, 22 and 33, and the provider's club 9999 that is not ours."""
@@ -142,9 +142,9 @@ class Base(unittest.TestCase):
         self.entry = {"case": None, "test": self.id().rsplit(".", 1)[-1], "requests": self.api.log, "states": [], "checks": []}
         CASES.append(self.entry)
 
-    def make_reader(self, conn, cls=tm.Reader):
-        return cls(conn, self.api, interval=0, jitter=0, sleep=lambda _: None, log=lambda *a, **k: None,
-                   clock=lambda: datetime.combine(self.T + timedelta(days=self.shift), clock_time(12), tzinfo=timezone.utc))
+    def make_reader(self, conn):
+        return tm.Reader(conn, self.api, interval=0, jitter=0, sleep=lambda _: None, log=lambda *a, **k: None,
+                         clock=lambda: datetime.combine(self.T + timedelta(days=self.shift), clock_time(12), tzinfo=timezone.utc))
 
     def d(self, days):
         return self.T + timedelta(days=days)
@@ -251,7 +251,6 @@ class Base(unittest.TestCase):
             self.assertEqual(actual, expected)
 
 
-@unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
 class TransferHistoryTest(Base):
     """A transfers response is checked whole; a listed move updates its own row; a missing one
     keeps its facts (§20.2)."""
@@ -339,7 +338,8 @@ class TransferHistoryTest(Base):
     def test_20g_lists_of_another_type_are_refused_without_an_exception(self):
         self.case("20g", "terminated an object, a string; history a list")
         key = self.accepted(1008)
-        for n, data in enumerate(({"history": {"terminated": "81", "pending": []}}, {"history": [1]})):
+        cases = ({"history": {"terminated": "81", "pending": []}}, {"history": [1]}, {"history": {"terminated": {}, "pending": []}})
+        for n, data in enumerate(cases):
             self.db.execute("UPDATE ops.transfermarkt_reads SET attempts = 0 WHERE kind = 'transfers' AND provider_key = %s", (key,))
             self.refused(f"type {n}", 1008, key, 200, data, "SCHEMA_CHANGED")
 
@@ -347,7 +347,7 @@ class TransferHistoryTest(Base):
         self.case("20h", "an element not an object; an id empty or not numeric")
         key = self.accepted(1009)
         valid = self.full["history"]["terminated"]
-        for n, bad in enumerate(("81", {**valid[0], "id": "8x1"})):
+        for n, bad in enumerate(("81", {**valid[0], "id": "8x1"}, {**valid[0], "id": ""})):
             self.db.execute("UPDATE ops.transfermarkt_reads SET attempts = 0 WHERE kind = 'transfers' AND provider_key = %s", (key,))
             self.refused(f"element {n}", 1009, key, 200, history(*valid[1:], bad), "HISTORY_INVALID")
 
@@ -499,7 +499,6 @@ class TransferHistoryTest(Base):
         self.expect("due again in 7 days", timedelta(days=6, hours=23) < wait <= timedelta(days=7), True)
 
 
-@unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
 class ReaderHealthTest(Base):
     """The reader's normal entry (step), as the worker's process runs it."""
 
@@ -537,7 +536,6 @@ class ReaderHealthTest(Base):
         self.expect("the refused unit's queue row", (self.queue("transfers", refused)["status"], self.queue("transfers", refused)["code"]), (404, "HISTORY_MISSING"))
 
 
-@unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
 class ContractTest(Base):
     """A contract is a dated fact; the current one is a dated choice (§20.2)."""
 
@@ -806,7 +804,6 @@ class ContractTest(Base):
             self.expect(f"{pid}: the route publishes the view", tuple(answer["data"].get(k) for k in fields), tuple(self.public(pid)[k] for k in fields))
 
 
-@unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
 class MigrationTest(Base):
     """Migration 139 over the rows a base may hold, and the deletions it refuses (§20.2)."""
 
@@ -891,7 +888,7 @@ console.log(JSON.stringify(bodies.map((b) => careerMoves(values, b === null ? nu
 """
 
 
-@required(DSN and psycopg and HTTP_READY, "requires disposable local sources DB, psycopg, node and backend/api/node_modules")
+@required(DSN and HAS_PSYCOPG and HTTP_READY, "requires disposable local sources DB, psycopg, node and backend/api/node_modules")
 class ServedHistoryTest(Base):
     """35w–35z (FAILURE_MODES.md §35), written before the code: the list GET /api/players/{id}/transfers serves after
     refused or failed refreshes, under the collection role, through the real route under vega_read (tests/read_http.mjs)
@@ -1050,7 +1047,6 @@ class ServedHistoryTest(Base):
         self.expect("the curve unchanged by the marks", self.curve(marked["body"])[0], curves[0])
 
 
-@unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
 class AbsenceProofRolesTest(Base):
     """36d (FAILURE_MODES.md §36), written before 153's correction: the absences of 153 under the real roles. 017 gives
     the collection role SELECT, INSERT, UPDATE and DELETE on every new table of core by default; the absences are a

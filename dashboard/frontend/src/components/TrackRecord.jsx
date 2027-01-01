@@ -8,11 +8,12 @@ import { useFootballData } from "../hooks/FootballContext.jsx";
 import { useTools } from "../i18n/tools.js";
 import { siteFile } from "../services/again.js";
 import { track } from "../services/forecast-track.js";
+import { previewChances } from "../services/cup-matches.js";
 import { useResource } from "../services/resources.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { ToolButton } from "./ToolLink.jsx";
 
-export default function TrackRecord({ match, chance, onBench }) {
+export default function TrackRecord({ match, forecast, onBench }) {
   const f = useFootballData();
   const { td, lang } = useI18n();
   const { tl, ready } = useTools();
@@ -23,6 +24,7 @@ export default function TrackRecord({ match, chance, onBench }) {
     known,
   );
   if (!ready) return null;
+  const chance = Math.max(...previewChances(forecast));
   const past = known && track(table.value, chance),
     percent = new Intl.NumberFormat(lang, {
       style: "percent",
@@ -32,7 +34,14 @@ export default function TrackRecord({ match, chance, onBench }) {
     <>
       {past && (
         <div data-track-record="">
-          <dt>{tl("track.said", { said: percent(chance) })}</dt>
+          <dt>
+            {tl("track.said", {
+              said:
+                chance > 0.995 && chance < 1
+                  ? "> " + percent(0.99)
+                  : percent(Math.round(chance * 100) / 100),
+            })}
+          </dt>
           <dd>
             <Link
               prefetch={false}

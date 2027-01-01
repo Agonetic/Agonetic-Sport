@@ -22,18 +22,15 @@ const MAX_WS_SUBS = 150;
 const visible = () =>
   typeof document === "undefined" || document.visibilityState !== "hidden";
 
-const keyOf = (ids) =>
-  [...new Set(ids)]
-    .filter((id) => typeof id === "string" && id)
-    .sort()
-    .join(",");
+const uniqueIds = (ids) =>
+  [...new Set(ids)].filter((id) => typeof id === "string" && id);
+const keyOf = (ids) => uniqueIds(ids).sort().join(",");
 
 /**
  * Shared batch live scores for scoreboard/list views (`/matchs`, `MatchNav`):
- * fetches GET /live/scores once every 30 s (NEVER calling GET /live/matches/{id}, so
- * scoreboard pages never falsely stamp detail viewer demand) and multiplexes WebSocket
- * score deltas for active IDs over the single shared AppSync connection. Past MAX_WS_SUBS, the first of `ids` are
- * followed by the socket; the others, like a match whose subscription AppSync refuses, by the read every 30 s.
+ * Read /live/scores every 30 s so a scoreboard alone doesn't register detail demand.
+ * Active IDs share one AppSync connection. The socket follows the first MAX_WS_SUBS IDs.
+ * The periodic read covers the rest, including any subscriptions AppSync refuses.
  *
  * `eventIds`, some of `ids`: matches whose `events` the caller shows. Those, and only those, are read once by
  * GET /live/matches/{id} when they begin; the socket keeps them up to date, and a missed revision has them read again.
@@ -42,8 +39,14 @@ export default function useLiveScores(ids, enabled = true, eventIds = null) {
   const key = useMemo(() => keyOf(ids), [ids]);
   const eventKey = useMemo(() => keyOf(eventIds), [eventIds]);
   const idList = useMemo(() => (key ? key.split(",") : []), [key]);
-  const orderRef = useRef(ids);
-  orderRef.current = ids;
+  // Changing days can move matches across the socket limit without changing the poll list.
+  const subscriptions = useMemo(() => {
+    const events = eventKey ? eventKey.split(",") : [];
+    return uniqueIds([...events, ...(ids || [])]).slice(0, MAX_WS_SUBS);
+  }, [ids, eventKey]);
+  const orderRef = useRef(subscriptions);
+  orderRef.current = subscriptions;
+  const priority = idList.length > MAX_WS_SUBS ? keyOf(subscriptions) : "";
   const wanted = Boolean(enabled && idList.length > 0);
   const initialConfig =
     wanted && typeof peekLiveConfig === "function" ? peekLiveConfig() : null;
@@ -190,8 +193,13 @@ export default function useLiveScores(ids, enabled = true, eventIds = null) {
         } else {
           next[id] =
             !prev || generationReset || newer(prev, incoming) ? incoming : prev;
-          // A score has no events: those held stay. `eventsAt`: the revision up to which they are whole.
-          if (withEvents.has(id) && prev?.events && !next[id].events)
+          // A score omits events. Their last complete revision is valid only within one generation.
+          if (
+            !generationReset &&
+            withEvents.has(id) &&
+            prev?.events &&
+            !next[id].events
+          )
             next[id] = {
               ...next[id],
               events: prev.events,
@@ -325,13 +333,8 @@ export default function useLiveScores(ids, enabled = true, eventIds = null) {
         scoresUnavailable = false;
         load(true);
       }, REFRESH_MS);
-      const order = (orderRef.current || []).filter((id) => watched.has(id));
-      const subIds = [...new Set([...withEvents, ...order])].slice(
-        0,
-        MAX_WS_SUBS,
-      );
       let reconnectPending = false;
-      unsubs = subIds.map((id) =>
+      unsubs = orderRef.current.map((id) =>
         subscribeLive(id, onMessage, {
           config,
           onRefused,
@@ -375,7 +378,7 @@ export default function useLiveScores(ids, enabled = true, eventIds = null) {
       if (typeof document !== "undefined")
         document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [active, config, key, idList, eventKey]);
+  }, [active, config, priority, idList, eventKey]);
 
   return active ? scores : {};
 }

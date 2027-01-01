@@ -513,13 +513,14 @@
   .page[data-empty] .foot::after {
     content: none;
   }
-  .pill {
-    height: 36px;
+  .pill,
+  .examples button {
+    min-height: 40px;
   }
   /* Beside the list's button, the new conversation is its cross alone. */
   .shell[data-list] .fresh {
-    width: 36px;
-    padding: 0 9px;
+    width: 40px;
+    padding: 0 11px;
   }
   .shell[data-list] .fresh svg {
     display: block;

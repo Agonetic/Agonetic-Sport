@@ -34,7 +34,7 @@ from .ml_matchnet_bundle import (
     verify_matchnet_bundle,
 )
 from .ml_matchnet_inputs import (
-    INJURY_FEED_THROUGH, LAG, MatchNetFiltrationError, closed, history_through, require, timestamp, utc,
+    INJURY_FEED_THROUGH, LAG, STARTER_ROLES, MatchNetFiltrationError, closed, history_through, require, timestamp, utc,
     validate_matchnet_issue_input,
 )
 
@@ -245,16 +245,6 @@ def validate_settlement(schedule):
                 and all(type(row.get(f"fallback_{h}", False)) is bool for h in LAG), "Invalid settlement")
 
 
-# Inverse of the starter slots in core.opta_position_id (212). The frozen
-# feature builder consumes the provider ID and role, not the Sport integer ID.
-_ROLES = {
-    11: "Goalkeeper", 32: "Defender", 34: "Defender", 35: "Defender", 36: "Defender", 38: "Defender",
-    51: "Wing Back", 59: "Wing Back", 64: "Defensive Midfielder", 65: "Defensive Midfielder",
-    66: "Defensive Midfielder", 72: "Midfielder", 74: "Midfielder", 75: "Midfielder", 76: "Midfielder",
-    78: "Midfielder", 85: "Attacking Midfielder", 92: "Attacking Midfielder", 98: "Attacking Midfielder",
-    102: "Striker", 105: "Striker", 108: "Striker",
-}
-
 def _database_now(conn):
     return utc(conn.execute("SELECT clock_timestamp()").fetchone()[0])
 
@@ -268,7 +258,7 @@ def _opta_xi(conn, lineup, *, cutoff=None, identity=None, retry=None):
         obs = lineup[side + "_observation"]
         starters = []
         for pid in obs["starter_ids"]:
-            position = _ROLES.get(obs["positions"][str(pid)]["position_id"])
+            position = STARTER_ROLES.get(obs["positions"][str(pid)]["position_id"])
             if not position:
                 return None
             starters.append([obs["source_player_ids"][str(pid)], position])

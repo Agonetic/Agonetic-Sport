@@ -1,20 +1,17 @@
 """Rebuild only missing in-game probabilities, under the two deployed roles."""
 
 import json
-import os
 import subprocess
 import sys
 
+from template_base import repair_env
 from test_panna_halves_e2e import A, DSN, H, GOAL, SAVED, OptaFilesCase
 from test_panna_kick_periods_e2e import series
 
 
 class RestoreScores(OptaFilesCase):
     def command(self, *args, status="ok"):
-        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
-                   V2_CALC_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_calc")
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        env = repair_env(DSN, dry_run="--dry-run" in args)
         result = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-shootout-xg", *args],
                                 capture_output=True, text=True, timeout=30, env=env)
         self.assertNotIn(DSN, result.stderr + result.stdout)

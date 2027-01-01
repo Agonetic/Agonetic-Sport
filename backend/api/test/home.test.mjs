@@ -37,6 +37,9 @@ test("home: the week, its featured match and player", { skip }, async () => {
   assert.equal(d.potw.id, "m_aaaaa4:p_aaaab4");
   assert.equal(d.potwMatch.id, "m_aaaaa4");
   assert.deepEqual(d.potwRecent.map((a) => a.id), ["m_aaaaa1:p_aaaab4", "m_aaaaa4:p_aaaab4"]);
+  assert.deepEqual(d.potwRecent.map(({ teamId, league, minutes, goals, assists }) => [teamId, league, minutes, goals, assists]), [
+    ["t_aaaaa2", "Ligue 1", 70, 0, null], ["t_aaaaa2", "Ligue 1", 90, 3, null],
+  ]);
   assert.deepEqual(d.others.map((a) => a.id), ["m_aaaaa1:p_aaaab1", "m_aaaaa2:p_aaaab3", "m_aaaaa1:p_aaaab2"]);
   assert.deepEqual(d.otherMatches.map((m) => m.id), ["m_aaaaa1", "m_aaaaa2"]);
   const s = d.potwSeason;
@@ -57,7 +60,7 @@ test("home: tables, ranks, leaders, highlights and markers", { skip }, async () 
   assert.deepEqual(table.rows.map((r) => [r.id, r.rank, r.points]), [["t_aaaaa1", 1, 4], ["t_aaaaa3", 2, 4], ["t_aaaaa2", 3, 3], ["t_aaaaa4", 4, 2]]);
   assert.deepEqual(table.rows[0].form, ["W", "L", "D"]);
   assert.deepEqual(table.rows[0].cumulative, [3, 3, 4]);
-  assert.deepEqual(d.ranks[0], ["t_aaaaa1", { rank: 1, form: ["W", "L", "D"] }]);
+  assert.deepEqual(d.ranks[0], ["t_aaaaa1", { leagueId: "l_3FJFUl", rank: 1, form: ["W", "L", "D"] }]);
   assert.deepEqual(d.leaders.goals.map((p) => [p.playerId, p.goals]), [["p_aaaab4", 3], ["p_aaaab1", 2]]);
   assert.deepEqual(d.highlights.map((h) => [h.fixture.id, h.europe, h.weight]), [["m_aaaaa6", false, 3]]); // Top 5 + two top-3 sides
   assert.equal(d.highlights[0].time, Date.parse("2025-09-06T19:00:00Z"));
@@ -145,6 +148,29 @@ async function asOwner(run) {
     await client.end();
   }
 }
+
+test("a paused match stays on the national and local home cards until play resumes", { skip }, () =>
+  asOwner(async (client) => {
+    const original = context.now;
+    const setStatus = (status) => client.query("UPDATE core.matches SET status=$1 WHERE season_id=2025 AND id=6", [status]);
+    try {
+      context.now = Date.parse("2025-09-06T19:15:00Z");
+      for (const status of ["in_play", "suspended", "in_play", "postponed"]) {
+        await setStatus(status);
+        const shown = [];
+        for (const [path, list] of [[home, "billboard"], ["/api/read/home-local?season=2025/2026&country=FRA", "matches"]]) {
+          const result = await counting()(path);
+          assert.equal(result.status, 200);
+          shown.push(result.body.data[list].find((row) => row.fixture.id === "m_aaaaa6")?.fixture.status);
+        }
+        assert.deepEqual(shown, status === "postponed" ? [undefined, undefined] : [status, status], status);
+      }
+    } finally {
+      context.now = original;
+      await setStatus("not_started");
+    }
+  }));
+
 /** The home's main statement, as the route sends it. */
 async function sentStatement(path) {
   const ask = counting(),

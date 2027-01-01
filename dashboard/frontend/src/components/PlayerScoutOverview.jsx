@@ -3,7 +3,7 @@ import React, { useMemo, useState } from "react";
 import { Segments, Skeleton, Media } from "./UI.jsx";
 import Icon from "./Icon.jsx";
 import Link from "next/link";
-import { upcomingFixtures } from "../services/fixtures.js";
+import { upcomingFixtures, zonedDay } from "../services/fixtures.js";
 import { formatClock, useVisitorTimeZone } from "../i18n/formatters.js";
 import { useFootball } from "../hooks/FootballContext.jsx";
 import { useCardFold } from "./PhoneFold.jsx";
@@ -1364,8 +1364,10 @@ export function PlayerGames({
     ? ["goals", "assists", "xg", "xa"]
     : stripFor(group, everyFigure);
   const logCols = [
-    ...cols,
-    ...(attack ? ["shots", "dribbles"] : ["passesAccurate", "touches"]),
+    ...new Set([
+      ...cols,
+      ...(attack ? ["shots", "dribbles"] : ["passesAccurate", "touches"]),
+    ]),
   ];
   const nameOf = (k) => metricName(k, t, td);
   const headers = (keys) =>
@@ -1508,7 +1510,12 @@ export function PlayerGames({
                 <tr className="ps-game" key={fixture.id}>
                   <th scope="row">
                     <Link prefetch={false} href={gameHref(f, fixture)}>
-                      <time>{shortDate(day, locale)}</time>
+                      <time>
+                        {shortDate(
+                          kickoff == null ? day : zonedDay(kickoff, zone),
+                          locale,
+                        )}
+                      </time>
                       {fixture.home_team?.name} – {fixture.away_team?.name}
                     </Link>
                   </th>
@@ -1648,6 +1655,9 @@ export function PlayerGames({
             <tbody>
               {rows.map((row) => {
                 const other = opponent(row);
+                const grade = Number.isFinite(row.grade)
+                  ? formatLocalizedNumber(matchGrade10(row.grade), 1, locale)
+                  : null;
                 return (
                   <tr
                     key={row.matchId}
@@ -1675,21 +1685,11 @@ export function PlayerGames({
                     </td>
                     <td className={s.num}>{row.minutes}′</td>
                     <td className={s.num}>
-                      {Number.isFinite(row.grade) ? (
+                      {grade !== null ? (
                         <PercentileBadge
                           value={gradeShade(row.grade)}
-                          label={formatLocalizedNumber(
-                            matchGrade10(row.grade),
-                            1,
-                            locale,
-                          )}
-                          title={td("player.games.gradeTitle", {
-                            grade: formatLocalizedNumber(
-                              matchGrade10(row.grade),
-                              1,
-                              locale,
-                            ),
-                          })}
+                          label={grade}
+                          title={td("player.games.gradeTitle", { grade })}
                         />
                       ) : (
                         "—"

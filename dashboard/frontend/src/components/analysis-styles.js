@@ -212,7 +212,8 @@ a.an-card:hover{background:color-mix(in srgb,var(--ink) 9%,var(--bg))}
 .an .an-league{width:24px;height:24px;padding:2px;border-radius:5px;background:#e9eaec}
 .an-game .an-id:nth-child(2){justify-content:flex-end;text-align:right}
 .an-game>b{text-align:center;font-size:14px}
-.an-game>time{grid-column:3/5;text-align:center;color:var(--ink-strong);font-weight:600}
+.an-game>:is(time,.an-active){grid-column:3/5;text-align:center;color:var(--ink-strong);font-weight:600}
+.an-active{text-align:center}.an-active>span{display:block;font-size:11px;line-height:1.15;overflow-wrap:anywhere}
 .an-share{display:grid;grid-template-columns:minmax(0,1fr) 40px;gap:8px;align-items:center}
 .an-share>span{display:flex;gap:2px;height:7px}
 .an-share i{background:var(--an-a);border-radius:2px;min-width:2px}.an-share i:nth-child(2){background:var(--an-soft)}.an-share i:nth-child(3){background:var(--an-b)}
@@ -223,14 +224,14 @@ a.an-card:hover{background:color-mix(in srgb,var(--ink) 9%,var(--bg))}
 .an-link{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 @media(max-width:760px){
   .an-pairs>button .crest{width:16px;height:16px}
-  .an-game{--phone:minmax(0,1fr) 18px 52px 56px;padding-block:7px;row-gap:4px;column-gap:8px}
+  .an-game{grid-template-columns:var(--phone);--phone:minmax(0,1fr) 18px 52px 56px;padding-block:7px;row-gap:4px;column-gap:8px}
   [data-games=next] .an-game{--phone:minmax(0,1fr) 42px 44px 56px}
   .an-game>:first-child{display:none}
   .an-game>.an-id{grid-column:1;justify-content:flex-start;text-align:left;grid-row:1}
   .an-game>.an-id:nth-child(2){flex-direction:row-reverse;justify-content:flex-end;text-align:left}
   .an-game>.an-id[data-away]{grid-row:2}
   .an-game>b{grid-column:2}.an-game>b[data-home]{grid-row:1}.an-game>b[data-away]{grid-row:2}
-  .an-game>time{grid-column:2;grid-row:1/3}
+  .an-game>:is(time,.an-active){grid-column:2;grid-row:1/3}
   .an-game>[data-cell]{grid-row:1/3;padding-left:0;text-align:right}.an-game>[data-cell="1"]{grid-column:3}.an-game>:is([data-cell="2"],[data-cell="3"]){grid-column:4}
   [data-games=past] .an-game>[data-cell="3"],[data-games=next] .an-game>[data-cell="2"],.an-game small{display:none}
   .an-phone{display:grid}.an-share{display:block}.an-share>span{display:none}

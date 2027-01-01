@@ -70,9 +70,7 @@ class SeasonChangeBase(unittest.TestCase):
         cls.db.close()
 
     def setUp(self):
-        self.tx = self.db.transaction()
-        self.tx.__enter__()
-        self.addCleanup(self.tx.__exit__, psycopg.Rollback, psycopg.Rollback(), None)
+        self.enterContext(self.db.transaction(force_rollback=True))
         self.ids, self.names = {}, {}
 
     # The base ---------------------------------------------------------------------------------------------------------

@@ -252,7 +252,13 @@ test("reports separate missing references, wrong statistics and incomplete resul
   t.after(() => rm(out, { recursive: true, force: true }));
   const base = ANSWERS["/api/fixtures"](new URLSearchParams("status=played")).data.matches;
   const third = { ...base[0], id: "m_aaaaa4", date: "2026-10-24", home_team: base[0].away_team, away_team: base[1].home_team, score_home: 3, score_away: 2 };
+  const madrid = { id: "t_madrid", name: "Real Madrid", rank: 0 };
+  const recent = ["Alavés", "Betis", "Getafe", "Sevilla", "Atlético Madrid"].map((name, i) => ({
+    ...base[0], id: "m_madri" + i, home_team: { id: "t_rival" + i, name }, away_team: madrid, score_home: i + 1, score_away: 3,
+  }));
   const api = fakeApi({ instead: (url) => {
+    if (url.pathname === "/api/search" && url.searchParams.get("q") === madrid.name) return json({ clubs: [madrid], players: [] });
+    if (url.pathname === "/api/read/club" && url.searchParams.get("team") === madrid.id) return json({ data: { fixtures: recent, teams: [madrid] } });
     if (url.pathname === "/api/search") return json({ players: [{ id: "p_aaaaa1", name: url.searchParams.get("q"), rank: 0 }], clubs: [] });
     if (url.pathname === "/api/players/p_aaaaa1") return json({ data: { id: "p_aaaaa1", name: "Kylian Mbappé" } });
     if (url.pathname === "/api/fixtures") return json({ data: { matches: [...base, third] } });
@@ -261,6 +267,7 @@ test("reports separate missing references, wrong statistics and incomplete resul
     "player-goals": [["rechercher", { texte: "Kylian Mbappé" }], ["fiche_joueur", { joueur: "p_aaaaa1" }]],
     "player-goals-assists": [["rechercher", { texte: "Erling Haaland" }], ["fiche_joueur", { joueur: "p_aaaaa1" }]],
     "calendar-results": [["calendrier", { competition: "Ligue 1", statut: "joues", limite: 3 }]],
+    "club-latest": [["fiche_club", { club: madrid.name }]],
     "table-past": [["classement", { competition: "Bundesliga", saison: "2024/25" }]],
   };
   async function check(id, text, expected) {
@@ -290,6 +297,8 @@ test("reports separate missing references, wrong statistics and incomplete resul
   }
   const link = "[Mbappé](/joueurs/?id=p_aaaaa1)";
   const lille = "[Lille](/matchs/?id=m_aaaaa2)";
+  const form = (first) => "Estos son los resultados del [Real Madrid](/clubs/?id=t_madrid) en la liga:\n" +
+    first + "\n- Betis 2–3 Real Madrid\n- Getafe 3–3\n- Real Madrid 3–4 Sevilla\n- 5–3 ante el Atlético Madrid";
   for (const [id, text, expected] of [
     ["table-past", "Marseille won the Bundesliga in the 2024/2025 season.", "unknown"],
     ["player-goals", link + " a marqué 99 buts dans la saison.", "fail"],
@@ -304,5 +313,27 @@ test("reports separate missing references, wrong statistics and incomplete resul
     ["calendar-results", lille + " 1-1 Paris, Paris 2-0 Lyon.", "fail"],
     ["calendar-results", lille + " 1-1 Paris, Paris 3-2 Lyon, Lyon 2-0 Lille.", "fail"],
     ["calendar-results", lille + " 1-1 Paris, Paris 2-0 Lyon, Lyon 3-2 Lille.", "pass"],
+    ["club-latest", form("- Alavés 1–3 Real Madrid"), "pass"],
+    ["club-latest", form("- Real Madrid 3-1 Alavés"), "pass"],
+    ["club-latest", form("- Victoria 3–1 en casa del Alavés"), "pass"],
+    ["club-latest", form("| Alavés | 1:3 | Real Madrid |"), "pass"],
+    ["club-latest", form("- Alavés – Real Madrid 1:3"), "pass"],
+    ["club-latest", form("- Alavés 3–1 Real Madrid"), "fail"],
+    ["club-latest", form("- Real Madrid 1–3 Alavés"), "fail"],
+    ["club-latest", form("| Alavés | 3:1 | Real Madrid |"), "fail"],
+    ["club-latest", form("- Alavés 3–1 Real Madrid; Betis 1–3"), "fail"],
+    ["club-latest", form("- Alavés 2–1 Real Madrid, Betis 1–3"), "fail"],
+    ["club-latest", form("- Alavés 2–1, Betis 1–3"), "fail"],
+    ["club-latest", form("- Alavés 2–1. Betis 1–3"), "fail"],
+    ["club-latest", form("- Alavés 2–1 y Betis 1–3"), "fail"],
+    ["club-latest", form("- Alavés 1–3 Barcelona"), "fail"],
+    ["club-latest", form("- Barcelona 1–3 Alavés"), "fail"],
+    ["club-latest", form("- 12 de diciembre: contra el Alavés (1–3)"), "pass"],
+    ["club-latest", form("- Alavés 2–1\n- Betis 1–3"), "fail"],
+    ["club-latest", form("- Alavés 1–3").replace("5–3 ante el Atlético Madrid", "Real Madrid 5–3 Atlético Madrid"), "fail"],
+    ["club-latest", form("- Alavés 1–3").replace("5–3 ante el Atlético Madrid", "Real Madrid 3–5 Atlético Madrid"), "pass"],
+    ["club-latest", form("- Alavés 1–3").replace("5–3 ante el Atlético Madrid", "Real Madrid 3–5 Valencia"), "fail"],
+    ["club-latest", form("- Alavés 1–3").replace("5–3 ante el Atlético Madrid", "Atlético Madrid 5–3 Málaga"), "fail"],
+    ["club-latest", form("- Alavés 1–3").replace("Atlético Madrid", "Atlético de Madrid"), "pass"],
   ]) await t.test(text, () => check(id, text, expected));
 });

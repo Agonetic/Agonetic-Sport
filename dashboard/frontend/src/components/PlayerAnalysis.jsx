@@ -20,7 +20,7 @@ import {
 import { aheadAtAge } from "../services/level-analysis.js";
 import { useEuropeLevels } from "../services/club-scout.js";
 import { useWholeRanking } from "../services/power-ranking.js";
-import { shotSituation } from "../services/season-shots.js";
+import { shotSituation, shotsOf } from "../services/match-shots.js";
 import { clubLabel } from "./HomeCommon.jsx";
 import SelectPill from "./SelectPill.jsx";
 import { Empty, Segments, Skeleton } from "./UI.jsx";
@@ -329,7 +329,7 @@ function PlayerLevel({
   );
   const first = peers?.ahead === 0 && peers.known >= 3;
 
-  const attempts = shots.filter(
+  const attempts = shotsOf(shots, "all").filter(
     (s) => !s.isOwnGoal && shotSituation(s.situation) !== "penalty",
   );
   const spread =

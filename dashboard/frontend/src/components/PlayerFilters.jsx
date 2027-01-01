@@ -116,6 +116,14 @@ export function Filters({
   );
   const selected = competitions.find((c) => c.id === f.filters.league);
   const formatChipLabel = (chip) => {
+    if (chip.key === "gmin")
+      return `${t("directory.grade")} /100 ≥ ${f.filters.advanced.grade.toLocaleString(
+        lang,
+        {
+          maximumSignificantDigits: 17,
+          useGrouping: false,
+        },
+      )}`;
     if (lang === "fr") return chip.label;
     if (chip.key === "pos") {
       return chip.label
@@ -131,8 +139,6 @@ export function Filters({
       return t(`filters.result.${f.filters.advanced.result}`);
     if (chip.key === "smin")
       return `${t("players.colVegaScore")} ≥ ${f.filters.advanced.minScore}`;
-    if (chip.key === "gmin")
-      return `${t("common.matchGrade")} ≥ ${f.filters.advanced.grade}`;
     if (chip.key === "dates") {
       const from = f.filters.advanced.from
         ? formatDate(f.filters.advanced.from)
@@ -205,7 +211,6 @@ export function Filters({
           {competitionPicker}
         </div>
         <AdvancedToggle
-          className="home-settings-segment advanced-toggle"
           extraCount={additionalFilters}
           shortLabel={t("directory.filters")}
           open={advancedOpen}

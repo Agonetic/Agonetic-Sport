@@ -10,6 +10,7 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from .ml_grid import derive_grid_markets, validate_score_grid
+from .ml_matchnet_inputs import STARTER_ROLES
 from .ml_modal import API
 from .sport_feed import encode
 from .sport_stream import checked, preview_request
@@ -108,9 +109,14 @@ def eleven(side, squad):
         if p["position_id"] in KEEPER_POSITIONS:
             role = "Goalkeeper"
         elif role in ("Substitute", "Goalkeeper"):
-            # No outfield start this season. The pitch runs from the own goal at 0.
-            x = p["pitch_x"]
-            role = "Defender" if x < 0.4 else "Midfielder" if x < 0.6 else "Striker"
+            # The lineups API also sends zero when the location is unknown.
+            x = p.get("pitch_x")
+            if x is None or x == 0:
+                role = STARTER_ROLES.get(p["position_id"])
+                if role is None:
+                    raise LineupGap("unknown_position")
+            else:
+                role = "Defender" if x < 0.4 else "Midfielder" if x < 0.6 else "Striker"
         result.append([k, role])
     return result
 

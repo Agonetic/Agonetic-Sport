@@ -290,7 +290,7 @@ export default {
   "ranking.nationsCount": "{count} teams",
   "ranking.atThisPosition": " in this role",
   "ranking.playersFallbackNote":
-    "Every player who played this season, ranked by their Agonetic score",
+    "Up to 30 players with the highest Agonetic scores this season",
   "ranking.playerScoreHint":
     "Agonetic score out of 100: player contribution adjusted for competition strength. Early in the season, the previous season still carries some weight.",
   "ranking.context": "Context",
@@ -830,7 +830,7 @@ export default {
   "report.copied": "Text copied",
   "report.copyText": "Copy text",
   "report.downloadAll": "Download all",
-  "report.imageAlt": "{title}, image {index} of 6",
+  "report.imageAlt": "{title}, image {index} of {total}",
   "report.download": "Download",
   "report.printPdf": "Print or save as PDF",
   "report.generatedFooter":
@@ -877,7 +877,6 @@ export default {
   "report.leagueCol": "League",
   "report.clubPowerLine":
     "{score} / 100 · {rank} of {of} · Elo {elo} ({change})",
-  "report.outsideTop200": "Outside top 200",
   "report.recordCol": "Record",
   "report.clubRecordLine":
     "{matches} matches · {wins} W, {draws} D, {losses} L",
@@ -890,7 +889,7 @@ export default {
   "report.seasonGradeCol": "Season grade",
   "report.endOfSeasonProjection": "End-of-season projection",
   "report.projectionNote":
-    "After {played} matches: {points} points, {position}. Projected points: {projected}.",
+    "Matches played {played} · Points {points} · Position {position} · Projected points {projected}",
   "report.nextMatches": "Upcoming matches",
   "report.theMatch": "The match",
   "report.roundWord": "matchday {round}",

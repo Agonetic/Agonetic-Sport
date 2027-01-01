@@ -25,9 +25,9 @@ const pages = [
   ["ranking", "/power-ranking?tab=clubs", ".power-tabs"],
   ["clubs", "/clubs", ".matches-view-switch"],
   ["players", "/joueurs", ".research-tabs"],
-  ["league", "/competitions?id=l_3FJFUl", ".ls-main"],
+  ["league", "/competitions?id=l_3FJFUl", ".sb-table tbody tr"],
   ["cup", "/competitions?id=l_0bfbkO", ".edition-tools .segmented-control"],
-  ["nations", "/nations", ".power-tabs"],
+  ["nations", "/nations", ".nations-list tbody tr"],
   ["awards", "/classement-joueurs", ".ranking-page"],
   ["archives", "/archives", ".archive-line-score, .archive-line-score-pill"],
 ];

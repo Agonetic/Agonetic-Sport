@@ -171,6 +171,21 @@ class GH440PhaseResolutionUnitTests(unittest.TestCase):
             sportscore.check(sportscore.resolve_phases(sportscore.parse(overlap, "x")))
         self.assertEqual(caught2.exception.code, "DUPLICATE_GROUP")
 
+    def test_playoff_draws_need_opponents_in_the_other_rows(self):
+        regular = [{"team": team, "pos": i, "w": 0, "l": 0, "p": 3, "d": 3, "pts": 3, "gf": 0, "ga": 0,
+                    "promo_name": "Play Offs" if i <= 2 else ""} for i, team in enumerate("ABCD", 1)]
+        for gains, valid in (((1, 1), True), ((2, 0), False), ((3, 1), False)):
+            total = [dict(row, p=3 + extra, d=3 + extra, pts=3 + extra) for row, extra in zip(regular, (*gains, 0, 0))]
+            for first, second in ((regular, total), (total, regular)):
+                with self.subTest(gains=gains, reversed=first is total):
+                    body = {"sport": "football", "competition_slug": "league", "tables": [{"rows": first}, {"rows": second}]}
+                    tables = sportscore.resolve_phases(sportscore.parse(body, "league"))
+                    if valid:
+                        self.assertEqual(len(tables), 1)
+                    else:
+                        with self.assertRaisesRegex(SourceError, "DUPLICATE_GROUP"):
+                            sportscore.check(tables)
+
     def test_fm_ph_20_other_repeated_tables_are_still_refused(self):
         def places(value):
             return lambda regular, total: [r.update(promo_name=value) for r in regular]
@@ -558,7 +573,28 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
         self.assertNotIn("stage", table)
         self.assertEqual([(r["name"], r["played"]) for r in table["rows"]], [(r["team"], 3) for r in regular["rows"]])
 
-        play(clausura, datetime(2026, 11, 20, 20, tzinfo=timezone.utc), "regular", "2")
+        start = datetime(2026, 11, 20, 20, tzinfo=timezone.utc)
+        play(clausura[:1], start, "regular", "2")
+        partial = rows(clausura[:1])
+        idle = next(r for r in partial["rows"] if r["team"] == "Atlas")
+        idle.update(gf=1, ga=1)
+        with self.subTest("an idle club has no goals"):
+            with self.assertRaisesRegex(SourceError, "DUPLICATE_GROUP"):
+                self._observe([regular, total, partial], NOW + timedelta(hours=7), key)
+            self.assertEqual(stored(), accepted)
+        idle.update(gf=0, ga=0)
+        self._observe([regular, total, partial], NOW + timedelta(hours=7), key)
+        midway = stored()
+        self.assertEqual(sorted(r[4] for r in midway if r[0] == "clausura"), [0, 0, 1, 1])
+        play(clausura[1:], start + timedelta(days=1), "regular", "3")
+        last_day = (start + timedelta(days=len(clausura) - 1)).date()
+        last = self.db.execute("""UPDATE core.matches SET kickoff_at=NULL, match_date=NULL
+                                  WHERE competition_season_id=%s AND match_date=%s RETURNING id""", (edition, last_day)).fetchone()[0]
+        with self.subTest("a result without a date cannot establish which half was played"):
+            with self.assertRaisesRegex(SourceError, "DUPLICATE_GROUP"):
+                self._observe([regular, total, rows(clausura)], NOW + timedelta(hours=8), key)
+            self.assertEqual(stored(), midway)
+        self.db.execute("UPDATE core.matches SET match_date=%s WHERE id=%s", (last_day, last))
         self.assertEqual(observe([regular, total, rows(clausura)], NOW + timedelta(hours=9)), "ok")
         self.assertEqual([(stage, played) for stage, _, _, _, played, _ in stored()], [("apertura", 3)] * 4 + [("clausura", 3)] * 4)
         both = stored()

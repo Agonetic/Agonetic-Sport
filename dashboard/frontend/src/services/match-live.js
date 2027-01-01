@@ -4,7 +4,13 @@
  * page shows. Pure: the state in, rows out.
  */
 
-import { halfOf, minuteOf, placeOf } from "./match-clock.js";
+import {
+  byClock,
+  halfOf,
+  minuteOf,
+  placeOf,
+  restartChange,
+} from "./match-clock.js";
 
 export const LIVE_PERIODS = {
   first_half: "1re mi-temps",
@@ -87,10 +93,9 @@ export function effectiveLiveMinute(live, nowMs, { minMinute = null } = {}) {
     // so crossing 180 s never rewinds a displayed minute (e.g. 32' -> 30') on list/nav/home cards.
     const anchor = Date.parse(live.updatedAt || "");
     const fresh = Date.parse(live.freshAt || live.updatedAt || "");
-    const effNow =
-      stale && Number.isFinite(fresh)
-        ? Math.min(nowMs, fresh + STALE_FEED_MS - 1)
-        : nowMs;
+    const effNow = Number.isFinite(fresh)
+      ? Math.min(nowMs, fresh + STALE_FEED_MS - 1)
+      : nowMs;
     if (Number.isFinite(anchor) && effNow > anchor) {
       const elapsedMin = Math.floor((effNow - anchor) / 60_000);
       if (elapsedMin > 0) minute = Math.min(ceiling, live.minute + elapsedMin);
@@ -143,13 +148,15 @@ export function livePerformance(row, match, live) {
   const isPlaying =
     row.starter === true ||
     events.some((e) => e.type === "substitution" && e.player === row.playerId);
+  const count = (test) => goals.filter(test).length;
   if (
     !isPlaying ||
-    goals.length !== score.home + score.away ||
-    goals.some((e) => !e.player)
+    ["home", "away"].some(
+      (side) => count((e) => e.teamId === match[side].id) !== score[side],
+    ) ||
+    goals.some((e) => !e.player || !sideOf(e.teamId, match))
   )
     return { row, match: scored };
-  const count = (test) => goals.filter(test).length;
   return {
     row: {
       ...row,
@@ -324,23 +331,32 @@ const isPastBreak = (e) =>
   e.period ? e.period !== "first_half" : e.minute > 60;
 // The shoot-out alone never establishes duration. A feed with no earlier
 // periods may still give a 120-minute clock at the start of the kicks.
-export const inExtraTime = (live) =>
-  live?.period === "extra_time" ||
-  (live?.period === "penalties" && live.minute === 120) ||
-  live?.events?.some(
-    (e) =>
-      !e.cancelled &&
-      (e.period === "extra_time" ||
-        (live.minute >= 120 &&
-          live.status === "finished" &&
-          e.period == null &&
-          e.minute > 105)),
-  ) === true;
+export function inExtraTime(live) {
+  if (live?.status === "finished" && typeof live.extraTime === "boolean")
+    return live.extraTime;
+  return (
+    live?.period === "extra_time" ||
+    (live?.period === "penalties" && live.minute === 120) ||
+    live?.events?.some(
+      (e) =>
+        !e.cancelled &&
+        (e.period === "extra_time" ||
+          (live.minute >= 120 &&
+            live.status === "finished" &&
+            e.period == null &&
+            e.minute > 105)),
+    ) === true
+  );
+}
 const isExtraEvent = (e, inExtra) =>
   e.period === "extra_time" ||
   (inExtra && e.period == null && (e.minute ?? 0) > 90);
 const phaseOf = (e, inExtra, live) =>
   inFirstHalf(e, live) ? 1 : isExtraEvent(e, inExtra) ? 3 : 2;
+// While the first half is still in progress (or just ended), sort a minute-only
+// change with the other stoppage-time events. Leave the source period alone.
+const liveOrder = (e, live) =>
+  beforeSecondHalf(live) && restartChange(e) ? { ...e, firstHalf: true } : e;
 function rawFeedEvents(live) {
   const list = (live?.events || []).filter(
     (e) => EVENT_LABELS[e.type] && e.period !== "penalties",
@@ -349,8 +365,7 @@ function rawFeedEvents(live) {
   list.sort(
     (a, b) =>
       phaseOf(a, inExtra, live) - phaseOf(b, inExtra, live) ||
-      (a.minute ?? 0) - (b.minute ?? 0) ||
-      (a.minuteAdded ?? 0) - (b.minuteAdded ?? 0) ||
+      byClock(liveOrder(a, live), liveOrder(b, live)) ||
       a.seq - b.seq,
   );
   return { list, inExtra };
@@ -363,11 +378,14 @@ function rawFeedEvents(live) {
  * Shoot-out kicks are left to liveShootout.
  */
 export function liveEvents(live, match, names = new Map()) {
-  const score = { home: 0, away: 0 };
+  let score = { home: 0, away: 0 };
   return rawFeedEvents(live).list.map((e) => {
     const side = sideOf(e.teamId, match);
     const goal = GOALS.has(e.type);
-    if (goal && !e.cancelled && side) score[side]++;
+    if (goal && !e.cancelled && score) {
+      if (side) score[side]++;
+      else score = null;
+    }
     const stripAssist = (value) =>
       typeof value === "string" && e.type === "goal"
         ? cleanLivePlayerName(value.replace(/^\s*assist\s+by(?:\s+|$)/i, ""))
@@ -404,7 +422,7 @@ export function liveEvents(live, match, names = new Map()) {
       cancelled: Boolean(e.cancelled),
       goal,
       score:
-        goal && !e.cancelled && side ? `${score.home}–${score.away}` : null,
+        goal && !e.cancelled && score ? `${score.home}–${score.away}` : null,
     };
   });
 }
@@ -437,7 +455,9 @@ export function liveFeed(live, match, names) {
     rows.push({ marker, label, ...(score && { score }) });
   const score = hasFullScore ? `${live.score.home}–${live.score.away}` : null;
   const finalEvScore = events.filter((e) => e.score).at(-1)?.score || "0–0";
-  const eventsMatchScore = finalEvScore === score;
+  const eventsMatchScore =
+    finalEvScore === score &&
+    !events.some((e) => e.goal && !e.cancelled && !e.side);
   const tally = (list) => {
     if (!eventsMatchScore) return null;
     const last = list.filter((e) => e.score).at(-1);
@@ -820,7 +840,7 @@ export function liveEventsToLineupEvents(live) {
       });
     }
   }
-  return out;
+  return out.map((e) => liveOrder(e, live));
 }
 
 function compareLiveDocOrder(prev, next) {

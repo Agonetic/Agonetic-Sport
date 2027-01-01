@@ -79,11 +79,7 @@ def part(name, start=TESTS, weights=None):
     wanted, _, number = name.partition("-")
     chosen = [t for t in found if group(t) == wanted]
     if number:
-        if weights is None:
-            weights = json.loads(DURATIONS.read_text())
-        units = sorted({unit(t.id()) for t in chosen})
-        where = assign(units, PARTS[wanted], weights)
-        chosen = [t for t in chosen if where[unit(t.id())] == int(number)]
+        chosen = lane(chosen, (int(number), PARTS[wanted]), weights)
     return unittest.TestSuite(chosen)
 
 

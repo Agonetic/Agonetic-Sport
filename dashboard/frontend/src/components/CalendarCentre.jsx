@@ -22,7 +22,7 @@ import { useResource } from "../services/resources.js";
 import { loadMatchNav } from "../services/match-nav.js";
 import { shiftDay } from "../services/fixtures.js";
 import { calendarForm } from "../services/calendar-form.js";
-import { OFFICIAL_LEAGUES } from "../services/official-leagues.js";
+import { OFFICIAL_LEAGUES } from "../../../shared/competition-scope.js";
 import {
   matchForecastReading,
   share,
@@ -96,9 +96,7 @@ function Model({ fixture, forecast }) {
         row
         feature="matchScores"
         title={td("match.preview.exactScoreTab")}
-      >
-        {null}
-      </PlanGate>
+      />
     );
   const grid = gridReading(model.grid);
   if (
@@ -402,6 +400,7 @@ function listenForResize(update) {
 export default function CalendarCentre({
   view,
   zone,
+  timeZone,
   competition,
   today,
   onClose,
@@ -409,6 +408,7 @@ export default function CalendarCentre({
   const { t, locale } = useI18n();
   const {
     fixture,
+    kickoff,
     day,
     home,
     away,
@@ -440,6 +440,7 @@ export default function CalendarCentre({
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
   }, [narrow, onClose]);
+  const instant = kickoff == null ? day : new Date(kickoff).toISOString();
   const teams = [home, away];
   const round = fixture.round_name;
   const team = (info, side) => (
@@ -463,9 +464,13 @@ export default function CalendarCentre({
                 : round}
             </span>
           )}
-          <time dateTime={day}>
-            {formatShortDate(day, locale, "UTC")}
-            {scores ? ` · ${hour} ${zone}` : ""}
+          <time dateTime={instant}>
+            {formatShortDate(
+              instant,
+              locale,
+              kickoff == null ? "UTC" : timeZone,
+            )}
+            {scores && kickoff != null ? ` · ${hour} ${zone}` : ""}
           </time>
         </div>
         <div className="calendar-lineup">

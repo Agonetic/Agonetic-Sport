@@ -1,0 +1,112 @@
+{
+  "g:fra-coupe-de-france:2022-10-29:2196": {
+    "clubs": [
+      [
+        12850,
+        "Pays de Cassel",
+        "US Pays de Cassel",
+        null
+      ],
+      [
+        12929,
+        "CS Chaumontois",
+        "CS Chaumontois",
+        null
+      ]
+    ],
+    "corrected": [
+      {
+        "added": null,
+        "minute": 75,
+        "penalty": true,
+        "player": "Alexis Zmijak",
+        "score": [
+          1,
+          0
+        ],
+        "side": "home"
+      },
+      {
+        "added": null,
+        "minute": 89,
+        "penalty": false,
+        "player": "Lucas Depeaux",
+        "score": [
+          1,
+          1
+        ],
+        "side": "away"
+      },
+      {
+        "added": 3,
+        "minute": 90,
+        "penalty": false,
+        "player": "Nicolas Bruneel",
+        "score": [
+          2,
+          1
+        ],
+        "side": "home"
+      }
+    ],
+    "country": "France",
+    "date": "2022-10-29",
+    "edition": "g:fra-coupe-de-france",
+    "edition_id": 6606,
+    "file": "fra-coupe-de-france.csv.gz",
+    "final": [
+      2,
+      1
+    ],
+    "goals": [
+      [
+        5445,
+        "75",
+        "5bd695510dc9a8fbdf80eb23d8eed79495fe90c4c7720b8c89ee68bf74b7bbe7",
+        "h",
+        1,
+        0
+      ],
+      [
+        5446,
+        "90",
+        "63bb30f85cb8d18ff0bcbba8c9302922bf385d9b7153a1f85dc568debdf0645a",
+        "h",
+        2,
+        0
+      ]
+    ],
+    "independent_clubs": [
+      "1yrczgyi4wd5eis94u3coeh3o",
+      null
+    ],
+    "input_sha256": "57f14b07d4de0a892facb8c0e639764a95bbfd26a53cfae829b56eba4fdf89ff",
+    "mid": 734496,
+    "opta_minutes": [
+      75,
+      89,
+      93
+    ],
+    "opta_report": "lktgyfing74f8002gjh6kyl0",
+    "position": 930,
+    "registered": [
+      "2405992a",
+      "e0be2f05",
+      "1c5a1dd7"
+    ],
+    "review": "The two original home goals omit the away equaliser. FBref supplies the penalty and added minutes. Opta confirms the order, actors and full clocks. The winner is a second-half stoppage-time goal. No external identity or new match is inferred.",
+    "revision": 1,
+    "round": null,
+    "score": [
+      2,
+      1
+    ],
+    "season": 2022,
+    "shootout": null,
+    "source": "worldclub",
+    "sources": [
+      "https://fbref.com/en/squads/e0be2f05/2022-2023/goallogs/c518/US-Pays-de-Cassel-Goal-Logs-Coupe-de-France",
+      "https://fbref.com/en/squads/1c5a1dd7/2022-2023/goallogs/c518/CS-Chaumontois-Goal-Logs-Coupe-de-France"
+    ]
+  }
+}

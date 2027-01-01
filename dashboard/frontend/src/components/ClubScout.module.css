@@ -430,7 +430,8 @@
   stroke-dasharray: 4 4;
 }
 .plotAxis {
-  fill: var(--muted);
+  position: absolute;
+  color: var(--muted);
   font-size: 11px;
 }
 .plotDot {

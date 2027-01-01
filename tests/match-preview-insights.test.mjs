@@ -144,6 +144,19 @@ test("the calendar file of a match keeps the letters of the clubs' names", (t) =
   assert.deepEqual(saved, ["agonetic-as-saint-etienne-atletico-madrid.ics", "agonetic-bodo-glimt-lodz.ics", "agonetic-m_1.ics"]);
 });
 
+test("calendar creation time follows the export while event identity, dates and alarms stay fixed", () => {
+  for (const [fixture, uid] of [
+    [{ time_utc: "1970-01-01T00:00:00Z" }, "0"],
+    [{ date: "2030-07-01" }, "20300701"],
+  ]) {
+    const first = buildMatchIcs(fixture, { now: Date.UTC(2026, 11, 5, 23, 59, 59) });
+    const next = buildMatchIcs(fixture, { now: Date.UTC(2026, 11, 6) });
+    assert.ok(first.includes("UID:" + uid + "@vega-sport.app\r\n"));
+    assert.match(first, /DTSTAMP:20261205T235959Z\r\n/);
+    assert.equal(next, first.replace("DTSTAMP:20261205T235959Z", "DTSTAMP:20261206T000000Z"));
+  }
+});
+
 test("buildMatchIcs emits valid RFC 5545 calendar event with selectable VALARM reminders", () => {
   const ics = buildMatchIcs(
     {

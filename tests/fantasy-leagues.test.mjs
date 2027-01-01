@@ -29,6 +29,11 @@ import {
 import { mergeFirstSignIn, mergeThreeWay } from "../dashboard/frontend/src/services/account-merge.js";
 import { EMPTY_RESEARCH } from "../dashboard/frontend/src/services/research-storage.js";
 
+test("the example offered after a rejected ID works for that league", () => {
+  for (const { id, placeholder } of FANTASY_PROVIDERS)
+    assert.equal(parseFantasyInput(id, placeholder).ok, true, id);
+});
+
 test("parseFantasyInput accepts raw FPL IDs, hashes, and full FPL entry URLs while rejecting invalid values", () => {
   assert.deepEqual(parseFantasyInput("fpl", "21918"), { ok: true, id: "21918" });
   assert.deepEqual(parseFantasyInput("fpl", " #21918 "), { ok: true, id: "21918" });

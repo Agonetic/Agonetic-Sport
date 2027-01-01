@@ -3,6 +3,7 @@
  * « 1 » to « 4 », then its quarter-finals and Final Four), Leagues B to D from theirs (groups « B1 »,
  * « C2 »…). One league's rows and the columns the site shows for it.
  */
+import { optionalData } from "./resource-cache.js";
 import { useResource, json } from "./resources.js";
 import { cupId } from "./api-routes.js";
 import { useSeasonProjection } from "./forecasts.js";
@@ -211,7 +212,7 @@ export function useNationsProjection(league, season) {
   const kind = league === "A" ? "openligadb" : "nations-results";
   const id = useResource(
     `nations-projection-id:${kind}`,
-    () => cupId(kind, "nations-league", json).catch(() => null),
+    () => cupId(kind, "nations-league", json).catch(optionalData),
     true,
   ).value;
   return useSeasonProjection(id || null, season);

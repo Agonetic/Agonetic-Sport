@@ -101,6 +101,13 @@ export function goalsBesideXg(club) {
   };
 }
 
+/** Measured values precede missing ones in either direction. */
+export function compareClubValues(x, y, better = 1) {
+  if (x == null) return y == null ? 0 : 1;
+  if (y == null) return -1;
+  return better === -1 ? x - y : y - x;
+}
+
 /**
  * Centile gaps between two clubs: only axes where BOTH clubs have a measured finite centile
  * are compared (missing centiles are never coerced to 0).

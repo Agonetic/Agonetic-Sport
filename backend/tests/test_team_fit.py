@@ -88,10 +88,6 @@ class EffortTest(unittest.TestCase):
         self.assertIsNone(team_fit.effort(None, 60, 40))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PlayersOfTest(unittest.TestCase):
     """The plain reads summed per player (edge cases 1, 2 and 3 of the note)."""
 
@@ -116,3 +112,7 @@ class PlayersOfTest(unittest.TestCase):
         player = {r[0]: r for r in team_fit.players_of(stats, [], [], [])}[1]
         self.assertEqual(player[4:7], (0.0, 0.0, 0))
         self.assertIsNone(team_fit.rows_of([player])[0][4])  # its share is unknown
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -195,24 +195,49 @@ def squad_of(conn, team):
 
 def save(conn, squad, found):
     """Link and write one club's players; returns (players written, players left without a link)."""
+    return _save_clubs(conn, [(None, squad, found)], None)
+
+
+def _save_clubs(conn, clubs, now):
+    proposed = []
+    players = set()
+    for team, squad, found in clubs:
+        pairs = pair({player: names for player, (names, _, _) in squad.items()}, found)
+        proposed.append((team, squad, found, pairs))
+        players.update(pairs)
+    written = unmatched = 0
+    with conn.transaction():
+        # Transfermarkt settles namesakes in player order. Lock in that order across
+        # the whole batch, then read dates and key ownership afresh after any wait.
+        if players:
+            conn.execute("SELECT id FROM core.players WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (sorted(players),))
+        for team, squad, found, pairs in proposed:
+            done, left = _save_players(conn, squad, found, pairs)
+            if team is not None:
+                conn.execute("UPDATE core.teams SET wikidata_players_at=%s WHERE id=%s", (now, team))
+            written += done
+            unmatched += left
+    return written, unmatched
+
+
+def _save_players(conn, squad, found, pairs):
     held = {player: (birth, url, dated) for player, birth, url, dated in conn.execute(
         """SELECT p.id, p.birth_date, p.birth_date_source_url, t.birth_date FROM core.players p
            LEFT JOIN core.provider_ids i ON i.entity_type='player' AND i.provider='transfermarkt' AND i.entity_id=p.id AND i.is_current
            LEFT JOIN core.provider_players t ON t.provider=i.provider AND t.provider_key=i.provider_key
-           WHERE p.id = ANY(%s)""", (list(squad),)).fetchall()}
+           WHERE p.id = ANY(%s)""", (list(pairs),)).fetchall()}
     linked = dict(conn.execute(
         "SELECT entity_id, provider_key FROM core.provider_ids WHERE entity_type='player' AND provider='wikidata' AND is_current AND entity_id = ANY(%s)",
         (list(squad),),
     ).fetchall())
     written = 0
-    pairs = pair({player: names for player, (names, _, _) in squad.items()}, found)
     careers = career_dates(conn, pairs)
     for player, qid in sorted(pairs.items()):
         _, birth, height = found[qid]
         first, last = careers.get(player, squad[player][1:])
-        if linked.get(player) not in (None, qid) or not plausible(birth, first, last):
+        if player not in held or linked.get(player) not in (None, qid) or not plausible(birth, first, last):
             continue
-        stored, url, dated = held.get(player, (None, None, None))
+        stored, url, dated = held[player]
         conflict = next((day for day in (stored, dated) if day is not None and two_people(day, birth)), None)
         if conflict is not None:
             failure_once(conn, "BIRTH_DATE_CONFLICT", f"player {player}: {conflict}; wikidata {qid}: {birth}, a namesake's")
@@ -259,17 +284,12 @@ def prepare(conn, get, now):
 
 def run(conn, get, now, prepared=None):
     data = prepared if prepared is not None else prepare(conn, get, now)
-    written = unmatched = 0
     for team in data["failed_teams"]:
         # A club the service fails on (a time-out on a very large squad) is tried again
         # tomorrow, and does not stop the others.
         conn.execute("UPDATE core.teams SET wikidata_players_at=%s WHERE id=%s", (now - PERIOD + RETRY, team))
-    for team, found in data["fetched"]:
-        with conn.transaction():
-            done, left = save(conn, squad_of(conn, team), found)
-            conn.execute("UPDATE core.teams SET wikidata_players_at=%s WHERE id=%s", (now, team))
-        written += done
-        unmatched += left
+    clubs = ((team, squad_of(conn, team), found) for team, found in data["fetched"])
+    written, unmatched = _save_clubs(conn, clubs, now)
     if data["failed_teams"] and not data["fetched"]:
         # Return the scope error so run_due commits the per-club retry stamps.
         return written, unmatched, SourceError(next(iter(data["failed_teams"].values())))

@@ -56,7 +56,7 @@ try {
     const centre = p.locator(".calendar-centre");
     const rows = p.locator(".calendar-row");
     const selected = p.locator('.calendar-row[aria-current="true"]');
-    const deny = p.locator(".consent button").last();
+    const deny = p.locator(".consent-button").first();
     const snap = async (name, fullPage = false) => {
       await p.mouse.move(1, 1);
       await p.evaluate(() => document.fonts.ready);
@@ -142,6 +142,7 @@ try {
     await rows.nth(1).waitFor();
     await deny.click();
     await deny.waitFor({ state: "hidden" });
+    assert.equal(await p.evaluate(() => JSON.parse(localStorage.getItem("vega.consent.v1"))?.measurement), false);
     const closed = async () => {
       await centre.waitFor({ state: "detached" });
       assert.equal(await selected.count(), 0);

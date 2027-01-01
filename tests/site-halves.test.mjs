@@ -1,4 +1,4 @@
-// The half of an event on the site (docs/FAILURE_MODES_SITE_HALVES.md, SH-1 to SH-23). Written before the code.
+// The half of an event on the site (docs/FAILURE_MODES_SITE_HALVES.md, SH-1 to SH-25). Written before the code.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { gameStates } from "../dashboard/frontend/src/services/club-game-states.js";
@@ -35,9 +35,12 @@ test("SH-2, SH-3: the half comes from the period, else from a minute that proves
 
 test("SH-1, SH-2, SH-6: the order of a match, in either spelling of the fields", () => {
   const order = [
-    { minute: 20, period: null }, { minute: 45, period: "FirstHalf", minuteAdded: 1 }, { minute: 45, period: "first_half", minute_added: 4 },
-    { minute: 46, period: null }, { minute: 52, period: "FirstHalf" }, { minute: 45, period: "SecondHalf" }, { minute: 46, period: "second_half" }, { minute: 48, period: null }, { minute: 50, period: "SecondHalf" },
-    { minute: 95, period: "SecondHalf" }, { minute: 91, period: "ExtraTime" }, { minute: 94, period: null }, { minute: 106, period: "ExtraTime" }, { minute: 107, period: "extra_second_half" }, { minute: 1, period: "Penalties" },
+    { minute: 20, period: null }, { minute: 45, period: "FirstHalf", minuteAdded: 1 },
+    // Without a period, 46 belongs with the first half, alongside 45+1 and before 45+4.
+    { minute: 46, period: null }, { minute: 45, period: "first_half", minute_added: 4 },
+    { minute: 52, period: "FirstHalf" }, { minute: 45, period: "SecondHalf" }, { minute: 46, period: "second_half" }, { minute: 48, period: null }, { minute: 50, period: "SecondHalf" },
+    { minute: 95, period: "SecondHalf" }, { minute: 91, period: "ExtraTime" }, { minute: 94, period: null }, { minute: 106, period: "ExtraTime" }, { minute: 107, period: "extra_second_half" },
+    { minute: 123, period: "extra_time" }, { minute: 120, minuteAdded: 4, period: "extra_second_half" }, { minute: 1, period: "Penalties" },
     { minute: null, period: "FirstHalf" },
   ];
   assert.deepEqual([...order].reverse().sort(byClock), order);
@@ -370,4 +373,19 @@ test("SH-19, SH-21: the xG chart of a match without a review", async () => {
   assert.match(draw(shot(20, "first_half", H), shot(93, "extra_time", H)), /data-extra-time/);
   const one = (html) => html.split("<circle").length - 1;
   assert.equal(one(draw(...KICKS)), one(draw(...KICKS.slice(0, 2))));
+});
+
+test("SH-25 keeps the phase of a restart substitution unconfirmed", () => {
+  for (const shape of [{ type: "substitution" }, { event_type: "substitution" }, { kind: "sub" }]) {
+    const change = { ...shape, minute: 46, period: null };
+    assert.deepEqual([placeOf(change), halfOf(change), clockOf(change), minuteOf(change)], ["second", null, 45, 46]);
+    assert.equal(placeOf({ ...change, minuteAdded: 1 }), "first");
+    assert.equal(placeOf({ ...change, minute_added: 2 }), "first");
+    assert.equal(placeOf({ ...change, period: "FirstHalf" }), "first");
+    assert.equal(placeOf({ ...change, minute: 45 }), "first");
+  }
+  for (const type of ["goal", "yellow_card", "red_card"]) {
+    const event = { type, minute: 46 };
+    assert.deepEqual([placeOf(event), halfOf(event)], ["first", null]);
+  }
 });

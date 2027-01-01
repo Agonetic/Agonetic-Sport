@@ -133,6 +133,22 @@ def xmetrics_file(path, rows):
         ("xa", num), ("competition", text), ("season", text)])
 
 
+class ReviewedPeriods(unittest.TestCase):
+    def test_an_unknown_side_cannot_identify_a_reviewed_attempt(self):
+        from vega.panna.shot_evidence import _reviews, reviewed_period
+
+        reviews = _reviews()
+        self.assertTrue(reviews)
+        for (match, key), (day, score, shot) in reviews.items():
+            fixture = match, 1, 2, date.fromisoformat(day), *score
+            side = 1 if shot["side"] == "home" else 2
+            attempt = 3, shot["minute"], shot["outcome"], shot["x"], shot["y"], shot["second"]
+            self.assertEqual(reviewed_period(fixture, key, side, *attempt), shot["period"])
+            missing = list(fixture)
+            missing[side] = None
+            self.assertIsNone(reviewed_period(missing, key, None, *attempt))
+
+
 @unittest.skipUnless(DSN and psycopg and pq, "VEGA_V2_PANNADATA_E2E_DSN not set")
 class OptaFilesCase(unittest.TestCase):
     """A base with two clubs and their players, and one nightly sync of made files (also test_panna_own_goals_e2e)."""
@@ -1070,6 +1086,32 @@ class OptaHalvesTest(OptaFilesCase):
         mid = self.match("om", score=(1, 0), home_score_ht=1, away_score_ht=0)
         self.sync(events=[("om", "goal", 48, 0, H, "h1", None)], shots=[("om", 1, 48, 0, H, "h1", GOAL), ("om", 2, 48, 0, A, "a1", MISS)])
         self.assertEqual({k: p for k, (_n, p) in self.shots(mid).items()}, {1: "first_half", 2: None})
+
+    def test_unlinked_goals_in_the_same_minute_keep_the_scorers_side(self):
+        from vega.panna.halves import repair_opta_halves
+
+        match = self.match("opposite", home_score_ht=1, away_score_ht=0)
+        own = self.match("own", days=11, score=(1, 0), home_score_ht=1, away_score_ht=0)
+        events = [("opposite", "goal", 48, 0, H, None, None), ("opposite", "goal", 48, 0, A, None, None),
+                  ("own", "goal", 48, 0, A, None, None)]
+        shots = [("opposite", 11, 48, 0, H, None, GOAL), ("opposite", 12, 48, 0, A, None, GOAL),
+                 ("own", 21, 48, 0, A, None, GOAL, "OpenPlay", True)]
+
+        def verify():
+            self.assertEqual(self.shots(match), {11: (1, "first_half"), 12: (2, "second_half")})
+            self.assertEqual(self.shots(own), {21: (1, "first_half")})
+
+        self.sync(events=events, shots=shots)
+        self.assertEqual(self.events(match), [("goal", 48, "first_half", None), ("goal", 48, "second_half", None)])
+        verify()
+        raw = raw_file(self.dir / "events_Ligue_1.parquet", [("other", 9, CARD, 1, 20, 0, H, "h1")])
+        for rerun in (lambda: self.sync(shots=shots), lambda: repair_opta_halves(self.db, [raw])):
+            self.db.execute("UPDATE core.shots SET period='second_half' WHERE match_id=%s AND shot_no=1", (match,))
+            rerun()
+            verify()
+            before = self.state(match, own)
+            rerun()
+            self.assertEqual(self.state(match, own), before)
 
     def test_a_new_event_does_not_inherit_another_players_half(self):
         """PN-126."""

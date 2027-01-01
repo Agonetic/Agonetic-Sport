@@ -185,6 +185,21 @@ class PlayerGradeReasonsTest(unittest.TestCase):
         self.assertEqual(self.second, self.first)
         self.assertEqual(self.stale_second, [])
 
+    def test_49s_an_old_ranking_of_a_partial_year_cannot_feed_the_next_year(self):
+        from vega import level
+
+        with self.calc.transaction(force_rollback=True):
+            # The other publication order (§48): the ranking of 2020 came last.
+            with mock.patch.object(self.power, "partial_year", return_value=False):
+                self.power.refresh_players(self.calc, 2020)
+            self.assertTrue(self.calc.execute("SELECT 1 FROM agg.player_level_cells WHERE season_id=2020 LIMIT 1").fetchone())
+            self.assertEqual(self.power.stale_rankings(self.calc), [2020])
+            previous = level.read_inputs(self.calc, 2021, 2020)
+            self.assertEqual(previous["prev_digest"], "")
+            self.assertFalse(previous["before"])
+            self.assertFalse(previous["before_league_elo"])
+            self.assertIsNone(previous["kept"])
+
     def test_47f_a_new_run_of_2021_sends_2020_back_to_the_stale_step(self):
         exclusions = "SELECT season_id, match_id, player_id, award_season, reason FROM agg.player_grade_exclusions ORDER BY 1,2,3"
         before = self.db.execute(exclusions).fetchall()

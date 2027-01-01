@@ -32,13 +32,15 @@ const CHART = {
 };
 const PAST = {
   id: "00000000-0000-4000-8000-000000000001",
-  title: "Qui a gagné hier ?",
+  title:
+    "Compare les derniers résultats de Marseille et de Lyon en championnat, à domicile comme à l’extérieur.",
   updatedAt: "2026-11-03T10:00:00Z",
 };
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM_PATH,
 });
 try {
+  const failures = [];
   for (const [width, draft, example] of [
     [390, "Mes premiers mots", ""],
     [1280, "Mes propres mots", "Une suggestion"],
@@ -180,6 +182,18 @@ try {
     const ready = page.waitForResponse(origin + "/api/account/assistant");
     scripts.resolve();
     await ready;
+    if (isPhone) {
+      const buttons = page.locator("main header button, main ul li button");
+      await page
+        .getByRole("button", { name: "Conversations", exact: true })
+        .waitFor();
+      const short = await buttons.evaluateAll((items) =>
+        items
+          .filter((b) => b.offsetHeight && b.offsetHeight < 40)
+          .map((b) => b.textContent),
+      );
+      if (short.length) failures.push([width, "opening controls", short]);
+    }
     const expected = draft || example;
     assert.equal(
       await field.inputValue(),
@@ -292,7 +306,13 @@ try {
     };
     await show();
     assert.match(await list.innerText(), /novembre 2026/i);
-    await press(list.getByRole("button", { name: PAST.title, exact: true }));
+    const pastQuestion = list.getByRole("button", {
+      name: PAST.title,
+      exact: true,
+    });
+    if (await pastQuestion.evaluate((el) => el.scrollWidth > el.clientWidth))
+      failures.push([width, "cut conversation title"]);
+    await press(pastQuestion);
     await page.getByText("Paris.").waitFor();
     assert.equal(await page.getByText("Réponse simulée").count(), 0);
     if (isPhone) assert.equal(await list.count(), 0, "closed once chosen");
@@ -357,6 +377,182 @@ try {
     );
     await page.close();
   }
+  // The weekly allowance is optional on entry. The signed-in reader can
+  // already ask while it is in flight. A later reply belongs to that read,
+  // not to the question just settled.
+  for (const [width, opening] of [
+    [390, "offline"],
+    [1280, "offline"],
+    [390, "late"],
+    [1280, "late-free"],
+    [390, "late-during-free"],
+    [390, "free"],
+    [390, "denied"],
+    [1280, "limit"],
+    [390, "spent"],
+    [1280, "late-limit"],
+    [390, "late-denied"],
+  ]) {
+    const page = await browser.newPage({ viewport: { width, height: 844 } });
+    const account = accountStandIn();
+    account.state.session = true;
+    const waits = opening.startsWith("late");
+    const unavailable = !waits && opening !== "free";
+    const denied = opening.endsWith("denied");
+    const limit = opening.endsWith("limit");
+    const release = Promise.withResolvers();
+    const answer = Promise.withResolvers();
+    const sent = [];
+    const resetsOn = new Date(Date.now() + 7 * 86400_000)
+      .toISOString()
+      .slice(0, 10);
+    try {
+      await page.addInitScript(() => {
+        localStorage.setItem("vega.account.hint.v1", "1");
+        localStorage.setItem(
+          "vega.consent.v1",
+          JSON.stringify({ measurement: false, at: new Date().toISOString() }),
+        );
+      });
+      await page.route("**/*", async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === "/api/account/assistant") {
+          if (waits) await release.promise;
+          if (unavailable)
+            return route.fulfill({ status: 503, json: { ok: false } });
+          return route.fulfill({
+            json: {
+              level: opening.endsWith("free") ? 1 : 2,
+              used: 0,
+              resetsOn,
+            },
+          });
+        }
+        if (url.pathname === "/api/assistant") {
+          sent.push(request.postDataJSON().question);
+          if (opening === "late-during-free") await answer.promise;
+          if (denied || limit)
+            return route.fulfill({
+              status: denied ? 403 : 429,
+              json: {
+                ok: false,
+                error: denied
+                  ? { code: "LEVEL_REQUIRED" }
+                  : {
+                      code: "QUOTA_REACHED",
+                      scope: "week",
+                      level: 3,
+                      resetsOn,
+                    },
+              },
+            });
+          const used = opening === "spent" ? 100 : sent.length * 7;
+          return route.fulfill({
+            contentType: "text/event-stream",
+            body: `event: text\ndata: {"text":"Réponse ${sent.length}"}\n\nevent: done\ndata: ${JSON.stringify({ stop: "end", kept: true, used, resetsOn })}\n\n`,
+          });
+        }
+        if (url.pathname === "/api/account/conversations")
+          return route.fulfill({ json: { conversations: [] } });
+        if (url.pathname === "/api/account/alerts")
+          return route.fulfill({ json: { alerts: [], max: 3 } });
+        const reply = account.answer(request.method(), url.pathname, null);
+        if (reply) return route.fulfill({ status: reply[0], json: reply[1] });
+        return route.continue();
+      });
+      const started = page.waitForRequest(origin + "/api/account/assistant");
+      const read = page.waitForResponse(origin + "/api/account/assistant");
+      await page.goto(origin + "/agon?new", { waitUntil: "domcontentloaded" });
+      await started;
+      const field = page.locator("main textarea");
+      const offer = page.getByText(
+        "Agon est compris dans les offres Plus et Pro.",
+      );
+      if (opening === "free") {
+        await offer.waitFor();
+        assert.equal(await field.count(), 0);
+        assert.deepEqual(sent, []);
+        continue;
+      }
+      if (unavailable) await read;
+      await field.fill("Qui a gagné ?");
+      const submitted = page.waitForRequest(origin + "/api/assistant");
+      await field.press("Enter");
+      await submitted;
+      if (opening === "late-during-free") {
+        release.resolve();
+        await (await read).finished();
+        await page.evaluate(
+          () =>
+            new Promise((resolve) =>
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => resolve()),
+              ),
+            ),
+        );
+        assert.equal(
+          await field.count(),
+          1,
+          "the reader must still be able to stop the answer",
+        );
+        answer.resolve();
+      }
+      const spent = page.getByText("Votre limite de la semaine est atteinte");
+      if (denied) await offer.waitFor();
+      else if (limit) await spent.waitFor();
+      else await page.getByText("Réponse 1", { exact: true }).first().waitFor();
+      release.resolve();
+      await (await read).finished();
+      await page.waitForLoadState("networkidle");
+      if (denied || limit || opening === "spent") {
+        assert.equal(await field.count(), 0, "the server closed access");
+        assert.equal(await offer.count(), Number(denied));
+        assert.equal(await spent.count(), Number(!denied));
+        if (!denied)
+          assert.equal(
+            await page
+              .locator('main [role="status"] a[href*="/offres"]')
+              .count(),
+            0,
+          );
+        assert.deepEqual(sent, ["Qui a gagné ?"]);
+        console.log(width, opening, "the latest server decision stands");
+        continue;
+      }
+      assert.equal(
+        await field.count(),
+        1,
+        "paid reader lost the question field",
+      );
+      assert.equal(await offer.count(), 0);
+      assert.equal(
+        await page
+          .locator("main form")
+          .getByRole("button", { name: /\b7\s*%/ })
+          .count(),
+        1,
+        "usage went back to its earlier value",
+      );
+      await field.fill("Et le score ?");
+      await field.press("Enter");
+      await page.getByText("Réponse 2", { exact: true }).first().waitFor();
+      assert.deepEqual(sent, ["Qui a gagné ?", "Et le score ?"]);
+      console.log(
+        width,
+        opening,
+        "the reader kept the latest usage and could ask twice",
+      );
+    } catch (error) {
+      failures.push([width, opening, error.message]);
+    } finally {
+      release.resolve();
+      answer.resolve();
+      await page.close();
+    }
+  }
+  assert.deepEqual(failures, []);
 } finally {
   await browser.close();
 }

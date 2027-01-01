@@ -43,7 +43,7 @@ export default function LanguagePicker({ variant = "footer", id }) {
 
   const choose = (code) => {
     setOpen(false);
-    if (code !== lang) void setLanguage(code);
+    void setLanguage(code);
   };
 
   return (

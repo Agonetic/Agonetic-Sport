@@ -1,31 +1,109 @@
 #!/usr/bin/env python3
-"""Reads or changes a text of the one-line JSON files of public/i18n without printing them, and keeps their format.
-Usage: scripts/agent/i18n find <words or regex>  |  get <key>  |  set <key> fr='...' en='...' [other languages]  |  rm <key>        (--dir core|extra|... to choose the folder)"""
-import json, re, signal, sys
+"""Read or change one text without printing the one-line JSON bundles.
+Usage: scripts/agent/i18n find <regex> | get <key> | set <key> fr='...' en='...' | rm <key>
+Use --dir core|extra|... for a new key or one that belongs to multiple bundles.
+"""
+import json
 from pathlib import Path
+import re
+import signal
 import subprocess
+import sys
+
+
+def flat(value, path=()):
+    for key, child in (value.items() if isinstance(value, dict) else enumerate(value)):
+        location = path + (key,)
+        if isinstance(child, (dict, list)):
+            yield from flat(child, location)
+        else:
+            yield ".".join(map(str, location)), child, value, key
+
+
+def dump(data, raw):
+    lines = raw.startswith("{\n")
+    separators = (",", ": ") if lines else (", ", ": ") if '": ' in raw[:400] else (",", ":")
+    text = json.dumps(data, ensure_ascii=False, separators=separators, indent=2 if lines else None)
+    return text + ("\n" if raw.endswith("\n") else "")
+
 
 signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-a = sys.argv[1:]; d = None
-if "--dir" in a: i = a.index("--dir"); d = a[i + 1]; del a[i:i + 2]
-root = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip())
-files = [f for f in sorted(root.glob("dashboard/frontend/public/i18n/**/*.json")) if not d or d in f.parts]
-if len(a) < 2: sys.exit(__doc__)
-def flat(x, p=()):
-    for k, v in (x.items() if isinstance(x, dict) else enumerate(x)): yield from (flat(v, p + (k,)) if isinstance(v, (dict, list)) else [(p + (k,), v)])
-def dump(x, raw): lines = raw.startswith("{\n"); return json.dumps(x, ensure_ascii=False, separators=(",", ": ") if lines else (", ", ": ") if '": ' in raw[:400] else (",", ":"), indent=2 if lines else None) + ("\n" if raw.endswith("\n") else "")
-new = dict(x.split("=", 1) for x in a[2:] if "=" in x); n = 0
-for f in files:
-    raw = f.read_text(); x = json.loads(raw); lang = f.stem if len(f.stem) <= 5 else f.parent.name; hit = [(k, v) for k, v in flat(x) if (re.search(a[1], str(v), re.I) or re.search(a[1], ".".join(map(str, k)), re.I) if a[0] == "find" else ".".join(map(str, k)) == a[1])]
-    if a[0] in ("find", "get"):
-        for k, v in hit[:15]: print(f"{f.relative_to(root)}  {'.'.join(map(str, k))}  {str(v)[:200]}"); n += 1
-        if len(hit) > 15: print(f"{f.relative_to(root)}  ... {len(hit) - 15} more")
-    elif (a[0] == "set" and lang in new) or (a[0] == "rm" and hit):
-        o = x; ks = a[1].split(".")
-        if a[1] in x or not isinstance(x.get(ks[0]), dict): ks = [a[1]]
-        for k in ks[:-1]: o = o.setdefault(k, {})
-        if a[0] == "rm": o.pop(ks[-1], None)
-        else: o[ks[-1]] = new[lang]
-        f.write_text(dump(x, raw)); n += 1; print(f"{f.relative_to(root)}  {a[1]} {'removed' if a[0] == 'rm' else '= ' + new[lang]}")
-if a[0] == "set" and (miss := sorted({f.stem for f in files if a[1] not in f.read_text()} - set(new))): print("Still without this text:", ", ".join(miss))
-if not n: print("nothing found"); sys.exit(1)
+args = sys.argv[1:]
+folder = None
+if "--dir" in args:
+    i = args.index("--dir")
+    if i + 1 == len(args):
+        sys.exit(__doc__)
+    folder = args[i + 1]
+    del args[i:i + 2]
+if len(args) < 2 or args[0] not in ("find", "get", "set", "rm"):
+    sys.exit(__doc__)
+command, key, *pairs = args
+root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
+base = root / "dashboard/frontend/public/i18n"
+pattern = re.compile(key, re.I) if command == "find" else None
+files = {}
+for path in sorted(base.rglob("*.json")):
+    if folder is not None and path.parent.relative_to(base).as_posix() != folder:
+        continue
+    raw = path.read_text()
+    data = json.loads(raw)
+    hits = []
+    for name, value, parent, part in flat(data):
+        matches = pattern.search(name) or pattern.search(str(value)) if pattern else name == key
+        if matches:
+            hits.append((name, value, parent, part))
+    files[path] = raw, data, hits
+
+# Read all languages before writing any. The target language may be the one
+# missing the key, and the same language file exists in several bundles.
+if command in ("set", "rm") and folder is None:
+    owners = {p.parent for p, (_, _, hits) in files.items() if hits}
+    if len(owners) != 1:
+        sys.exit(f"Choose a bundle with --dir for {key}")
+    files = {p: entry for p, entry in files.items() if p.parent in owners}
+
+translations = dict(pair.split("=", 1) for pair in pairs if "=" in pair)
+missing = []
+count = 0
+for path, (raw, data, hits) in files.items():
+    lang = path.stem
+    if command in ("find", "get"):
+        for name, value, _, _ in hits[:15]:
+            print(f"{path.relative_to(root)}  {name}  {str(value)[:200]}")
+            count += 1
+        if len(hits) > 15:
+            print(f"{path.relative_to(root)}  ... {len(hits) - 15} more")
+        continue
+    if command == "set" and lang not in translations:
+        if not hits:
+            missing.append(lang)
+        continue
+    if command == "rm" and not hits:
+        continue
+
+    if hits:
+        # Keep dotted keys and list indices exactly as get found them.
+        _, _, target, leaf = hits[0]
+    else:
+        keys = key.split(".")
+        if not isinstance(data.get(keys[0]), dict):
+            keys = [key]
+        target = data
+        for part in keys[:-1]:
+            target = target.setdefault(part, {})
+        leaf = keys[-1]
+    if command == "rm":
+        del target[leaf]
+        action = "removed"
+    else:
+        target[leaf] = translations[lang]
+        action = "= " + translations[lang]
+    path.write_text(dump(data, raw))
+    print(f"{path.relative_to(root)}  {key} {action}")
+    count += 1
+
+if missing:
+    print("Still without this text:", ", ".join(sorted(missing)))
+if not count:
+    sys.exit("nothing found")

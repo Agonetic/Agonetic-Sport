@@ -10,7 +10,7 @@ import subprocess
 import sys
 import unittest
 
-from template_base import fresh, is_disposable_local_dsn
+from template_base import fresh, is_disposable_local_dsn, role_dsn
 
 
 DSN = os.getenv("VEGA_V2_SOURCES_TEST_DSN")
@@ -87,9 +87,7 @@ class GoalAttributions(unittest.TestCase):
                   VALUES(2026,%s,0,%s,14,'first_half','yellow_card')""", (self.mid, self.ids[0]))
 
     def run_report(self, *args, status="ok", year=2026):
-        env = dict(os.environ, V2_DATABASE_URL=DSN+"?options=-c%20role%3Dvega_collect")
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        env = dict(os.environ, V2_DATABASE_URL=role_dsn(DSN, dry_run="--dry-run" in args))
         res = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "restore-goal-attributions", "--season",
                               str(year), "--provider-key", self.key, *args], cwd=ROOT, env=env, text=True,
                              capture_output=True, timeout=30)

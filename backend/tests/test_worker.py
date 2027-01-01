@@ -27,6 +27,7 @@ from vega.pitchapi import PitchClient
 from vega.store import Store, StoreError, connect_local
 from vega.worker import (ENDED_FOR, ENDED_TIMES, HEALTHY_AFTER, PUBLISH_ENDED_AFTER, PUBLISH_EVERY, RECOMPUTE_AFTER, RECOMPUTE_PAST_AFTER, RECONNECT_FOR, RETRY_DAILY_AFTER, SideProcess, Worker, _stop_children, connect,
                             due_seasons, error_code, keep_running, main, prefer_as_oom_victim, publish, report, side_loop)
+from cli_signals import run_cli
 from template_base import fresh
 
 DSN = os.environ.get("VEGA_V2_WORKER_TEST_DSN")
@@ -3480,7 +3481,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
                 patch.object(jobs, "connect", return_value=MagicMock()), patch.object(jobs, "keep_running", recover), \
                 patch.object(Worker, "run", run), contextlib.redirect_stdout(io.StringIO()) as console:
             path = Path(folder) / "report.md"
-            self.assertEqual(main(["--report", str(path), "--max-jobs", "3"]), 0)
+            self.assertEqual(run_cli(main, ["--report", str(path), "--max-jobs", "3"]), 0)
             report = path.read_text()
         self.assertIn("Jobs run: 3", report)
         self.assertIn("| summary | ok | 3 |", report)
@@ -3583,7 +3584,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
              patch.object(worker_mod, "connect", side_effect=lambda d: (opened.append(d), FakeConn())[1]):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                rc = worker_mod.main(["--side-work", "once", "--calc-work", "off"])
+                rc = run_cli(worker_mod.main, ["--side-work", "once", "--calc-work", "off"])
         self.assertEqual(rc, 0)
         self.assertEqual(opened, [env["V2_DATABASE_URL"]], "locked --side-work once must not open calc_conn")
         self.assertIn("skipped=locked", out.getvalue())
@@ -3905,7 +3906,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
              patch.object(worker_mod, "connect", side_effect=lambda d: FakeConn()), \
              patch.object(worker_mod, "SideProcess", FakeSideProcess), \
              patch.object(worker_mod.Worker, "run", fake_run):
-            rc = worker_mod.main(["--side-work", "ecs"])
+            rc = run_cli(worker_mod.main, ["--side-work", "ecs"])
         self.assertEqual(rc, 0)
         self.assertEqual(len(spawned), 1)
         cmd, kw = spawned[0]
@@ -3921,7 +3922,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
              patch.object(worker_mod.media, "downloader") as downloader, \
              patch.object(worker_mod.media, "s3_writer") as writer, \
              patch.object(worker_mod.Worker, "run", fake_run):
-            self.assertEqual(worker_mod.main(["--side-work", "off"]), 0)
+            self.assertEqual(run_cli(worker_mod.main, ["--side-work", "off"]), 0)
         self.assertIsNone(captured_workers[-1].media_io)
         downloader.assert_not_called()
         writer.assert_not_called()
@@ -3944,7 +3945,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
              patch.object(worker_mod, "media_loop", side_effect=lambda w, **kw: loop_workers.append(w)):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                rc = worker_mod.main(["--side-work", "media"])
+                rc = run_cli(worker_mod.main, ["--side-work", "media"])
         self.assertEqual(rc, 0)
         self.assertEqual(opened, [env_media["V2_DATABASE_URL"]], "--side-work media must NOT open calc_conn")
         self.assertEqual(oom_called, [True])
@@ -4154,7 +4155,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True), \
              patch.object(worker_mod, "connect", side_effect=lambda d: (opened_bf.append(d), FakeConn())[1]), \
              patch.object(worker_mod.Worker, "run", return_value=0):
-            rc = worker_mod.main(["--lanes", "backfill", "--calc-work", "off"])
+            rc = run_cli(worker_mod.main, ["--lanes", "backfill", "--calc-work", "off"])
         self.assertEqual(rc, 0)
         self.assertEqual(opened_bf, [env["V2_DATABASE_URL"]], "F11: backfill --calc-work off must NOT open calc_conn")
 
@@ -4163,7 +4164,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True), \
              patch.object(worker_mod, "connect", side_effect=lambda d: (opened_off.append(d), FakeConn())[1]), \
              patch.object(worker_mod.Worker, "run", return_value=0):
-            rc = worker_mod.main(["--lanes", "score", "--side-work", "off", "--calc-work", "off"])
+            rc = run_cli(worker_mod.main, ["--lanes", "score", "--side-work", "off", "--calc-work", "off"])
         self.assertEqual(rc, 0)
         self.assertEqual(opened_off, [env["V2_DATABASE_URL"]], "F11: --side-work off --calc-work off must NOT open calc_conn")
 
@@ -4173,7 +4174,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True), \
              patch.object(worker_mod, "connect", side_effect=lambda d: (opened_daily.append(d), FakeConn())[1]), \
              patch.object(worker_mod, "run_daily_once", return_value="ok"):
-            rc = worker_mod.main(["--lanes", "score,details,reference", "--side-work", "once", "--calc-work", "off", "--transfermarkt", "off"])
+            rc = run_cli(worker_mod.main, ["--lanes", "score,details,reference", "--side-work", "once", "--calc-work", "off", "--transfermarkt", "off"])
         self.assertEqual(rc, 0)
         self.assertEqual(opened_daily, [env["V2_DATABASE_URL"], env["V2_CALC_DATABASE_URL"]], "unlocked DailyTask still needs calc_conn for daily() agg writes")
 

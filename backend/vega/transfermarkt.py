@@ -525,7 +525,9 @@ def parse_suspensions(data):
         if start is None:
             continue
         duration = _obj(entry.get("durationDetails")).get("days")
-        days = (end - start).days + 1 if end else (duration + 1 if _count(duration) is not None else None)
+        days = (end - start).days + 1 if end else None
+        if days is None and type(duration) is int and duration >= 0:
+            days = duration + 1
         if days is not None and not 0 <= days <= ABSENCE_DAYS_MAX:
             days = None  # 59ap: an end before the start or some 90 years after it gives no duration
         code, season = entry.get("competitionId"), entry.get("seasonId")

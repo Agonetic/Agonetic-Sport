@@ -30,6 +30,7 @@ from psycopg.types.json import Jsonb
 from .lineup import year_of
 from .power import role_of
 from .sources.tm_history import LEAGUES
+from .transfermarkt_disputes import DISPUTED
 
 MODEL_VERSION = "signing-v3"
 FIVE = tuple(sorted(LEAGUES.values()))  # the destinations served: the five big leagues' PitchAPI keys
@@ -508,10 +509,11 @@ ROLES = """
 SELECT DISTINCT ON (player_id) player_id, role FROM agg.player_power
 WHERE season_id IN (%(year)s, %(year)s - 1) AND universe = 'men' ORDER BY player_id, minutes DESC, season_id DESC"""
 # A move's fee, in M€: 0 when free or on loan, unknown when the source gives none. The last of a window counts.
-FEES = """
+FEES = DISPUTED + """
 SELECT x.player_id, x.to_team_id, x.transfer_date, x.kind::text, x.fee_eur::float8 / 1e6 FROM core.player_transfers x
 WHERE x.source = 'transfermarkt' AND NOT x.pending AND x.absent_since IS NULL AND x.to_team_id IS NOT NULL
   AND x.kind::text IN ('transfer', 'free', 'loan') AND x.transfer_date >= %(first)s - 60
+  AND NOT EXISTS (SELECT 1 FROM disputed d WHERE d.entity_type = 'player' AND d.entity_id = x.player_id)
 ORDER BY x.transfer_date, x.id"""
 
 

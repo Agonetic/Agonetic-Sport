@@ -48,7 +48,7 @@ through; the tables, the route and the site read `method` from the rows.
 """
 
 from collections import Counter, defaultdict, namedtuple
-from datetime import timedelta
+from datetime import date, timedelta
 from hashlib import sha256
 from math import exp, hypot
 
@@ -56,6 +56,8 @@ from .forecast import LEAGUE_PHASE_CUPS
 from .lineup import year_of
 from .panna.catalog import opta_position_id
 from .power import award_year, role_of
+from .rounds import assign as minimum_cost_assignment
+from .transfermarkt_disputes import DISPUTED
 
 METHOD = "probable-v3"  # the method the worker's step writes
 WINDOW = 10  # the club's last complete confirmed elevens, every competition
@@ -239,16 +241,23 @@ def guess(entries, wts, main_role, gone=frozenset(), score=None, base=None):
     return xi, rep
 
 
+def _episode_key(episode):
+    """Among eligible episodes starting together, display the longest known absence, then break ties by kind and label."""
+    label = episode.get("label")
+    return (episode["start"], episode.get("remaining") or 0, episode.get("end") or date.min,
+            episode.get("kind") or "", label is not None, label or "")
+
+
 def injury_absence(episodes, last_app, day):
     """The episode that keeps a player out on `day`: an injury or illness started on or before
     the match day and on or after his last appearance for his club (None: he never appeared),
     provided he has not already appeared on `day` itself (preventing retrospective lookahead
-    leakage when Transfermarkt dates an in-match injury to the match day). Its end is not read."""
+    leakage when Transfermarkt dates an in-match injury to the match day). Its end does not affect eligibility."""
     out = [
         e for e in episodes
         if e["start"] <= day and (last_app is None or (last_app < day and last_app <= e["start"]))
     ]
-    return max(out, key=lambda e: e["start"]) if out else None
+    return max(out, key=_episode_key, default=None)
 
 
 def bench_absence(episodes, last_sheet, day):
@@ -370,46 +379,10 @@ def labels(formation, spots):
 
 
 def assign(val):
-    """The assignment that maximises Σ val[i][j], one column per row, each column once (rows <= columns): [each row's
-    column]. The Hungarian method, O(n² m), as the study's."""
-    n = len(val)
-    if not n:
+    """Maximise the slots' total worth, choosing a distinct column per row (rows ≤ columns)."""
+    if not len(val):
         return []
-    m = len(val[0])
-    inf = float("inf")
-    u, v, p, way = [0.0] * (n + 1), [0.0] * (m + 1), [0] * (m + 1), [0] * (m + 1)
-    for i in range(1, n + 1):
-        p[0], j0 = i, 0
-        minv, used = [inf] * (m + 1), [False] * (m + 1)
-        while True:
-            used[j0] = True
-            i0, delta, j1 = p[j0], inf, 0
-            row, ui = val[i0 - 1], u[i0]
-            for j in range(1, m + 1):
-                if not used[j]:
-                    cur = -row[j - 1] - ui - v[j]
-                    if cur < minv[j]:
-                        minv[j], way[j] = cur, j0
-                    if minv[j] < delta:
-                        delta, j1 = minv[j], j
-            for j in range(m + 1):
-                if used[j]:
-                    u[p[j]] += delta
-                    v[j] -= delta
-                else:
-                    minv[j] -= delta
-            j0 = j1
-            if p[j0] == 0:
-                break
-        while j0:
-            j1 = way[j0]
-            p[j0] = p[j1]
-            j0 = j1
-    out = [None] * n
-    for j in range(1, m + 1):
-        if p[j]:
-            out[p[j] - 1] = j - 1
-    return out
+    return minimum_cost_assignment([[-worth for worth in row] for row in val])
 
 
 class RoleShares:
@@ -572,8 +545,6 @@ def _absent_order(player, e):
 
 _DAY = "coalesce(m.match_date, (m.kickoff_at AT TIME ZONE 'UTC')::date)"
 _AT = "coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC')"
-_QUARANTINED = """EXISTS (SELECT 1 FROM ops.provider_links k WHERE k.entity_type = 'player' AND k.provider = 'transfermarkt'
-                  AND k.entity_id = {} AND k.quarantined_at IS NOT NULL)"""
 
 # probable-v2: a match's competition type, as the study v4 reads it (its KIND): E a competition of
 # forecast.LEAGUE_PHASE_CUPS (Champions, Europa and Conference League); NULL without an edition; O an archive edition;
@@ -695,7 +666,7 @@ def _digest(*parts):
 
 
 def _hashed(row, rows):
-    """The rows of one table for one match, hashed: how many, and their texts under two seeds (bit_xor: in any order)."""
+    """The selected rows, hashed: how many, and their texts under two seeds (bit_xor: in any order)."""
     return f"""(SELECT count(*) AS n, bit_xor(hashtextextended(t, 0)) AS a, bit_xor(hashtextextended(t, 1)) AS b
      FROM (SELECT ROW({row})::text AS t FROM {rows} OFFSET 0) r)"""
 
@@ -742,18 +713,20 @@ LEFT JOIN core.player_match_stats s ON s.season_id = lp.season_id AND s.match_id
 WHERE m.status = 'finished' AND {_AT} < %(now)s AND {_DAY} >= t.since AND (lp.is_starter OR s.minutes_played > 0)
   AND (m.home_team_id = ANY(club.ids) AND m.away_team_id = ANY(club.ids)) IS NOT TRUE
 GROUP BY 1, 2"""
-INJURIES = f"""
+INJURIES = DISPUTED + """
 SELECT i.player_id, i.kind::text, i.label, i.start_date, i.end_date FROM core.player_injuries i
 WHERE i.player_id = ANY(%s) AND i.source = 'transfermarkt' AND i.absent_since IS NULL AND i.start_date IS NOT NULL
-  AND i.kind IS DISTINCT FROM 'suspension' AND NOT {_QUARANTINED.format("i.player_id")}"""
-SUSPENSIONS = f"""
+  AND i.kind IS DISTINCT FROM 'suspension'
+  AND NOT EXISTS (SELECT 1 FROM disputed d WHERE d.entity_type = 'player' AND d.entity_id = i.player_id)"""
+SUSPENSIONS = DISPUTED + """
 SELECT u.player_id, u.label, u.start_date, u.end_date, u.competition_id,
   CASE WHEN u.matches_possible IS NOT NULL AND u.matches_missed IS NOT NULL THEN greatest(u.matches_possible - u.matches_missed, 0) END,
   (SELECT max(r.read_at) FROM core.provider_ids i
    JOIN ops.transfermarkt_reads r ON r.kind = 'suspensions' AND r.provider_key = i.provider_key AND r.read_at IS NOT NULL
    WHERE i.entity_type = 'player' AND i.provider = 'transfermarkt' AND i.is_current AND i.entity_id = u.player_id)
 FROM core.player_suspensions u
-WHERE u.player_id = ANY(%s) AND u.source = 'transfermarkt' AND u.absent_since IS NULL AND NOT {_QUARANTINED.format("u.player_id")}"""
+WHERE u.player_id = ANY(%s) AND u.source = 'transfermarkt' AND u.absent_since IS NULL
+  AND NOT EXISTS (SELECT 1 FROM disputed d WHERE d.entity_type = 'player' AND d.entity_id = u.player_id)"""
 # A player's latest line-up with a club (a national team's does not count), of a match kicked off before now. Only from
 # the first day of the windows he came in: he has a line-up there, so his latest is not before it. The matches since
 # `oldest`, the first of those days, are listed first, then their sheets read by match (SP-2): joined straight away, the
@@ -774,7 +747,7 @@ WHERE kept.is_national IS NOT TRUE
 ORDER BY lp.player_id, r.at DESC, r.id DESC"""
 # A club's current Transfermarkt squad, as api.team_absence_players reads it: the latest season held, its members not
 # marked absent, the club's link current and not in quarantine; with the day it was read.
-SQUADS = """
+SQUADS = DISPUTED + """
 SELECT i.entity_id, q.player_key, q.read_on
 FROM core.provider_ids i
 JOIN LATERAL (SELECT max(s.season_year) AS year FROM core.provider_squads s
@@ -782,13 +755,11 @@ JOIN LATERAL (SELECT max(s.season_year) AS year FROM core.provider_squads s
 JOIN core.provider_squads q ON q.provider = 'transfermarkt' AND q.club_key = i.provider_key AND q.season_year = last.year
   AND q.absent_since IS NULL
 WHERE i.entity_type = 'team' AND i.provider = 'transfermarkt' AND i.is_current AND i.entity_id = ANY(%s)
-  AND NOT EXISTS (SELECT 1 FROM ops.provider_links k WHERE k.entity_type = 'team' AND k.provider = 'transfermarkt'
-                  AND k.provider_key = i.provider_key AND k.quarantined_at IS NOT NULL)"""
-PLAYER_LINKS = """
+  AND NOT EXISTS (SELECT 1 FROM disputed d WHERE d.entity_type = 'team' AND d.entity_id = i.entity_id)"""
+PLAYER_LINKS = DISPUTED + """
 SELECT i.entity_id, i.provider_key FROM core.provider_ids i
 WHERE i.entity_type = 'player' AND i.provider = 'transfermarkt' AND i.is_current AND i.entity_id = ANY(%s)
-  AND NOT EXISTS (SELECT 1 FROM ops.provider_links k WHERE k.entity_type = 'player' AND k.provider = 'transfermarkt'
-                  AND k.provider_key = i.provider_key AND k.quarantined_at IS NOT NULL)"""
+  AND NOT EXISTS (SELECT 1 FROM disputed d WHERE d.entity_type = 'player' AND d.entity_id = i.entity_id)"""
 
 
 def _opta_fallback_spot(pos, x, y, opta_pos, opta_side, opta_sub, formation=None, *, source=None):
@@ -996,7 +967,7 @@ def _sides(targets, histories, facts, today, method):
         for p in tracked - gone:
             applies = [s for s in facts.suspensions.get(p, ()) if suspension_applies(s, t.competition_id, t.day, today)]
             if applies:
-                absent[p] = max(applies, key=lambda s: s["start"])
+                absent[p] = max(applies, key=_episode_key)
                 continue
             if p in came:
                 episode = injury_absence(facts.injuries.get(p, ()), facts.last_app.get((t.team_id, p)), t.day)
@@ -1021,16 +992,15 @@ def compute(conn, now, method=METHOD):
     return _sides(targets, histories, _facts(conn, now, targets, _scope(histories)), now.date(), method)
 
 
+PUBLISHED_SIDES = """
+SELECT match_id, team_id, season_id, side, method, basis_lineups, basis_from, basis_to, formation
+FROM agg.match_probable_lineups"""
+PUBLISHED_PLAYERS = _hashed("p.*", "agg.match_probable_lineup_players p")
+
+
 def _output_integrity(conn):
-    """Verify both agg.match_probable_lineups (including method) and child player rows."""
-    sides = set(conn.execute("SELECT match_id, team_id, method FROM agg.match_probable_lineups").fetchall())
-    player_sig = conn.execute(
-        """SELECT count(*),
-             coalesce(bit_xor(hashtext(match_id::text || ':' || team_id::text || ':' || player_id::text || ':'
-               || role || ':' || ord::text)), 0)
-           FROM agg.match_probable_lineup_players"""
-    ).fetchone()
-    return sides, player_sig
+    """Another worker may have changed any published detail. Only computed_at advances on a cache hit."""
+    return set(conn.execute(PUBLISHED_SIDES).fetchall()), conn.execute(PUBLISHED_PLAYERS).fetchone()
 
 
 def refresh(conn, now, method=METHOD):

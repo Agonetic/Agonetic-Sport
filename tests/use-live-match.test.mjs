@@ -31,15 +31,11 @@
 //  F4 A scores answer that comes after the page is ready is taken when it comes.
 import test from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { requireLocal as local } from "./support/compile.mjs";
 import { compile } from "./support/render-component.mjs";
 import * as realLiveClient from "../dashboard/frontend/src/services/live-client.js";
 
 process.env.NODE_ENV = "development";
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const local = createRequire(path.join(root, "dashboard/package.json"));
 const React = local("react");
 const { createRoot } = local("react-dom/client");
 const h = React.createElement;
@@ -1416,6 +1412,40 @@ test("hooks/useLiveScores.js: the events of the matches asked for stay from one 
   );
 });
 
+test("hooks/useLiveScores.js: restarting live tracking discards goals and their revision", async () => {
+  const id = "m_live01";
+  let score = { match: id, generation: 1, revision: 1, status: "in_play", score: { home: 1, away: 0 } };
+  const reads = [];
+  const stub = {
+    ...realLiveClient,
+    peekLiveConfig: () => CONFIG,
+    loadLiveConfig: async () => CONFIG,
+    readLiveScores: async () => ({ matches: { [id]: score } }),
+    readLive: async () => {
+      reads.push(score.generation);
+      return { ...score, events: score.generation === 1 ? [{ seq: 1, type: "goal" }] : [] };
+    },
+    subscribeLive: () => () => {},
+  };
+  await mountHook(
+    stub,
+    async ({ render, getState, clock }) => {
+      await render([id], true, [id]);
+      await flush();
+      assert.equal(getState()[id].events[0].type, "goal");
+      score = { match: id, generation: 2, revision: 0, status: "scheduled", score: null };
+      await clock.advanceBy(30_000);
+      assert.deepEqual(getState()[id], score);
+      assert.deepEqual(reads, [1]);
+      score = { ...score, revision: 1, status: "in_play", score: { home: 0, away: 0 } };
+      await clock.advanceBy(60_000);
+      assert.deepEqual(getState()[id], { ...score, events: [], eventsAt: 1 });
+      assert.deepEqual(reads, [1, 2]);
+    },
+    "hooks/useLiveScores.js",
+  );
+});
+
 test("hooks/useLiveScores.js: a full Saturday is followed match by match, and past the bound the caller's first ones are", async () => {
   // 108 matches in their live window at once on 31 October 2026; the ids' own order says nothing of which ones matter.
   const ids = Array.from({ length: 170 }, (_, i) => `m_${String(999_999 - i)}`);
@@ -1441,6 +1471,14 @@ test("hooks/useLiveScores.js: a full Saturday is followed match by match, and pa
       await flush();
       assert.ok(open.length < 200, "AppSync takes 200 subscriptions per connection");
       assert.deepEqual(open, [ids[169], ...ids.slice(0, open.length - 1)], "a match whose events are shown, then the caller's order");
+      const selected = ids.slice(85);
+      await render([...selected, ...ids.slice(0, 85)], true, [ids[169]]);
+      await flush();
+      assert.equal(open.length, 150);
+      assert.ok(selected.every((id) => open.includes(id)), "all 85 fixtures on the newly selected day have subscriptions");
+      await render(ids, true, [ids[169]]);
+      await flush();
+      assert.deepEqual(new Set(open), new Set([ids[169], ...ids.slice(0, 149)]), "the match showing events retains priority on return");
     },
     "hooks/useLiveScores.js",
   );

@@ -106,7 +106,7 @@ export function mailsOwed(sub, now, next = null) {
 /** The site the e-mails lead to, and read their picture from. */
 export const siteOf = (env) => env.VEGA_SITE_URL || "https://app.agonetic.com";
 
-/** Where the terms this subscription accepted are read. */
+/** The regional page linked from checkout and the confirmation. The archived edition supplies the text. */
 export const termsUrl = (sub, site) => site + (TERMS[sub.metadata?.vega_terms] ?? TERMS.eu);
 
 /** The language a subscriber bought in, one of ours. */

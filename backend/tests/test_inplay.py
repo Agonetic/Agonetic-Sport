@@ -10,6 +10,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vega import forecast, inplay
+if __package__:
+    from .score_draws import poisson_draw
+else:
+    from score_draws import poisson_draw
 
 MODEL = {"profile": [0.13, 0.14, 0.18, 0.16, 0.16, 0.16, 0.07], "down": 0.6, "up": 1.7}
 RHO = -0.03
@@ -182,27 +186,18 @@ class StepsTest(VectorAssertions):
         self.assertLessEqual(max(widths), 1024)
 
     def test_the_fit_finds_what_being_ahead_or_behind_changes(self):
-        from math import exp
-
         rng = random.Random(11)
         profile = MODEL["profile"]
         model = {"profile": profile, "down": 1.0, "up": 1.0}
         late = inplay.remaining(profile, 60, 0)
 
-        def drawn(mean):
-            limit, k, p = exp(-mean), 0, rng.random()
-            while p > limit:
-                k += 1
-                p *= rng.random()
-            return k
-
         matches = []
         for _ in range(4000):
             # Up to the hour the goals come at the forecast's rates; after it, a side ahead scores 0.7 times its rate, a side behind 1.3 times.
-            early = [drawn(1.5 * (1 - late)), drawn(1.2 * (1 - late))]
+            early = [poisson_draw(rng, 1.5 * (1 - late)), poisson_draw(rng, 1.2 * (1 - late))]
             ahead, behind = (1.0, 1.0) if early[0] == early[1] else (0.7, 1.3)
             factor = (ahead, behind) if early[0] > early[1] else (behind, ahead)
-            rest = [drawn(1.5 * late * factor[0]), drawn(1.2 * late * factor[1])]
+            rest = [poisson_draw(rng, 1.5 * late * factor[0]), poisson_draw(rng, 1.2 * late * factor[1])]
             events = [(30, 0, "goal", side) for side, n in zip(("home", "away"), early) for _ in range(n)]
             events += [(80, 0, "goal", side) for side, n in zip(("home", "away"), rest) for _ in range(n)]
             matches.append((1.5, 1.2, events))
@@ -224,18 +219,10 @@ class StepsTest(VectorAssertions):
         def goals(rate, start, factor):
             out = []
             for index, share in enumerate(profile):
-                lo, hi = (15 * index, 15 * (index + 1)) if index < 6 else (90, 98)
-                part = share if lo >= start else 0.0 if hi <= start else share * (hi - start) / (hi - lo) if index < 6 else share
-                lam, k, p, limit = rate * part * factor, 0, rng.random(), 0
-                from math import exp
-                limit = exp(-lam)
-                while p > limit:
-                    k += 1
-                    p *= rng.random()
-                for _ in range(k):
-                    m, a = minute_of(index)
-                    if m > start or index == 6:
-                        out.append((m, a))
+                # Both starts (0 and 30) are exact band boundaries. Even a zero-rate band draws once.
+                lam = rate * share * factor if 15 * index >= start else 0.0
+                for _ in range(poisson_draw(rng, lam)):
+                    out.append(minute_of(index))
             return out
 
         matches = []

@@ -227,8 +227,7 @@ class PureTest(unittest.TestCase):
             self.assertFalse(store.lease("m_aaaaaa", "me", 200, 100))
 
     def test_no_provider_no_feed(self):
-        os.environ.pop("V2_LIVE_PROVIDER", None)
-        self.assertEqual(main(["--once"]), 2)
+        self.assertEqual(main(["--once"], env={}), 2)
 
 
 @unittest.skipUnless(DSN, "requires VEGA_V2_LIVE_TEST_DSN")
@@ -293,11 +292,9 @@ class IngestorTest(unittest.TestCase):
         now = {"t": KICKOFF - timedelta(minutes=20)}
         ingestor = Ingestor(self.db, ReplayAdapter(FEED), store, publisher, clock=lambda: now["t"], log=lines.append, owner="first")
 
-        current = {"ingestor": ingestor}
-
         def at(minutes, who=None):
             now["t"] = KICKOFF + timedelta(minutes=minutes)
-            return (who or current["ingestor"]).step()
+            return (who or ingestor).step()
 
         # 20 minutes before kick-off: linked by date and team names (the other fixture is
         # not), and polled once: still scheduled, nothing to broadcast.
@@ -330,17 +327,16 @@ class IngestorTest(unittest.TestCase):
         self.assertEqual(len(store.events("m_live01")), 3)
         # The ingestor stops (crash): its lease expires and the next one takes the match
         # back at its last written revision.
-        now["t"] = KICKOFF + timedelta(minutes=83)
         second.adapter.played["f1"] = 4
         self.assertTrue(at(83, second))
-        message = publisher.sent[-1][1][0] if second.publisher is publisher else second.publisher.sent[-1][1][0]
+        message = second.publisher.sent[-1][1][0]
         self.assertEqual(message["revision"], 4)  # the whistle: a provisional result
         state = store.get_state("m_live01")
         self.assertEqual((state["status"], state["home_score"], state["away_score"], state["revision"]), ("finished", 2, 1, 4))
         self.assertTrue(state["finished_at"])
         self.assertEqual([e["seq"] for e in store.events("m_live01")], [1, 2, 3, 4, 5])
         self.assertEqual({s["team_id"]: s["total_shots"] for s in store.stats("m_live01")}, {"t_lyon01": 14, "t_psg001": 9})
-        ingestor = current["ingestor"] = second
+        ingestor = second
         sent = len(ingestor.publisher.sent)
         self.assertTrue(at(90))  # core has nothing yet: nothing moves, still busy
         self.assertEqual(len(ingestor.publisher.sent), sent)

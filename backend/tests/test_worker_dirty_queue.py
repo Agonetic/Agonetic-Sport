@@ -24,7 +24,7 @@ DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN")
 CS, MATCH = 10, 100
 
 
-@unittest.skipUnless(required(psycopg is not None and DSN, "psycopg, VEGA_V2_AGG_TEST_DSN"), "PG18 required")
+@required(psycopg is not None and DSN, "psycopg, VEGA_V2_AGG_TEST_DSN")
 class DirtyQueueTest(unittest.TestCase):
     def setUp(self):
         self.db = fresh(DSN, getattr(self, "db", None))

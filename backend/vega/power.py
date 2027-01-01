@@ -2494,9 +2494,13 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     graded = []  # (role, competition, minutes, C) of each player-match, for the match grades
     editions = []  # the edition's season of each player-match: where its grade is kept
     own_elos = []  # frozen pre-match own team Elo for Match Grade v2 metadata
+    national_teams = set()
     for i, r in enumerate(rows):
         scores, c = match_contribution(r, refs, block_cov=block_cov, scores=block_scores[i])
-        level = None if r["own_elo"] is None else r["minutes_played"] / 90 * (r["own_elo"] - centre[bool(r.get("national"))]) / 400
+        national = bool(r.get("national"))
+        if national:
+            national_teams.add(r["team_id"])
+        level = None if r["own_elo"] is None else r["minutes_played"] / 90 * (r["own_elo"] - centre[national]) / 400
         weight = weights.get(r["match_id"], 1.0)
         graded.append((r["role"], r.get("competition_id"), r["minutes_played"], c))
         editions.append(r["edition"])
@@ -2506,7 +2510,7 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
         rows[i] = block_scores[i] = None  # the match's row is its tuple from here on: the year is not held twice
     del rows
     scored, threshold = levels.season_players(
-        () if partial else matches, linked=linked, top=top, women=women, clubs=clubs, eligibility=eligibility,
+        () if partial else matches, linked=linked, top=top, women=women, clubs=clubs, national_teams=national_teams, eligibility=eligibility,
     )
     # Each match's grade (match_index): the year's own reference once it is over (kept), else the
     # year before's when it is over, kept or read from its player-matches (and then kept), else

@@ -1489,15 +1489,18 @@ def read(rows, *, centre=R_REF, faced=frozenset(), team_passes=None, samples=Tru
             lea[0] += m * ce_f
             lea[1] += m
             league_elo_buckets[r["player_id"]][round(ce_f, 2)] += m
-        if r["own_elo"] is not None:
-            own = float(r["own_elo"])
-            lg_val = float(comp_elo) if comp_elo is not None else own
-            entry = club[r["player_id"]]
-            entry[0] += m * (own - R_REF) / 400.0
-            entry[1] += m
+        # Persist the league context for next season even if club dominance is unknown.
+        lg_val = comp_elo if comp_elo is not None else r["own_elo"]
+        if lg_val is not None:
+            lg_val = float(lg_val)
             le = league_acc[r["player_id"]]
             le[0] += m * (lg_val - R_REF) / 400.0
             le[1] += m
+        if r["own_elo"] is not None:
+            own = float(r["own_elo"])
+            entry = club[r["player_id"]]
+            entry[0] += m * (own - R_REF) / 400.0
+            entry[1] += m
             de = dom_acc[r["player_id"]]
             de[0] += m * (own - lg_val) / 400.0
             de[1] += m
@@ -1743,7 +1746,7 @@ def unpack(kept):
     return out
 
 
-def season_players(matches, *, linked, top, women, clubs, eligibility=power.ELIGIBILITY):
+def season_players(matches, *, linked, top, women, clubs, national_teams=frozenset(), eligibility=power.ELIGIBILITY):
     """Aggregate the same appearances used for grades, before restricting Score Agonetic to clubs.
 
     The minutes threshold includes national-only players. A missing contribution does not
@@ -1767,7 +1770,8 @@ def season_players(matches, *, linked, top, women, clubs, eligibility=power.ELIG
     for row in players.values():
         teams, roles = row.pop("teams"), row.pop("roles")
         amounts = row.pop("amounts")
-        team = max(sorted(teams, key=str), key=teams.get)
+        # Internationals count for eligibility but only choose a team for national-only players.
+        team = max(sorted(teams, key=str), key=lambda t: (t not in national_teams, teams[t]))
         men = team not in women
         row.update(team=team, own=sum(amounts), matches=len(amounts),
                    role=max(sorted(roles), key=roles.get),

@@ -180,17 +180,17 @@ const config = {
   // own their freshness; this does not enable new route prefetch requests.
   experimental: {
     staleTimes: { dynamic: 240 },
-    // Keep small entries from paying for the styles of the match and scouting panels.
+    // Share styles across the assistant routes while keeping the full match board lazy.
     cssChunking: {
       type: "graph",
-      requestCost: 24_000,
+      requestCost: 105_000,
       weightDistribution: 0.1,
     },
     // Balance entry requests and shared chunks against the site-wide gzip
     // budget. Check both the home page and lazy match and scouting panels.
     turbopackChunking: {
       firstPageLoadPriority: 0.1,
-      requestCost: 12_000,
+      requestCost: 11_000,
       minChunkSize: 7_000,
       maxMergeChunkSize: 5_500,
     },

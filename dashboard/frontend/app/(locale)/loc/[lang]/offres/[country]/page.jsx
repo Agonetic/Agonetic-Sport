@@ -1,3 +1,4 @@
+import "../../assistant-styles.js";
 // The plans as a country with an offer of its own sees them: /offres there, by proxy.js (src/services/visitor-offer.js).
 import { notFound } from "next/navigation";
 import PlansPage, {

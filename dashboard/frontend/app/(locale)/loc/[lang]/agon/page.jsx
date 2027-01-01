@@ -1,3 +1,4 @@
+import "../assistant-styles.js";
 import {
   metadataOf,
   pageOf,

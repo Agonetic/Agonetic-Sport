@@ -5,7 +5,7 @@ import { cleanEntry } from "./research-storage.js";
 
 const KINDS = ["clubs", "players", "nations"];
 const FORM = 5;
-const PLAYED = 6;
+export const FOLLOWED_MATCHES = 6;
 /** Under these minutes a match has no grade, as on the rest of the site. */
 const GRADE_MINUTES = 20;
 /** A chance is worth telling from here. */
@@ -185,7 +185,7 @@ export function recentGrades(body, playerId) {
   return list(body?.appearances)
     .filter((a) => a.playerId === playerId && a.minutes > 0)
     .sort((a, b) => String(b.date).localeCompare(String(a.date)))
-    .slice(0, PLAYED)
+    .slice(0, FOLLOWED_MATCHES)
     .reverse()
     .map((a) => {
       const { home_team: home, away_team: away } =

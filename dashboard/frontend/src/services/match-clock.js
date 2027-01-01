@@ -12,14 +12,15 @@ const RANK = {
   penaltyshootout: 5,
 };
 const PLACES = ["first", "second", "extra", "extra", "penalties"];
-const keyOf = (period) => String(period).replace(/_/g, "").toLowerCase();
+export const periodKey = (period) =>
+  String(period).replace(/_/g, "").toLowerCase();
 const addedOf = (e) => e.minuteAdded ?? e.minute_added ?? 0;
 // Before 60, only the first half has added time.
 const isAdded = (e) => e.minute <= 60 && addedOf(e) > 0;
 
 // Without a period, the likeliest half for the minute.
 const rankOf = (e) =>
-  RANK[keyOf(e.period)] ||
+  RANK[periodKey(e.period)] ||
   (Number.isFinite(e.minute)
     ? e.minute <= 46 || isAdded(e)
       ? 1
@@ -34,7 +35,7 @@ export const placeOf = (e) => PLACES[rankOf(e) - 1];
 /** "first", "second" or "other", from the period, else from a minute that proves it; null when neither says. */
 export function halfOf(e) {
   const place = placeOf(e);
-  if (!RANK[keyOf(e.period)]) {
+  if (!RANK[periodKey(e.period)]) {
     // From 45 to 60, either half; past 90, stoppage or extra time.
     if (!place || e.minute > 90) return null;
     if (e.minute >= 45 && e.minute <= 60 && !isAdded(e)) return null;
@@ -58,7 +59,7 @@ export const byClock = (a, b) =>
 /** The minute as readers write it: its number, or "45+7" for 52 of the first half; null without one. */
 export function minuteOf(e) {
   const { minute } = e,
-    key = keyOf(e.period);
+    key = periodKey(e.period);
   if (!Number.isFinite(minute)) return null;
   if (RANK[key] === 5) return minute;
   const end =

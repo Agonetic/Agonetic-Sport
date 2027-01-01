@@ -1,38 +1,42 @@
 import { matchTimeline } from "./match-gaps.js";
+import { onPitch } from "./home-insights.js";
+import { periodKey } from "./match-clock.js";
+import { shotBlocked } from "./match-shots.js";
 import { withoutCompanionReds } from "../../../shared/player-discipline.js";
 /**
  * What the Board of a finished match shows at a minute: who is on the pitch and where, the score, the shots taken so
  * far, the win probability and the xG. Everything is read at one clock (`boardClock`), the added time after its half.
  */
-const half = (period) => {
-  const key = String(period || "")
-    .toLowerCase()
-    .replaceAll("_", "");
-  if (key.includes("extra")) return key.includes("first") ? 3 : 4;
-  return key.includes("first") ? 1 : key.includes("second") ? 2 : 0;
+const END = {
+  firsthalf: 45,
+  secondhalf: 90,
+  extrafirsthalf: 105,
+  extrasecondhalf: 120,
+  extratime: 120,
 };
 
 /** A minute on the board's line: 45+3 stays before the second half, 90+10 goes past the 90th. */
-export function boardClock(
-  { minute, minuteAdded, minute_added, period },
-  extra = false,
-) {
+export function boardClock(row, extra = false) {
+  const { minute, minuteAdded, minute_added } = row;
   if (!Number.isFinite(minute)) return null;
-  const part = half(period),
-    end = { 1: 45, 2: 90, 3: 105, 4: 120 }[part] ?? Infinity;
+  const key = periodKey(row.period),
+    end = END[key];
   const added =
     minuteAdded || minute_added || (minute > end ? minute - end : 0);
-  if (part === 2 && minute <= 45) return 45.95;
-  if (part >= 3 && minute <= 90) return 90.95;
-  if (part === 1 || part === 3 || (part === 2 && extra))
-    return Math.min(minute, end) + Math.min(0.9, added * 0.1);
-  return Math.min(minute, end) + added * 0.3;
+  if (end === 90 && minute <= 45) return 45.95;
+  if (key === "extrasecondhalf" && minute <= 105) return 105.95;
+  if (end > 90 && minute <= 90) return 90.95;
+  const followed = end === 45 || end === 105 || (end === 90 && extra);
+  return (
+    Math.min(minute, end ?? minute) +
+    (followed ? Math.min(0.9, added * 0.1) : added * 0.3)
+  );
 }
 
 const CARDS = { yellowcard: "yellow", secondyellow: "red", redcard: "red" };
 
 export function boardExtraTime(review, events, past) {
-  const extra = (row) => half(row?.period) >= 3;
+  const extra = (row) => END[periodKey(row?.period)] > 90;
   return Boolean(
     past?.extraTime ||
     review?.timeline?.extraTime ||
@@ -92,7 +96,7 @@ export function boardMoments(
       at,
       minute: row.minute,
       period: row.period,
-      added: row.minuteAdded || 0,
+      minuteAdded: row.minuteAdded,
       side: row.side,
       gains: row.ownGoal ? (row.side === "home" ? "away" : "home") : row.side,
       ownGoal: row.ownGoal,
@@ -109,13 +113,25 @@ export function boardMoments(
         !row.ownGoal && Number.isFinite(shot.x) && Number.isFinite(shot.y)
           ? { x: shot.x, y: shot.y }
           : null,
-      to:
-        shot.isBlocked && Number.isFinite(shot.blockedX)
+      to: shotBlocked(shot)
+        ? Number.isFinite(shot.blockedX) && Number.isFinite(shot.blockedY)
           ? { x: shot.blockedX, y: shot.blockedY }
-          : Number.isFinite(shot.goalY)
-            ? { x: 105, y: shot.goalY }
-            : null,
+          : null
+        : Number.isFinite(shot.goalY)
+          ? { x: 105, y: shot.goalY }
+          : null,
     });
+  }
+  // Both extra-time halves share a period. Keep the feed's order across the 105+ stoppage.
+  for (let i = moments.length - 2; i >= 0; i--) {
+    const m = moments[i],
+      next = moments[i + 1];
+    if (
+      m.at > next.at &&
+      m.fromEvent === next.fromEvent &&
+      periodKey(m.period) === "extratime"
+    )
+      m.at = next.at - 0.05;
   }
   withoutCompanionReds(events || []).forEach((event, i) => {
     const kind = CARDS[event.event_type]
@@ -133,7 +149,7 @@ export function boardMoments(
       at,
       minute: event.minute,
       period: event.period,
-      added: event.minute_added || 0,
+      minuteAdded: event.minute_added,
       side,
       card: CARDS[event.event_type],
       playerId: event.player?.id,
@@ -204,8 +220,10 @@ export const onHalf = ({ x, y }, side) => {
     : { x: 105 - depth, y: 68 - y * 68 };
 };
 /** A shot's place, taken towards the right, in metres on a pitch where the away side attacks to the left. */
-export const onBoard = ({ x, y }, side) =>
-  side === "home" ? { x, y: 68 - y } : { x: 105 - x, y };
+export function onBoard(point, side) {
+  const [x, y] = onPitch(point.x, point.y);
+  return side === "home" ? { x, y: 68 - y } : { x: 105 - x, y };
+}
 
 /** Each side's figures from the shots so far. */
 export function boardTotals(moments, at, coverage = {}) {
@@ -258,7 +276,7 @@ export function boardChances(points, moments) {
 
 /** The probability of each result at a minute, and the points of its curve with a step at each goal. */
 export const chancesAt = (points, at) =>
-  (points || []).filter((p) => p.minute <= at).at(-1) || null;
+  points?.findLast((p) => p.minute <= at) ?? null;
 export function chanceSteps(points) {
   return (points || []).flatMap((point, i) => {
     const before = points[i - 1];

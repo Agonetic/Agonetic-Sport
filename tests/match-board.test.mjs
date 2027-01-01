@@ -19,6 +19,8 @@ test("added time stays in its half, and the second half starts after the first",
   assert.equal(at(null, "FirstHalf"), null);
   assert.ok(at(45, "FirstHalf", 3) > 45 && at(45, "FirstHalf", 12) < at(46, "SecondHalf"));
   assert.equal(at(48, "FirstHalf"), at(45, "FirstHalf", 3), "a source that counts on");
+  assert.equal(at(48, "FIRST_HALF"), at(45, "FirstHalf", 3));
+  assert.ok(at(107, "extra_first_half") < at(105, "extra_second_half"));
   assert.ok(at(90, "SecondHalf", 10) > at(90, "SecondHalf", 1));
   assert.ok(at(44, "SecondHalf") < 46 && at(44, "SecondHalf") > at(45, "FirstHalf", 5));
 });
@@ -57,6 +59,20 @@ test("the two sides face each other: each attacks the other's goal", () => {
   assert.deepEqual([onBoard({ x: 100, y: 30 }, "home"), onBoard({ x: 100, y: 30 }, "away")], [{ x: 100, y: 38 }, { x: 5, y: 30 }]);
   const keeper = { x: 0.1, y: 0.5 };
   assert.deepEqual([onHalf(keeper, "home"), onHalf(keeper, "away")], [{ x: 5.5, y: 34 }, { x: 99.5, y: 34 }]);
+});
+
+test("shot places stay on the pitch without inventing half a blocked endpoint or changing the box count", () => {
+  const spots = {
+    1: { x: 87, y: 72.2, isBlocked: true, blockedX: 92, goalY: 23 },
+    2: { x: 108, y: 32, isBlocked: true, blockedX: 112, blockedY: -2, insideBox: false },
+  };
+  const moments = boardMoments(match, review([shot("1"), shot("2")], spots), []);
+  assert.deepEqual(onBoard(moments[0].from, "home"), { x: 87, y: 0 });
+  assert.equal(moments[0].to, null);
+  assert.deepEqual(onBoard(moments[1].to, "away"), { x: 0, y: 0 });
+  assert.equal(boardTotals(moments, 90).home.box, 0);
+  const blocked = boardMoments(match, review([shot("1")], { 1: { type: "BlockedShot", goalY: 23 } }), []);
+  assert.equal(blocked[0].to, null);
 });
 
 test("the figures so far: own goals and shots without a player are not a side's shots", () => {

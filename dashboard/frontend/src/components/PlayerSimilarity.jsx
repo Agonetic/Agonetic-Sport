@@ -74,11 +74,22 @@ export default function PlayerSimilarity({ profile, cohorts }) {
       both: !!remote && local?.rank <= LIMIT,
     };
   });
+  const posCol = role ? td("player.x.role") : td("player.x.atPosition");
+  const globalCol = td("player.x.overall");
+  const failed = (read.error || local.error) && (
+    <>
+      {read.error && <Missing read={read} title={globalCol} />}
+      {local.error && <Missing read={local} title={posCol} />}
+    </>
+  );
   if (!all.length)
-    return read.loading || local.loading ? (
-      <Skeleton label={td("player.loadingPeers")} lines={6} />
-    ) : (
-      <Missing read={read}>{td("player.sim.empty")}</Missing>
+    return (
+      failed ||
+      (read.loading || local.loading ? (
+        <Skeleton label={td("player.loadingPeers")} lines={6} />
+      ) : (
+        <Missing read={read}>{td("player.sim.empty")}</Missing>
+      ))
     );
   const both = all.filter((r) => r.both);
   const narrowed = mode === "both" && both.length > 0;
@@ -86,8 +97,6 @@ export default function PlayerSimilarity({ profile, cohorts }) {
   const active = rows.find((r) => r.id === choice) || rows[0];
   const fmt = (v, n = 0) =>
     Number.isFinite(v) ? formatLocalizedNumber(v, n, locale) : "—";
-  const posCol = role ? td("player.x.role") : td("player.x.atPosition");
-  const globalCol = td("player.x.overall");
   return (
     <div className="ps-cols ps-peers">
       <style>{`
@@ -110,6 +119,7 @@ export default function PlayerSimilarity({ profile, cohorts }) {
  @media(max-width:640px){.ps-peers .ps-peer-scroll{max-height:256px}.ps-peers .ps-peer-scroll table{font-size:12px}.ps-peers .ps-peer-scroll th:first-child{width:40%}}
  `}</style>
       <section>
+        {failed}
         <div className="ps-heading">
           <SelectPill
             label={td("player.overview.vegaByRole")}
@@ -170,10 +180,8 @@ export default function PlayerSimilarity({ profile, cohorts }) {
                       </span>
                     </button>
                   </th>
-                  <td>
-                    {answer === undefined ? "…" : fmt(r.remote?.similarity)}
-                  </td>
-                  <td>{fmt(r.local?.similarity, 1)}</td>
+                  <td>{read.loading ? "…" : fmt(r.remote?.similarity)}</td>
+                  <td>{local.loading ? "…" : fmt(r.local?.similarity, 1)}</td>
                   <td>{fmt(r.local?.profile.minutes ?? r.raw?.minutes)}</td>
                 </tr>
               ))}
@@ -189,6 +197,7 @@ export default function PlayerSimilarity({ profile, cohorts }) {
         cohorts={cohorts}
         active={active}
         answer={answer}
+        pending={local.loading}
         posCol={posCol}
         globalCol={globalCol}
       />

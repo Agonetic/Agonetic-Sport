@@ -29,11 +29,8 @@ import {
 } from "../services/account-onboarding.js";
 import { searchIdentities } from "../services/global-search-client.js";
 import { json } from "../services/resources.js";
-import { toContract } from "../services/user-preferences.js";
-import {
-  readPreferredCompetition,
-  readTheme,
-} from "../services/local-preferences.js";
+import { currentContract, toContract } from "../services/user-preferences.js";
+import { dialogOpener } from "../services/dialog-opener.js";
 import { normalizeText } from "../model.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { useI18nExtra } from "../i18n/extra-client.js";
@@ -69,6 +66,83 @@ function formatClubSubtitle(subtitle, lang) {
     : subtitle;
 }
 
+const EMPTY = [];
+
+function useSuggestions(url, normalize) {
+  const [answer, setAnswer] = useState(null);
+  useEffect(() => {
+    if (!url) return;
+    let active = true;
+    json(url)
+      .then(normalize)
+      .catch(() => EMPTY)
+      .then((items) => {
+        if (active) setAnswer({ url, items });
+      });
+    return () => {
+      active = false;
+    };
+  }, [url, normalize]);
+  return answer?.url === url ? answer.items : null;
+}
+
+// During the debounce keep matching suggestions, but never offer hits from a different query or season.
+function useChoices(query, season, normalize, suggestions, picked) {
+  const q = query.trim();
+  const enabled = !!season && q.length >= 2;
+  const [answer, setAnswer] = useState(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      searchIdentities(q, season, { signal: controller.signal })
+        .then(normalize)
+        .catch(() => EMPTY)
+        .then((items) => {
+          if (!controller.signal.aborted) setAnswer({ q, season, items });
+        });
+    }, 180);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [enabled, q, season, normalize]);
+  const hits =
+    enabled && answer?.q === q && answer.season === season
+      ? answer.items
+      : null;
+  const visible = useMemo(() => {
+    const local = filterOnboardingItems(suggestions, q);
+    if (!q) {
+      const extra = [...picked.values()].filter(
+        (p) => !local.some((c) => c.id === p.id),
+      );
+      return [...extra, ...local];
+    }
+    if (!hits) return local;
+    const seen = new Set(hits.map((item) => item.id));
+    return [...hits, ...local.filter((item) => !seen.has(item.id))];
+  }, [hits, q, suggestions, picked]);
+  return [visible, enabled && !hits];
+}
+
+const entryKey = (list, item) => `${list.id}:${item.kind}:${item.id}`;
+
+// Retry from the latest lists without the entries this dialog added provisionally.
+// Existing favourites and changes made alongside this draft must survive.
+function beforeDraft(data, pending) {
+  if (!pending?.size) return data;
+  return {
+    ...data,
+    lists: data.lists.map((list) => ({
+      ...list,
+      entries: list.entries.filter(
+        (item) => !pending.has(entryKey(list, item)),
+      ),
+    })),
+  };
+}
+
 export default function AccountOnboardingDialog() {
   useI18nExtra();
   const f = useFootball();
@@ -79,7 +153,7 @@ export default function AccountOnboardingDialog() {
 
   const [step, setStep] = useState(0);
   const [teamTab, setTeamTab] = useState("clubs");
-  const [clubKnown, setClubKnown] = useState(false);
+  const [clubKnown, setClubKnown] = useState(null);
   const [compQuery, setCompQuery] = useState("");
   const [teamQuery, setTeamQuery] = useState("");
   const [playerQuery, setPlayerQuery] = useState("");
@@ -95,22 +169,36 @@ export default function AccountOnboardingDialog() {
   const [pickedNations, setPickedNations] = useState(() => new Map());
   const [pickedPlayers, setPickedPlayers] = useState(() => new Map());
 
-  // Curated suggestions from cached public endpoints.
-  const [suggestedClubs, setSuggestedClubs] = useState([]);
-  const [suggestedNations, setSuggestedNations] = useState([]);
-  const [suggestedPlayers, setSuggestedPlayers] = useState([]);
-  const [suggestionsReady, setSuggestionsReady] = useState({
-    clubs: false,
-    nations: false,
-    players: false,
-  });
+  const source = (path, params) =>
+    season ? `/api/${path}?${new URLSearchParams(params)}` : null;
+  const suggestedClubs = useSuggestions(
+    source("rankings/power", { kind: "clubs", season, limit: "24" }),
+    normalizeSuggestedClubs,
+  );
+  const suggestedNations = useSuggestions(
+    source("nations", { season }),
+    normalizeSuggestedNations,
+  );
+  const suggestedPlayers = useSuggestions(
+    source("rankings/level", { season, universe: "men", limit: "24" }),
+    normalizeSuggestedPlayers,
+  );
+  const [visibleClubs, searchingClubs] = useChoices(
+    teamTab === "clubs" ? teamQuery : "",
+    season,
+    normalizeSuggestedClubs,
+    suggestedClubs,
+    pickedClubs,
+  );
+  const [visiblePlayers, searchingPlayers] = useChoices(
+    playerQuery,
+    season,
+    normalizeSuggestedPlayers,
+    suggestedPlayers,
+    pickedPlayers,
+  );
 
-  // Live search results from /api/search for clubs & players.
-  const [clubSearch, setClubSearch] = useState(null);
-  const [playerSearch, setPlayerSearch] = useState(null);
-  const [searchingClubs, setSearchingClubs] = useState(false);
-  const [searchingPlayers, setSearchingPlayers] = useState(false);
-
+  const pendingSave = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -119,99 +207,15 @@ export default function AccountOnboardingDialog() {
 
   // Lock page scroll while the modal is open and move keyboard focus inside.
   useEffect(() => {
+    const opener = dialogOpener();
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     dialogRef.current?.focus({ preventScroll: true });
     return () => {
       document.body.style.overflow = previous;
+      if (opener?.isConnected) opener.focus?.({ preventScroll: true });
     };
   }, []);
-
-  // Load curated top clubs, nations, and players once from cached public reads (B7: fail silently).
-  useEffect(() => {
-    if (!season) return undefined;
-    let alive = true;
-    const qs = (params) => new URLSearchParams(params).toString();
-    json(`/api/rankings/power?${qs({ kind: "clubs", season, limit: "24" })}`)
-      .then((body) => alive && setSuggestedClubs(normalizeSuggestedClubs(body)))
-      .catch(() => {})
-      .finally(
-        () => alive && setSuggestionsReady((s) => ({ ...s, clubs: true })),
-      );
-    json(`/api/nations?${qs({ season })}`)
-      .then(
-        (body) => alive && setSuggestedNations(normalizeSuggestedNations(body)),
-      )
-      .catch(() => {})
-      .finally(
-        () => alive && setSuggestionsReady((s) => ({ ...s, nations: true })),
-      );
-    json(`/api/rankings/level?${qs({ season, universe: "men", limit: "24" })}`)
-      .then(
-        (body) => alive && setSuggestedPlayers(normalizeSuggestedPlayers(body)),
-      )
-      .catch(() => {})
-      .finally(
-        () => alive && setSuggestionsReady((s) => ({ ...s, players: true })),
-      );
-    return () => {
-      alive = false;
-    };
-  }, [season]);
-
-  // Debounced live search for clubs when user types 2+ characters.
-  useEffect(() => {
-    const q = teamQuery.trim();
-    if (teamTab !== "clubs" || q.length < 2 || !season) {
-      setClubSearch(null);
-      setSearchingClubs(false);
-      return undefined;
-    }
-    const controller = new AbortController();
-    setSearchingClubs(true);
-    const timer = window.setTimeout(() => {
-      searchIdentities(q, season, { signal: controller.signal })
-        .then(
-          (body) =>
-            !controller.signal.aborted &&
-            setClubSearch(normalizeSuggestedClubs(body)),
-        )
-        .catch(() => !controller.signal.aborted && setClubSearch(null))
-        .finally(() => !controller.signal.aborted && setSearchingClubs(false));
-    }, 180);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [teamTab, teamQuery, season]);
-
-  // Debounced live search for players when user types 2+ characters.
-  useEffect(() => {
-    const q = playerQuery.trim();
-    if (q.length < 2 || !season) {
-      setPlayerSearch(null);
-      setSearchingPlayers(false);
-      return undefined;
-    }
-    const controller = new AbortController();
-    setSearchingPlayers(true);
-    const timer = window.setTimeout(() => {
-      searchIdentities(q, season, { signal: controller.signal })
-        .then(
-          (body) =>
-            !controller.signal.aborted &&
-            setPlayerSearch(normalizeSuggestedPlayers(body)),
-        )
-        .catch(() => !controller.signal.aborted && setPlayerSearch(null))
-        .finally(
-          () => !controller.signal.aborted && setSearchingPlayers(false),
-        );
-    }, 180);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [playerQuery, season]);
 
   // Competitions catalog & Europe preset.
   const detailedCompetitions = useMemo(() => {
@@ -252,27 +256,10 @@ export default function AccountOnboardingDialog() {
     );
   }, [detailedCompetitions, compQuery, lang]);
 
-  // Visible clubs: merge remote search hits (first) + local matches from curated + picked items.
-  const visibleClubs = useMemo(() => {
-    const local = filterOnboardingItems(suggestedClubs, teamQuery);
-    const base = clubSearch ? [...clubSearch, ...local] : local;
-    if (!teamQuery.trim()) {
-      // Keep picked items that came from search visible at top of curated list.
-      const extra = [...pickedClubs.values()].filter(
-        (p) => !base.some((c) => c.id === p.id),
-      );
-      return [...extra, ...base];
-    }
-    const seen = new Set();
-    return base.filter((item) =>
-      seen.has(item.id) ? false : (seen.add(item.id), true),
-    );
-  }, [suggestedClubs, clubSearch, teamQuery, pickedClubs]);
-
   // Visible nations: localize names and filter locally.
   const localizedNations = useMemo(
     () =>
-      suggestedNations.map((n) => {
+      (suggestedNations ?? EMPTY).map((n) => {
         const french = nationName(n.name);
         return {
           ...n,
@@ -295,27 +282,12 @@ export default function AccountOnboardingDialog() {
     ];
   }, [localizedNations, teamQuery, pickedNations]);
 
-  // Visible players: remote search hits (first) + local matches from curated.
-  const visiblePlayers = useMemo(() => {
-    const local = filterOnboardingItems(suggestedPlayers, playerQuery);
-    const base = playerSearch ? [...playerSearch, ...local] : local;
-    if (!playerQuery.trim()) {
-      const extra = [...pickedPlayers.values()].filter(
-        (p) => !base.some((c) => c.id === p.id),
-      );
-      return [...extra, ...base];
-    }
-    const seen = new Set();
-    return base.filter((item) =>
-      seen.has(item.id) ? false : (seen.add(item.id), true),
-    );
-  }, [suggestedPlayers, playerSearch, playerQuery, pickedPlayers]);
-
   // B11: whether clubs are still to be asked for is settled on leaving « Bienvenue », once the saved list is known.
   const goTo = (next) => {
-    if (step === 0 && next > 0 && followsClub(research?.data)) {
-      setClubKnown(true);
-      setTeamTab("nations");
+    if (step === 0 && next > 0 && clubKnown === null) {
+      const known = followsClub(research?.data);
+      setClubKnown(known);
+      if (known) setTeamTab("nations");
     }
     setStep(next);
   };
@@ -368,36 +340,27 @@ export default function AccountOnboardingDialog() {
       selectedIds: [...selectedLeagues],
       europeIds,
     });
-    const additions = [
-      ...[...pickedClubs.values()].map((c) => ({
-        id: c.id,
-        kind: "clubs",
-        name: c.name,
-        imageUrl: c.imageUrl,
-      })),
-      ...[...pickedNations.values()].map((n) => ({
-        id: n.id,
-        kind: "nations",
-        name: n.name,
-        imageUrl: n.imageUrl,
-      })),
-      ...[...pickedPlayers.values()].map((p) => ({
-        id: p.id,
-        kind: "players",
-        name: p.name,
-        season,
-        imageUrl: p.imageUrl,
-      })),
-    ];
-
     const currentResearch = research?.data;
+    const base = beforeDraft(currentResearch, pendingSave.current);
     const nextResearch = mergeOnboardingEntries(
-      currentResearch,
-      additions,
+      base,
+      [
+        ...pickedClubs.values(),
+        ...pickedNations.values(),
+        ...pickedPlayers.values(),
+      ],
       season,
     );
     const hasResearchChanges = nextResearch !== currentResearch;
-    const hasChanges = Boolean(prefPatch) || hasResearchChanges;
+    // A prior attempt may have changed the local list before the account refused its save.
+    const hasChanges =
+      !!pendingSave.current || Boolean(prefPatch) || hasResearchChanges;
+    const before = hasChanges && currentContract();
+    if (hasChanges && !before) {
+      setError(t("onboarding.saveError"));
+      setBusy(false);
+      return;
+    }
 
     let nextPreferences = f.preferences;
     if (prefPatch) {
@@ -420,10 +383,9 @@ export default function AccountOnboardingDialog() {
 
     const nextContract = hasChanges
       ? toContract({
+          ...before,
           preferences: nextPreferences,
           research: nextResearch,
-          theme: readTheme(),
-          competition: readPreferredCompetition(),
         })
       : null;
 
@@ -432,6 +394,14 @@ export default function AccountOnboardingDialog() {
       contract: nextContract,
     });
     if (!result.ok) {
+      if (hasChanges) {
+        // mergeOnboardingEntries only appends entries to an existing list.
+        pendingSave.current = new Set();
+        for (const [i, list] of nextResearch.lists.entries()) {
+          for (const item of list.entries.slice(base.lists[i].entries.length))
+            pendingSave.current.add(entryKey(list, item));
+        }
+      }
       setError(result.error?.message || t("onboarding.saveError"));
       setBusy(false);
     }
@@ -440,6 +410,22 @@ export default function AccountOnboardingDialog() {
   // B9: Escape skips when idle.
   useEffect(() => {
     const onKey = (event) => {
+      const card = dialogRef.current;
+      if (event.key === "Tab" && card) {
+        const controls = card.querySelectorAll("button:enabled,input:enabled");
+        const first = controls[0] ?? card,
+          last = controls[controls.length - 1] ?? card;
+        const active = document.activeElement;
+        if (
+          !card.contains(active) ||
+          active === card ||
+          active === (event.shiftKey ? first : last)
+        ) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+        return;
+      }
       if (event.key !== "Escape" || busy) return;
       event.preventDefault();
       handleSkip();
@@ -486,6 +472,7 @@ export default function AccountOnboardingDialog() {
       <Search size={14} strokeWidth={1.9} aria-hidden="true" />
       <input
         type="search"
+        disabled={busy}
         aria-label={
           teamTab === "clubs"
             ? t("clubs.searchAria")
@@ -589,6 +576,7 @@ export default function AccountOnboardingDialog() {
                   >
                     <button
                       type="button"
+                      disabled={busy}
                       aria-pressed={selectedLeagues.size === 0}
                       onClick={() => {
                         setCompTouched(true);
@@ -599,6 +587,7 @@ export default function AccountOnboardingDialog() {
                     </button>
                     <button
                       type="button"
+                      disabled={busy}
                       aria-pressed={isEurope}
                       onClick={() => {
                         setCompTouched(true);
@@ -612,6 +601,7 @@ export default function AccountOnboardingDialog() {
                     <Search size={14} strokeWidth={1.9} aria-hidden="true" />
                     <input
                       type="search"
+                      disabled={busy}
                       aria-label={t("ui.searchCompetitionAria")}
                       placeholder={t("onboarding.searchPlaceholder")}
                       value={compQuery}
@@ -631,6 +621,7 @@ export default function AccountOnboardingDialog() {
                         key={competition.id}
                         type="button"
                         className="onb-tile"
+                        disabled={busy}
                         data-id={competition.id}
                         aria-pressed={selected}
                         onClick={() => toggleLeague(competition.id)}
@@ -679,6 +670,7 @@ export default function AccountOnboardingDialog() {
                     >
                       <button
                         type="button"
+                        disabled={busy}
                         aria-pressed={teamTab === "clubs"}
                         onClick={() => {
                           setTeamTab("clubs");
@@ -690,6 +682,7 @@ export default function AccountOnboardingDialog() {
                       </button>
                       <button
                         type="button"
+                        disabled={busy}
                         aria-pressed={teamTab === "nations"}
                         onClick={() => {
                           setTeamTab("nations");
@@ -719,6 +712,7 @@ export default function AccountOnboardingDialog() {
                             key={club.id}
                             type="button"
                             className="onb-tile"
+                            disabled={busy}
                             data-id={club.id}
                             aria-pressed={selected}
                             onClick={() => toggleMapItem(setPickedClubs, club)}
@@ -747,7 +741,7 @@ export default function AccountOnboardingDialog() {
                       })}
                       {!visibleClubs.length && (
                         <p className="onb-empty">
-                          {searchingClubs || !suggestionsReady.clubs
+                          {searchingClubs || !suggestedClubs
                             ? t("clubs.loadingClubs")
                             : t("onboarding.noClubsFound")}
                         </p>
@@ -762,6 +756,7 @@ export default function AccountOnboardingDialog() {
                             key={nation.id}
                             type="button"
                             className="onb-tile"
+                            disabled={busy}
                             data-id={nation.id}
                             aria-pressed={selected}
                             onClick={() =>
@@ -790,7 +785,7 @@ export default function AccountOnboardingDialog() {
                       })}
                       {!visibleNations.length && (
                         <p className="onb-empty">
-                          {!suggestionsReady.nations
+                          {!suggestedNations
                             ? t("nations.loading")
                             : t("nations.emptyFiltered")}
                         </p>
@@ -811,6 +806,7 @@ export default function AccountOnboardingDialog() {
                   <Search size={14} strokeWidth={1.9} aria-hidden="true" />
                   <input
                     type="search"
+                    disabled={busy}
                     aria-label={t("onboarding.searchPlayerAria")}
                     placeholder={t("onboarding.searchPlayerPlaceholder")}
                     value={playerQuery}
@@ -829,6 +825,7 @@ export default function AccountOnboardingDialog() {
                         key={player.id}
                         type="button"
                         className="onb-tile"
+                        disabled={busy}
                         data-id={player.id}
                         aria-pressed={selected}
                         onClick={() => toggleMapItem(setPickedPlayers, player)}
@@ -853,7 +850,7 @@ export default function AccountOnboardingDialog() {
                   })}
                   {!visiblePlayers.length && (
                     <p className="onb-empty">
-                      {searchingPlayers || !suggestionsReady.players
+                      {searchingPlayers || !suggestedPlayers
                         ? t("players.loadingPlayers")
                         : t("onboarding.noPlayersFound")}
                     </p>

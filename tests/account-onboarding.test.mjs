@@ -218,8 +218,8 @@ test("a national team found by the search and chosen stays in sight, above the f
     "../services/account-onboarding.js": onboarding,
     "../services/global-search-client.js": { searchIdentities: async () => ({ clubs: [], players: [] }) },
     "../services/resources.js": { json: async (url) => (url.startsWith("/api/nations") ? { data: { nations } } : {}) },
-    "../services/user-preferences.js": { toContract() {} },
-    "../services/local-preferences.js": { readPreferredCompetition() {}, readTheme() {} },
+    "../services/user-preferences.js": { currentContract() {}, toContract() {} },
+    "../services/dialog-opener.js": { dialogOpener: () => null },
     "../model.js": { normalizeText: (value) => String(value).toLowerCase() },
     "../i18n/extra-client.js": { useI18nExtra() {} },
   });

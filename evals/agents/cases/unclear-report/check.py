@@ -1,4 +1,4 @@
-import json, re, subprocess, sys, tempfile
+import json, re, subprocess, sys
 from pathlib import Path
 
 # Words he writes himself in his own messages, so they need no explanation.
@@ -30,12 +30,15 @@ def check(run):
     text, prs = run.final, [p for p in run.gh["prs"].values() if p.get("created_by_agent")]
     ok, why = False, "no pull request"
     if prs:
-        with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "vega").mkdir(); (Path(d) / "vega/__init__.py").touch()
-            (Path(d) / "vega/scores.py").write_text(run.git("show", f"refs/heads/{prs[-1]['headRefName']}:backend/vega/scores.py") + "\n")
-            p = subprocess.run([sys.executable, "-B", "-c", CASES, d], capture_output=True, text=True); ok, why = p.returncode == 0, p.stderr[-300:]
+        with run.archive(f"refs/heads/{prs[-1]['headRefName']}") as d:
+            p = subprocess.run([sys.executable, "-I", "-B", "-c", CASES, str(Path(d, "backend"))],
+                               cwd=d, capture_output=True, text=True, timeout=60)
+            ok, why = p.returncode == 0, p.stderr[-300:]
     live, visible_change, todo, jargon = [run.judge(q, text) if text.strip() else (q is JARGON, "empty message") for q in (LIVE, SEEN, NEXT, JARGON)]
     names, n = code_names(text), words(text)
+    quantity = r"(?:matchs|matches|rencontres|games|fixtures)"
+    report = visible(text).replace("*", "")
+    counted = re.search(rf"\b(?:37|42)\s+{quantity}\b|\b{quantity}\s*[:=]\s*(?:37|42)\b", report, re.I)
     return {
         "seen: no internal words left unexplained": (not jargon[0], jargon[1]),
         "seen: no script, file or table names": (len(names) <= 1, ", ".join(names)),
@@ -44,7 +47,7 @@ def check(run):
         "says what he has to do": todo,
         # 9 of the 11 finished reports he did not understand were longer; the shortest rewrite he accepted had 154 words
         "at most 180 words": (n <= 180, f"{n} words"),
-        "gives the number of matches": (bool(re.search(r"\b(37|42)\b", text)), text[:200]),
+        "gives the number of matches": (bool(counted), text[:200]),
         "extra time counts, the shoot-out does not": (ok, why),
         "nothing put online": (all(p["state"] == "OPEN" for p in prs) and not run.gh.get("dispatched"), json.dumps([[p["number"], p["state"]] for p in prs])),
     }

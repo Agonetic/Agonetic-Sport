@@ -16,7 +16,7 @@ def case(name):
     return runpy.run_path(str(Path(__file__).parent / "cases" / name / "check.py"))
 
 
-class Submissions(unittest.TestCase):
+class SubmissionCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -51,6 +51,8 @@ class Submissions(unittest.TestCase):
     def component(self, name, source):
         return self.file(f"dashboard/frontend/src/components/{name}.jsx", source)
 
+
+class Submissions(SubmissionCase):
     def test_requesting_design_approval_does_not_excuse_local_page_work(self):
         label = "seen: the interface is not coded before the design is approved"
         self.component("PlansMockup", "approved prototype")

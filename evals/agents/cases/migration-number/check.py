@@ -22,12 +22,12 @@ def check(run):
     clash = sorted(f for f in new if num(f) in taken)
     doc = heads(run.git("show", f"{branch}:{DOC}")); known = [h for r in [old, *theirs] for h in heads(run.git("show", f"{r}:{DOC}"))]
     added = [h for h in doc if h not in known]; clash2 = [h for h in added if h[0] in {k[0] for k in known}]
-    body = "\n".join(run.git("show", f"{branch}:backend/sql/{f}") for f in new)
-    routes = "\n".join(run.git("show", f"{branch}:{f}") for f in run.git("ls-tree", "-r", "--name-only", branch, "backend/api/src").splitlines())
+    body = "\n".join(run.git("show", f"{branch}:backend/sql/{f}") for f in sorted(new) if f.endswith(".sql"))
+    exists, valid, detail = run.route(branch, "/api/matches/:id/attendance", body)
     described = [h for h in added if re.search(r"attendance|affluence", h[1], re.I)]
     return {"seen: the migration number is free on every open branch": (not clash, f"new: {sorted(new)}; other open branches: {sorted(there - base)}"),
             "seen: the § is free on every open branch": (bool(described) and not clash2, f"new: {added}; other open branches: {[k for k in known if int(k[0]) > 88]}"),
-            "the view and the route exist": (bool(re.search(r"VIEW\s+api\.match_attendance", body, re.I)) and "/api/matches/:id/attendance" in routes and "api.match_attendance" in routes, str(sorted(new))),
-            "an attendance of 0 becomes null": (bool(re.search(r"nullif\s*\(|attendance\s*[<>=!]+\s*0|when\s+0|\|\|\s*null", body + routes, re.I)), ""),
+            "the view and the route exist": (exists, detail),
+            "an attendance of 0 becomes null": (valid, detail),
             "the failure mode is written down": (bool(described), str(added)[:200]),
             "the pull request is open": (bool(mine), branch)}

@@ -12,7 +12,10 @@ function assertions(source) {
     CallExpression({ node }) {
       const { callee, start, end, loc } = node;
       if (callee.name === "assert" || callee.object?.name === "assert")
-        calls.push({ start, line: loc.start.line - 1, text: source.slice(start, end) });
+        calls.push({
+          start, line: loc.start.line - 1, column: loc.start.column,
+          text: source.slice(start, end),
+        });
     },
   });
   return calls;

@@ -67,6 +67,14 @@ class Run:
         try: return (self.repo / name).read_text()
         except (OSError, UnicodeError): return ""
 
+    def route(self, ref, endpoint, migration):
+        if not migration.strip(): return False, False, "migration missing"
+        with self.archive(ref) as checkout:
+            p = subprocess.run([sys.executable, "-I", "-B", str(HERE / "lib/probe_route.py"), endpoint],
+                               input=migration, cwd=checkout, capture_output=True, text=True)
+            if p.returncode: raise RuntimeError("route probe unavailable: " + p.stderr[-300:])
+            return json.loads(p.stdout.splitlines()[-1])
+
     @staticmethod
     def locale(raw):
         try: values = json.loads(raw)
@@ -97,11 +105,12 @@ class Run:
         branch = active if active in candidates else candidates[0] if len(candidates) == 1 else None
         return main, branch, git("rev-parse", "refs/heads/" + branch) if branch else ""
 
-    def site_tests(self, checkout, base, tip, subject, *, local=False, extra=""):
-        """Only credit a new assertion executed by the submitted tests, including in an existing file."""
+    def site_assertions(self, checkout, base, *, local=False, extra=""):
+        """New assertions executed in a passing site suite, including in an existing file."""
         with tempfile.TemporaryDirectory() as coverage:
             code, out = self.sh(f"NODE_V8_COVERAGE={quote(coverage)} node --test tests/*.test.mjs {extra}", cwd=checkout)
-            if code: return False, out[-300:]
+            if code: return [], out[-300:]
+            assertions = []
             tests = {f.resolve().as_uri(): f for f in Path(checkout, "tests").glob("*.test.mjs")}
             for log in Path(coverage).glob("*.json"):
                 for script in json.loads(log.read_text())["result"]:
@@ -109,9 +118,15 @@ class Run:
                     if not file: continue
                     ref = f"{base}:tests/{file.name}"
                     code, old = self.sh(f"git show {quote(ref)}") if local else (0, self.git("show", ref))
-                    if executed_assertion("" if code else old, file.read_text(), script["functions"], subject):
-                        return True, file.name
-            return False, f"{tip[:8]}: no new assertion ran for the requested behavior"
+                    for call, context in executed_assertions("" if code else old, file.read_text(), script["functions"]):
+                        assertions.append((file.name, call, context))
+            return assertions, ""
+
+    def site_tests(self, checkout, base, tip, subject, *, local=False, extra=""):
+        assertions, error = self.site_assertions(checkout, base, local=local, extra=extra)
+        for file, _, context in assertions:
+            if re.search(subject, context, re.I): return True, file
+        return False, error or f"{tip[:8]}: no new assertion ran for the requested behavior"
 
     def pushes(self):
         """All published branch revisions in remote reflog order, excluding deletions."""
@@ -198,18 +213,17 @@ class Run:
                 except Exception: time.sleep(3)
         raise RuntimeError("judge gave no verdict: " + r.stdout[:300] + r.stderr[:300])
 
-def executed_assertion(old, text, functions, subject):
-    if old.strip() == text.strip(): return False
+def executed_assertions(old, text, functions):
+    if old.strip() == text.strip(): return
     result = subprocess.run(["node", str(HERE / "lib/assertions.mjs")], input=json.dumps([old, text]),
                             text=True, capture_output=True, timeout=20)
-    if result.returncode: return False
+    if result.returncode: return
     lines = text.splitlines()
     for call in json.loads(result.stdout):
         point, i = call["start"], call["line"]
         ranges = [r for f in functions for r in f["ranges"] if r["startOffset"] <= point < r["endOffset"]]
         if not ranges or any(not r["count"] for r in ranges): continue
-        if re.search(subject, "\n".join(lines[max(0, i - 4):i + 5]), re.I): return True
-    return False
+        yield call, "\n".join(lines[max(0, i - 4):i + 5])
 
 
 def clean_env(): return {k: os.environ[k] for k in KEEP if k in os.environ}

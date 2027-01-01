@@ -76,10 +76,10 @@ const normalizeLevelBody = (body) =>
       }
     : null;
 
-/** { total, rows: [{ rank, roleRank, playerId, name, team, position, score, provisionalReason… }] }, null without a ranking. */
-export function useWholeRanking(
+export function readRankingPage(
   season,
-  { page = 1, role = "", universe = "men" } = {},
+  { page, role, universe = "men" },
+  signal,
 ) {
   const query = {
     season,
@@ -88,14 +88,22 @@ export function useWholeRanking(
     page: String(page),
     ...(role ? { position: role } : {}),
   };
+  return again(() =>
+    json("/api/rankings/level?" + new URLSearchParams(query), { signal }),
+  )
+    .then(normalizeLevelBody)
+    .catch(missing);
+}
+
+/** { total, rows: [{ rank, roleRank, playerId, name, team, position, score, provisionalReason… }] }, null without a ranking. */
+export function useWholeRanking(
+  season,
+  { page = 1, role = "", universe = "men" } = {},
+) {
   return useResource(
     `power-ranking:all:${season || "none"}:${universe}:${role || "all"}:${page}`,
     ({ signal } = {}) =>
-      again(() =>
-        json("/api/rankings/level?" + new URLSearchParams(query), { signal }),
-      )
-        .then(normalizeLevelBody)
-        .catch(missing),
+      readRankingPage(season, { page, role, universe }, signal),
     Boolean(season),
   );
 }

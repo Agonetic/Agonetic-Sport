@@ -1233,6 +1233,7 @@ const PEER_GROUP_KEYS = Object.freeze({
   gardiens: "player.peers.G",
   défenseurs: "player.peers.D",
   milieux: "player.peers.M",
+  attaquants: "player.peers.A",
   "milieux offensifs et attaquants": "player.peers.O",
   "joueurs de champ": "player.peers.F",
   "joueurs du même poste": "player.peers.default",

@@ -6,15 +6,19 @@ import "../../i18n/details-client.js";
 import { useFootballData } from "../../hooks/FootballContext.jsx";
 import { useI18n } from "../../i18n/I18nProvider.jsx";
 import { useTools } from "../../i18n/tools.js";
-import { usePlayerPower } from "../../services/ballon-dor.js";
-import { closest, pairs, replaceIn } from "../../services/duel.js";
-import { useWholeRanking } from "../../services/power-ranking.js";
+import { playerPowerResource } from "../../services/ballon-dor.js";
+import { closest, pairs, replaceIn, scoreGap } from "../../services/duel.js";
+import {
+  PLAYERS_PER_PAGE,
+  readRankingPage,
+  useWholeRanking,
+} from "../../services/power-ranking.js";
 import { again } from "../../services/again.js";
 import { json, useResource } from "../../services/resources.js";
 import { PlayerPicker } from "../ClubPicker.jsx";
 import { ToolFailed, ToolStyles } from "../ToolView.jsx";
 import PlayerComparison from "../PlayerComparison.jsx";
-import { Skeleton } from "../UI.jsx";
+import { Empty, Skeleton } from "../UI.jsx";
 import { Analysis, Block, Face, fmt } from "../analysis-kit.jsx";
 
 const item = (row) =>
@@ -50,6 +54,39 @@ function useIdentity(season, id, known) {
   return known || (id && { id, name: "…", ...item(read.value) }) || undefined;
 }
 
+async function neighbours(season, { id, role, roleRank, universe }, signal) {
+  const read = (page) =>
+    readRankingPage(season, { role, page, universe }, signal);
+  const page = Math.ceil(roleRank / PLAYERS_PER_PAGE);
+  const first = await read(page);
+  const me = first?.rows.find((row) => row.playerId === id);
+  if (!me) return [];
+  const gap = (row) => scoreGap(row, me);
+  const last = Math.ceil(first.total / PLAYERS_PER_PAGE);
+  let low = page,
+    high = page,
+    rows = first.rows;
+  for (;;) {
+    const best = closest(rows, id, 10);
+    const limit = best.length < 10 ? Infinity : Math.max(...best.map(gap));
+    // Scores decrease with rank. At an equal distance the earlier rank wins.
+    // Provisional players can leave a whole page without a suggestion.
+    let next;
+    if (low > 1 && gap(rows[0]) <= limit) next = --low;
+    else if (high < last && gap(rows.at(-1)) < limit) next = ++high;
+    else return best;
+    const more = await read(next);
+    if (
+      !more?.rows.length ||
+      more.total !== first.total ||
+      more.method?.computedAt !== first.method?.computedAt ||
+      more.method?.version !== first.method?.version
+    )
+      throw new Error("Ranking changed");
+    rows = next < page ? [...more.rows, ...rows] : [...rows, ...more.rows];
+  }
+}
+
 export default function PlayerCompare({ ids }) {
   const f = useFootballData();
   const { t } = useI18n();
@@ -60,14 +97,19 @@ export default function PlayerCompare({ ids }) {
     useIdentity(f.season, ids[0], picked[ids[0]]),
     useIdentity(f.season, ids[1], picked[ids[1]]),
   ];
-  const one = usePlayerPower(f.season, ids.length === 1 ? ids[0] : "");
-  const top = useWholeRanking(f.season),
-    role = one?.positionKey || "",
-    page = Math.ceil((one?.positionRank || 1) / 50),
-    peers = useWholeRanking(ids.length === 1 && role ? f.season : "", {
-      role,
-      page,
-    });
+  const single = ids.length === 1;
+  const rank = useResource(
+    ...playerPowerResource(f.season, ids[0]),
+    single && !!f.season,
+  );
+  const one = rank.value;
+  const ranked = !!(one?.role && one.roleRank);
+  const top = useWholeRanking(single ? "" : f.season);
+  const peers = useResource(
+    `power-ranking:near:${f.season}:${ids[0]}:${one?.universe}:${one?.role}:${one?.roleRank}`,
+    ({ signal }) => neighbours(f.season, one, signal),
+    ranked,
+  );
   const select = useCallback(
     (index, player) => {
       setPicked((known) => ({ ...known, [player.id]: player }));
@@ -83,11 +125,13 @@ export default function PlayerCompare({ ids }) {
     },
     [ids],
   );
-  const near = closest(peers.value?.rows, ids[0], 10),
-    couples = ids.length ? [] : pairs(top.value?.rows, 10),
-    cut = (ids.length ? [peers] : [top]).find((read) => read.error);
+  const near = peers.value || [];
+  const couples = ids.length ? [] : pairs(top.value?.rows, 10);
+  const read = single ? (ranked ? peers : rank) : top;
   const suggested = (
-    near.length ? near : (top.value?.rows || []).slice(0, 8)
+    single
+      ? near
+      : (top.value?.rows || []).filter((r) => !r.provisional).slice(0, 8)
   ).map(item);
   return (
     <>
@@ -118,10 +162,12 @@ export default function PlayerCompare({ ids }) {
                 : tl("duel.close")
             }
           >
-            {(ids.length ? one === undefined || peers.loading : top.loading) ? (
+            {read.loading ? (
               <Skeleton label={t("ui.loading")} lines={6} />
-            ) : cut ? (
-              <ToolFailed onRetry={cut.retry} />
+            ) : read.error ? (
+              <ToolFailed onRetry={read.retry} />
+            ) : !near.length && !couples.length ? (
+              <Empty>{t("ui.noData")}</Empty>
             ) : (
               <div className="an-rows tool-ideas">
                 {near.map((row) => (

@@ -81,6 +81,25 @@ test("an unranked forward waits for shots, then gets either the chart or an empt
   );
 });
 
+test("the finishing sample flags unclassified attempts, including a possible penalty", () => {
+  const attempt = { period: "FirstHalf", isGoal: true, xg: 0.76 };
+  const note = /analysis\.player\.unclassifiedShots/;
+  for (const situation of [null, "unknown"]) {
+    const html = render({ shots: [{ ...attempt, situation }] });
+    assert.match(html, /analysis\.player\.finishingText/);
+    assert.match(html, note);
+  }
+  const dated = render({ shots: [
+    { ...attempt, situation: "regular_play" },
+    { ...attempt, situation: "penalty" },
+    { ...attempt, isOwnGoal: true },
+    { ...attempt, period: "Penalties" },
+  ] });
+  assert.match(dated, /analysis\.player\.finishingText/);
+  assert.doesNotMatch(dated, note);
+  assert.doesNotMatch(render({ shots: [{ ...attempt, situation: "penalty" }] }), /player-finishing/);
+});
+
 test("grade, opponent rating and age curves keep their fractional tick values", () => {
   const html = render({ profile: { rows }, power: { score: 63, rank: 1 } });
   const labels = [...html.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map(([, text]) => text.replace(/\s/g, ""));

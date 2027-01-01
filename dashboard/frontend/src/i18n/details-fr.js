@@ -1863,6 +1863,7 @@ const detailsFr = {
   "player.peers.G": "gardiens",
   "player.peers.D": "défenseurs",
   "player.peers.M": "milieux",
+  "player.peers.A": "attaquants",
   "player.peers.O": "milieux offensifs et attaquants",
   "player.peers.F": "joueurs de champ",
   "player.peers.default": "joueurs du même poste",
@@ -2052,7 +2053,7 @@ const detailsFr = {
   "player.data.periodAria": "Période des statistiques",
   "player.data.empty": "Statistiques détaillées non collectées pour ce joueur.",
   "player.chart.badgeTitle":
-    "Centile {value} : meilleur que {value} % de la cohorte",
+    "Centile {value} dans le groupe de comparaison. Les ex æquo comptent pour moitié.",
   "player.chart.percentile": "Centile",
   "player.chart.pizzaAria": "Centiles au poste par indicateur",
   "player.chart.valPer90": "Valeur / 90",
@@ -2283,9 +2284,9 @@ const detailsFr = {
   "player.partners.detail_other":
     "{given} données · {received} reçues · {matches} matchs",
   "player.neighbours.sub":
-    "D’après l’ensemble des statistiques de la saison, par 90 minutes, sans tenir compte du poste ni du niveau du championnat · {count} joueurs comparés",
+    "Sélection de statistiques de la saison par 90 minutes · {count} profils comparés. Les gardiens et les joueurs de champ sont comparés séparément chez les hommes et chez les femmes.",
   "player.neighbours.scoreTitle":
-    "100 : le même profil ; 0 : aussi loin que la moitié des joueurs de la saison",
+    "100 indique des profils très proches. La similarité tombe à 0 à la distance médiane du groupe de comparaison.",
   "player.swap.title": "Et s’il jouait à sa place ?",
   "player.swap.sub":
     "Estimation · les résultats{club} en championnat avec le joueur comparé à la place de {player}",
@@ -2435,7 +2436,8 @@ const detailsFr = {
   "player.dialog.loading": "Chargement de la performance…",
   "player.dialog.unavailable": "Cette performance est indisponible.",
   "player.dialog.pctUnavailable": "Centile indisponible",
-  "player.dialog.abovePeers": "Au-dessus de {pct}% des {peers}",
+  "player.dialog.abovePeers":
+    "Centile {pct} parmi les performances des {peers}. Les ex æquo comptent pour moitié.",
   "player.dialog.subIn": "Entré en jeu",
   "player.dialog.appearance": "Participation",
   "player.dialog.clubInMatch": "Club lors de ce match :",
@@ -2656,6 +2658,8 @@ const detailsFr = {
   "player.proj.leaguePicker": "Championnat projeté",
   "player.proj.currentSuffix": "{name} · actuel",
   "player.proj.compatTitle": "Compatibilité par niveau",
+  "player.proj.roleGap":
+    "Indice de rôle du joueur étudié moins celui du joueur de cette ligne. Les deux indices sont arrondis avant la soustraction.",
   "player.proj.compatSub":
     "{league} · titulaires = les plus utilisés au poste, pondérés par leurs minutes · « au niveau » à ±{margin} points{excl}",
   "player.proj.exclTeam": " · hors {team}",
@@ -3482,7 +3486,9 @@ const detailsFr = {
     "0 : le joueur moyen de ce poste, où il a joué {minutes} minutes.",
   "analysis.player.finishing": "Finition : talent ou réussite",
   "analysis.player.finishingText":
-    "de chances de marquer {goals} buts ou plus avec ces {shots} tirs, hors penalty",
+    "de chances de marquer au moins {goals} buts avec ces {shots} tirs. Les penalties identifiés sont exclus.",
+  "analysis.player.unclassifiedShots":
+    "Certains tirs ont été comptés sans indication de la situation de jeu. Il peut s’agir de penalties.",
   "analysis.player.goalsCount": "Buts : {goals}",
   "analysis.player.scored": "{goals} marqués",
   "analysis.player.opponents": "Sa note selon la force de l’adversaire",
@@ -3495,7 +3501,7 @@ const detailsFr = {
   "analysis.player.findScore":
     "Score Agonetic, {rank} du classement, comparé aux {count} meilleurs à son poste",
   "analysis.player.findGoals":
-    "buts et xG hors penalty : {share} de chances de faire autant ou mieux",
+    "buts et xG hors penalties identifiés · {share} de chances de marquer au moins autant de buts",
   "analysis.player.findTrend":
     "point de note par 100 Elo d’adversaire : la force adverse compte",
   "analysis.player.findNoTrend":

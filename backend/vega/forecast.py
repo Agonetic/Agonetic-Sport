@@ -802,19 +802,21 @@ def _league(table, fixtures, strengths, spread):
     return teams, games, base, reach, [strengths.get(team, 0.0) for team in teams]
 
 
-def _ad_fixture_scale(teams, elo, model, h, a, neutral, ad_model, comp_id, ad_counts, ad_weight, own=None):
-    """Log-linear hybrid anchor `(scale_h, scale_a)` multiplying Elo replay rates so zero-drift
-    replays match `hybrid_rates()` exactly while preserving full `STRENGTH_SPREAD` drift variance.
-    `own` (own_leagues', a cup's): each fixture at its cup_weight, `ad_weight` otherwise."""
-    if ad_model is None or comp_id is None or ad_weight <= 0.0:
-        return 1.0, 1.0
-    th, ta = teams[h], teams[a]
-    if ad_counts is not None and (ad_counts.get(th, 0) < AD_MIN_MATCHES or ad_counts.get(ta, 0) < AD_MIN_MATCHES):
-        return 1.0, 1.0
-    lh_e0, la_e0 = rates(model, elo[h], elo[a], neutral)
-    lh_ad, la_ad = ad_rates(ad_model, comp_id, th, ta, neutral=neutral)
-    w = max(0.0, min(1.0, float(ad_weight if own is None else cup_weight(own, th, ta))))
-    return (lh_ad / max(1e-6, lh_e0)) ** w, (la_ad / max(1e-6, la_e0)) ** w
+def _hybrid_available(counts, home, away):
+    return counts is None or min(counts.get(home, 0), counts.get(away, 0)) >= AD_MIN_MATCHES
+
+
+def _replay_fixtures(teams, games, elo, model, seed, ad_model, comp_id, ad_counts, ad_weight, own=None):
+    """Each fixture's draws and published terms, fixed before form and strength shifts.
+    A cup uses the weight of the two clubs' leagues for each match."""
+    unpacked = [_unpack_fixture(g) for g in games]
+    keys = fixture_keys([(teams[h], teams[a]) for h, a, _ in unpacked])
+    for (h, a, neutral), key in zip(unpacked, keys):
+        home, away = teams[h], teams[a]
+        hybrid = comp_id is not None and ad_weight > 0.0 and _hybrid_available(ad_counts, home, away)
+        weight = ad_weight if own is None else cup_weight(own, home, away)
+        terms = match_terms(model, ad_model if hybrid else None, comp_id, home, away, elo[h], elo[a], neutral, weight=weight)
+        yield h, a, neutral, _stream(seed, "match", *key).random, terms
 
 
 def _leaning(teams, elo, lean):
@@ -827,35 +829,27 @@ def _replays(teams, games, base, reach, elo, model, simulations, seed, *, lean=N
     """A league's matches left replayed `simulations` times: yields (the strengths of the replay, the clubs in
     their final order, their points), the clubs by their place in `teams`. `lean`: {team: the Elo points added to its
     strength in every replay} (its form's), the hybrid's scales being those of the strengths without them, as a
-    forecast's are (match_terms). `own`: a cup's (_ad_fixture_scale). Each club draws its strength shift and its
+    forecast's are (match_terms). `own`: a cup's (own_leagues). Each club draws its strength shift and its
     tie-break from its own generator, each fixture its score from its own (fixture_keys)."""
     (ah, bh), (aa, ba) = model["home"], model["away"]
     an, bn = 0.5 * (ah + aa), 0.5 * (bh + ba)
-    use_ad = ad_model is not None and comp_id is not None and ad_weight > 0.0
-    rho = ad_model["rho"] if use_ad else model["rho"]
     n = len(teams)
     clubs = [_stream(seed, "club", team) for team in teams]
     shift, tie = [club.gauss for club in clubs], [club.random for club in clubs]
-    unpacked = [_unpack_fixture(g) for g in games]
-    keys = fixture_keys([(teams[h], teams[a]) for h, a, _ in unpacked])
-    plays = [
-        (h, a, neutral, _stream(seed, "match", *key).random,
-         *_ad_fixture_scale(teams, elo, model, h, a, neutral, ad_model, comp_id, ad_counts, ad_weight, own))
-        for (h, a, neutral), key in zip(unpacked, keys)
-    ]
+    plays = list(_replay_fixtures(teams, games, elo, model, seed, ad_model, comp_id, ad_counts, ad_weight, own))
     start = [[b[k] for b in base] for k in range(3)]
     level = _leaning(teams, elo, lean)
     for _ in range(simulations):
         now = [level[i] + (shift[i](0.0, reach[i]) if reach[i] else 0.0) for i in range(n)]
         points, scored, conceded = start[0][:], start[1][:], start[2][:]
-        for h, a, neutral, draw, sh, sa in plays:
+        for h, a, neutral, draw, (rho, sh, sa) in plays:
             if neutral:
                 d = (now[h] - now[a]) / 400
                 lh, la = exp(an + bn * d) * sh, exp(an - bn * d) * sa
             else:
                 d = (now[h] + ELO_HOME - now[a]) / 400
                 lh, la = exp(ah + bh * d) * sh, exp(aa - ba * d) * sa
-            if use_ad:
+            if sh != 1.0 or sa != 1.0:
                 lh, la = max(0.05, min(6.0, lh)), max(0.05, min(6.0, la))
             hs, as_ = draw_score(draw(), draw(), lh, la, rho)
             scored[h] += hs
@@ -883,8 +877,6 @@ def _league_replays(teams, games, base, reach, elo, model, simulations, seed, *,
 
     (ah, bh), (aa, ba) = model["home"], model["away"]
     an, bn = 0.5 * (ah + aa), 0.5 * (bh + ba)
-    use_ad = ad_model is not None and comp_id is not None and ad_weight > 0.0
-    rho = ad_model["rho"] if use_ad else model["rho"]
     n = len(teams)
     shift, split = np.zeros((simulations, n)), np.empty((simulations, n))
     for i, team in enumerate(teams):
@@ -898,18 +890,15 @@ def _league_replays(teams, games, base, reach, elo, model, simulations, seed, *,
             split[:, i] = np.fromiter(iter(club.random, None), float, simulations)
     now = np.asarray(_leaning(teams, elo, lean), dtype=float) + shift
     points, scored, conceded = (np.tile(np.array([b[k] for b in base]), (simulations, 1)) for k in range(3))
-    unpacked = [_unpack_fixture(g) for g in games]
-    keys = fixture_keys([(teams[h], teams[a]) for h, a, _ in unpacked])
-    for (h, a, neutral), key in zip(unpacked, keys):
-        drawn = np.fromiter(iter(_stream(seed, "match", *key).random, None), float, 2 * simulations)
-        sh, sa = _ad_fixture_scale(teams, elo, model, h, a, neutral, ad_model, comp_id, ad_counts, ad_weight)
+    for h, a, neutral, draw, (rho, sh, sa) in _replay_fixtures(teams, games, elo, model, seed, ad_model, comp_id, ad_counts, ad_weight):
+        drawn = np.fromiter(iter(draw, None), float, 2 * simulations)
         if neutral:
             d = (now[:, h] - now[:, a]) / 400
             lh, la = np.exp(an + bn * d) * sh, np.exp(an - bn * d) * sa
         else:
             d = (now[:, h] + ELO_HOME - now[:, a]) / 400
             lh, la = np.exp(ah + bh * d) * sh, np.exp(aa - ba * d) * sa
-        if use_ad:
+        if sh != 1.0 or sa != 1.0:
             lh, la = np.clip(lh, 0.05, 6.0), np.clip(la, 0.05, 6.0)
         hs, as_ = _draw_scores(drawn[0::2], drawn[1::2], lh, la, rho)
         scored[:, h] += hs
@@ -2126,8 +2115,7 @@ def refresh(conn, season, *, editions=None):
 
     @cache
     def ratings(national):
-        # Fit each scope only when this refresh needs it. A replay can still need
-        # the club model's rho even when no individual match uses hybrid rates.
+        # Fit each scope at most once across upcoming matches and projections.
         if national:
             return fit_national_model(nat_observed, as_of=now.date()) if len(nat_observed) >= 50 else None
         if len(ad_rows) < MIN_FIT:
@@ -2154,7 +2142,7 @@ def refresh(conn, season, *, editions=None):
                     eleven = True  # said with the forecast's terms (273): the match page tells its reader
         comp_id, is_nat = r[12], bool(r[13])
         ad_cnt = ad_nation_counts if is_nat else ad_club_counts
-        hybrid = ad_cnt[r[2]] >= AD_MIN_MATCHES and ad_cnt[r[3]] >= AD_MIN_MATCHES
+        hybrid = _hybrid_available(ad_cnt, r[2], r[3])
         # What the forecast is published with (§92.1): the Elo's expected goals at the two strengths alone times the
         # hybrid's scales, and the rho of its grid. Every reader after this pass starts from them (the confirmed
         # line-ups, the kept forecast, the reads), so none rebuilds the Elo's forecast in the hybrid's place.

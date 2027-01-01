@@ -253,7 +253,7 @@ test("MK-C6 a page of another shape has another form", { skip }, async () => {
     for (const [address, part] of Object.entries(parts)) for (const name of shape(part)) names.add(address.replaceAll(match.id, "m") + name);
   }
   const digest = createHash("sha256").update([...names].sort().join("\n")).digest("hex").slice(0, 16);
-  assert.deepEqual([MATCH_PAGE_FORM, digest], ["5", "9d12cbbfa5c4f3c0"], "the answer's shape moved: raise MATCH_PAGE_FORM (match-page.mjs) and write both here");
+  assert.deepEqual([MATCH_PAGE_FORM, digest], ["6", "5f6b5a91c9f89c1e"], "the answer's shape moved: raise MATCH_PAGE_FORM (match-page.mjs) and write both here");
 });
 
 test("MK-D1 a match is due without a page, then when its revision, its version or its shape moves, or with age", { skip }, async () => {

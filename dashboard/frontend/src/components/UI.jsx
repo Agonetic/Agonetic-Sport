@@ -153,6 +153,10 @@ function MediaSource({
   const direct = directMediaCopy(source);
   const legacy = mediaImageSource(url, fallbackUrl, failed, fallbackFailed);
   const src = !directFailed && direct && legacy ? direct : legacy;
+  // Only the matching viewport needs a head start. Let native lazy loading
+  // (or the API's visibility observer on failure) handle the actual image.
+  const media = priority?.media;
+  const eager = media ? false : priority;
   return (
     <span
       className={`${className} ${mediaStyles.media}${!initials && (!src || loaded !== src) ? " " + mediaStyles.empty : ""}${later && !hydrated ? " " + mediaStyles.later : ""}`}
@@ -176,13 +180,24 @@ function MediaSource({
           {mediaInitials(name, { person })}
         </span>
       ) : null}
+      {media && src && src === direct && (
+        <link
+          rel="preload"
+          as="image"
+          href={src}
+          media={media}
+          fetchPriority="high"
+          crossOrigin={sampleColours ? "anonymous" : undefined}
+          referrerPolicy="no-referrer"
+        />
+      )}
       {src ? (
         <MediaImage
           direct={src === direct}
           crossOrigin={
             sampleColours && src === direct ? "anonymous" : undefined
           }
-          priority={priority}
+          priority={eager}
           dimension={
             size ||
             (/season-player-portrait|pc-portrait/.test(className)
@@ -200,7 +215,7 @@ function MediaSource({
           }
           src={src}
           alt=""
-          loading={priority ? "eager" : "lazy"}
+          loading={eager ? "eager" : "lazy"}
           decoding="async"
           referrerPolicy="no-referrer"
           onLoad={() => setLoaded(src)}

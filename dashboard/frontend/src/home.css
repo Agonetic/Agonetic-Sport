@@ -99,6 +99,11 @@ html[data-theme="light"] {
   width: 212px;
   color: var(--ink);
 }
+/* Distant scores keep their width in the strip. The cards around the
+   starting match still size the row before the browser positions it. */
+.home-tick[data-later] {
+  content-visibility: auto;
+}
 .home-tick[data-tick] .home-tick-top::after {
   content: "";
   position: absolute;
@@ -859,7 +864,7 @@ a.home-tick-team:hover span:not(.crest),
 }
 
 /* OPT-5D: defer off-screen layout/paint for below-the-fold home sections while keeping LCP cards eager. */
-.home-bento > :nth-child(n + 4) {
+.home-bento > :nth-child(n + 3) {
   content-visibility: auto;
   contain-intrinsic-size: auto 340px;
 }

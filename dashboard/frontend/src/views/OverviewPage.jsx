@@ -634,18 +634,22 @@ function OverviewContent({
           {t("home.noEligibleGrade")}
         </p>
       )}
-      <HomeTicker
-        results={results}
-        internationals={internationals}
-        ranks={ranks}
-        competitions={competitions}
-        period={matchWeek}
-        localLeagues={countryLeagues}
-        priority={priorityOf(f.preferences?.homePriority)}
-        favourites={favourites.clubs}
-        upcoming={tickerUpcoming}
-        now={now}
-      />
+      {/* Keep the full week in the HTML, but let React hydrate the long
+          strip independently of the featured cards. */}
+      <Suspense fallback={null}>
+        <HomeTicker
+          results={results}
+          internationals={internationals}
+          ranks={ranks}
+          competitions={competitions}
+          period={matchWeek}
+          localLeagues={countryLeagues}
+          priority={priorityOf(f.preferences?.homePriority)}
+          favourites={favourites.clubs}
+          upcoming={tickerUpcoming}
+          now={now}
+        />
+      </Suspense>
       <div className="home-bento">
         {featured && (
           <div className={hasWeekSummary ? "home-span-8" : "home-span-12"}>
@@ -665,6 +669,7 @@ function OverviewContent({
           >
             <PlayerOfTheWeek
               performance={potw}
+              belowMatch={Boolean(featured)}
               competition={potwMatch && competitions.get(leagueOf(potwMatch))}
               matchIndex={matchIndex}
               match={potwMatch}

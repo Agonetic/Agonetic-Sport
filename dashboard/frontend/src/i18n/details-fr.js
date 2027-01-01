@@ -2283,9 +2283,9 @@ const detailsFr = {
   "player.partners.detail_other":
     "{given} données · {received} reçues · {matches} matchs",
   "player.neighbours.sub":
-    "D’après l’ensemble des statistiques de la saison, par 90 minutes, sans tenir compte du poste ni du niveau du championnat · {count} joueurs comparés",
+    "Sélection de statistiques de la saison par 90 minutes · {count} profils comparés. Les gardiens et les joueurs de champ sont comparés séparément chez les hommes et chez les femmes.",
   "player.neighbours.scoreTitle":
-    "100 : le même profil ; 0 : aussi loin que la moitié des joueurs de la saison",
+    "100 indique des profils très proches. La similarité tombe à 0 à la distance médiane du groupe de comparaison.",
   "player.swap.title": "Et s’il jouait à sa place ?",
   "player.swap.sub":
     "Estimation · les résultats{club} en championnat avec le joueur comparé à la place de {player}",
@@ -3482,7 +3482,9 @@ const detailsFr = {
     "0 : le joueur moyen de ce poste, où il a joué {minutes} minutes.",
   "analysis.player.finishing": "Finition : talent ou réussite",
   "analysis.player.finishingText":
-    "de chances de marquer {goals} buts ou plus avec ces {shots} tirs, hors penalty",
+    "de chances de marquer au moins {goals} buts avec ces {shots} tirs. Les penalties identifiés sont exclus.",
+  "analysis.player.unclassifiedShots":
+    "Certains tirs ont été comptés sans indication de la situation de jeu. Il peut s’agir de penalties.",
   "analysis.player.goalsCount": "Buts : {goals}",
   "analysis.player.scored": "{goals} marqués",
   "analysis.player.opponents": "Sa note selon la force de l’adversaire",
@@ -3495,7 +3497,7 @@ const detailsFr = {
   "analysis.player.findScore":
     "Score Agonetic, {rank} du classement, comparé aux {count} meilleurs à son poste",
   "analysis.player.findGoals":
-    "buts et xG hors penalty : {share} de chances de faire autant ou mieux",
+    "buts et xG hors penalties identifiés · {share} de chances de marquer au moins autant de buts",
   "analysis.player.findTrend":
     "point de note par 100 Elo d’adversaire : la force adverse compte",
   "analysis.player.findNoTrend":

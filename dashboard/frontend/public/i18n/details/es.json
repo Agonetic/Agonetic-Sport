@@ -1992,8 +1992,8 @@
   "player.mode.perMatch": "Por partido",
   "player.mode.total": "Totales",
   "player.mode.totalCol": "Total",
-  "player.neighbours.scoreTitle": "100: el mismo perfil; 0: tan lejos como la mitad de los jugadores de la temporada",
-  "player.neighbours.sub": "Según todas las estadísticas por 90 minutos de la temporada, sin tener en cuenta puesto ni nivel de liga · {count} jugadores comparados",
+  "player.neighbours.scoreTitle": "100 indica perfiles muy similares. La similitud baja a 0 al alcanzar la distancia mediana del grupo de comparación.",
+  "player.neighbours.sub": "Estadísticas seleccionadas de la temporada por 90 minutos · {count} perfiles comparados. Se comparan por separado porteros y jugadores de campo en fútbol masculino y femenino.",
   "player.observed.partialTitle": "{count} de {total} partidos registrados",
   "player.overview.allMatches": "Todos los partidos",
   "player.overview.and": " y ",
@@ -3031,7 +3031,7 @@
   "analysis.player.clubLevel": "Nivel del club",
   "analysis.player.sigma": "0: el jugador medio de este puesto, donde ha jugado {minutes} minutos.",
   "analysis.player.finishing": "Definición: talento o suerte",
-  "analysis.player.finishingText": "de opciones de marcar {goals} goles o más con estos {shots} tiros, sin penaltis",
+  "analysis.player.finishingText": "de probabilidad de marcar al menos {goals} goles con estos {shots} tiros. Se excluyen los penaltis identificados.",
   "analysis.player.goalsCount": "Goles: {goals}",
   "analysis.player.scored": "{goals} marcados",
   "analysis.player.opponents": "Su nota según la fuerza del rival",
@@ -3041,7 +3041,7 @@
   "analysis.player.few": "Aún no hay suficientes partidos para un análisis",
   "analysis.player.findFirst": "Puntuación Agonetic, {rank} de la clasificación. Ninguno de los {count} mejores de su puesto ya clasificados a su edad lo hacía mejor.",
   "analysis.player.findScore": "Puntuación Agonetic, {rank} de la clasificación, frente a los {count} mejores de su puesto",
-  "analysis.player.findGoals": "goles y xG sin penaltis: {share} de opciones de igualarlo o mejorarlo",
+  "analysis.player.findGoals": "goles y xG sin los penaltis identificados · {share} de probabilidad de marcar al menos esa cifra",
   "analysis.player.findTrend": "puntos de nota por cada 100 Elo del rival: su fuerza influye",
   "analysis.player.findNoTrend": "puntos de nota por cada 100 Elo del rival: sin efecto claro de su fuerza",
   "analysis.player.findOwn": "de su nivel viene de su propio juego, el resto de su club",
@@ -3153,5 +3153,6 @@
   "match.network.traces": "Mapa de pases",
   "match.network.passer": "Todos los pasadores",
   "match.network.success": "{successful} de {total} completados · Los puntos indican pases fallidos",
-  "match.goalTimesMissing": "No se conocen los minutos de los goles."
+  "match.goalTimesMissing": "No se conocen los minutos de los goles.",
+  "analysis.player.unclassifiedShots": "Se incluyen tiros de situación desconocida. Podrían ser penaltis."
 }

@@ -621,6 +621,13 @@ function PlayerLevel({
                     })}
                   </span>
                 </div>
+                {attempts.some(
+                  (s) => shotSituation(s.situation) === "other",
+                ) && (
+                  <p className="an-note">
+                    {td("analysis.player.unclassifiedShots")}
+                  </p>
+                )}
                 <Finishing spread={spread} goals={goals} />
               </>
             ) : (

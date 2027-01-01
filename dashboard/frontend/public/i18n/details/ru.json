@@ -2074,8 +2074,8 @@
   "player.mode.perMatch": "За матч",
   "player.mode.total": "Всего",
   "player.mode.totalCol": "Всего",
-  "player.neighbours.scoreTitle": "100: идентичный профиль; 0: медианная удалённость среди всех игроков сезона",
-  "player.neighbours.sub": "По всей статистике сезона за 90 минут без учёта позиции и уровня лиги · сравнено игроков: {count}",
+  "player.neighbours.scoreTitle": "100 означает очень близкие профили. Сходство падает до 0 при достижении медианного расстояния в группе сравнения.",
+  "player.neighbours.sub": "Выбранные показатели сезона за 90 минут · Для сравнения взято профилей — {count}. В мужском и женском футболе вратарей и полевых игроков сравнивают отдельно.",
   "player.observed.partialTitle": "Учтено матчей: {count} из {total}",
   "player.overview.allMatches": "Все матчи",
   "player.overview.and": " и ",
@@ -3171,7 +3171,7 @@
   "analysis.player.clubLevel": "Уровень клуба",
   "analysis.player.sigma": "0: средний игрок этой позиции, сыграно на ней {minutes} мин.",
   "analysis.player.finishing": "Реализация: мастерство или удача",
-  "analysis.player.finishingText": "шанс забить {goals} и больше голов с этих {shots} ударов без пенальти",
+  "analysis.player.finishingText": "вероятности забить не менее {goals}. Учтено ударов — {shots}. Выявленные пенальти исключены.",
   "analysis.player.goalsCount": "Голы: {goals}",
   "analysis.player.scored": "{goals} забито",
   "analysis.player.opponents": "Оценка в зависимости от силы соперника",
@@ -3181,7 +3181,7 @@
   "analysis.player.few": "Пока мало матчей для анализа",
   "analysis.player.findFirst": "Оценка Agonetic, {rank} в рейтинге. Никто из {count} лучших на этой позиции, уже входивших в рейтинг в этом возрасте, не был выше.",
   "analysis.player.findScore": "Оценка Agonetic, {rank} в рейтинге, на фоне {count} лучших на этой позиции",
-  "analysis.player.findGoals": "голы и xG без пенальти: {share} шанс забить столько же или больше",
+  "analysis.player.findGoals": "голы и xG без выявленных пенальти · вероятность забить не меньше голов — {share}",
   "analysis.player.findTrend": "балла за каждые 100 Elo соперника: его сила влияет",
   "analysis.player.findNoTrend": "балла за каждые 100 Elo соперника: явного влияния его силы нет",
   "analysis.player.findOwn": "уровня даёт собственная игра, остальное даёт клуб",
@@ -3295,5 +3295,6 @@
   "match.network.traces": "Карта передач",
   "match.network.passer": "Все пасующие",
   "match.network.success": "{successful} из {total} точных · Точками отмечены неточные передачи",
-  "match.goalTimesMissing": "Минуты голов неизвестны."
+  "match.goalTimesMissing": "Минуты голов неизвестны.",
+  "analysis.player.unclassifiedShots": "Для некоторых учтённых ударов игровая ситуация неизвестна. Среди них могут быть пенальти."
 }

@@ -397,6 +397,37 @@ class NightTest(unittest.TestCase):
         cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
         cls.db.close()
 
+    def test_uefa_knockout_keeps_awards_and_postponements_but_skips_canceled_copies(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.rounds(id, competition_season_id, name, stage)
+                 VALUES (901, 71, 'Semi-finals', 'knockout'), (902, 71, 'Final', 'final')""")
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id,
+                                          match_date, home_score, away_score, round_id)
+                 VALUES (901,71,2026,'pitchapi','canceled',1,2,'2027-05-01',NULL,NULL,901),
+                        (902,71,2026,'pitchapi','awarded',1,2,'2027-05-02',3,0,901),
+                        (903,71,2026,'pitchapi','postponed',2,1,'2027-05-09',NULL,NULL,901),
+                        (904,71,2026,'pitchapi','awarded',1,3,'2027-05-22',3,0,902)""")
+            result = forecast.knockout_state(x(forecast.KNOCKOUT, ([71],)).fetchall())[71]
+            self.assertEqual(result["sf"][0]["legs"], [(1, 2, 3, 0, None, None), (2, 1, None, None, None, None)])
+            self.assertTrue(forecast.cup_over(result))
+
+    def test_a_delayed_semifinal_return_is_not_a_final(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("UPDATE core.competition_seasons SET cup_key = 'open-matchday:ENG_CUP_efl-cup:2026/2027' WHERE id = 81")
+            x("INSERT INTO core.rounds(id, competition_season_id, name) VALUES (901,81,'Semi-finals')")
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id,
+                                          match_date, home_score, away_score, round_id)
+                 VALUES (901,81,2026,'pitchapi','finished',1,2,'2026-12-01',1,0,901),
+                        (902,81,2026,'pitchapi','finished',3,4,'2026-12-01',2,0,901),
+                        (903,81,2026,'pitchapi','finished',4,3,'2026-12-14',0,1,901),
+                        (904,81,2026,'pitchapi','not_started',2,1,'2026-12-22',NULL,NULL,901)""")
+            draw = lambda: forecast.knockout_round(x(forecast.CUP_MATCHES, (2026,)).fetchall())
+            self.assertNotIn(81, draw())
+            x("UPDATE core.matches SET status='not_started', home_score=NULL, away_score=NULL WHERE season_id=2026 AND id=903")
+            self.assertEqual({tie["teams"] for tie in draw()[81]}, {(1, 2), (3, 4)})
+
     def test_a_new_base_holds_one_dutch_cup_and_one_portuguese_cup(self):
         # 97m: open-matchday writes both first, with their country and no kind; PannaData's codes are now read as cups.
         x = self.db.execute

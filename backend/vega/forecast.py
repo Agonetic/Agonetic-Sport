@@ -997,6 +997,18 @@ def knockout_stage(name):
     return None
 
 
+def _two_legs(legs):
+    """Supply a missing return. Duplicate home legs or a lone shoot-out leave the draw ambiguous."""
+    if not legs:
+        return legs
+    home, away, _, _, hp, ap = legs[0]
+    if hp is not None or ap is not None:
+        return None
+    if len(legs) == 1:
+        return [legs[0], (away, home, None, None, None, None)]
+    return legs if len(legs) == 2 and legs[1][:2] == (away, home) else None
+
+
 def _knockout_play(rng, model):
     """The three ways a knockout tie is played, on strengths `now` (indexable by club): a match
     (goals of each side; `share` of a match, a third for extra time), a tie of legs (the legs
@@ -1042,15 +1054,7 @@ def _knockout_play(rng, model):
         return pens if pens is not None else (a if rng.random() < 0.5 else b)
 
     def final(a, b, legs, now):
-        if legs:
-            return tie(a, b, legs[:1], now, neutral=True)
-        ga, gb = match(a, b, now, neutral=True)
-        if ga == gb:
-            ea, eb = match(a, b, now, neutral=True, share=EXTRA_TIME)
-            ga, gb = ga + ea, gb + eb
-        if ga != gb:
-            return a if ga > gb else b
-        return a if rng.random() < 0.5 else b
+        return tie(a, b, legs[:1] or [(a, b, None, None, None, None)], now, neutral=True)
 
     return match, tie, final
 
@@ -1131,8 +1135,12 @@ def simulate_cup(
         clubs = {team for tie in ties for team in tie["teams"]}
         if len(clubs) != 2 * len(ties) or not clubs <= index.keys():
             return {}
-        drawn[stage] = [(tuple(index[t] for t in tie["teams"]), [(index[l[0]], index[l[1]], *l[2:]) for l in tie["legs"]])
-                        for tie in ties]
+        drawn[stage] = []
+        for item in ties:
+            legs = item["legs"] if stage == "final" else _two_legs(item["legs"])
+            if legs is None:
+                return {}
+            drawn[stage].append((tuple(index[t] for t in item["teams"]), [(index[h], index[a], *score) for h, a, *score in legs]))
 
     pairs = [pair for pair, _ in drawn["playoff"]]
     held = {t for pair in pairs for t in pair}
@@ -1223,11 +1231,12 @@ ROUND_GAP = 7
 # The stage a round's size names, from the round of 64 to the winner.
 KNOCKOUT_SIZES = {64: "r64", 32: "r32", 16: "r16", 8: "qf", 4: "sf", 2: "final", 1: "win"}
 # The cups' matches of a season: (edition, cup key, home, away, status, home goals, away goals, home
-# penalties, away penalties, day).
+# penalties, away penalties, day, round name).
 CUP_MATCHES = """
 SELECT m.competition_season_id, cs.cup_key, m.home_team_id, m.away_team_id, m.status::text, m.home_score, m.away_score,
-  m.home_penalty_score, m.away_penalty_score, coalesce(m.match_date, m.kickoff_at::date)
+  m.home_penalty_score, m.away_penalty_score, coalesce(m.match_date, m.kickoff_at::date), r.name
 FROM core.matches m JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.cup_key IS NOT NULL
+LEFT JOIN core.rounds r ON r.id = m.round_id
 WHERE m.season_id = %s AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL
   AND (cs.cup_key LIKE 'open-matchday:%%' OR cs.cup_key LIKE 'openligadb:%%')"""
 
@@ -1246,7 +1255,10 @@ def knockout_round(rows):
     """{edition: ties} of the editions whose next round is drawn and not begun: the ties of the
     fixtures still to play (each club once, their number a power of two), with the legs already
     played of a two-legged tie. An edition with a tie of the round played (a finished match of
-    other clubs ROUND_GAP days or less before its first fixture) waits for the next draw."""
+    other clubs ROUND_GAP days or less before its first fixture) waits for the next draw.
+    A named round takes precedence over the date gap when its draw is incomplete."""
+    from .unified_engine import stake_round_key
+
     editions = defaultdict(list)
     for r in rows:
         editions[r[0]].append(r)
@@ -1256,6 +1268,9 @@ def knockout_round(rows):
         if not pending:
             continue
         pairs = {frozenset((r[2], r[3])) for r in pending}
+        sizes = {"round_of_32": 16, "round_of_16": 8, "quarter_final": 4, "semi_final": 2, "final": 1}
+        if any(sizes.get(stake_round_key(None, r[10]), len(pairs)) != len(pairs) for r in pending if len(r) > 10):
+            continue
         days = [r[9] for r in pending if r[9] is not None]
         first = min(days) if days else None
         ties = {}
@@ -1286,7 +1301,12 @@ def simulate_knockout(ties, model, strengths, *, simulations=SIMULATIONS, reach=
     strength moves by a normal draw of standard deviation `reach`. Returns {club: {stage: share}},
     from the round in play (KNOCKOUT_SIZES) to the winner."""
     rng = random.Random(seed)
-    match, tie, final = _knockout_play(rng, model)
+    _, tie, final = _knockout_play(rng, model)
+    drawn = [(item["teams"], item["legs"]) for item in ties]
+    if two_legged_semis and len(drawn) == 2:
+        drawn = [(pair, _two_legs(legs)) for pair, legs in drawn]
+        if any(legs is None for _, legs in drawn):
+            return {}
     clubs = [t for item in ties for t in item["teams"]]
     stages = [KNOCKOUT_SIZES[size] for size in sorted(KNOCKOUT_SIZES, reverse=True) if size <= len(clubs)]
     reached = {club: {stage: 0 for stage in stages} for club in clubs}
@@ -1294,7 +1314,7 @@ def simulate_knockout(ties, model, strengths, *, simulations=SIMULATIONS, reach=
         now = {club: strengths[club] + (rng.gauss(0.0, reach) if reach else 0.0) for club in clubs}
         for club in clubs:
             reached[club][stages[0]] += 1
-        current = [(item["teams"], item["legs"]) for item in ties]
+        current = drawn
         while current:
             if len(current) == 1:
                 (a, b), legs = current[0]
@@ -1331,7 +1351,9 @@ def knockout_projections(rows, model, strengths, today, *, simulations=SIMULATIO
         clubs = [t for tie in ties for t in tie["teams"]]
         if rule is None or len(clubs) > rule[1] or any(club not in strengths for club in clubs):
             continue
-        out[edition] = simulate_knockout(ties, model, strengths, simulations=simulations, reach=reach, seed=edition, two_legged_semis=rule[2])
+        odds = simulate_knockout(ties, model, strengths, simulations=simulations, reach=reach, seed=edition, two_legged_semis=rule[2])
+        if odds:
+            out[edition] = odds
     return out
 
 
@@ -1764,10 +1786,10 @@ WHERE cs.season_id = %s AND cs.season_id >= %s AND cs.cup_key IS NULL AND cs.arc
 # The knockout matches of those editions, in order: (edition, round, home, away, finished?, home
 # goals, away goals, home penalties, away penalties).
 KNOCKOUT = """
-SELECT m.competition_season_id, r.name, m.home_team_id, m.away_team_id, m.status = 'finished',
+SELECT m.competition_season_id, r.name, m.home_team_id, m.away_team_id, m.status IN ('finished', 'awarded'),
   m.home_score, m.away_score, m.home_penalty_score, m.away_penalty_score
 FROM core.matches m JOIN core.rounds r ON r.id = m.round_id
-WHERE m.competition_season_id = ANY(%s) AND r.stage NOT IN ('regular', 'qualifying')
+WHERE m.competition_season_id = ANY(%s) AND r.stage NOT IN ('regular', 'qualifying', 'group') AND m.status <> 'canceled'
   AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL
 ORDER BY coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC') NULLS LAST, m.id"""
 

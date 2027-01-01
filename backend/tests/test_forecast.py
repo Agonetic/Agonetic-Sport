@@ -349,6 +349,33 @@ class ForecastTest(unittest.TestCase):
         self.assertGreater(cup[1]["stages"]["win"], cup[16]["stages"]["win"])  # the stronger and better placed go further
         self.assertEqual(cup, forecast.simulate_cup(table, [], MODEL, strengths, {}, simulations=300, seed=5))
 
+    def test_a_uefa_first_leg_alone_cannot_decide_the_tie(self):
+        table, strengths = self.league_phase()
+        playoff = self.played_draw()["playoff"]
+        replay = lambda: forecast.simulate_cup(table, [], MODEL, strengths, {"playoff": playoff}, simulations=200, seed=5)
+        legs = [(24, 9, 1, 0, None, None)]
+        playoff[0]["legs"] = legs
+        before = replay()
+        self.assertEqual(len(legs), 1)
+        legs.append((9, 24, None, None, None, None))
+        after = replay()
+        self.assertTrue(0 < after[24]["stages"]["r16"] < 1)
+        self.assertEqual(before[24]["stages"]["r16"], after[24]["stages"]["r16"])
+        self.assertEqual(before, after)
+        legs[1] = legs[0]
+        self.assertEqual(replay(), {})
+
+    def test_finals_use_one_neutral_leg_and_consume_the_same_draws(self):
+        rng = random.Random(12)
+        explicit = random.Random(12)
+        final = forecast._knockout_play(rng, MODEL)[2]
+        tie = forecast._knockout_play(explicit, MODEL)[1]
+        strength = {1: 1500, 2: 1600}
+        for _ in range(50):
+            self.assertEqual(final(1, 2, [], strength), tie(1, 2, [(1, 2, None, None, None, None)], strength, neutral=True))
+        self.assertEqual(rng.getstate(), explicit.getstate())
+        self.assertEqual(final(1, 2, [(1, 2, 1, 1, 3, 5)], strength), 2)
+
     def test_ties_already_played_stay_as_they_are(self):
         table, strengths = self.league_phase()
         # Play-off 9 v 24 decided for 24 (it won both legs); 10 v 23 after a first leg 23 won 3–0; the rest drawn, not played.
@@ -399,12 +426,23 @@ class ForecastTest(unittest.TestCase):
         self.assertEqual(cup, forecast.simulate_knockout(ties, MODEL, strengths, simulations=400, seed=3))
         # Two-legged semi-finals change nothing to the counts; a final already settled stays as it is.
         self.assertAlmostEqual(sum(p["sf"] for p in forecast.simulate_knockout(ties, MODEL, strengths, simulations=200, two_legged_semis=True).values()), 4, places=6)
-        final = forecast.knockout_round([r(1, 2, "finished", 1, 1, 4, 5, day=21)] + [r(1, 2, "not_started", day=22)][:0])
+        final = forecast.knockout_round([r(1, 2, "finished", 1, 1, 4, 5, day=21)])
         self.assertEqual(final, {})  # a final played has no round left
         semis = forecast.knockout_round([r(1, 2, "finished", 3, 0, day=1), r(2, 1, day=21), r(3, 4, day=21)])[7]
         cup = forecast.simulate_knockout(semis, MODEL, strengths, simulations=300, two_legged_semis=True)
         self.assertGreater(cup[1]["final"], 0.85)  # 3–0 up after the first leg
         self.assertAlmostEqual(sum(p["final"] for p in cup.values()), 2, places=6)
+
+    def test_an_english_league_cup_semifinal_draw_already_requires_both_legs(self):
+        from datetime import date
+
+        strengths = dict.fromkeys(range(1, 5), 1500)
+        r = lambda *args, **kw: self.cup_row(*args, key="open-matchday:ENG_CUP_efl-cup:2026/2027", **kw)
+        rows = [r(1, 2, "finished", 3, 0, day=1), r(2, 1, day=21), r(3, 4, day=21)]
+        project = lambda: forecast.knockout_projections(rows, MODEL, strengths, date(2026, 12, 15), simulations=300)[7]
+        before = project()
+        rows.append(r(4, 3, day=28))
+        self.assertEqual(before, project())
 
     def test_a_knockout_cup_is_projected_once_its_clubs_are_all_in(self):
         # A cup whose later rounds bring clubs in (the FA Cup's third round, the Coppa Italia's round of 16) is
@@ -472,8 +510,6 @@ class ForecastTest(unittest.TestCase):
         # Points, then the points, goal difference and goals of the matches between the teams level, again among those
         # still level, then overall goal difference, goals, away goals, wins, away wins (the site's own order,
         # nations-standings.js); a tie left after all is drawn.
-        import random
-
         results = [(1, 2, 1, 0), (2, 3, 1, 0), (3, 1, 1, 0), (1, 4, 5, 0), (2, 4, 1, 0), (3, 4, 2, 0)]
         # 1, 2 and 3 have 6 points each and beat each other in a circle (head-to-head level): overall goal difference decides.
         self.assertEqual(forecast.uefa_order({1, 2, 3, 4}, results, random.Random(0)), [1, 3, 2, 4])
@@ -683,8 +719,6 @@ class ForecastTest(unittest.TestCase):
     def test_the_access_list_settles_a_tie_left_after_all(self):
         # The last criterion is the access list's order (the 2024–25 final ranking), never a draw; the disciplinary
         # points come before it, but the sources give no cards.
-        import random
-
         results = [(1, 2, 1, 1), (2, 1, 1, 1), (3, 4, 0, 0), (4, 3, 0, 0), (1, 3, 1, 0), (3, 1, 0, 1), (2, 4, 1, 0), (4, 2, 0, 1),
                    (1, 4, 0, 0), (4, 1, 0, 0), (2, 3, 0, 0), (3, 2, 0, 0)]
         for seed in range(5):
@@ -831,7 +865,6 @@ class SeasonReplayTest(unittest.TestCase):
             self.assertLessEqual(self.moved(before, after, others), 0.01, seed)
 
     def test_91m_a_score_is_drawn_from_the_forecast_s_grid(self):
-        import random
         from math import sqrt
 
         n = 200000
@@ -882,7 +915,6 @@ class SeasonReplayTest(unittest.TestCase):
         self.assertLess(total(corrected), total(plain))  # more draws: fewer points in all
 
     def test_91p_a_bracket_s_match_follows_the_forecast_and_extra_time_two_poisson_laws(self):
-        import random
         from math import exp, sqrt
 
         model = {**MODEL, "rho": -0.2}

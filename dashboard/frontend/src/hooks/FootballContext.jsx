@@ -83,6 +83,7 @@ import { actorReadKey, actorReadParams } from "../services/actor-reads.js";
 import {
   holdExplicitPublication,
   onPublicationChanged,
+  PUBLICATION_UNAVAILABLE,
 } from "../services/publication-change.js";
 
 import { AsyncState, Skeleton } from "../components/UI.jsx";
@@ -382,11 +383,16 @@ export function FootballProvider({
   const requestedVersion = initial.get("v");
   const pinnedManifest = useResource(
     `manifest:${requestedVersion}`,
-    ({ signal } = {}) =>
-      json(
+    async ({ signal } = {}) => {
+      // The distribution serves one current manifest for every v. Check it before caching under the link's version.
+      const value = await json(
         `/api/dashboard/manifest?v=${encodeURIComponent(requestedVersion)}`,
         { signal },
-      ),
+      );
+      if (value?.publicationVersion !== requestedVersion)
+        throw new Error(PUBLICATION_UNAVAILABLE);
+      return value;
+    },
     Boolean(requestedVersion) && allowOuterManifest,
   );
   const receivedManifest = requestedVersion ? pinnedManifest : currentManifest;

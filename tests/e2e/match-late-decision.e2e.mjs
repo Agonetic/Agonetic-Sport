@@ -118,7 +118,8 @@ try {
       });
       live.events[3].seq = live.events[3].revision = 4;
     }
-    await page.route("**/api/matches/" + id + "/*", (route) =>
+    await page.route("**/api/rankings/match*", (r) => reply(r, {}, 404));
+    await page.route("**/api/matches/" + id + "/**", (route) =>
       new URL(route.request().url()).pathname.endsWith("/summary")
         ? reply(route, { data: { state: "ready", match: summary } })
         : reply(route, {}, 404),

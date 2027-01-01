@@ -58,6 +58,8 @@ const lastName = (name) =>
     .split(" ")
     .slice(-1)[0];
 const isKeeper = (p) => p.role?.group === "G" || p.positionId === 11;
+const starterSide = (squads, id) =>
+  SIDES.find((side) => squads?.[side].starters.some((p) => p.id === id));
 
 /** Both elevens, confirmed or probable, and the players who can come in. */
 function useSquads(match, clubs, absents) {
@@ -79,7 +81,7 @@ function useSquads(match, clubs, absents) {
       SIDES.map((side) => {
         const starters = view[side].starters.filter((p) => p.id);
         const out = new Set([
-          ...starters.map((p) => p.id),
+          ...SIDES.flatMap((s) => view[s].starters.map((p) => p.id)),
           ...(view[side].absent || []).map((a) => a.player.id),
           ...(absents[side].view?.rows || []).map((a) => a.player.id),
         ]);
@@ -342,6 +344,8 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
 
   // Once both elevens are confirmed, the one the rest of the page shows.
   const published = answer?.lineups?.forecast ?? answer?.forecast;
+  const neutral = answer?.neutral ?? match.neutral ?? null;
+  const rho = finite(answer?.rho) ? answer.rho : RHO;
   const fixture = calendar.matches?.find((m) => m.id === match.id);
   const goals = useMemo(
     () =>
@@ -350,10 +354,10 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
         : [published?.homeGoals, published?.awayGoals],
     [fixture, published],
   );
-  // The changes move the forecast rebuilt from its goals: it is compared with itself.
+  // Compare each change with the same model at the original goals.
   const before = useMemo(
-    () => (goals.every(finite) ? outcomeOf(goals, RHO) : null),
-    [goals],
+    () => (goals.every(finite) ? outcomeOf(goals, rho) : null),
+    [goals, rho],
   );
 
   const [swaps, setSwaps] = useState(() => new Map());
@@ -362,12 +366,24 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
   const chances = useMemo(() => {
     if (!model || !before) return null;
     return (home, away) =>
-      outcomeOf(shiftRates(goals, home - away, model), RHO);
-  }, [model, before, goals]);
-  const sideOf = (id) =>
-    SIDES.find((side) => squads?.[side].starters.some((p) => p.id === id));
-  // The line-ups are read again while the page is open: a starter who left them is no longer replaced.
-  const out = new Map([...swaps].filter(([id]) => sideOf(id)));
+      outcomeOf(shiftRates(goals, home - away, model, neutral), rho);
+  }, [model, before, goals, neutral, rho]);
+  // Line-ups and ratings refresh independently. Keep the choice, recompute its effect.
+  const out = useMemo(() => {
+    const active = new Map();
+    if (squads && rates) {
+      for (const [id, { side, into }] of swaps) {
+        const { starters, bench } = squads[side];
+        const starter = starters.find((p) => p.id === id);
+        if (!starter) continue;
+        const option = replacements(starter, bench, rates).find(
+          (c) => c.player.id === into,
+        );
+        if (option) active.set(id, option);
+      }
+    }
+    return active;
+  }, [swaps, squads, rates]);
   const effect = (side, elo) => {
     const odds = side === "home" ? chances(elo, 0) : chances(0, elo);
     return 100 * (odds[side] - before[side]);
@@ -380,18 +396,34 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
         side,
         squads[side].starters
           .flatMap((starter) => {
-            const best = replacements(starter, squads[side].bench, rates)[0];
+            const used = new Set(
+              [...out]
+                .filter(([id]) => id !== starter.id)
+                .map(([, change]) => change.player.id),
+            );
+            const options = replacements(
+              starter,
+              squads[side].bench,
+              rates,
+              used,
+            );
+            const best = options[0];
             if (!best) return [];
             const odds =
               side === "home" ? chances(best.elo, 0) : chances(0, best.elo);
             return [
-              { starter, best, change: 100 * (odds[side] - before[side]) },
+              {
+                starter,
+                best,
+                options,
+                change: 100 * (odds[side] - before[side]),
+              },
             ];
           })
           .sort((a, b) => a.change - b.change),
       ]),
     );
-  }, [squads, rates, chances, before]);
+  }, [squads, rates, chances, before, out]);
 
   const elo = {
     home: elos?.get(match.home.id),
@@ -399,9 +431,16 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
   };
   const steps = useMemo(
     () =>
-      forecastSteps({ model, rho: RHO, elo, form: answer?.form, published }),
+      forecastSteps({
+        model,
+        rho,
+        elo,
+        form: answer?.form,
+        published,
+        neutral,
+      }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [model, elo.home, elo.away, answer, published],
+    [model, elo.home, elo.away, answer, published, neutral, rho],
   );
   const favourite =
     published && published.home > published.away ? "home" : "away";
@@ -431,38 +470,32 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
 
   if (!published) return null;
   const shift = { home: 0, away: 0 };
-  for (const [id, change] of out) shift[sideOf(id)] += change.elo;
+  for (const [id, change] of out) shift[starterSide(squads, id)] += change.elo;
   const goalsNow = chances
-    ? shiftRates(goals, shift.home - shift.away, model)
+    ? shiftRates(goals, shift.home - shift.away, model, neutral)
     : goals;
-  const odds = chances ? chances(shift.home, shift.away) : before;
+  // Rounded expected goals need not reproduce the published percentages exactly.
+  const changed = chances && shift.home !== shift.away;
+  const odds = changed ? chances(shift.home, shift.away) : published;
 
   const picked =
     choice === undefined ? costs?.[favourite][0]?.starter.id : choice;
-  const pickedSide = picked && sideOf(picked),
+  const pickedSide = picked && starterSide(squads, picked),
     pickedPlayer =
       pickedSide && squads[pickedSide].starters.find((p) => p.id === picked);
-  /** Who can still come in for a starter: nobody comes in twice. */
-  const optionsFor = (starter, side) =>
-    replacements(
-      starter,
-      squads[side].bench,
-      rates,
-      new Set(
-        [...out]
-          .filter(([id]) => id !== starter.id)
-          .map(([, change]) => change.player.id),
-      ),
-    );
   const options =
-    pickedPlayer && chances
-      ? optionsFor(pickedPlayer, pickedSide).slice(0, 4)
-      : [];
+    costs?.[pickedSide]
+      ?.find(({ starter }) => starter.id === picked)
+      ?.options.slice(0, 4) ?? [];
   const swap = (id, change) =>
     setSwaps((now) => {
       const next = new Map(now);
-      if (change) next.set(id, change);
-      else next.delete(id);
+      if (change) {
+        const into = change.player.id;
+        for (const [prior, value] of next)
+          if (value.into === into) next.delete(prior);
+        next.set(id, { side: starterSide(squads, id), into });
+      } else next.delete(id);
       return next;
     });
 
@@ -594,7 +627,11 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
               )
             }
           >
-            {odds && <Now match={match} odds={odds} before={before} />}
+            <Now
+              match={match}
+              odds={odds}
+              before={changed ? before : published}
+            />
             {pickedPlayer &&
               (rates === undefined ? (
                 <Skeleton label={t("ui.loading")} lines={4} />
@@ -630,7 +667,7 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
               ))}
             {goalsNow.every(finite) && (
               <>
-                <Scores goals={goalsNow} rho={RHO} />
+                <Scores goals={goalsNow} rho={rho} />
                 <div
                   className="an-row"
                   style={{
@@ -697,8 +734,7 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
                         "--phone": "28px minmax(0,1.2fr) minmax(0,1fr) 40px",
                       }}
                       onClick={() => {
-                        const free = optionsFor(starter, side)[0];
-                        if (free) swap(starter.id, free);
+                        swap(starter.id, best);
                         setPicked(starter.id);
                         document.getElementById("preview-sim")?.scrollIntoView({
                           block: "start",

@@ -26,6 +26,7 @@ const [first, , third] = list, outside = list[13];
 async function rivals(nation, { nations = { value: { nations: list }, loading: false }, lines = { loading: true } } = {}) {
   const asked = [];
   const services = await compile("services/nations.js", {
+    "../../../shared/tournament-stages.js": await import("../dashboard/shared/tournament-stages.js"),
     "./national-flags.js": { nationalTeamLabel: () => null },
     "./resources.js": {
       json: async (url) => (asked.push(url), { data: { nations: [] } }),

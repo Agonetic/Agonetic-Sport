@@ -553,3 +553,40 @@ test("the 401st distinct history displaces the oldest cached history", async () 
   await load(1);
   assert.equal(requests, 402);
 });
+
+test("the supplier's club survives a player's later national appearance", async () => {
+  const player = { firstName: "Miguel", lastName: "Duarte", name: "Miguel Duarte", webName: "Duarte", clubName: "Estrela" };
+  for (const available of [true, false]) {
+    clearFantasyCache();
+    const [matched] = await matchPlayersToVega([player], "2031/2032", {
+      apiOrigin: "https://api.test",
+      fetchImpl: async (url) => {
+        const q = new URL(url).searchParams.get("q").toLowerCase();
+        if (q.includes("duarte")) return mockJsonResponse({ clubs: [], players: [{ name: player.name, id: "p_duarte", meta: "Portugal", rank: 0 }] });
+        return mockJsonResponse({ players: [], clubs: [
+          { id: "t_nation", name: "Portugal" },
+          ...(available && q.includes("estrela") ? [{ id: "t_estrela", name: "Estrela FC" }] : []),
+        ] });
+      },
+    });
+    assert.equal(matched.vegaPlayerId, "p_duarte");
+    assert.equal(matched.vegaTeamId, available ? "t_estrela" : "");
+  }
+});
+
+test("a country name inside the provider club does not identify that club", async () => {
+  clearFantasyCache();
+  const player = { firstName: "Joe", lastName: "Blue", name: "Joe Blue", webName: "Blue", clubName: "New England Revolution" };
+  const [matched] = await matchPlayersToVega([player], "2031/2032", {
+    apiOrigin: "https://api.test",
+    fetchImpl: async (url) => {
+      const q = new URL(url).searchParams.get("q");
+      if (q.includes("blue")) return mockJsonResponse({ players: [{ name: player.name, id: "p_player", meta: "England" }], clubs: [] });
+      return mockJsonResponse({ players: [], clubs: [
+        { id: "t_england", name: "England" },
+        ...(q.includes("revolution") ? [{ id: "t_ne", name: player.clubName }] : []),
+      ] });
+    },
+  });
+  assert.equal(matched.vegaTeamId, "t_ne");
+});

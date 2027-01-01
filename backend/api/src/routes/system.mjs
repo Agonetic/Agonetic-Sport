@@ -104,18 +104,20 @@ const manifestSql = (more = "") => `SELECT p.generation::text AS version, p.publ
   FROM api.publication p`;
 const MANIFEST_SQL = manifestSql();
 /** The same, from January to July, with the clubs already playing in the season that starts this year ($1): a calendar-year league's "2027" is
- * filed under 2027/2028 while the site is on 2026/2027. The statistics of one match there (without them the page is empty), and more matches
- * there than in the season before from January to June: Liga MX plays the CONCACAF cup, filed there too, in the middle of its own season
- * (docs/audits/2026-12-25/FAILURE_MODES_CLUB_CALENDAR_YEAR.md). */
+ * filed under 2027/2028 while the site is on 2026/2027. A finished league match with player statistics closes the previous squad season
+ * (api.club_squad). Otherwise keep the January–June majority rule: Liga MX plays the CONCACAF cup in the middle of its own season. */
 const MANIFEST_AHEAD_SQL = manifestSql(`,
   (SELECT json_agg(ti.team_id ORDER BY ti.team_id) FROM (
      SELECT s.team FROM (
-       SELECT fx.season_id=$1::smallint AS ahead, mc.match_id IS NOT NULL AS known, unnest(ARRAY[fx.home_internal_id,fx.away_internal_id]) AS team
+       SELECT fx.season_id=$1::smallint AS ahead, mc.match_id IS NOT NULL AS known, l.competition_id IS NOT NULL AS league,
+              unnest(ARRAY[fx.home_internal_id,fx.away_internal_id]) AS team
        FROM api.fixtures fx
        LEFT JOIN api.match_family_coverage mc ON mc.season_id=$1::smallint AND mc.match_id=fx.match_id AND mc.player_stats='ok'
+       LEFT JOIN api.league_levels l ON fx.status='finished' AND l.competition_id=fx.league_id
        WHERE fx.season_id IN ($1::smallint-1,$1::smallint) AND fx.day>=make_date($1::int,1,1) AND fx.day<make_date($1::int,7,1)) s
      GROUP BY s.team
-     HAVING bool_or(s.known) AND count(*) FILTER (WHERE s.ahead)>count(*) FILTER (WHERE NOT s.ahead)) c
+     HAVING bool_or(s.ahead AND s.known AND s.league)
+        OR (bool_or(s.ahead AND s.known) AND count(*) FILTER (WHERE s.ahead)>count(*) FILTER (WHERE NOT s.ahead))) c
    JOIN api.team_identities ti ON ti.team_key=c.team) AS clubs_ahead`);
 
 /** The latest season open: the one whose first competition to start from July on has started. A calendar-year league's

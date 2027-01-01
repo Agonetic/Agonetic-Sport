@@ -96,6 +96,8 @@ def behind(chances, near, rho):
     method on their logarithms, for the log odds of each win against the draw. `goals` refuses
     a search that did not end.
     """
+    if min(chances) == 0:
+        raise ValueError("the published chances rounded to zero")
 
     def miss(x, y):
         found = outcome(score_grid(exp(x), exp(y), rho))
@@ -141,11 +143,11 @@ def details(fixtures, now):
                 if own not in chances:
                     # The chances are an older copy. The next read gives both.
                     raise ValueError("no chances to check them against")
-                over = {}
+                # Only the forecast matching the live rates can validate that read.
+                found[own + "_over"] = goals(chances[own], rates, rho)
                 for name, p in chances.items():
-                    start = rates if name == own else behind(p, rates, rho)
-                    over[name + "_over"] = goals(p, start, rho)
-                found.update(over)
+                    if name != own:
+                        found[name + "_over"] = goals(p, behind(p, rates, rho), rho)
         return found
 
     due = [
@@ -258,16 +260,15 @@ def observe(state, now, fixtures, previews, public):
 
 def report(state):
     """Each forecast against the public one that knows as much. One reference, one set of matches."""
-    results = []
+    results, samples = [], {}
     for name, reference in MODELS.items():
-        needed = [reference, *(k for k, v in MODELS.items() if v == reference)]
-        rows = [
-            r
-            for r in state.values()
-            if r["pre"] and all(r["pre"].get(k) for k in needed)
-        ]
+        if reference not in samples:
+            needed = [reference, *(k for k, v in MODELS.items() if v == reference)]
+            samples[reference] = [
+                r for r in state.values() if r["pre"] and all(r["pre"].get(k) for k in needed)
+            ]
         outcome = under if reference.endswith("_over") else trial.winner
-        row = trial.summarize(rows, name, reference, outcome)
+        row = trial.summarize(samples[reference], name, reference, outcome)
         results.append(dict(row, reference=reference))
     return results
 
@@ -279,8 +280,7 @@ def running_report(state, play):
         r = state.get(mid)
         if not r or r["excluded"] or r["score"] is None:
             continue
-        home, away = r["score"]
-        y = 1 + (away > home) - (home > away)
+        y = trial.winner(*r["score"])
         gaps.append(
             mean(
                 trial.loss(s["chances"], y)["log"] - trial.loss(s["current"], y)["log"]

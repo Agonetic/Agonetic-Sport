@@ -118,7 +118,7 @@ test("P13 next.config stops the build there", () => {
 test("W1 next.config freezes the flags, never a secret", async () => {
   const saved = { ...process.env };
   try {
-    Object.assign(process.env, { NEON_AUTH_BASE_URL: NEON, NEON_AUTH_COOKIE_SECRET: SECRET, ACCOUNT_API_ORIGIN: FRONT });
+    Object.assign(process.env, { NEON_AUTH_BASE_URL: NEON, NEON_AUTH_COOKIE_SECRET: SECRET, ACCOUNT_API_ORIGIN: FRONT, VEGA_PAYWALL: "off" });
     delete process.env.RESEND_API_KEY;
     const config = (await import(`../dashboard/frontend/next.config.mjs?flags=${Date.now()}`)).default;
     // Public assets expose the texts' version and the ID list of the reviewed matches.

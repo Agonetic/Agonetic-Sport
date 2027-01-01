@@ -171,7 +171,9 @@ function ClubDepth({ club, result, profile }) {
                 <Term label="Profil par rôle">{td("player.x.roleIndex")}</Term>
               </th>
               <th className={s.num}>
-                <Term label="Écart">{td("player.form.colDelta")}</Term>
+                <Term hint={td("player.proj.roleGap")}>
+                  {td("player.form.colDelta")}
+                </Term>
               </th>
             </tr>
           </thead>

@@ -2,7 +2,10 @@
 //   node dashboard/scripts/build-replays.mjs [match id…]
 // The chances are the site's own (/api/forecasts/live); the last minutes go straight to the result.
 import { writeFile } from "node:fs/promises";
-import { cleanReplays } from "../frontend/src/services/replay-scene.js";
+import {
+  cleanReplays,
+  sceneAt,
+} from "../frontend/src/services/replay-scene.js";
 
 const API = "https://dngp6kh9jx2bl.cloudfront.net/api";
 const ENDING = 5;
@@ -47,6 +50,9 @@ const replays = await Promise.all(
       points.push(
         base.map((v, i) => round(v + ((result[i] - v) * k) / ENDING)),
       );
+    const { score } = sceneAt({ goals, points }, points.length - 1);
+    if (score[0] !== home.score || score[1] !== away.score)
+      throw new Error(`${id}: replay score does not match the final score`);
     return {
       id,
       league: summary.data.match.leagueId,

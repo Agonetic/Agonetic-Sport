@@ -29,11 +29,11 @@ const BASE = {
   y: { rate: 0.5, role: "centre_back", minutes: 100 },
 };
 // The API's answer (backend/api/src/routes/rankings.mjs, swap).
-const api = (asked) => async (out, into) => {
+const api = (asked, players = BASE) => async (out, into) => {
   asked.push([out, into]);
   if (out === "boom" || into === "boom") throw new Error("HTTP 503");
-  const o = BASE[out],
-    i = BASE[into];
+  const o = players[out],
+    i = players[into];
   if (!o || !i) return null;
   const answer = {
     role: o.role,
@@ -83,6 +83,53 @@ test("a goalkeeper, an unknown player and a failure do not lose their pair", asy
   assert.equal(await readRates([], api([])), null);
   // Nothing but failures is a failure to say and to ask again, not « no absence would cost anything ».
   await assert.rejects(readRates(["boom", "boom"], api([])), /503/);
+});
+
+test("both measured reserve keepers are compared with the starter", async () => {
+  const field = Object.fromEntries(Array.from({ length: 19 }, (_, i) => ["p" + i, BASE.a]));
+  for (const [measured, minutes, expected] of [[true, 450, ["m", "n"]], [false, 900, ["m"]], [true, 449, ["m"]]]) {
+    const roster = { l: BASE.l, m: BASE.m, n: { ...BASE.l, rate: 0.2, measured, minutes }, ...field };
+    const asked = [];
+    const rates = await readRates(Object.keys(roster), api(asked, roster));
+    const options = replacements({ id: "l" }, [{ id: "m" }, { id: "n" }], rates);
+    assert.deepEqual(options.map(x => x.player.id), expected);
+    assert.equal(rates.players.size, 22);
+    if (expected.length === 2) {
+      assert.equal(options[1].elo, MODEL.eloPerUnit * 0.1 / 2);
+      assert.ok(asked.some(([out, into]) => out === "l" && into === "n"));
+    }
+  }
+});
+
+test("alternating unknown players cannot hide the known half of the squad", async () => {
+  const players = Object.fromEntries(Array.from({ length: 11 }, (_, i) => ["p" + i, BASE.a]));
+  const ids = Object.keys(players);
+  const mixed = ids.flatMap((id, i) => i <= 1 || i % 2 === 0 ? [id, "?" + id] : ["?" + id, id]);
+  for (const order of [ids.flatMap(id => [id, "?" + id]), ids.flatMap(id => ["?" + id, id]), [...ids, ...ids.map(id => "?" + id)], mixed, mixed.slice(2).concat(mixed.slice(0, 2))]) {
+    const asked = [];
+    const rates = await readRates(order, api(asked, players));
+    assert.deepEqual(new Set(rates?.players.keys()), new Set(ids));
+    assert.ok(asked.length <= 33, String(asked.length));
+  }
+});
+
+test("a failed request for an isolated pair can still be retried", async () => {
+  let first = true;
+  const rates = await readRates(["a", "b"], async (...ids) => {
+    if (!first) return api([])(...ids);
+    first = false;
+    throw new Error("HTTP 503");
+  });
+  assert.equal(rates.players.size, 2);
+});
+
+test("after independent pairs the remaining requests cover neighbouring pairs", async () => {
+  for (const ids of [["a", "missing", "unknown", "b"], ["missing", "a", "b", "unknown"]]) {
+    const asked = [];
+    const rates = await readRates(ids, api(asked));
+    assert.deepEqual(new Set(rates?.players.keys()), new Set(["a", "b"]));
+    assert.ok(asked.length <= 6);
+  }
 });
 
 test("the effect of a change, as the API estimates it", () => {

@@ -134,6 +134,55 @@ test("a choice keeps the ranking, and a late global neighbour gets his local fig
   assert.equal(active().local.rank, 3);
 });
 
+for (const failed of ["overall", "position"]) {
+  test(failed + " failure keeps the other comparison and only retries the failed request", async (t) => {
+    const profile = { id: "p_1", role: { group: "D" } }, other = { id: "p_2", name: "Player 2" };
+    const props = { profile, cohorts: { groups: new Map([["D", { profiles: [other] }]]) } };
+    const ready = {
+      overall: { value: { similar: [{ ...other, similarity: 76 }] } },
+      position: { value: { all: [[other.id, 80, [0, 1, 2]]] } },
+    };
+    const opposite = failed === "overall" ? "position" : "overall";
+    const answers = { ...ready, [failed]: { loading: true } };
+    const attempts = [];
+    const Missing = () => null, Details = () => null;
+    const { default: Similarity } = await compile("components/PlayerSimilarity.jsx", {
+      "../hooks/FootballContext.jsx": { useFootballData: () => ({}) },
+      "../services/scouting.js": { roleAssessments: () => [] },
+      "../services/similar-profiles.js": { similarShown, useSimilarProfiles: () => answers.position },
+      "../services/player-neighbours.js": { neighbourRows, usePlayerNeighbours: () => answers.overall },
+      "./UI.jsx": { Missing },
+      "./PlayerNeighbours.jsx": Details,
+      "./SelectPill.jsx": () => null,
+    });
+    const tab = await openPage(t).mount(Similarity, props);
+    const cells = () => tab.all((el) => el.type === "td").slice(0, 2).map((el) => el.props.children);
+    const errors = () => tab.all((el) => el.type === Missing && el.props.read.error).map((el) => el.props.read);
+    const index = failed === "overall" ? 0 : 1;
+    assert.equal(cells()[index], "…");
+    assert.equal(Boolean(tab.find((el) => el.type === Details).props.pending), failed === "position");
+    const failure = (name) => ({ loading: false, error: "503", retry: () => attempts.push(name) });
+    answers[failed] = failure(failed);
+    await tab.render(props);
+    assert.equal(tab.find((el) => el.type === Details).props.active.id, other.id);
+    assert.equal(cells()[index], "—");
+    assert.match(cells()[1 - index], index ? /76/ : /80/);
+    assert.equal(errors().length, 1);
+    errors()[0].retry();
+    assert.deepEqual(attempts, [failed]);
+    answers[opposite] = { value: null };
+    await tab.render(props);
+    assert.deepEqual(errors(), [answers[failed]]);
+    answers[opposite] = failure(opposite);
+    await tab.render(props);
+    assert.deepEqual(errors(), [answers.overall, answers.position]);
+    answers[failed] = answers[opposite] = { value: null };
+    await tab.render(props);
+    assert.equal(errors().length, 0);
+    assert.ok(tab.has((el) => el.type === Missing && el.props.children));
+  });
+}
+
 test("the first eight eligible profiles and global extras keep every part, without decoding hidden profiles", () => {
   const profiles = Array.from({ length: 30 }, (_, i) => ({ id: "p_" + i, role: { group: "D" } }));
   const cohorts = { groups: new Map([["D", { profiles }]]) };

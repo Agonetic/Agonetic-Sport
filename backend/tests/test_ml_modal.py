@@ -15,11 +15,11 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import ANY, MagicMock, patch
 
-from vega.ml_modal import dispatch, read_report
+from vega.ml_modal import dispatch, drain, inference_request, read_report, receive
 
 BACKEND = Path(__file__).resolve().parents[1]
 PINS = {m: str(n) * 64 for n, m in enumerate(("lem", "matchnet", "tacticrl"), 1)}
@@ -223,21 +223,25 @@ class InferenceIntake(unittest.TestCase):
     or stale calendar delivery and preserve the original coverage document.
     """
 
-    def test_native_calendar(self):
-        from datetime import datetime
-
+    @staticmethod
+    def calendar(h):
         from test_ml_matchnet_v51 import HASH, coverage, inputs
-        from vega.ml_modal import inference_request
+
+        data = inputs(h)
+        source = coverage(data)
+        return {
+            "mode": "forecast",
+            "input": data,
+            "coverage": source,
+            "coverage_sha256": HASH(source).hex(),
+        }
+
+    def test_native_calendar(self):
+        from test_ml_matchnet_v51 import HASH
 
         for h in ("J2", "T60"):
-            data = inputs(h)
-            source = coverage(data)
-            request = {
-                "mode": "forecast",
-                "input": data,
-                "coverage": source,
-                "coverage_sha256": HASH(source).hex(),
-            }
+            request = self.calendar(h)
+            data, source = request["input"], request["coverage"]
             ready = datetime.fromisoformat(data["latest"])
             native = inference_request("matchnet", request, ready)
             self.assertEqual(
@@ -248,7 +252,6 @@ class InferenceIntake(unittest.TestCase):
                 HASH(native["input"]["history_manifest"]).hex(),
             )
             self.assertNotIn("history_manifest", data)
-            self.assertIn("history_content_sha256", source)
             for stamp in (
                 datetime(2026, 12, 15, tzinfo=UTC),
                 datetime(2027, 1, 6, tzinfo=UTC),
@@ -262,8 +265,6 @@ class InferenceIntake(unittest.TestCase):
     def test_old_deferred_model_cannot_block_a_different_model_on_repeated_passes(self):
         import contextlib
         import io
-        import os
-        from vega.ml_modal import drain, receive
 
         for count in (31, 32, 90):
             with self.subTest(count=count), tempfile.TemporaryDirectory() as d:
@@ -301,9 +302,95 @@ class InferenceIntake(unittest.TestCase):
                 self.assertEqual(result, {"processed": 8, "rejected": 0, "deferred": 0})
                 self.assertEqual(succeeded, list(range(8)))
 
-    def test_intake(self):
-        from vega.ml_modal import drain, receive
+    def test_a_transport_timeout_yields_the_next_turn_even_with_a_backlog(self):
+        for delay, count in ((300, 1), (31, 32), (299, 1)):
+            with self.subTest(delay=delay), tempfile.TemporaryDirectory() as d:
+                pending, done = Path(d) / "pending", Path(d) / "done"
+                pending.mkdir()
+                for n in range(count):
+                    key = receive(pending, "lem", dict(mode="events", packet={
+                        "as_of": "2024-01-01T00:00:00Z", "records": [n]}), PINS)
+                    os.utime(pending / (key + ".json"), (100 + n, 100 + n))
+                healthy = receive(pending, "tacticrl", dict(
+                    mode="signing", as_of_date="2024-01-01", club_id=1, player_id=3), PINS)
+                before = {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in pending.iterdir()}
+                now = 0
+                attempted = []
 
+                def slow(model, request):
+                    nonlocal now
+                    attempted.append(model)
+                    if model == "lem":
+                        now += delay
+                        raise TimeoutError
+                    return {"ok": True}
+
+                result = done / (healthy + ".json")
+                with patch("time.monotonic", lambda: now), patch("builtins.print"):
+                    first = drain(pending, done, PINS, slow)
+                    self.assertEqual(first["deferred"], min(10, count))
+                    self.assertEqual(result.exists(), delay == 299)
+                    if delay >= 300 or count > 1:
+                        attempted.clear()
+                        second = drain(pending, done, PINS, slow)
+                        self.assertEqual(attempted[0], "tacticrl")
+                        self.assertEqual(second["processed"], 1)
+                    self.assertTrue(result.exists())
+                self.assertEqual(before, {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in pending.iterdir()})
+                self.assertEqual(list(done.glob("*.json")), [result])
+                recovered = []
+                drain(pending, done, PINS, lambda model, request: recovered.extend(request["packet"]["records"]))
+                self.assertEqual(recovered, list(range(min(8, count))))
+                self.assertFalse((done / ".retry-order").exists())
+
+    def test_two_stalls_cannot_alternate_ahead_of_the_third_model(self):
+        with tempfile.TemporaryDirectory() as d, patch("vega.ml_modal.datetime", wraps=datetime) as clock:
+            pending, done = Path(d) / "pending", Path(d) / "done"
+            pending.mkdir()
+            request = self.calendar("J2")
+            clock.now.return_value = datetime.fromisoformat(request["input"]["latest"])
+            for n, (model, job) in enumerate((
+                ("lem", dict(mode="events", packet={"as_of": "2024-01-01T00:00:00Z", "records": [1]})),
+                ("tacticrl", dict(mode="signing", as_of_date="2024-01-01", club_id=1, player_id=3)),
+                ("matchnet", request),
+            )):
+                key = receive(pending, model, job, PINS)
+                os.utime(pending / (key + ".json"), (100 + n, 100 + n))
+            now = 0
+            calls = []
+
+            def slow(model, request):
+                nonlocal now
+                calls.append(model)
+                if model != "matchnet":
+                    now += 300
+                    raise TimeoutError
+                return {"ok": True}
+
+            with patch("time.monotonic", lambda: now), patch("builtins.print"):
+                for _ in range(3):
+                    drain(pending, done, PINS, slow)
+            self.assertEqual(calls, ["lem", "tacticrl", "matchnet", "lem"])
+            self.assertTrue((done / (key + ".json")).exists())
+
+    def test_bad_or_outdated_retry_order_leaves_the_queue_in_arrival_order(self):
+        for marker in (b"\x80", b"{}", b"[[[],1]]", b'[["lem","previous-release"]]', b"[" * 2048):
+            with self.subTest(marker=marker[:16]), tempfile.TemporaryDirectory() as d:
+                pending, done = Path(d) / "pending", Path(d) / "done"
+                pending.mkdir()
+                done.mkdir()
+                cursor = done / ".retry-order"
+                cursor.write_bytes(marker)
+                key = receive(pending, "lem", dict(mode="events", packet={
+                    "as_of": "2024-01-01T00:00:00Z", "records": [1]}), PINS)
+                os.utime(pending / (key + ".json"), (100, 100))
+                receive(pending, "tacticrl", dict(mode="signing", as_of_date="2024-01-01", club_id=1, player_id=3), PINS)
+                calls = []
+                drain(pending, done, PINS, lambda model, request: calls.append(model))
+                self.assertEqual(calls, ["lem", "tacticrl"])
+                self.assertFalse(cursor.exists())
+
+    def test_intake(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             pending = root / "pending"

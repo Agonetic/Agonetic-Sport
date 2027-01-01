@@ -90,14 +90,17 @@ export function fitRates(matches, elos) {
   };
 }
 
-/** The forecast's low-score correction, as /api/forecasts/live serves it. */
+/** Fallback for simulations without a published low-score correction. */
 export const RHO = -0.03;
 
 /** Both sides' goals once the home side is worth `elo` points more. */
-export const shiftRates = ([home, away], elo, model) => [
-  home * Math.exp((model.home_slope * elo) / 400),
-  away * Math.exp((-model.away_slope * elo) / 400),
-];
+export function shiftRates([home, away], elo, model, neutral = false) {
+  const mean = (model.home_slope + model.away_slope) / 2;
+  return [
+    home * Math.exp(((neutral ? mean : model.home_slope) * elo) / 400),
+    away * Math.exp((-(neutral ? mean : model.away_slope) * elo) / 400),
+  ];
+}
 
 /** The three chances from both sides' expected goals. */
 export function outcomeOf([home, away], rho = 0) {
@@ -115,7 +118,14 @@ const SIDES = ["home", "draw", "away"];
  * What builds a forecast, one cause at a time: two equal teams on neutral ground, then the
  * gap in level, the venue, the recent form, and what the published forecast adds beyond them.
  */
-export function forecastSteps({ model, rho = 0, elo, form, published }) {
+export function forecastSteps({
+  model,
+  rho = 0,
+  elo,
+  form,
+  published,
+  neutral = false,
+}) {
   if (!model || !finite(elo?.home) || !finite(elo?.away)) return null;
   if (!SIDES.every((side) => finite(published?.[side]))) return null;
   const at = (home, away, neutral) =>
@@ -123,12 +133,16 @@ export function forecastSteps({ model, rho = 0, elo, form, published }) {
   const stages = [
     ["even", at(0, 0, true)],
     ["level", at(elo.home, elo.away, true)],
-    ["venue", at(elo.home, elo.away, false)],
   ];
+  if (neutral === false) stages.push(["venue", at(elo.home, elo.away, false)]);
   if (finite(form?.home) || finite(form?.away))
     stages.push([
       "form",
-      at(elo.home + (form.home || 0), elo.away + (form.away || 0), false),
+      at(
+        elo.home + (form.home || 0),
+        elo.away + (form.away || 0),
+        neutral !== false,
+      ),
     ]);
   stages.push(["rest", published]);
   return stages.map(([key, now], i) => ({

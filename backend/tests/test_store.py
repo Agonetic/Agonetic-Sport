@@ -77,6 +77,98 @@ class StoreTest(unittest.TestCase):
                 self.assertEqual(linked == 91, same)
                 self.assertEqual(x("SELECT name FROM core.competitions WHERE id=91").fetchone()[0], "東京大学")
 
+    def test_upcoming_match_season_correction_preserves_its_forecasts(self):
+        from vega import forecast, lineup
+
+        x = self.db.execute
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        kickoff = now + timedelta(hours=2)
+        old = lineup.year_of(kickoff.date())
+        new = old + 1
+        for year in (old, new):
+            self.store.save_references(self.normalize("league", {
+                "id": "l_123456", "name": "League", "country_code": "FRA", "season": f"{year}/{year + 1}",
+            }))
+        editions = dict(x("SELECT season_id,id FROM core.competition_seasons"))
+        game = {"id": "m_123456", "date": kickoff.date().isoformat(), "time_utc": kickoff.isoformat(),
+                "status": "not_started", "home_team": {"id": "t_123456", "name": "Home"},
+                "away_team": {"id": "t_abcdef", "name": "Away"}}
+
+        def save(year):
+            x("SET LOCAL ROLE vega_collect")
+            mid, = self.Store(self.db).save_matches(self.normalize("summary", game, match_id=game["id"]), editions[year])
+            x("RESET ROLE")
+            return mid
+
+        with self.db.transaction():
+            mid = save(old)
+            home, away = x("SELECT home_team_id,away_team_id FROM core.matches WHERE id=%s", (mid,)).fetchone()
+            x("INSERT INTO core.players(id,name) SELECT i,'Starter '||i FROM generate_series(1,22) i")
+            for side, team, offset in (("home", home, 0), ("away", away, 11)):
+                x("INSERT INTO core.lineups(season_id, match_id, team_id, side, confirmed) VALUES (%s,%s,%s,%s,true)",
+                  (old, mid, team, side))
+                x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+                     SELECT %s,%s,%s,i+%s,true FROM generate_series(1,11) i""", (old, mid, team, offset))
+            x("SET LOCAL ROLE vega_calc")
+            model = x("""INSERT INTO agg.forecast_models(version, matches, home_base, home_slope, away_base, away_slope,
+                          rho, strength_spread, simulations) VALUES ('test',100,0.2,0.9,0.3,1,-0.01,50,1000) RETURNING id""").fetchone()[0]
+            x("""INSERT INTO agg.match_forecasts(match_id,season_id,home_win,draw,away_win,home_goals,away_goals,
+                 likely_home,likely_away,home_elo,away_elo,model_id) VALUES (%s,%s,0.4,0.3,0.3,1.2,1.1,1,1,1550,1510,%s)""", (mid, old, model))
+            x("""INSERT INTO agg.match_forecast_terms(match_id,season_id,model_id,rho,home_scale,away_scale)
+                 VALUES (%s,%s,%s,-0.07,1.1,0.9)""", (mid, old, model))
+            self.assertEqual(x(forecast.LOG, (old, kickoff + timedelta(days=1))).rowcount, 1)
+            x("""INSERT INTO agg.lineup_models(version,matches,rated,elo_per_unit,elo_per_unit_error)
+                 VALUES (%s,100,100,10,1)""", (lineup.MODEL_VERSION,))
+            x("INSERT INTO agg.lineup_usuals VALUES (%s,%s,20,1), (%s,%s,20,-1)", (old, home, old, away))
+            self.assertEqual(lineup.forecast_matches(self.db, now), 1)
+
+        current, terms, log, eleven = tables = ("match_forecasts", "match_forecast_terms", "match_forecast_log", "match_lineup_forecasts")
+
+        for table in tables:
+            self.assertFalse(x("SELECT has_table_privilege('vega_collect',%s,'UPDATE')", (f"agg.{table}",)).fetchone()[0])
+        self.assertFalse(x("SELECT has_table_privilege('vega_calc','core.matches','UPDATE')").fetchone()[0])
+
+        def published(table):
+            return x(f"SELECT season_id,to_jsonb(f) - 'season_id',xmin::text FROM agg.{table} f WHERE match_id=%s", (mid,)).fetchone()
+
+        for keep in ((), (current,), (current, terms), (log,), (eleven,), tables):
+            with self.subTest(keep=keep), self.db.transaction(force_rollback=True):
+                for table in set(tables) - set(keep):
+                    x(f"DELETE FROM agg.{table} WHERE match_id=%s", (mid,))
+                evidence = {t: published(t)[1] for t in keep}
+                for season in (new, old):
+                    self.assertEqual(save(season), mid)
+                    moved = {t: published(t) for t in keep}
+                    self.assertEqual({t: row[:2] for t, row in moved.items()}, {t: (season, data) for t, data in evidence.items()})
+                    x("SET LOCAL ROLE vega_read")
+                    for table in keep:
+                        self.assertEqual(x(f"SELECT season_id FROM api.{table} WHERE match_key=%s", (mid,)).fetchall(), [(season,)])
+                    x("RESET ROLE")
+                    self.assertEqual(save(season), mid)
+                    self.assertEqual({t: published(t) for t in keep}, moved)
+                x("DELETE FROM core.matches WHERE id=%s", (mid,))
+                # Retained evidence follows its parent. Provisional rows remain the next forecast pass's responsibility.
+                self.assertEqual({t for t in tables if published(t)}, set(keep) & {current, terms})
+
+        with self.db.transaction(force_rollback=True):
+            x("DELETE FROM agg.match_forecasts WHERE match_id=%s", (mid,))
+            detached = published(terms)
+            self.assertEqual(save(new), mid)
+            self.assertEqual(published(terms), detached)
+
+        # Only the matching publication follows. A newer row or the detached terms of another model stay untouched.
+        for updated in (False, True):
+            with self.subTest(already_moved=updated), self.db.transaction(force_rollback=True):
+                if updated:
+                    x("UPDATE agg.match_forecasts SET season_id=%s WHERE match_id=%s", (new, mid))
+                x("UPDATE agg.match_forecast_terms SET model_id=model_id+1 WHERE match_id=%s", (mid,))
+                previous, detached = published(current), published(terms)
+                self.assertEqual(save(new), mid)
+                self.assertEqual(published(current)[:2], (new, previous[1]))
+                if updated:
+                    self.assertEqual(published(current), previous)
+                self.assertEqual(published(terms), detached)
+
     def test_accepted_events_still_protect_an_edition_after_transport_failure(self):
         from vega.store import StoreError
 

@@ -4,6 +4,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { clubLabel } from "./HomeCommon.jsx";
 import { minuteOutcome } from "../../../shared/inplay.js";
 import { shareTriplet } from "../services/forecasts.js";
+import { shotTotals } from "../services/match-summary.js";
 import { eventLens, windowOf, bySide, clock } from "../services/match-lens.js";
 import { useEventWindows } from "./MatchPhases.jsx";
 import { Momentum } from "./MatchLens.jsx";
@@ -32,9 +33,11 @@ export default function MatchRewind({ match, review, past, teamColours }) {
   const { td, t } = useI18n();
   const { data, loading } = useEventWindows(match, review?.rows);
   const lens = useMemo(() => eventLens(data), [data]);
+  const completeXg = useMemo(() => Boolean(shotTotals(review)), [review]);
   const [minute, set] = useState(0),
     [running, play] = useState(false);
   const end = lens?.length ?? 90;
+  const playing = running && minute < end;
   useEffect(() => {
     const title = document.querySelector("title");
     if (!title) return;
@@ -50,10 +53,10 @@ export default function MatchRewind({ match, review, past, teamColours }) {
     };
   }, [match.home.name, match.away.name]);
   useEffect(() => {
-    if (!running || minute >= end) return;
+    if (!playing) return;
     const timer = setTimeout(() => set(minute + 1), 1100);
     return () => clearTimeout(timer);
-  }, [minute, running, end]);
+  }, [minute, playing]);
   function close() {
     const url = new URL(location.href);
     url.searchParams.delete("rewind");
@@ -73,8 +76,16 @@ export default function MatchRewind({ match, review, past, teamColours }) {
     (s) =>
       bySide(view?.markers ?? [], s).filter((m) => m.kind === "red").length,
   );
+  // reviewShots clears every running score when goals or minutes cannot be reconciled.
+  const reconciled = !!review?.rows?.[0]?.score;
+  const score =
+    minute >= end && [match.home.score, match.away.score].every(Number.isFinite)
+      ? match.home.score + "–" + match.away.score
+      : reconciled || minute === 0
+        ? goals("home") + "–" + goals("away")
+        : "—";
   const p =
-    minute < end && end === 90
+    reconciled && minute < end && end === 90
       ? projected(past, minute, goals("home"), goals("away"), red)
       : null;
   return (
@@ -111,9 +122,7 @@ export default function MatchRewind({ match, review, past, teamColours }) {
         <>
           <div className="vx-board">
             <span>{clubLabel(match.home.name)}</span>
-            <b data-score-now="">
-              {goals("home")}–{goals("away")}
-            </b>
+            <b data-score-now="">{score}</b>
             <span>{clubLabel(match.away.name)}</span>
           </div>
           <div className="vx-transport">
@@ -124,22 +133,18 @@ export default function MatchRewind({ match, review, past, teamColours }) {
                 data-jump={n}
                 aria-label={
                   n === 0
-                    ? td(running ? "match.mx.pause" : "match.mx.play")
+                    ? td(playing ? "match.mx.pause" : "match.mx.play")
                     : n + "′"
                 }
                 onClick={() => {
                   if (n) jump(minute + n);
                   else {
                     if (minute === end) set(0);
-                    play(!running || minute === end);
+                    play(!playing);
                   }
                 }}
               >
-                {n === 0
-                  ? running && minute < end
-                    ? "Ⅱ"
-                    : "▶"
-                  : (n > 0 ? "+" : "") + n + "′"}
+                {n === 0 ? (playing ? "Ⅱ" : "▶") : (n > 0 ? "+" : "") + n + "′"}
               </button>
             ))}
             <input
@@ -163,8 +168,7 @@ export default function MatchRewind({ match, review, past, teamColours }) {
           </div>
           {!!minute && (
             <Momentum
-              key={minute === 0 ? "start" : "play"}
-              view={{ ...view, completeXg: Boolean(review.xgModel) }}
+              view={{ ...view, completeXg }}
               maxTime={minute}
               compact
               match={match}

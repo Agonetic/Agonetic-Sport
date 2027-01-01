@@ -44,11 +44,14 @@ export function pairs(rows, count) {
   return found;
 }
 
+// The ranking publishes tenths. Equal distances keep the earlier rank.
+export const scoreGap = (a, b) => Math.round(Math.abs(a.score - b.score) * 10);
+
 /** The players nearest to `id` by score, in the ranking's order. */
 export function closest(rows, id, count) {
   const me = rows?.find((row) => row.playerId === id);
   if (!me) return [];
-  const gap = (row) => Math.abs(row.score - me.score);
+  const gap = (row) => scoreGap(row, me);
   return rows
     .filter((row) => row !== me && !row.provisional)
     .sort((a, b) => gap(a) - gap(b))

@@ -38,6 +38,7 @@ import {
 } from "../services/competition-identity.js";
 import { orderedCompetitions } from "../services/competition-selector.js";
 import { involvesFavourite } from "../services/preference-effects.js";
+import { nextParisMidnightMs } from "../hooks/useParisDay.js";
 import { parisDay, shiftDay } from "../services/fixtures.js";
 import {
   formatClock,
@@ -85,18 +86,6 @@ const LIVE_LEAD_MS = 30 * 60_000;
 // The states whose score the page's inline script may write before its code (LiveFirst.jsx).
 const AWAITS_SCORE = new Set(["upcoming", "live", "stale"]);
 const MAX_TIMEOUT_MS = 2_147_483_647;
-function nextParisMidnightMs(now) {
-  const cur = parisDay(now);
-  let lo = now;
-  let hi = now + 26 * 3_600_000;
-  while (parisDay(hi) === cur) hi += 3_600_000;
-  while (hi - lo > 1000) {
-    const mid = Math.floor((lo + hi) / 2);
-    if (parisDay(mid) === cur) lo = mid;
-    else hi = mid;
-  }
-  return hi + 1000;
-}
 // Keep the day and the matches to follow current even while hidden. Otherwise
 // the live feed starts again with the old subscriptions when the tab returns.
 function clockBoundary(entries, now, next) {

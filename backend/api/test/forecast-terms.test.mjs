@@ -57,6 +57,11 @@ test("92m: a match played, its forecast emptied, starts from the kept forecast",
   assert.ok(near(body.points[0].home, p.home) && near(body.points[0].away, p.away));
 });
 
+test("a valid saved forecast stays available without an earlier Elo", async () => {
+  const body = await live({ home_elo: null, away_elo: null, kept_home_goals: 1.44, kept_away_goals: 1.02, kept_rho: -0.06 });
+  assert.deepEqual([body.rates, body.rho], [{ home: 1.44, away: 1.02 }, -0.06]);
+});
+
 test("92n–92o: without a published forecast, or with expected goals that are no rates, the coefficients as before", async () => {
   const [home, away] = rates(COEFFICIENTS, 1625, 1585, false);
   const expected = { home: Math.round(home * 1e4) / 1e4, away: Math.round(away * 1e4) / 1e4 };

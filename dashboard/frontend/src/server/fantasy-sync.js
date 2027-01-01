@@ -505,7 +505,12 @@ async function resolveOnePlayer(player, season, deps, health) {
     vegaPlayerId: best.id,
     vegaPlayerName: best.name,
     vegaImageUrl: best.imageUrl || "",
-    vegaTeamName: best.meta || "",
+    // Search metadata can be the player's national team or a former club.
+    vegaTeamName:
+      player.clubName &&
+      normalizeClub(player.clubName) !== normalizeClub(best.meta)
+        ? player.clubName
+        : best.meta || player.clubName || "",
     matched: true,
   };
 }
@@ -543,9 +548,14 @@ async function matchRoster(players, season, deps) {
             .filter((name) => typeof name === "string" && name.length >= 2),
         ),
       ];
+  const supplied = new Set(
+    players.map((p) => normalizeClub(p.clubName)).filter(Boolean),
+  );
   const clubIdByName = new Map();
   await mapConcurrent(uniqueClubNames, SEARCH_CONCURRENCY, async (clubName) => {
-    const key = `vega:club:${safeSeason}:${foldText(clubName)}`;
+    const normalized = normalizeClub(clubName);
+    const fromRoster = supplied.has(normalized);
+    const key = `vega:club:${safeSeason}:${fromRoster}:${foldText(clubName)}`;
     const cached = cacheGet(key);
     if (cached !== null) {
       if (cached) clubIdByName.set(clubName, cached);
@@ -555,8 +565,11 @@ async function matchRoster(players, season, deps) {
     if (res.failed) return;
     const exact =
       res.clubs.find((c) => foldText(c.name) === foldText(clubName)) ||
-      res.clubs.find((c) => clubsMatch(c.name, clubName)) ||
-      res.clubs[0];
+      res.clubs.find(
+        (c) => normalized && normalizeClub(c.name) === normalized,
+      ) ||
+      (!fromRoster &&
+        (res.clubs.find((c) => clubsMatch(c.name, clubName)) || res.clubs[0]));
     const id = exact?.id || "";
     cacheSet(key, id, CACHE_TTL_MS);
     if (id) clubIdByName.set(clubName, id);

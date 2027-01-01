@@ -517,22 +517,25 @@ function CompareWithReference({ reference, candidate, season }) {
       disabled={!research.ready}
       onClick={() => {
         if (selected) return research.toggleComparison(cand);
-        const key = (e) => comparisonKey(e);
-        const others = research.data.comparison.filter(
-          (item) => key(item) !== key(ref) && key(item) !== key(cand),
-        );
-        if (others.length + 2 > 4)
-          return research.setMessage(td("player.repl.limitReached"));
-        // The replaced player first, marked, then the others and the candidate.
+        const pair = [ref, cand].map(comparisonKey);
+        let full;
+        research.update((previous) => {
+          const others = previous.comparison.filter(
+            (item) => !pair.includes(comparisonKey(item)),
+          );
+          full = others.length + 2 > 4;
+          if (full) return previous;
+          return {
+            ...previous,
+            comparison: [
+              { ...ref, replaces: true },
+              ...others.map(({ replaces, ...item }) => item),
+              cand,
+            ],
+          };
+        });
+        if (full) return research.setMessage(td("player.repl.limitReached"));
         research.setComparisonKind("players");
-        research.update((previous) => ({
-          ...previous,
-          comparison: [
-            { ...ref, replaces: true },
-            ...others.map(({ replaces, ...item }) => item),
-            cand,
-          ],
-        }));
         research.setComparing(true);
       }}
       data-compare-with-reference=""

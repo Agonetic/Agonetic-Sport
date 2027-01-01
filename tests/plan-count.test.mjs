@@ -7,9 +7,10 @@ import { compile, defaultI18nStub, React, renderToStaticMarkup } from "./support
 globalThis.React = React;
 const text = (key, vars) => (vars?.count === undefined ? key : `${vars.count} ${key}`);
 
-async function draw(name, props, { level, match = null, weekly = null, tl = text }) {
+async function draw(name, props, { level, match = null, weekly = null, tl = text, markup = false }) {
+  const link = { __esModule: true, default: ({ prefetch, ...props }) => React.createElement("a", props) };
   const parts = await compile("components/PlanGate.jsx", {
-    "next/link": { __esModule: true, default: (props) => React.createElement("a", props) },
+    "./PlansLink.jsx": await compile("components/PlansLink.jsx", { "next/link": link, "../services/plan-access.js": plans }),
     "../../../shared/plan-access.js": await import("../dashboard/shared/plan-access.js"),
     "../hooks/useAccess.js": {
       MatchOfPage: React.createContext(match), useAccess: () => "open", useDepth: () => ({}), useLevel: () => level,
@@ -25,9 +26,18 @@ async function draw(name, props, { level, match = null, weekly = null, tl = text
     "../services/visitor-offer.js": await import("../dashboard/frontend/src/services/visitor-offer.js"),
     "./UI.jsx": { Missing: () => null, Skeleton: () => null },
   });
-  return renderToStaticMarkup(React.createElement(parts[name], props)).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
+  const html = renderToStaticMarkup(React.createElement(parts[name], props));
+  return markup ? html : html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 }
 const count = (features, state) => draw("PlanCount", { features }, state);
+
+test("the plans link offers a locked feature, keeping the full breakdown", async () => {
+  const page = [null, "playerStats", "playerDepth", "fit"];
+  const plus = await count(page, { level: 2, markup: true });
+  assert.match(plus, /2 [^·]*[Pp]lus · 1 [^<]*[Pp]ro/);
+  assert.match(plus, /offre=pro/);
+  assert.match(await count(page, { level: 1, markup: true }), /offre=plus/);
+});
 
 test("P19 a page says what it gives free and what each plan adds, and stops once all is open", async () => {
   const page = [null, undefined, "playerStats", "playerDepth", "fit"];

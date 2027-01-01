@@ -1008,8 +1008,9 @@ export default function MatchDetail({ match: initialMatch }) {
         .sort((a, b) => (b.gradeZ ?? -99) - (a.gradeZ ?? -99)),
     [f.data, match.id],
   );
+  const leaderPool = players.length ? players : match.leadingPlayers;
   const leading = leadingPlayers(
-    players.length ? players : match.leadingPlayers,
+    leaderPool,
     grades,
     // Eight rows reach the foot of the shot map beside them (hugo, 25 Nov).
     { match: match.id, count: 8 },
@@ -1811,6 +1812,7 @@ export default function MatchDetail({ match: initialMatch }) {
             <MatchBoard
               key={`${match.id}:board`}
               match={match}
+              leaderPool={leaderPool}
               review={review}
               past={past}
             />

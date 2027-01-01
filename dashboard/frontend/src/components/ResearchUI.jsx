@@ -9,6 +9,7 @@ import { isOpenColumn, SCOUT_METRICS } from "../services/scouting.js";
 import {
   comparisonKey,
   playerSelection,
+  VIEW_LIMIT,
 } from "../services/research-storage.js";
 import { duelHref } from "../services/duel.js";
 import { fantasyProviderFromListId } from "../services/fantasy-squads.js";
@@ -26,10 +27,6 @@ import {
 } from "../i18n/domain.js";
 import { useGlossary } from "../i18n/glossary-client.js";
 
-/**
- * True once the visitor has saved at least one record of this kind. A
- * non-empty saved list becomes the first tab, and the default one, of its page.
- */
 export function useHasSaved(kind) {
   const r = useResearch();
   return Boolean(
@@ -91,23 +88,22 @@ export function ResearchTabs({
     const observer =
       typeof ResizeObserver === "undefined"
         ? null
-        : new ResizeObserver(() => measure());
+        : new ResizeObserver(measure);
     if (observer) {
       observer.observe(container);
       for (const node of refs.current) if (node) observer.observe(node);
     }
-    const update = () => measure();
-    window.addEventListener("resize", update);
-    document.fonts?.addEventListener?.("loadingdone", update);
+    window.addEventListener("resize", measure);
+    document.fonts?.addEventListener?.("loadingdone", measure);
     let live = true;
     document.fonts?.ready?.then(() => {
-      if (live) update();
+      if (live) measure();
     });
     return () => {
       live = false;
       observer?.disconnect();
-      window.removeEventListener("resize", update);
-      document.fonts?.removeEventListener?.("loadingdone", update);
+      window.removeEventListener("resize", measure);
+      document.fonts?.removeEventListener?.("loadingdone", measure);
     };
   }, [animated, selectedIndex, items]);
   // On a phone the row scrolls: the open tab stays in sight, whether chosen or linked to.
@@ -330,7 +326,9 @@ function Bookmark({
         selected ? "research.removeFavoriteAria" : "research.addFavoriteAria",
         { name },
       )}
-      onClick={() => toggleFavorite({ kind, id, name, imageUrl, season })}
+      onClick={() =>
+        toggleFavorite({ kind, id, name, imageUrl, season }, { selected })
+      }
     >
       <Icon name="bookmark" />
       {/* « Favoris », not « Enregistrer » (hugo, 27 Nov 2026, § 86). */}
@@ -452,11 +450,11 @@ export function SavedViews() {
                 query: window.location.search,
                 settings: r.data.settings,
               };
-              r.update((previous) => ({
-                ...previous,
-                views: [...previous.views, view],
-              }));
-              setName("");
+              r.update((previous) => {
+                if (previous.views.length >= VIEW_LIMIT) return previous;
+                setName("");
+                return { ...previous, views: [...previous.views, view] };
+              });
             }}
           >
             <input
@@ -471,6 +469,11 @@ export function SavedViews() {
               {t("research.saveView")}
             </button>
           </form>
+          {r.data.views.length >= VIEW_LIMIT && (
+            <p role="alert">
+              {t("research.savedSearches")} ({VIEW_LIMIT}/{VIEW_LIMIT})
+            </p>
+          )}
           <ul className="research-saved-list">
             {r.data.views.map((view) => (
               <li key={view.id}>

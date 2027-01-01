@@ -265,24 +265,28 @@ export default function GlobalSearch({
     [results],
   );
   const stale = deferred !== query;
-  const href = (item) =>
-    item.kind === "pages"
-      ? itemHref(f?.href || ((path) => path), item.item)
-      : f?.href
-        ? f.href(PAGES[item.kind], {
-            id: item.id,
-            q: "",
-            league: "",
-            leagues: "",
-            ranking: "",
-            ...(item.kind === "players" ? { playerView: "" } : {}),
-            ...(item.kind === "competitions"
-              ? { edition: searchedEdition(item, query) }
-              : {}),
-            // A result outside the Top 7 + UEFA scope opens with every competition.
-            ...(f.focus === "europe" && item.outside ? { focus: "all" } : {}),
-          })
-        : `${PAGES[item.kind]}?id=${encodeURIComponent(item.id)}`;
+  const href = (item) => {
+    if (item.kind === "pages")
+      return itemHref(f?.href || ((path) => path), item.item);
+    const edition =
+      item.kind === "competitions" ? searchedEdition(item, query) : "";
+    if (!f?.href) {
+      const params = new URLSearchParams({ id: item.id });
+      if (edition) params.set("edition", edition);
+      return `${PAGES[item.kind]}?${params}`;
+    }
+    return f.href(PAGES[item.kind], {
+      id: item.id,
+      q: "",
+      league: "",
+      leagues: "",
+      ranking: "",
+      ...(item.kind === "players" ? { playerView: "" } : {}),
+      ...(item.kind === "competitions" ? { edition } : {}),
+      // A result outside the Top 7 + UEFA scope opens with every competition.
+      ...(f.focus === "europe" && item.outside ? { focus: "all" } : {}),
+    });
+  };
   const allPlayers = () =>
     f?.href
       ? f.href("/joueurs/", {

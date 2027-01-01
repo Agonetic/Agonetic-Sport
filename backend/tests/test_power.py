@@ -43,6 +43,19 @@ class StakesTest(unittest.TestCase):
 
     LEAGUE, CHAMPIONS, EUROPA, CONFERENCE, WORLD_CUP = "l_0ErfuF", "l_0bfbkO", "l_38d9HA", "l_2WZ2tt", "l_1XLtP0"
 
+    def test_fractional_round_labels_keep_their_stakes_and_award_stage(self):
+        from vega import award, store
+
+        for label, multiplier, reached in (
+            ("1/16 Final", 1.05, None), ("1/8 finale", 1.05, "round_of_16"),
+            ("1/8 - Final", 1.05, "round_of_16"), ("1/4 Finals", 1.05, "quarter_final"),
+            ("1/2 - Final", 1.10, "semi_final"), ("Final", 1.15, "final"),
+        ):
+            with self.subTest(label=label):
+                stage = store.round_stage(label)
+                self.assertAlmostEqual(power.stakes(self.CHAMPIONS, None, stage, label), 1.15 * multiplier)
+                self.assertEqual(award.reached_round(stage, label), reached)
+
     def test_rounds(self):
         for stage, name, expected in (
             ("regular", "12", None), ("regular", "21/22", None), ("regular", "bronze", None), ("regular", "League Stage - Round 3", None),
@@ -313,6 +326,17 @@ class LeagueLevelTest(unittest.TestCase):
         self.assertAlmostEqual(back[4], moved[4], places=6)
         # A women's league is apart: no level on this scale.
         self.assertNotIn(4, power.league_model(rows, leagues, countries=countries, apart={4})[0])
+
+    def test_a_neutral_draw_alone_gives_no_estimate_of_dispersion(self):
+        rows = [self.match(1, "A", "C", 1, 1, 9, international=True),
+                self.match(2, "A", "B", 2, 0, 1), self.match(3, "C", "D", 1, 0, 2)]
+        leagues = power.home_leagues(rows)
+        levels, errors, fit = power.league_model(rows, leagues)
+        self.assertEqual(levels, {1: power.ELO_INITIAL, 2: power.ELO_INITIAL})
+        self.assertEqual(fit["dispersion"], 1.0)
+        # A draw still informs the relative levels even when it matches the expectation exactly.
+        _, isolated, _ = power.league_model(rows[1:], leagues)
+        self.assertLess(errors[1] + errors[2], isolated[1] + isolated[2])
 
     def test_league_levels_ignore_moves_without_a_measurable_spread(self):
         from datetime import date

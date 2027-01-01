@@ -259,18 +259,20 @@ export default function MatchupTactique({ match, matchup }) {
                 slot: slotLabel(frontSlot),
               })}
             </p>
-            <p className={s.takeawaySub}>
-              {td(
-                model.aligned
-                  ? "match.preview.matchupFlawAligned"
-                  : "match.preview.matchupFlawReal",
-                {
-                  lanes: topShorts,
-                  defence: defName,
-                  list: topList,
-                },
-              )}
-            </p>
+            {model.top3.length > 0 && (
+              <p className={s.takeawaySub}>
+                {td(
+                  model.aligned
+                    ? "match.preview.matchupFlawAligned"
+                    : "match.preview.matchupFlawReal",
+                  {
+                    lanes: topShorts,
+                    defence: defName,
+                    list: topList,
+                  },
+                )}
+              </p>
+            )}
           </div>
 
           <div className={s.laneList}>

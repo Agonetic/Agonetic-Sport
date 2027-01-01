@@ -84,20 +84,18 @@ export default function MatchWinProbability({ match, chart, bare = false }) {
   } = chart;
   const home = match.home?.name || t("filters.venue.home"),
     away = match.away?.name || t("filters.venue.away");
-  const shares = (point) => {
-    const {
-      home: homePct,
-      draw: drawPct,
-      away: awayPct,
-    } = shareTriplet(point.home, point.draw, point.away);
-    return td("match.winProbShares", {
-      home,
-      homePct,
-      drawPct,
-      away,
-      awayPct,
-    });
-  };
+  const {
+    home: homePct,
+    draw: drawPct,
+    away: awayPct,
+  } = shareTriplet(start.home, start.draw, start.away);
+  const shares = td("match.winProbShares", {
+    home,
+    homePct,
+    drawPct,
+    away,
+    awayPct,
+  });
   const estimating = Boolean(live && !shootout);
   const goalShare = (minute, side) => {
     const point = series.find((p) => p.minute === minute);
@@ -152,14 +150,33 @@ export default function MatchWinProbability({ match, chart, bare = false }) {
     : [0, 15, 30, 45, 60, 75, 90];
   // One row of chips above the plot, each nudged just enough not to touch the others.
   const widths = goals.map((goal) => chipWidth(goal.label));
-  const lefts = spreadChips(
-    goals.map((goal) => x(goal.minute)),
-    widths,
-    0,
-    width,
-  );
+  // If the row cannot fit, keep the vertical goal marks and the full list below.
+  const fits =
+    widths.reduce((a, w) => a + w, 0) + (widths.length - 1) * CHIP_GAP <= width;
+  const lefts = fits
+    ? spreadChips(
+        goals.map((goal) => x(goal.minute)),
+        widths,
+        0,
+        width,
+      )
+    : [];
   const CHIP_TOP = 4,
     CHIP_H = 16;
+  const texts = shareTriplet(shown.home, shown.draw, shown.away, estimating);
+  const readout = [
+    [home, shown.home, texts.home, HOME],
+    // After the 90th of a match in extra time, level means a shoot-out.
+    [
+      extra && shown.minute > 90
+        ? td("match.shootoutTitle")
+        : t("filters.result.draw"),
+      shown.draw,
+      texts.draw,
+      DRAW,
+    ],
+    [away, shown.away, texts.away, AWAY],
+  ];
   const Frame = bare ? React.Fragment : Card;
   const frame = bare
     ? {}
@@ -175,7 +192,7 @@ export default function MatchWinProbability({ match, chart, bare = false }) {
               height={height}
               viewBox={`0 0 ${width} ${height}`}
               role="img"
-              aria-label={td("match.winProbAria", { shares: shares(start) })}
+              aria-label={td("match.winProbAria", { shares })}
               className={s.winChart}
               // Its measured size, over the site's « .chart-figure svg » that stretches every chart.
               style={{ width, height, maxHeight: "none" }}
@@ -289,38 +306,42 @@ export default function MatchWinProbability({ match, chart, bare = false }) {
                         stroke="var(--ink-strong)"
                         strokeOpacity="0.5"
                       />
-                      <line
-                        data-leader
-                        x1={left + widths[i] / 2}
-                        y1={bottom}
-                        x2={gx}
-                        y2={m.t}
-                        stroke="var(--ink-strong)"
-                        strokeOpacity="0.5"
-                      />
-                      <g data-chip>
-                        <rect
-                          x={left}
-                          y={CHIP_TOP}
-                          width={widths[i]}
-                          height={CHIP_H}
-                          className={s.winChip}
-                        />
-                        <circle
-                          data-chip-dot
-                          cx={left + 8}
-                          cy={CHIP_TOP + CHIP_H / 2}
-                          r="3.5"
-                          fill={goal.side === "home" ? HOME : AWAY}
-                        />
-                        <text
-                          x={left + 15}
-                          y={CHIP_TOP + 12}
-                          className={s.winGoal}
-                        >
-                          {goal.label}
-                        </text>
-                      </g>
+                      {left != null && (
+                        <>
+                          <line
+                            data-leader
+                            x1={left + widths[i] / 2}
+                            y1={bottom}
+                            x2={gx}
+                            y2={m.t}
+                            stroke="var(--ink-strong)"
+                            strokeOpacity="0.5"
+                          />
+                          <g data-chip>
+                            <rect
+                              x={left}
+                              y={CHIP_TOP}
+                              width={widths[i]}
+                              height={CHIP_H}
+                              className={s.winChip}
+                            />
+                            <circle
+                              data-chip-dot
+                              cx={left + 8}
+                              cy={CHIP_TOP + CHIP_H / 2}
+                              r="3.5"
+                              fill={goal.side === "home" ? HOME : AWAY}
+                            />
+                            <text
+                              x={left + 15}
+                              y={CHIP_TOP + 12}
+                              className={s.winGoal}
+                            >
+                              {goal.label}
+                            </text>
+                          </g>
+                        </>
+                      )}
                     </g>
                   );
                 })}
@@ -362,31 +383,7 @@ export default function MatchWinProbability({ match, chart, bare = false }) {
           <div className={s.winReadout} data-readout aria-live="polite">
             <p className={s.winReadoutHead}>{head}</p>
             <dl>
-              {(() => {
-                const {
-                  home: homeText,
-                  draw: drawText,
-                  away: awayText,
-                } = shareTriplet(
-                  shown.home,
-                  shown.draw,
-                  shown.away,
-                  estimating,
-                );
-                return [
-                  [home, shown.home, homeText, HOME],
-                  // After the 90th of a match in extra time, level means a shoot-out.
-                  [
-                    extra && shown.minute > 90
-                      ? td("match.shootoutTitle")
-                      : t("filters.result.draw"),
-                    shown.draw,
-                    drawText,
-                    DRAW,
-                  ],
-                  [away, shown.away, awayText, AWAY],
-                ];
-              })().map(([name, value, pctText, color]) => (
+              {readout.map(([name, value, pctText, color]) => (
                 <div key={name}>
                   <dt>
                     <i style={{ background: color }} />
@@ -419,7 +416,7 @@ export default function MatchWinProbability({ match, chart, bare = false }) {
         <figcaption>
           {td("match.winProbCaption", {
             withLineups: chart.lineups ? td("match.withLineupsClause") : "",
-            shares: shares(start),
+            shares,
           })}
         </figcaption>
       </figure>

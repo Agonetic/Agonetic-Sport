@@ -52,6 +52,16 @@ class ReadingTest(unittest.TestCase):
             found = past_odds.fair([p ** (-1 / margin) for p in true])
             self.assertTrue(all(abs(a - b) < 1e-9 for a, b in zip(found, true)))
 
+    def test_market_chances_still_sum_to_one_outside_the_usual_margin_range(self):
+        for market in ((1.01, 6, 9), (16, 16)):
+            with self.subTest(market=market):
+                fair = past_odds.fair(market)
+                self.assertAlmostEqual(sum(fair), 1.0, places=12)
+                self.assertAlmostEqual(log(fair[0]) / log(market[0]), log(fair[1]) / log(market[1]))
+
+    def test_unrepresentable_price_ratios_do_not_supply_a_correction(self):
+        self.assertIsNone(past_odds.implied((1.0001, 1.0001, 100), (None, None, None), 2.6))
+
     def test_the_goals_that_give_the_prices_back(self):
         for home, away in ((1.5, 1.2), (3.4, 0.4), (0.3, 2.9)):
             for line in (1.5, 2.5, 3.5):

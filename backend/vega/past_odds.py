@@ -14,7 +14,7 @@ below were written before the first price was read and do not move during the tr
 
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from math import exp, log, sqrt
+from math import exp, isfinite, log, sqrt
 from statistics import mean, stdev
 
 import numpy as np
@@ -55,7 +55,13 @@ ORDER BY m.kickoff_at, m.id"""
 
 def fair(prices):
     """The chances prices stand for, the bookmakers' margin taken out: 1/price to the power at which they add up to 1."""
+    if any(not isfinite(p) or p <= 1 for p in prices):
+        raise ValueError("Decimal prices must be finite and greater than one")
     low, high = 0.5, 2.0
+    if sum(p**-low for p in prices) < 1:
+        low = 0.0
+    while sum(p**-high for p in prices) > 1:
+        low, high = high, 2 * high
     for _ in range(50):
         power = (low + high) / 2
         low, high = (power, high) if sum(p**-power for p in prices) > 1 else (low, power)
@@ -71,10 +77,7 @@ def implied(result, goals, total):
     """The two expected goals whose grid gives a match's prices back: `result` (home, draw, away), its home wins against
     its away wins; `goals` (line, over, under), the line passed or not. Without these (line None), `total` goals in all.
     None for prices no grid gives back."""
-    win, _, loss = fair(result)
     line = goals[0]
-    above, below = (total, 1) if line is None else fair(goals[1:])
-    target = np.array([log(win / loss), log(above / below)])
 
     def read(u):
         home, away = map(exp, u)
@@ -83,8 +86,11 @@ def implied(result, goals, total):
         above = home + away if line is None else over(grid, line)
         return np.array([log(win / loss), log(above if line is None else above / (1 - above))])
 
-    u = np.array([0.4 + 0.35 * target[0], 0.15 - 0.35 * target[0]])
     try:
+        win, _, loss = fair(result)
+        above, below = (total, 1) if line is None else fair(goals[1:])
+        target = np.array([log(win / loss), log(above / below)])
+        u = np.array([0.4 + 0.35 * target[0], 0.15 - 0.35 * target[0]])
         for _ in range(8):
             at = read(u)
             slopes = np.column_stack([(read(u + step) - at) / 1e-4 for step in 1e-4 * np.eye(2)])

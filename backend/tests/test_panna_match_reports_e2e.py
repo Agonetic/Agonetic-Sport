@@ -165,6 +165,89 @@ class MatchReportsTest(OptaFilesCase):
                            ON CONFLICT (entity_type,provider,provider_key) DO UPDATE SET
                            quarantined_at=now(),quarantine_reason='review'""", (AWAY, self.team[A]))
 
+    def _dispute(self, ledger, team, club):
+        if ledger == "reep":
+            self.db.execute("""INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,
+                               release_stamp,release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+                               VALUES ('team','transfermarkt',%s,%s,'report','v1',repeat('a',64),
+                                       'forward','tier0a','opta','tm-club','quarantined')""", (club, team))
+        else:
+            self.db.execute("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at)
+                               VALUES ('team','transfermarkt',%s,%s,'club',now())""", (club, team))
+
+    def test_pending_report_waits_for_both_club_identities_and_applies_on_release(self):
+        mid = self.match("om", score=(1, 0))
+        self.sync(events=self.EVENTS)
+        self.read(self.provider())
+        x = self.db.execute
+        report_row = "SELECT xmin::text, applied_at FROM ops.match_reports WHERE match_id=%s"
+        pending = x(report_row, (mid,)).fetchone()
+        self.assertIsNone(pending[1])
+        other = x("INSERT INTO core.teams(name) VALUES ('Former owner') RETURNING id").fetchone()[0]
+        for ledger in ("provider", "reep"):
+            for team, key in ((self.team[A], "99999"), (other, HOME)):
+                with self.subTest(ledger=ledger, key=key), self.db.transaction(force_rollback=True):
+                    self._dispute(ledger, team, key)
+                    with self.subTest("stored report"):
+                        self.assertFalse(mr.load(self.db, 2026, [mid]))
+                    # The interval after the game is linked but before its report arrives.
+                    x("DELETE FROM ops.match_reports WHERE match_id=%s", (mid,))
+                    x("DELETE FROM ops.transfermarkt_reads WHERE kind='report'")
+                    mr.enqueue(self.db, datetime.now(timezone.utc), 2026)
+                    self.assertEqual(x("SELECT count(*) FROM ops.transfermarkt_reads WHERE kind='report'").fetchone(), (0,))
+        self._dispute("reep", self.team[A], "99999")
+        self.sync()
+        self.assertCountEqual(self.halves(mid), self.BEFORE)
+        self.assertEqual(x(report_row, (mid,)).fetchone(), pending)
+        x("UPDATE ops.reep_links SET status='superseded' WHERE target_key='99999'")
+        self.sync()
+        self.assertEqual(self.halves(mid), self.AFTER)
+        self.assertIsNotNone(x(report_row, (mid,)).fetchone()[1])
+
+    def test_disputed_reports_cannot_be_paired_by_one_opponent_or_repeated_results(self):
+        x = self.db.execute
+        days = [10, 17, 24]
+        mids = [self.match(str(n), score=(1, 0), days=n) for n in days]
+        games = mr.parse_games({"games": [listed(str(n), TODAY - timedelta(days=n)) for n in days]})
+        former = x("INSERT INTO core.teams(name) VALUES ('Another club') RETURNING id").fetchone()[0]
+        links = "SELECT game_key, match_id FROM ops.provider_games ORDER BY game_key"
+
+        def replay():
+            mr.write_games(self.db, "FR1", 2026, games, datetime.now(timezone.utc), 2026)
+            return x(links).fetchall()
+
+        for ledger in ("provider", "reep"):
+            for team, key in ((self.team[H], "99999"), (former, AWAY)):
+                with self.subTest(ledger=ledger, key=key), self.db.transaction(force_rollback=True):
+                    self._dispute(ledger, team, key)
+                    for current in (True, False):
+                        with self.subTest(current=current), self.db.transaction(force_rollback=True):
+                            if not current:
+                                x("UPDATE core.provider_ids SET is_current=false WHERE entity_type='team' AND provider='transfermarkt'")
+                            self.assertEqual(replay(), [(str(n), None) for n in days])
+        # Missing links alone are not a dispute. Independent scores still
+        # pair the games, and an empty report is complete evidence.
+        x("UPDATE core.provider_ids SET is_current=false WHERE entity_type='team' AND provider='transfermarkt'")
+        self.assertEqual(replay(), list(zip(map(str, days), mids)))
+        mr.write_report(self.db, "10", mr.parse_report(report("10", [])))
+        mr.settle_match_reports(self.db)
+        self.assertEqual(x("SELECT match_id FROM ops.match_reports WHERE applied_at IS NOT NULL").fetchall(), [(mids[0],)])
+
+    def test_a_past_pair_cannot_restore_a_disputed_key_to_the_club_fixture_queue(self):
+        x = self.db.execute
+        old = self.match("older", score=(1, 0), days=35)
+        x("""INSERT INTO ops.provider_games(game_key,competition_code,season_year,played_on,home_club,
+             away_club,home_score,away_score,minutes,shoot_out,match_id)
+             VALUES ('889','FR1',2026,%s,%s,%s,1,0,90,false,%s)""", (TODAY-timedelta(days=35), HOME, AWAY, old))
+        self.match("om", score=(1, 0))
+        self.sync(events=self.EVENTS)
+        self._dispute("reep", self.team[H], "99999")
+        with mock.patch.dict(mr.CODES, {"Ligue_1": ()}):
+            provider = Provider()
+            self.read(provider)
+            self.assertNotIn(f"{HOME}:2026", provider.asked)
+            self.assertIn(f"{AWAY}:2026", provider.asked)
+
     def test_a_draw_cannot_confirm_a_report_after_one_of_the_two_clubs_is_quarantined(self):
         mid = self.match("om", score=(0, 0))
         cards = self.EVENTS[1:3]
@@ -321,6 +404,35 @@ class MatchReportsTest(OptaFilesCase):
             nodes.extend(node.get("Plans", []))
             if node.get("Relation Name") in {"matches", "provider_games"}:
                 self.assertLess(node["Actual Rows"] * node["Actual Loops"], 50, node["Relation Name"])
+
+        # A report belongs to its own game even when thousands of other
+        # reports are already settled. The result is one copy of each action.
+        x("RESET ROLE")
+        x("""INSERT INTO ops.provider_games(game_key,competition_code,season_year,played_on,home_club,
+             away_club,home_score,away_score,minutes,shoot_out,match_id)
+             VALUES ('889','FR1',2026,%s,%s,%s,1,0,90,false,%s)""", (self.DAY, HOME, AWAY, mid))
+        x("""INSERT INTO ops.match_reports(match_id,season_id,game_key,home_score,away_score,minutes,shoot_out,applied_at)
+             SELECT match_id,2026,game_key,home_score,away_score,90,false,now() FROM ops.provider_games""")
+        x("""INSERT INTO ops.match_report_actions(match_id,season_id,n,kind,home,minute,added)
+             SELECT match_id,2026,1,'card',true,45,2 FROM ops.match_reports""")
+        for table in ("ops.match_reports", "ops.match_report_actions"):
+            x("ANALYZE " + table)
+        x("SET ROLE vega_collect")
+        db.reset_mock()
+        self.assertEqual(mr.load(db, 2026, [mid]), {mid: [mr.Action("card", True, 45, 2)]})
+        query, args = db.execute.call_args.args
+        self.assertEqual(x(f"""WITH actual AS ({query}), expected AS (
+                               SELECT {mid},'card'::text,true,45,2,false,NULL::boolean,NULL::text)
+                               (TABLE actual EXCEPT ALL TABLE expected) UNION ALL
+                               (TABLE expected EXCEPT ALL TABLE actual)""", args).fetchall(), [])
+        plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"], 0)
+        nodes = [plan]
+        for node in nodes:
+            nodes.extend(node.get("Plans", []))
+            if node.get("Relation Name") in {"matches", "provider_games", "match_reports", "match_report_actions"}:
+                self.assertLess((node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"], 50,
+                                node["Relation Name"])
 
     def test_planner_only_checks_seasons_with_opta_events(self):
         """PN-175: even the same competition can have different providers by year and by family."""

@@ -36,6 +36,9 @@ before(async () => {
   owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
   await owner.connect();
   id = (await owner.query("SELECT api.public_id('player', 102) AS id")).rows[0].id;
+  await owner.query(`INSERT INTO core.provider_clubs(provider, provider_key, name, read_on)
+                     VALUES ('transfermarkt', '3524', 'FC Ailleurs', '2026-11-16'), ('transfermarkt', '515', 'Without Club', '2026-11-16'),
+                            ('transfermarkt', '123', 'Karriereende', '2026-11-16')`);
 });
 after(() => owner?.end());
 
@@ -44,21 +47,21 @@ const OURS_WITHOUT_CREST = { id: "t_aaaaa2", name: "Racing Club" };
 const THEIRS = { name: "FC Ailleurs" };
 
 test("a player whose transfers were never read has no list, not an empty one", { skip }, async () => {
-  assert.equal((await get(`/api/players/${id}/transfers`)).response.status, 404);
+  assert.equal((await get("/api/players/p_aaaab4/transfers")).response.status, 404);
   assert.equal((await get("/api/players/p_zzzzz9/transfers")).response.status, 404);
   assert.equal((await get(`/api/players/${id}/transfers?season=2025/2026`)).response.status, 400);
 });
 
-test("once read: his transfers, oldest first, each club named as far as it is known", { skip }, async () => {
+async function acceptTransfers(player, key) {
   await owner.query(`INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
-                     VALUES ('player', 'transfermarkt', '987654', 102) ON CONFLICT DO NOTHING`);
+                     VALUES ('player', 'transfermarkt', $1, $2)`, [key, player]);
   await owner.query(`INSERT INTO ops.transfermarkt_reads(kind, provider_key, priority, next_due_at, read_at)
-                     VALUES ('transfers', '987654', 3, now() + interval '30 days', now())`);
-  assert.deepEqual((await get(`/api/players/${id}/transfers`)).body.data, { id, transfers: [] });
+                     VALUES ('transfers', $1, 3, now() + interval '30 days', now())`, [key]);
+}
 
-  await owner.query(`INSERT INTO core.provider_clubs(provider, provider_key, name, read_on)
-                     VALUES ('transfermarkt', '3524', 'FC Ailleurs', '2026-11-16'), ('transfermarkt', '515', 'Without Club', '2026-11-16'),
-                            ('transfermarkt', '123', 'Karriereende', '2026-11-16')`);
+test("once read: his transfers, oldest first, each club named as far as it is known", { skip }, async () => {
+  await acceptTransfers(102, "987654");
+  assert.deepEqual((await get(`/api/players/${id}/transfers`)).body.data, { id, transfers: [] });
   await owner.query(
     `INSERT INTO core.player_transfers(player_id, transfer_date, from_team_id, to_team_id, kind, fee_eur, source, as_of, source_key,
        from_provider_club, to_provider_club, pending) VALUES
@@ -116,9 +119,14 @@ test("the history of values names the club of each valuation when it is known", 
 });
 
 test("a doubted link shows nothing of the provider", { skip }, async () => {
+  const path = "/api/players/p_aaaab3/transfers";
+  await acceptTransfers(103, "987656");
+  await owner.query(`INSERT INTO core.player_transfers(player_id, transfer_date, from_team_id, to_team_id, kind, source, as_of, source_key)
+                     VALUES (103, '2025-01-01', 1, 2, 'free', 'transfermarkt', '2026-11-16', '103')`);
+  assert.deepEqual((await get(path)).body.data.transfers.map((r) => r.date), ["2025-01-01"]);
   await owner.query(`INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule, quarantined_at, quarantine_reason)
-                     VALUES ('player', 'transfermarkt', '987654', 102, 'snapshot', now(), 'birth_date')`);
-  assert.equal((await get(`/api/players/${id}/transfers`)).response.status, 404);
+                     VALUES ('player', 'transfermarkt', '987656', 103, 'snapshot', now(), 'birth_date')`);
+  assert.equal((await get(path)).response.status, 404);
 });
 
 test("the names that are no club are the reader's", () => {
@@ -143,7 +151,7 @@ test("a disputed owner or key makes history unavailable even when the accepted l
   assert.deepEqual(await statuses(), [404, 404]);
   await owner.query("UPDATE ops.provider_links SET quarantined_at=NULL, quarantine_reason=NULL WHERE provider_key='87654'");
   assert.deepEqual(await statuses(), [200, 200]);
-  await quarantinePlayerLink(owner, 102, "987655");
+  await quarantinePlayerLink(owner, 104, "987655");
   assert.deepEqual(await statuses(), [404, 404]);
   assert.equal((await owner.query("SELECT count(*)::int AS n FROM api.player_suspension_reads WHERE player_key=101")).rows[0].n, 0);
 });

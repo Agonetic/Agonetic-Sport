@@ -38,8 +38,7 @@ const GOALS = [
   [9404, 5, "home", "Alexis Vega", 90, false, false, null, null],
 ];
 
-let owner;
-const ids = {};
+let owner, ids;
 before(async () => {
   if (skip) return;
   owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
@@ -54,13 +53,13 @@ before(async () => {
   await x("INSERT INTO core.players(id,name) VALUES (9401,'Kylian Mbappé')");
   const round = (await x("INSERT INTO core.rounds(competition_season_id,name) VALUES (9401,'Friendly') RETURNING id")).rows[0].id;
   for (const [id, edition, r, home, away, hs, as, day] of MATCHES) {
+    const names = [home, away].map((t) => NATIONS.find((n) => n[0] === t)[1]);
     await x(
       `INSERT INTO core.matches(id,competition_season_id,season_id,source,status,round_id,home_team_id,away_team_id,home_team_name,
          away_team_name,home_score,away_score,match_date)
        VALUES ($1,$2,2025,'international_results','finished',$3,$4,$5,$6,$7,$8,$9,$10::date)`,
-      [id, edition, r ? round : null, home, away, NATIONS.find((n) => n[0] === home)[1], NATIONS.find((n) => n[0] === away)[1], hs, as, day],
+      [id, edition, r ? round : null, home, away, ...names, hs, as, day],
     );
-    const names = [home, away].map((t) => NATIONS.find((n) => n[0] === t)[1]);
     await x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','international_results',$1,$2)",
       [`${day}|${names[0]}|${names[1]}`, id]);
   }
@@ -69,13 +68,10 @@ before(async () => {
       `INSERT INTO core.international_goals(match_id,position,side,scorer,minute,own_goal,penalty,assist,player_id)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, g,
     );
-  for (const { kind, id, key } of (await x(
-    `SELECT 'match' kind,id,api.public_id('match',id) key FROM core.matches WHERE id BETWEEN 9401 AND 9499
-     UNION ALL SELECT 'team',id,api.public_id('team',id) FROM core.teams WHERE id BETWEEN 9401 AND 9499
-     UNION ALL SELECT 'player',id,api.public_id('player',id) FROM core.players WHERE id = 9401
-     UNION ALL SELECT 'competition',id,api.public_id('competition',id) FROM core.competitions WHERE id BETWEEN 9401 AND 9499`,
-  )).rows)
-    ids[`${kind}${id}`] = key;
+  ids = (await x(
+    `SELECT api.public_id('team',9401) AS team9401, api.public_id('player',9401) AS player9401,
+            api.public_id('competition',9402) AS competition9402`,
+  )).rows[0];
 });
 after(() => owner?.end());
 

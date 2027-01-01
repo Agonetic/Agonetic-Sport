@@ -29,6 +29,7 @@ import {
   loadPlayerSeason,
   playerRoutes,
 } from "../services/scouting-history.js";
+import useCrestColours from "../hooks/useCrestColours.js";
 import { primeHeldResource, useResource } from "../services/resources.js";
 import { peerNeeds } from "../services/comparison-peers.js";
 import {
@@ -862,6 +863,15 @@ export default function PlayerComparison({ onClose, ids }) {
     },
     entries.length >= 2,
   );
+  // Each of the two players in the colour of his club.
+  const [one, two] = [0, 1].map((i) =>
+    paired
+      ? f.data?.teams?.find(
+          (team) => team.id === resource.value?.[i]?.teamIds?.[0],
+        )
+      : null,
+  );
+  const colours = useCrestColours(one, two || null, { charts: false });
   // Cohort responses omit match logs: the two actors' own come from their read
   // alone, with the same competition and appearance filters.
   const ownRead = useResource(ownKey, readOwn, compactPair);
@@ -1047,6 +1057,7 @@ export default function PlayerComparison({ onClose, ids }) {
       <div
         className={paired ? "pc-duel" : c.body}
         data-duel={paired ? "" : undefined}
+        style={colours}
       >
         <style href="vega-comparison" precedence="profile">
           {duelStyles}

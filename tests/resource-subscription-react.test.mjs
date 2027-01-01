@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import v8 from "node:v8";
+import { createDomHost } from "./support/dom-host.mjs";
 import vm from "node:vm";
 import { compileSource, requireLocal as local, root } from "./support/compile.mjs";
 import { createResourceCache } from "../dashboard/frontend/src/services/resource-cache.js";
@@ -17,65 +18,14 @@ const React = local("react");
 const { renderToStaticMarkup } = local("react-dom/server");
 const h = React.createElement;
 
-function eventTarget() {
-  const listeners = new Map();
-  return {
-    addEventListener(name, listener) {
-      if (!listeners.has(name)) listeners.set(name, new Set());
-      listeners.get(name).add(listener);
-    },
-    removeEventListener(name, listener) {
-      listeners.get(name)?.delete(listener);
-    },
-    emit(name) {
-      for (const listener of [...(listeners.get(name) || [])])
-        listener(new Event(name));
-    },
-  };
-}
-// A real ReactDOM root renders null: no fake hook dispatcher or scheduler.
-// This host supplies only the container/document APIs needed by that empty
-// output. It does not stand in for native layout, image decoding or paint.
-function host() {
-  const doc = {
-    ...eventTarget(),
-    nodeType: 9,
-    activeElement: null,
-    visibilityState: "visible",
-  };
-  const element = (name) => ({
-    ...eventTarget(),
-    nodeType: 1,
-    nodeName: name.toUpperCase(),
-    tagName: name.toUpperCase(),
-    ownerDocument: doc,
-    namespaceURI: "http://www.w3.org/1999/xhtml",
-    style: {},
-    textContent: "",
-    setAttribute() {},
-    removeAttribute() {},
-    getRootNode: () => doc,
-  });
-  doc.createElement = element;
-  doc.documentElement = element("html");
-  doc.body = element("body");
-  const view = {
-    ...eventTarget(),
-    document: doc,
-    HTMLIFrameElement: class {},
-    HTMLElement: class {},
-  };
-  doc.defaultView = view;
-  return { doc, view, container: element("div") };
-}
-
 async function withHook(run, { strict = false } = {}) {
   const before = {
     window: globalThis.window,
     document: globalThis.document,
     act: globalThis.IS_REACT_ACT_ENVIRONMENT,
   };
-  const { doc, view, container } = host();
+  const { doc, view } = createDomHost((name) => new Event(name));
+  const container = doc.createElement("div");
   globalThis.window = view;
   globalThis.document = doc;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -548,16 +498,21 @@ test("LC-13 a quick reconnect recovers a cut GET or body once for all readers", 
 const lostConnection = () =>
   Object.assign(new TypeError("lost"), { final: true });
 
+function offlineRead() {
+  let attempts = 0;
+  const props = {
+    resourceKey: "A",
+    loader() {
+      attempts++;
+      throw lostConnection();
+    },
+  };
+  return { props, attempts: () => attempts };
+}
+
 test("LC-13 an outage gets one early reconnect, even across remounts, and manual retry still works", async () => {
   await withHook(async (f) => {
-    let attempts = 0;
-    const props = {
-      resourceKey: "A",
-      loader() {
-        attempts++;
-        throw lostConnection();
-      },
-    };
+    const { props, attempts } = offlineRead();
     await f.render(props);
     for (let i = 0; i < 40; i++) {
       f.advance(25);
@@ -565,47 +520,40 @@ test("LC-13 an outage gets one early reconnect, even across remounts, and manual
       await f.render(props);
       await f.act(() => f.view.emit("focus"));
       await f.act(() => f.doc.emit("visibilitychange"));
-      assert.equal(attempts, i === 0 ? 1 : 2);
+      assert.equal(attempts(), i === 0 ? 1 : 2);
       await f.act(() => f.view.emit("online"));
     }
-    assert.equal(attempts, 2);
+    assert.equal(attempts(), 2);
     await f.act(() => f.value.retry());
-    assert.equal(attempts, 3);
+    assert.equal(attempts(), 3);
     f.advance(2000);
     await f.act(() => f.view.emit("focus"));
-    assert.equal(attempts, 4);
+    assert.equal(attempts(), 4);
   });
 });
 
 test("LC-13 a hidden page uses the reconnect only for the failure it saw", async () => {
   await withHook(async (f) => {
-    let attempts = 0;
-    const props = {
-      resourceKey: "A",
-      loader() {
-        attempts++;
-        throw lostConnection();
-      },
-    };
+    const { props, attempts } = offlineRead();
     await f.render(props);
     f.doc.visibilityState = "hidden";
     await f.act(() => f.view.emit("online"));
-    assert.equal(attempts, 1);
+    assert.equal(attempts(), 1);
     await f.act(() => f.value.retry());
     f.doc.visibilityState = "visible";
     await f.act(() => f.doc.emit("visibilitychange"));
-    assert.equal(attempts, 2, "the newer failure did not see a reconnect");
+    assert.equal(attempts(), 2, "the newer failure did not see a reconnect");
     f.doc.visibilityState = "hidden";
     await f.act(() => f.view.emit("online"));
     await f.act(() => f.view.emit("focus"));
-    assert.equal(attempts, 2);
+    assert.equal(attempts(), 2);
     f.doc.visibilityState = "visible";
     await f.act(() => f.doc.emit("visibilitychange"));
-    assert.equal(attempts, 3);
+    assert.equal(attempts(), 3);
     await f.render({ ...props, enabled: false });
     f.advance(3000);
     await f.act(() => f.view.emit("online"));
-    assert.equal(attempts, 3);
+    assert.equal(attempts(), 3);
   });
 });
 

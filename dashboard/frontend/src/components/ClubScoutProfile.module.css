@@ -111,11 +111,11 @@
   font-size: var(--text-sm);
 }
 .gaps b {
-  color: var(--mq-series-1);
+  color: var(--club);
   font-variant-numeric: tabular-nums;
 }
 .gaps [data-side="rival"] b {
-  color: var(--mq-series-2);
+  color: var(--chart-other);
 }
 .gaps p {
   margin: 0;

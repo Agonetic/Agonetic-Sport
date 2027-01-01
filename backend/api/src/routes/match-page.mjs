@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
-import { reject, send, validateParams } from "../http.mjs";
+import { entityTags, reject, send, validateParams } from "../http.mjs";
 import { finishedMatchTtl } from "./matches.mjs";
 import { HOME_KEPT_HEADER } from "./home.mjs";
 import { keyMatches } from "./ops.mjs";
@@ -44,7 +44,8 @@ export const matchPageParts = (id) => [
 const sharedTtl = (response) => Number(/(?:^|[ ,])s-maxage=(\d+)/.exec(response.headers.get("cache-control") || "")?.[1] || 0);
 
 const etagOf = (digest) => `W/"match-page-v1-${digest}"`;
-const heldDigests = (header) => [...(header || "").matchAll(/"match-page-v1-([a-f0-9]{64})"/g)].map((m) => m[1]).slice(0, 8);
+const heldDigests = (header) => (entityTags(header)?.tags ?? [])
+  .map((tag) => /^"match-page-v1-([a-f0-9]{64})"$/.exec(tag)?.[1]).filter(Boolean).slice(0, 8);
 
 /** The page read now, part by part; or the summary's own answer when there is none to make. */
 async function compose(answer, url, id) {

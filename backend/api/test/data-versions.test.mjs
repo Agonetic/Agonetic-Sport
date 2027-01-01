@@ -1,34 +1,9 @@
 // Validators read before the answer, from versions the writers keep (FAILURE_MODES_OPTIMISATIONS.md GH137A), on the
 // seed of test/seed.py read as vega_read; writes made as the base's owner (the DSN's user).
-//
-// Failure modes, and what is expected (GH137A-a to p; m and q are test_data_versions.py's and the evidence's):
-// - a revalidation that builds the answer -> with the current tag, a 304 after one statement, the version, on a fresh
-//   handler (b), HEAD likewise (c); every 200 of the strict suite is re-asked so by context.mjs as well;
-// - a 304 for an answer that changed -> a committed change to a table of the closure builds again: a 200 with the
-//   current tag, then 304s for it in one statement; a rollback, a savepoint rolled back, an upsert of unchanged values
-//   (jsonb included), a conflicting INSERT … DO NOTHING, a DELETE of nothing leave the check (f, g, h);
-// - a 304 carrying a tag the request did not hold (RFC 9110 § 13.1.2, RFC 9111 § 4.3.4; second review of 26 Nov 2026)
-//   -> a former, stale or other tag of the same bytes is a 200 with the current tag; every 304 here and in the strict
-//   suite carries a tag the request held, '*' aside (d, v);
-// - a 304 for an error -> 400 / 404 whatever the held tag, '*' included (e);
-// - a check that survives a release, a migration or the base's day (i, j);
-// - an undeclared read validated by versions -> strict: an error naming it; otherwise the former tag (k);
-// - a base without the versions -> the former tags and outcomes (l);
-// - a table PostgreSQL reads for a route outside its declared closure, or without triggers (n);
-// - a 304 of a match's display with another freshness than its answer's (p).
-// Added after the review of 26 Nov 2026 (GH137A-s to w):
-// - a leaf partition truncated directly (the review's nine rows of api.player_form_minutes) leaving the version (s);
-// - a fast 304 for a tag of another route of the family, of other parameters, or with a right check and another
-//   content; a fresh process of the same release refusing a tag of another (t);
-// - a 304 or a tag for an answer over its size limit (u);
-// - a write that leaves the bytes making every later revalidation build (v);
-// - a day passing without any write unseen by a route reading current_date (w);
-// - a statement, or a 503, for a request its parameters already refuse (y); a leaf detached, updated and attached again
-//   leaving a held tag valid at its route (s).
-// Added after the third review (findings 12, 13): the version read with the build's first statement, once per request
-// (validation runs once, never against a reader that refuses on purpose); parallel statements and a build that catches a
-// statement's rejection neither run a statement of the answer after a verified tag nor turn a failed version into a 200
-// (y, probe); two processes of one tree, no release named, agree (i).
+// context.mjs revalidates strict reads. See test_data_versions.py and the evidence for GH137A-m and q.
+// Under RFC 9110 §13.1.2 and RFC 9111 §4.3.4, a stale tag gets the current tag with a 200 even if the body is unchanged.
+// GH137A-v covers the next revalidation after that replacement (26 Nov 2026 review).
+// The probe covers parallel reads and caught failures from the third review, findings 12 and 13.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -111,6 +86,24 @@ test("GH137A-a, b: every answer of the manifest, then its tag: 304 in one statem
     assert.equal(again.etag, first.etag, path);
     assert.equal(again.cache, first.cache, `${path}: the 304 says the answer's freshness`);
     assert.ok(versionOnly(again), `${path}: ${again.statements.length} statements on a 304: ${again.statements.map((s) => s.slice(0, 60)).join(" | ")}`);
+  }
+});
+
+test("a held price list gains the second bookmaker at its fetch time without a write", { skip }, async () => {
+  const path = "/api/forecasts/odds?match=m_aaaaa6";
+  await owner.query("UPDATE core.match_odds SET fetched_at = '2025-09-06T12:00Z' WHERE match_id=api.internal_id('match','m_aaaaa6') AND bookmaker='winamax_fr'");
+  try {
+    const first = await fresh(undefined, NOW - 1).ask(path);
+    assert.equal(first.status, 200);
+    assert.deepEqual(JSON.parse(first.text).bookmakers.map((b) => b.name), ["Betclic"]);
+    const both = await fresh().ask(path, { "if-none-match": first.etag });
+    assert.equal(both.status, 200);
+    assert.deepEqual(JSON.parse(both.text).bookmakers.map((b) => b.name), ["Betclic", "Winamax"]);
+    const again = await fresh().ask(path, { "if-none-match": both.etag });
+    assert.equal(again.status, 304);
+    assert.ok(versionOnly(again));
+  } finally {
+    await owner.query("UPDATE core.match_odds SET fetched_at = '2025-09-06T10:05Z' WHERE match_id=api.internal_id('match','m_aaaaa6') AND bookmaker='winamax_fr'");
   }
 });
 
@@ -206,7 +199,6 @@ test("GH137A-f, g, h: committed changes build again; rollbacks and changes that 
   const awardTag = (await fresh().ask(award)).etag;
   await owner.query("UPDATE agg.award_runs SET settings = settings::text::jsonb, spreads = spreads");
   assert.deepEqual(await held(award, awardTag), { status: 304, fast: true, etag: awardTag }, "jsonb unchanged");
-  // A committed change that leaves the answer as it was: built again, 304 by content, a new check.
   await owner.query("BEGIN");
   await owner.query("UPDATE core.ranking_editions SET checked_at = coalesce(checked_at, now()) + interval '1 second'");
   await owner.query("UPDATE core.ranking_editions SET checked_at = checked_at - interval '1 second'");
@@ -216,7 +208,6 @@ test("GH137A-f, g, h: committed changes build again; rollbacks and changes that 
   assert.ok(!versionOnly(same));
   assert.notEqual(same.etag, base.etag, "another check");
   assert.equal(V2.exec(same.etag)[3], V2.exec(base.etag)[3], "the same content");
-  // GH137A-v: the 304 gave the current tag; its holder's next revalidation is a 304 in one statement.
   assert.deepEqual(await held(path, same.etag), { status: 304, fast: true, etag: same.etag }, "the next revalidation");
   // A committed change of the answer: 200 with it, for whoever holds the former tag.
   await owner.query("UPDATE core.ranking_editions SET source_url = 'https://example.test/changed' WHERE kind = 'uefa_associations'");
@@ -409,7 +400,6 @@ test("GH137A-p: a match's display, 304 with its answer's freshness", { skip }, a
     const again = await fresh().ask(path, { "if-none-match": live.etag });
     assert.deepEqual([again.status, again.cache], [304, live.cache]);
     assert.ok(versionOnly(again));
-    // The finished answer's tag: its check bound 60 s, so it is built again; a 304 by content then says 15 s.
     const crossed = await fresh().ask(path, { "if-none-match": finished.etag });
     assert.ok(!versionOnly(crossed), "built");
     assert.deepEqual([crossed.status, crossed.etag, crossed.cache], [200, live.etag, live.cache]);

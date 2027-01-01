@@ -28,7 +28,6 @@ import {
   europeanPlaces,
   legendZones,
   performanceSpots,
-  seasonStartYear,
   standingZones,
 } from "../services/standings-zones.js";
 import {
@@ -38,6 +37,7 @@ import {
   localizeStandingsStage,
   publishedTables,
   resultDerived,
+  seasonStartYear,
   standingsKey,
   standingsOfSeason,
   standingsFromFixtures,
@@ -171,7 +171,7 @@ export function ZoneLegend({ zones, places, observed = false }) {
 function clubHref(f, competition, season, cup, row, club) {
   const bucket = seasonLabel(season);
   return f.href("/clubs/", {
-    id: row.id || club?.id || "",
+    id: row.profileId || row.id || club?.id || "",
     clubLeague: competition.id,
     clubLeagueName: competition.name || "",
     clubSeason: String(season),

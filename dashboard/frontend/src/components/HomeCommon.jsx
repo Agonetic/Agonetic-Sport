@@ -62,12 +62,8 @@ export function FormDots({ form = [], label, letters = false }) {
     </span>
   );
 }
-export function Kicker({ children, tone = "" }) {
-  return (
-    <span className={`home-kicker${tone ? " home-kicker-" + tone : ""}`}>
-      {children}
-    </span>
-  );
+export function Kicker({ children }) {
+  return <span className="home-kicker">{children}</span>;
 }
 export function matchHref(f, match) {
   return f.href("/matchs/", {

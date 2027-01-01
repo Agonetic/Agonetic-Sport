@@ -4,6 +4,7 @@ import React from "react";
 import Icon from "./Icon.jsx";
 import { Media } from "./UI.jsx";
 import { FollowPlayer } from "./HomeFollowing.jsx";
+import useCrestColours from "../hooks/useCrestColours.js";
 import useImageIntent from "../hooks/useImageIntent.js";
 import { useHoverBubble } from "./HoverCard.jsx";
 import { json, useResource } from "../services/resources.js";
@@ -231,11 +232,12 @@ export function PlayerOfTheWeek({
   const f = useFootballData(),
     { lang, t } = useI18n(),
     p = performance;
+  const club = [match?.home, match?.away].find(
+    (team) => team?.id && team.id === p?.teamId,
+  );
+  const colour = useCrestColours(club);
   if (!p) return null;
   const duels = (p.duelsWon || 0) + (p.duelsLost || 0);
-  const club = [match?.home, match?.away].find(
-    (team) => team?.id && team.id === p.teamId,
-  );
   const identity = (
     <>
       <Media
@@ -264,9 +266,9 @@ export function PlayerOfTheWeek({
     </>
   );
   return (
-    <article className="card home-potw">
+    <article className="card home-potw" style={colour}>
       <div className="home-potw-top">
-        <Kicker tone="green">
+        <Kicker>
           {t("home.potwKicker")}
           {period?.current === false && t("common.archivesSuffix")}
         </Kicker>
@@ -453,7 +455,7 @@ export function AlsoShone({ performances, matches, period }) {
       aria-labelledby="home-also"
     >
       <div className="home-trend-head">
-        <Kicker tone="green">
+        <Kicker>
           <span id="home-also">{t("home.alsoShone")}</span>
         </Kicker>
         <span className="home-kicker-meta">{sub}</span>

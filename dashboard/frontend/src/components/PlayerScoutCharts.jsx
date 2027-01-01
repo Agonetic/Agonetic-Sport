@@ -591,7 +591,7 @@ export function DistributionStrip({ metric, showLabels = true }) {
 function PitchLines({ stroke = 0.35, radius = 0 }) {
   const line = {
     fill: "none",
-    stroke: "var(--mq-pitch-line)",
+    stroke: "var(--pitch-line)",
     strokeWidth: stroke,
   };
   return (
@@ -602,7 +602,7 @@ function PitchLines({ stroke = 0.35, radius = 0 }) {
         width="105"
         height="68"
         rx={radius || undefined}
-        fill="var(--mq-pitch)"
+        fill="var(--pitch)"
       />
       <rect
         x="0.5"
@@ -707,7 +707,7 @@ export function PositionsPitch({ positions, total }) {
                   r={r}
                   fill="var(--accent)"
                   fillOpacity={0.4 + 0.6 * ratio}
-                  stroke="var(--mq-pitch)"
+                  stroke="var(--pitch)"
                   strokeWidth="0.8"
                 />
               </g>

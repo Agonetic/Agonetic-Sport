@@ -387,7 +387,7 @@
   "club.kpi.goalsPerMatch": "{gf} – {ga} / partita",
   "club.kpi.matchesCount": "{count} partite",
   "club.lastMatches.allMatches": "Tutte le partite",
-  "club.lastMatches.text": "Tutte le competizioni · barre: xG a favore (blu) e contro (arancio)",
+  "club.lastMatches.text": "Tutte le competizioni · barre: xG a favore (colore del club) e contro (grigio)",
   "club.lastMatches.title": "Ultime partite",
   "club.leagueMedian": "Mediana del campionato",
   "club.leagueTable.actual": "Reale",
@@ -3157,5 +3157,6 @@
   "analysis.player.unclassifiedShots": "Sono inclusi tiri di cui non si conosce la situazione di gioco. Potrebbero esserci rigori.",
   "player.peers.A": "attaccanti",
   "player.proj.roleGap": "Indice di compito del giocatore selezionato meno quello del giocatore in questa riga. I due indici vengono arrotondati prima della sottrazione.",
-  "cup.seriesAria": "Risultati della serie al meglio delle tre partite nell’ordine delle squadre mostrate"
+  "cup.seriesAria": "Risultati della serie al meglio delle tre partite nell’ordine delle squadre mostrate",
+  "match.coverage.partialGoals": "Elenco dei marcatori incompleto."
 }

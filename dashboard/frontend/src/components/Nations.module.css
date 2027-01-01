@@ -624,12 +624,12 @@ a.run:focus-visible {
 :global(.team-page) .form b[data-r="V"],
 :global(.team-page) .result[data-r="V"] {
   background: color-mix(in srgb, #2fb172 24%, transparent);
-  color: light-dark(#13804c, #47c98a);
+  color: var(--win);
 }
 :global(.team-page) .form b[data-r="D"],
 :global(.team-page) .result[data-r="D"] {
   background: color-mix(in srgb, #e5484d 24%, transparent);
-  color: light-dark(#c0272d, #f06a6e);
+  color: var(--danger);
 }
 :global(.team-page) .tile {
   border-radius: 16px;

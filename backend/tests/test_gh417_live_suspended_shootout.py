@@ -107,6 +107,16 @@ class GH417LiveSuspendedShootoutTests(unittest.TestCase):
         ing = Ingestor(None, adapter, store, pub, clock=clock, owner="o1", state_refresh_interval=1.0)
         return ing, store, pub
 
+    def _refresh(self, ing, clock, minute, status, kickoff=0):
+        ing.adapter._tracked_rows = {
+            41701: {"provider_key": "m_gh417a", "status": status, "kickoff_at": _dt(kickoff), "eligible": True}
+        }
+        clock.current = _dt(minute)
+        ing._renew_ingestor_lease()
+        states = [ing.store.get_state("m_gh417a")]
+        ing._refresh_tracked(clock.current, states)
+        return states
+
     # --- PL-79: Live suspended indicator ---
     def test_pl79_adapter_preserves_suspended_flag_without_changing_status(self):
         fx = self._fixture()
@@ -151,19 +161,13 @@ class GH417LiveSuspendedShootoutTests(unittest.TestCase):
         clock.current = _dt(62)
         ing.step()  # fresh resume -> suspended cleared
         st = store.get_state("m_gh417a")
-        self.assertFalse(st.get("suspended", False))
         self.assertNotIn("suspended", st)
         self.assertEqual(st["revision"], 3)
         self.assertFalse(pub.sent[-1][1][0]["state"]["suspended"])
 
         # Silent feed (> 180s since last_fresh_at) + core_status="suspended" -> synced via _refresh_tracked
         ing.conn = object()
-        adapter._tracked_rows = {
-            41701: {"provider_key": "m_gh417a", "status": "suspended", "kickoff_at": _dt(0), "eligible": True}
-        }
-        clock.current = _dt(66)  # 4 minutes since last_fresh_at=_dt(62)
-        ing._renew_ingestor_lease()
-        ing._refresh_tracked(clock.current, [store.get_state("m_gh417a")])
+        self._refresh(ing, clock, 66, "suspended")  # 4 minutes since last_fresh_at=_dt(62)
         st = store.get_state("m_gh417a")
         self.assertTrue(st.get("suspended"))
         self.assertEqual(st["revision"], 4)
@@ -451,13 +455,7 @@ class GH417LiveSuspendedShootoutTests(unittest.TestCase):
 
         # Core moves fixture back to not_started -> stale scoreless eventless abandoned row deleted!
         ing.conn = object()
-        adapter._tracked_rows = {
-            41701: {"provider_key": "m_gh417a", "status": "not_started", "kickoff_at": _dt(1440), "eligible": True}
-        }
-        clock.current = _dt(20)
-        ing._renew_ingestor_lease()
-        states = [store.get_state("m_gh417a")]
-        ing._refresh_tracked(clock.current, states)
+        states = self._refresh(ing, clock, 20, "not_started", kickoff=1440)
         self.assertIsNone(store.get_state("m_gh417a"))
         self.assertEqual(states, [])
 
@@ -472,13 +470,7 @@ class GH417LiveSuspendedShootoutTests(unittest.TestCase):
         clock.current = _dt(30)
         ing2.step()
         ing2.conn = object()
-        adapter2._tracked_rows = {
-            41701: {"provider_key": "m_gh417a", "status": "suspended", "kickoff_at": _dt(0), "eligible": True}
-        }
-        clock.current = _dt(35)
-        ing2._renew_ingestor_lease()
-        states2 = [store2.get_state("m_gh417a")]
-        ing2._refresh_tracked(_dt(35), states2)
+        self._refresh(ing2, clock, 35, "suspended")
         self.assertIsNotNone(store2.get_state("m_gh417a"))
 
     # --- Round-2 regression tests (Fable & Astra review findings) ---
@@ -491,13 +483,7 @@ class GH417LiveSuspendedShootoutTests(unittest.TestCase):
         ing.step()
         # Same kickoff_at + core still not_started (core hasn't caught up yet) -> MUST NOT delete (avoids delete/re-seed loop)!
         ing.conn = object()
-        adapter._tracked_rows = {
-            41701: {"provider_key": "m_gh417a", "status": "not_started", "kickoff_at": _dt(0), "eligible": True}
-        }
-        clock.current = _dt(10)
-        ing._renew_ingestor_lease()
-        states = [store.get_state("m_gh417a")]
-        ing._refresh_tracked(clock.current, states)
+        self._refresh(ing, clock, 10, "not_started")
         self.assertIsNotNone(store.get_state("m_gh417a"), "unchanged kickoff must NOT trigger PL-82 delete loop")
 
         # Older-generation event in store MUST NOT block PL-82 unstick once kickoff actually moves!
@@ -513,13 +499,7 @@ class GH417LiveSuspendedShootoutTests(unittest.TestCase):
             "event_type": "yellow_card",
             "expires_at": int((_dt(0) + timedelta(hours=72)).timestamp()),
         }
-        adapter._tracked_rows = {
-            41701: {"provider_key": "m_gh417a", "status": "not_started", "kickoff_at": _dt(2880), "eligible": True}
-        }
-        clock.current = _dt(15)
-        ing._renew_ingestor_lease()
-        states = [store.get_state("m_gh417a")]
-        ing._refresh_tracked(clock.current, states)
+        self._refresh(ing, clock, 15, "not_started", kickoff=2880)
         self.assertIsNone(store.get_state("m_gh417a"), "older-generation event must not block rescheduled PL-82 unstick")
 
     def test_pl79_silent_feed_precedence_stream_eligible_stale_scheduled_and_force_finish(self):
@@ -550,27 +530,12 @@ class GH417LiveSuspendedShootoutTests(unittest.TestCase):
 
         # Provider suspended while core stays in_play -> silent _refresh_tracked MUST NOT clear provider suspension!
         ing.conn = object()
-        adapter._tracked_rows = {
-            41701: {"provider_key": "m_gh417a", "status": "in_play", "kickoff_at": _dt(0), "eligible": True}
-        }
-        clock.current = _dt(65)
-        ing._renew_ingestor_lease()
-        ing._refresh_tracked(clock.current, [store.get_state("m_gh417a")])
+        self._refresh(ing, clock, 65, "in_play")
         self.assertTrue(store.get_state("m_gh417a").get("suspended"))
 
         # Core itself transitions to suspended, then back to in_play -> clears suspended & WS carries fresh_at/updated_at!
-        adapter._tracked_rows = {
-            41701: {"provider_key": "m_gh417a", "status": "suspended", "kickoff_at": _dt(0), "eligible": True}
-        }
-        clock.current = _dt(66)
-        ing._renew_ingestor_lease()
-        ing._refresh_tracked(clock.current, [store.get_state("m_gh417a")])
-        adapter._tracked_rows = {
-            41701: {"provider_key": "m_gh417a", "status": "in_play", "kickoff_at": _dt(0), "eligible": True}
-        }
-        clock.current = _dt(67)
-        ing._renew_ingestor_lease()
-        ing._refresh_tracked(clock.current, [store.get_state("m_gh417a")])
+        self._refresh(ing, clock, 66, "suspended")
+        self._refresh(ing, clock, 67, "in_play")
         st = store.get_state("m_gh417a")
         self.assertNotIn("suspended", st)
         last_ws_msg = pub.sent[-1][1][0]

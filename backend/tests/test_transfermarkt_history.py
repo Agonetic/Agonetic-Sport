@@ -16,7 +16,6 @@ import subprocess
 import sys
 import threading
 import unittest
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -149,6 +148,13 @@ class Base(unittest.TestCase):
     def d(self, days):
         return self.T + timedelta(days=days)
 
+    def three_moves(self):
+        return history(
+            move(81, self.d(-3000), 33, 11, fee=2500000, season="18/19"),
+            move(82, self.d(-1500), 11, 22, free=True, until=self.d(400)),
+            move(83, self.d(-700), 22, 9999, kind="ACTIVE_LOAN_TRANSFER", value=1500000),
+        )
+
     def db_clock(self):
         """The base's clock. The reader schedules with SQL now(), so a due time is compared with
         it, not with this machine's clock (a container's clock may run some milliseconds ahead)."""
@@ -262,8 +268,7 @@ class TransferHistoryTest(Base):
         self.db.execute("INSERT INTO core.player_transfers(player_id, transfer_date, source, as_of) VALUES (%s, %s, 'other', %s)", (pid, self.d(-4000), self.d(-4000)))
         self.db.execute("INSERT INTO core.player_transfers(player_id, transfer_date, source, as_of) VALUES (%s, %s, 'transfermarkt', %s)", (pid, self.d(-3900), self.d(-3900)))
         self.seeded = self.transfers(pid)
-        self.full = history(move(81, self.d(-3000), 33, 11, fee=2500000, season="18/19"), move(82, self.d(-1500), 11, 22, free=True, until=self.d(400)),
-                            move(83, self.d(-700), 22, 9999, kind="ACTIVE_LOAN_TRANSFER", value=1500000))
+        self.full = self.three_moves()
         self.read("accepted", pid, data=self.full)
         self.before = {"rows": self.transfers(pid), "facts": self.facts(pid), "queue": self.queue("transfers", key)}
         return key
@@ -340,7 +345,6 @@ class TransferHistoryTest(Base):
         key = self.accepted(1008)
         cases = ({"history": {"terminated": "81", "pending": []}}, {"history": [1]}, {"history": {"terminated": {}, "pending": []}})
         for n, data in enumerate(cases):
-            self.db.execute("UPDATE ops.transfermarkt_reads SET attempts = 0 WHERE kind = 'transfers' AND provider_key = %s", (key,))
             self.refused(f"type {n}", 1008, key, 200, data, "SCHEMA_CHANGED")
 
     def test_20h_an_unusable_element_writes_nothing(self):
@@ -348,7 +352,6 @@ class TransferHistoryTest(Base):
         key = self.accepted(1009)
         valid = self.full["history"]["terminated"]
         for n, bad in enumerate(("81", {**valid[0], "id": "8x1"}, {**valid[0], "id": ""})):
-            self.db.execute("UPDATE ops.transfermarkt_reads SET attempts = 0 WHERE kind = 'transfers' AND provider_key = %s", (key,))
             self.refused(f"element {n}", 1009, key, 200, history(*valid[1:], bad), "HISTORY_INVALID")
 
     def test_20i_a_conflicting_duplicate_writes_nothing(self):
@@ -383,7 +386,7 @@ class TransferHistoryTest(Base):
 
     def test_20l_stated_fields_correct_in_place_and_omitted_ones_stay(self):
         self.case("20l", "corrections, a free transfer, a kind change, omitted and null fields")
-        key = self.player(1013)
+        self.player(1013)
         self.read("first", 1013, data=history(move(81, self.d(-900), 11, 22, fee=5000000, value=1000000, until=self.d(300), season="23/24")))
         first = self.facts(1013)["81"]
         corrected = move(81, self.d(-901), 11, 22)  # the date corrected; fee, value, expiry and season omitted
@@ -407,7 +410,7 @@ class TransferHistoryTest(Base):
 
     def test_20m_a_changed_club_key_never_keeps_the_old_canonical_club(self):
         self.case("20m", "club keys changed; a club linked between two reads")
-        key = self.player(1014)
+        self.player(1014)
         self.read("first", 1014, data=history(move(81, self.d(-900), 11, 22), move(82, self.d(-300), 22, 7777)))
         first = self.ids(1014)
         self.read("destination not ours", 1014, data=history(move(81, self.d(-900), 11, 9999), move(82, self.d(-300), 22, 7777)))
@@ -538,6 +541,14 @@ class ReaderHealthTest(Base):
 
 class ContractTest(Base):
     """A contract is a dated fact; the current one is a dated choice (§20.2)."""
+
+    def profile_responses(self, public_ids):
+        out = subprocess.run([NODE, str(ROOT / "tests" / "profile_http.mjs"), DSN, *public_ids], capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        http = json.loads(out.stdout)
+        self.entry["states"].append({"after": "GET /api/players/{id}", "http": http})
+        fields = ("contract_until", "contract_team", "observed_contract_until", "observed_contract_team")
+        return http, fields
 
     def test_20s_20t_20v_20aa_20ab_moves_renewals_and_a_collision_keep_every_spell(self):
         self.case("20s 20t 20v 20aa 20ab", "a past spell, a move, the same profile twice, an expiry corrected, a renewal, another source's key")
@@ -744,11 +755,7 @@ class ContractTest(Base):
                 self.expect("ordinary view keeps both claims", tuple(self.public(pid).values()), expected)
                 public_ids.append(self.db.execute("SELECT api.public_id('player', %s)", (pid,)).fetchone()[0])
 
-        out = subprocess.run([NODE, str(ROOT / "tests" / "profile_http.mjs"), DSN, *public_ids], capture_output=True, text=True, timeout=120)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        http = json.loads(out.stdout)
-        self.entry["states"].append({"after": "GET /api/players/{id}", "http": http})
-        fields = ("contract_until", "contract_team", "observed_contract_until", "observed_contract_team")
+        http, fields = self.profile_responses(public_ids)
         for public_id in public_ids:
             answer = http[public_id]
             self.expect("profile API forwards the entire previous observation",
@@ -788,11 +795,7 @@ class ContractTest(Base):
         self.db.execute("""INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule, quarantined_at, quarantine_reason)
                            VALUES ('player', 'transfermarkt', '1304', 99999, 'snapshot', now(), 'birth_date_differs')""")
         public = {pid: self.db.execute("SELECT api.public_id('player', %s)", (pid,)).fetchone()[0] for pid in pids}
-        out = subprocess.run([NODE, str(ROOT / "tests" / "profile_http.mjs"), DSN, *public.values()], capture_output=True, text=True, timeout=120)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        http = json.loads(out.stdout)
-        self.entry["states"].append({"after": "GET /api/players/{id}", "http": http})
-        fields = ("contract_until", "contract_team", "observed_contract_until", "observed_contract_team")
+        http, fields = self.profile_responses(public.values())
         expected = {1301: (self.d(400).isoformat(), "Club Vingt-Deux", self.d(400).isoformat(), "Club Vingt-Deux"),
                     1302: (None, None, self.d(700).isoformat(), "Club Extérieur"),
                     1303: (self.d(600).isoformat(), "Club Onze", self.d(600).isoformat(), "Club Onze"),
@@ -801,7 +804,7 @@ class ContractTest(Base):
             answer = http[public[pid]]
             self.expect(f"{pid}: HTTP 200", answer["status"], 200)
             self.expect(f"{pid}: the route's contract fields", tuple(answer["data"].get(k) for k in fields), want)
-            self.expect(f"{pid}: the route publishes the view", tuple(answer["data"].get(k) for k in fields), tuple(self.public(pid)[k] for k in fields))
+            self.expect(f"{pid}: the route publishes the view", tuple(answer["data"].get(k) for k in fields), tuple(self.public(pid).values()))
 
 
 class MigrationTest(Base):
@@ -925,12 +928,9 @@ class ServedHistoryTest(Base):
         return json.loads(done.stdout)
 
     def three(self, pid):
-        key = self.player(pid)
-        self.full = history(move(81, self.d(-3000), 33, 11, fee=2500000, season="18/19"),
-                            move(82, self.d(-1500), 11, 22, free=True, until=self.d(400)),
-                            move(83, self.d(-700), 22, 9999, kind="ACTIVE_LOAN_TRANSFER", value=1500000))
+        self.player(pid)
+        self.full = self.three_moves()
         self.expect("accepted", self.read("accepted", pid, data=self.full, reader=self.collector), "ok")
-        return key
 
     def test_35w_a_refused_refresh_keeps_the_accepted_list_served(self):
         self.case("35w", "three moves accepted, then 404, empty lists and a malformed history")
@@ -949,7 +949,7 @@ class ServedHistoryTest(Base):
 
     def test_35x_never_read_refused_first_read_empty_history_and_quarantine_stay_apart(self):
         self.case("35x", "never read; a first read refused; a first 404; a quarantine")
-        for pid in (1511, 1512, 1513, 1514):
+        for pid in (1511, 1512, 1513):
             self.player(pid)
         self.read("malformed first read", 1512, data={"history": {"terminated": "x"}}, reader=self.collector)
         self.read("first 404", 1513, status=404, reader=self.collector)
@@ -1074,9 +1074,7 @@ class AbsenceProofRolesTest(Base):
     def test_36d_the_collection_role_reads_and_adds_absences_never_changes_or_removes_them(self):
         self.case("36d", "an absence written by the reader under vega_collect, then UPDATE, DELETE and reads under each role")
         self.player(1601)
-        full = history(move(81, self.d(-3000), 33, 11, fee=2500000, season="18/19"),
-                       move(82, self.d(-1500), 11, 22, free=True, until=self.d(400)),
-                       move(83, self.d(-700), 22, 9999, kind="ACTIVE_LOAN_TRANSFER", value=1500000))
+        full = self.three_moves()
         self.expect("accepted", self.read("accepted", 1601, data=full, reader=self.collector), "ok")
         self.expect("partial accepted", self.read("partial", 1601, data=history(*full["history"]["terminated"][:2]), reader=self.collector), "ok")
         self.shift = 3
@@ -1127,13 +1125,16 @@ class AbsenceProofRolesTest(Base):
     def test_p1_10_contract_does_not_supersede_on_quarantined_club(self):
         self.case("p1_10_contract", "re-reading an active player's profile when his club is quarantined must NOT supersede his existing active contract")
         self.player(1691)
+
+        def active_contract():
+            return self.db.execute(
+                "SELECT team_id, superseded_on FROM core.player_contracts WHERE player_id = 1691 AND team_id = 11"
+            ).fetchone()
+
         # First, establish an active contract at club 11 (unquarantined)
         self.api.records["1691"] = record(1691, 11, self.d(-200), self.d(400), value=5000000)
         self.expect("initial contract written", self.read("initial_contract", 1691, kind="profile", reader=self.collector), "ok")
-        before = self.db.execute(
-            "SELECT team_id, superseded_on FROM core.player_contracts WHERE player_id = 1691 AND team_id = 11"
-        ).fetchone()
-        self.expect("active contract at club 11 exists", before, (11, None))
+        self.expect("active contract at club 11 exists", active_contract(), (11, None))
 
         # Now quarantine club 11 (key quarantine in ops.provider_links) and re-read player 1691's unchanged profile!
         self.db.execute(
@@ -1143,10 +1144,7 @@ class AbsenceProofRolesTest(Base):
         try:
             self.shift = 1
             self.expect("re-read profile while club 11 quarantined", self.read("reread_q_club", 1691, kind="profile", reader=self.collector), "ok")
-            after = self.db.execute(
-                "SELECT team_id, superseded_on FROM core.player_contracts WHERE player_id = 1691 AND team_id = 11"
-            ).fetchone()
-            self.expect("active contract NOT superseded when club is quarantined", after, (11, None))
+            self.expect("active contract NOT superseded when club is quarantined", active_contract(), (11, None))
 
             # Also test entity-level quarantine on club 11 (different key '11999')!
             self.db.execute("DELETE FROM ops.provider_links WHERE entity_type = 'team' AND provider = 'transfermarkt' AND provider_key = '11'")
@@ -1156,10 +1154,7 @@ class AbsenceProofRolesTest(Base):
             )
             self.shift = 2
             self.expect("re-read profile while club 11 entity-quarantined", self.read("reread_ent_q_club", 1691, kind="profile", reader=self.collector), "ok")
-            after_ent = self.db.execute(
-                "SELECT team_id, superseded_on FROM core.player_contracts WHERE player_id = 1691 AND team_id = 11"
-            ).fetchone()
-            self.expect("active contract NOT superseded on entity-quarantined club", after_ent, (11, None))
+            self.expect("active contract NOT superseded on entity-quarantined club", active_contract(), (11, None))
 
             # Verify moving to a genuinely UNLINKED (non-quarantined) club 9999 STILL supersedes!
             self.api.records["1691"] = record(1691, 9999, self.d(-5), self.d(600), value=6000000)

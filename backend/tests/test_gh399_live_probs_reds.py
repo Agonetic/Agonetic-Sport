@@ -27,30 +27,6 @@ class _StubAdapter(LiveAdapter):
     provider = "pitchapi"
     explicit_cancellations = True
 
-    def __init__(self, fixture, snapshots):
-        self._fixture = fixture
-        self._snapshots = list(snapshots)
-
-    def fixtures(self, start, end):
-        return [self._fixture]
-
-    def poll(self, fixture):
-        return self._snapshots.pop(0) if self._snapshots else Snapshot(status="scheduled")
-
-
-class _FakeConn:
-    """Minimal read-only DB stub for LiveIngestor tests (no real Postgres needed)."""
-
-    def execute(self, sql, params=None):
-        class _Cur:
-            def fetchall(self_inner):
-                return []
-
-            def fetchone(self_inner):
-                return None
-
-        return _Cur()
-
 
 class TestGH399LiveRedCardsAndAssist(unittest.TestCase):
     def _fixture(self):
@@ -68,95 +44,10 @@ class TestGH399LiveRedCardsAndAssist(unittest.TestCase):
             core_status="not_started",
         )
 
-    def test_lp01_red_cards_persisted_broadcast_var_cancelled_and_stats_fallback(self):
-        fx = self._fixture()
-        t0 = KICKOFF + timedelta(minutes=10)
-        t1 = KICKOFF + timedelta(minutes=25)
-        t2 = KICKOFF + timedelta(minutes=27)
-        t3 = KICKOFF + timedelta(minutes=30)
-
-        snaps = [
-            # Tick 1: 1-0, 0 reds, clean start
-            Snapshot(
-                status="in_play",
-                minute=10,
-                period="first_half",
-                home_score=1,
-                away_score=0,
-                events=(
-                    Event(provider_event_id="g1", event_type="goal", minute=9, period="first_half", side="home", player_name="Caicedo"),
-                ),
-                stats=(
-                    TeamStats(side="home", values={"red_cards": 0}),
-                    TeamStats(side="away", values={"red_cards": 0}),
-                ),
-                fetched_at=t0,
-            ),
-            # Tick 2: away gets a red card (event) -> away_red_cards=1
-            Snapshot(
-                status="in_play",
-                minute=25,
-                period="first_half",
-                home_score=1,
-                away_score=0,
-                events=(
-                    Event(provider_event_id="g1", event_type="goal", minute=9, period="first_half", side="home", player_name="Caicedo"),
-                    Event(provider_event_id="r1", event_type="red_card", minute=24, period="first_half", side="away", player_name="Araujo"),
-                ),
-                stats=(
-                    TeamStats(side="home", values={"red_cards": 0}),
-                    TeamStats(side="away", values={"red_cards": 1}),
-                ),
-                fetched_at=t1,
-            ),
-            # Tick 3: VAR cancels r1 while lagging stats STILL report red_cards=1 -> away_red_cards MUST drop to 0!
-            Snapshot(
-                status="in_play",
-                minute=27,
-                period="first_half",
-                home_score=1,
-                away_score=0,
-                events=(
-                    Event(provider_event_id="g1", event_type="goal", minute=9, period="first_half", side="home", player_name="Caicedo"),
-                    Event(provider_event_id="r1", event_type="red_card", minute=24, period="first_half", side="away", player_name="Araujo", is_cancelled=True),
-                ),
-                stats=(
-                    TeamStats(side="home", values={"red_cards": 0}),
-                    TeamStats(side="away", values={"red_cards": 1}),
-                ),
-                fetched_at=t2,
-            ),
-            # Tick 4: home has NO red_card event at all, but team stats report red_cards=1 -> fallback sets home_red_cards=1
-            Snapshot(
-                status="in_play",
-                minute=30,
-                period="first_half",
-                home_score=1,
-                away_score=0,
-                events=(
-                    Event(provider_event_id="g1", event_type="goal", minute=9, period="first_half", side="home", player_name="Caicedo"),
-                    Event(provider_event_id="r1", event_type="red_card", minute=24, period="first_half", side="away", player_name="Araujo", is_cancelled=True),
-                ),
-                stats=(
-                    TeamStats(side="home", values={"red_cards": 1}),
-                    TeamStats(side="away", values={"red_cards": 1}),
-                ),
-                fetched_at=t3,
-            ),
-        ]
-
+    def _tracked(self, adapter, clock):
         store = MemoryStore()
         pub = MemoryPublisher()
-        now_box = [t0]
-        adapter = _StubAdapter(fx, snaps)
-        ingestor = Ingestor(
-            _FakeConn(),
-            adapter,
-            store,
-            pub,
-            clock=lambda: now_box[0],
-            log=lambda _m: None,
-        )
+        ingestor = Ingestor(None, adapter, store, pub, clock=clock, log=lambda _: None)
         # Seed tracked match state directly in store (as discovery does)
         state = {
             "match": "m_2nz4Kg",
@@ -174,43 +65,41 @@ class TestGH399LiveRedCardsAndAssist(unittest.TestCase):
         }
         store.put_state(state)
         ingestor._states_cache["m_2nz4Kg"] = dict(state)
+        return ingestor, store, pub, state
 
-        # Tick 1
-        ingestor._apply_snapshot(state, snaps[0], t0)
-        s1 = store.get_state("m_2nz4Kg")
-        self.assertEqual(s1.get("home_red_cards"), 0)
-        self.assertEqual(s1.get("away_red_cards"), 0)
-        msg1 = pub.sent[-1][1][0]
-        self.assertEqual(msg1["state"].get("home_red_cards"), 0)
-        self.assertEqual(msg1["state"].get("away_red_cards"), 0)
+    def test_lp01_red_cards_persisted_broadcast_var_cancelled_and_stats_fallback(self):
+        def snapshot(minute, cancelled, home_reds, away_reds):
+            events = [Event(provider_event_id="g1", event_type="goal", minute=9, period="first_half",
+                            side="home", player_name="Caicedo")]
+            if cancelled is not None:
+                events.append(Event(provider_event_id="r1", event_type="red_card", minute=24, period="first_half",
+                                    side="away", player_name="Araujo", is_cancelled=cancelled))
+            return Snapshot(
+                status="in_play", minute=minute, period="first_half", home_score=1, away_score=0,
+                events=tuple(events),
+                stats=(
+                    TeamStats(side="home", values={"red_cards": home_reds}),
+                    TeamStats(side="away", values={"red_cards": away_reds}),
+                ),
+                fetched_at=KICKOFF + timedelta(minutes=minute),
+            )
 
-        # Tick 2: away red card recorded
-        now_box[0] = t1
-        ingestor._apply_snapshot(s1, snaps[1], t1)
-        s2 = store.get_state("m_2nz4Kg")
-        self.assertEqual(s2.get("home_red_cards"), 0)
-        self.assertEqual(s2.get("away_red_cards"), 1)
-        msg2 = pub.sent[-1][1][0]
-        self.assertEqual(msg2["state"].get("away_red_cards"), 1)
-
-        # Tick 3: VAR cancels away red card (stats still lagged at 1 -> MUST be 0!)
-        now_box[0] = t2
-        ingestor._apply_snapshot(s2, snaps[2], t2)
-        s3 = store.get_state("m_2nz4Kg")
-        self.assertEqual(s3.get("home_red_cards"), 0)
-        self.assertEqual(s3.get("away_red_cards"), 0)
-        msg3 = pub.sent[-1][1][0]
-        self.assertEqual(msg3["state"].get("away_red_cards"), 0)
-
-        # Tick 4: home has no red_card event -> stats red_cards=1 fallback works; away still 0 (cancelled event wins)
-        now_box[0] = t3
-        ingestor._apply_snapshot(s3, snaps[3], t3)
-        s4 = store.get_state("m_2nz4Kg")
-        self.assertEqual(s4.get("home_red_cards"), 1)
-        self.assertEqual(s4.get("away_red_cards"), 0)
-        msg4 = pub.sent[-1][1][0]
-        self.assertEqual(msg4["state"].get("home_red_cards"), 1)
-        self.assertEqual(msg4["state"].get("away_red_cards"), 0)
+        frames = (
+            (snapshot(10, None, 0, 0), (0, 0)),
+            (snapshot(25, False, 0, 1), (0, 1)),
+            (snapshot(27, True, 0, 1), (0, 0)),  # VAR beats the lagging away stats.
+            (snapshot(30, True, 1, 1), (1, 0)),  # Only home lacks a red card event.
+        )
+        now = frames[0][0].fetched_at
+        ingestor, store, pub, state = self._tracked(_StubAdapter(), lambda: now)
+        for snap, expected in frames:
+            now = snap.fetched_at
+            sent = len(pub.sent)
+            ingestor._apply_snapshot(state, snap, now)
+            state = store.get_state("m_2nz4Kg")
+            self.assertGreater(len(pub.sent), sent, snap.minute)
+            for row in (state, pub.sent[-1][1][0]["state"]):
+                self.assertEqual((row.get("home_red_cards"), row.get("away_red_cards")), expected, snap.minute)
 
     def test_lp02_pitchapi_assist_prefix_stripped(self):
         fx = self._fixture()
@@ -260,7 +149,6 @@ class TestGH399LiveRedCardsAndAssist(unittest.TestCase):
         class _DurableAdapter(_StubAdapter):
             explicit_cancellations = False
 
-        fx = self._fixture()
         t0 = KICKOFF + timedelta(minutes=20)
         t1 = KICKOFF + timedelta(minutes=22)
         t2 = KICKOFF + timedelta(minutes=24)
@@ -314,17 +202,7 @@ class TestGH399LiveRedCardsAndAssist(unittest.TestCase):
             ),
         ]
 
-        store = MemoryStore()
-        pub = MemoryPublisher()
-        ingestor = Ingestor(_FakeConn(), _DurableAdapter(fx, snaps), store, pub, clock=lambda: t0, log=lambda _m: None)
-        state = {
-            "match": "m_2nz4Kg", "revision": 0, "generation": 1, "status": "scheduled",
-            "kickoff_at": _iso(KICKOFF), "home_team": "t_4R934X", "away_team": "t_0BrMnM",
-            "provider": "pitchapi", "provider_key": "m_2nz4Kg", "core_families": [],
-            "next_seq": 1, "expires_at": int((KICKOFF + timedelta(hours=72)).timestamp()),
-        }
-        store.put_state(state)
-        ingestor._states_cache["m_2nz4Kg"] = dict(state)
+        ingestor, store, _, _ = self._tracked(_DurableAdapter(), lambda: t0)
 
         for idx, (snap, ts) in enumerate(zip(snaps, [t0, t1, t2, t3, t4, t5]), start=1):
             cur = store.get_state("m_2nz4Kg")

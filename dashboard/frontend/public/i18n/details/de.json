@@ -387,7 +387,7 @@
   "club.kpi.goalsPerMatch": "{gf} – {ga} / Spiel",
   "club.kpi.matchesCount": "{count} Spiele",
   "club.lastMatches.allMatches": "Alle Spiele",
-  "club.lastMatches.text": "Alle Wettbewerbe · Balken: eigene xG (Blau) und gegnerische (Orange)",
+  "club.lastMatches.text": "Alle Wettbewerbe · Balken: eigene xG (Vereinsfarbe) und gegnerische (Grau)",
   "club.lastMatches.title": "Letzte Spiele",
   "club.leagueMedian": "Liga-Median",
   "club.leagueTable.actual": "Real",
@@ -3157,5 +3157,6 @@
   "analysis.player.unclassifiedShots": "Bei einigen Schüssen ist die Spielsituation unbekannt. Darunter können Elfmeter sein.",
   "player.peers.A": "Stürmern",
   "player.proj.roleGap": "Rollenindex des ausgewählten Spielers minus Rollenindex des Spielers in dieser Zeile. Beide Werte werden vor der Subtraktion gerundet.",
-  "cup.seriesAria": "Ergebnisse der Best-of-three-Serie in der angezeigten Teamreihenfolge"
+  "cup.seriesAria": "Ergebnisse der Best-of-three-Serie in der angezeigten Teamreihenfolge",
+  "match.coverage.partialGoals": "Die Torschützenliste ist unvollständig."
 }

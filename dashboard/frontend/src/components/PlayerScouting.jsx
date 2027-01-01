@@ -170,11 +170,6 @@ function ShotMap({ shots, read, onRead }) {
       onPointerLeave={() => onRead(null)}
     >
       <rect className={s.grass} x="0" y="-2.6" width="68" height="51" />
-      <path
-        className={s.mown}
-        d="M0 5.5H68M0 16.5H68M0 27.5H68M0 38.5H68"
-        strokeWidth="5.5"
-      />
       <g className={s.lines}>
         <path d="M0 48.4V0H68V48.4M13.84 0V16.5H54.16V0M24.84 0V5.5H43.16V0M26.69 16.5A9.15 9.15 0 0 0 41.31 16.5M25.83 48.4A9.15 9.15 0 0 1 42.17 48.4" />
         <path className={s.frame} d="M30.34 0V-1.7H37.66V0" />

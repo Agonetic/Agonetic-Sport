@@ -5,10 +5,10 @@ The functions are those of infra/aws/deploy.sh, run by bash against a scripted `
 against a CloudFormation of its own on this machine.
 """
 
+from functools import partial
 import http.server
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +18,8 @@ import time
 import unittest
 from urllib.parse import parse_qs
 
+from deploy_repo import deploy_functions
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = (ROOT / "infra/aws/deploy.sh").read_text(encoding="utf-8")
 CHANGE = "arn:aws:cloudformation:us-east-2:123456789012:changeSet/awscli-cloudformation-package-deploy-1766700000/0aa0a000-1111"
@@ -26,13 +28,7 @@ CREATED = ("\nWaiting for changeset to be created..\nChangeset created successfu
 TASK = "arn:aws:ecs:us-east-2:123456789012:task/vega-v2/0001"
 
 
-def functions(*names):
-    out = []
-    for name in names:
-        found = re.search(rf"(?m)^{name}\(\) \{{.*?\n\}}", SCRIPT, re.S)
-        assert found, f"{name}() is not in deploy.sh"
-        out.append(found.group(0))
-    return "\n".join(out)
+functions = partial(deploy_functions, SCRIPT)
 
 
 class Scripted(unittest.TestCase):
@@ -42,7 +38,7 @@ class Scripted(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="vega-deploy-waits-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def bash(self, body, answers, env=None, timeout=20):
+    def bash(self, body, answers, env=None):
         """`answers`: {"service operation": [(exit code, stdout, stderr), ...]}."""
         for key, given in answers.items():
             folder = self.tmp / key.replace(" ", "_")
@@ -62,12 +58,10 @@ n=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/n"
 cat "$d/$n.out"; cat "$d/$n.err" >&2; exit "$(cat "$d/$n.code")"
 """)
         (fake / "aws").chmod(0o755)
-        started = time.monotonic()
         done = subprocess.run(["bash", "-c", "set -euo pipefail\nrole=(--role-arn the-role)\nMIGRATE_ROUNDS=6\n"
                                + functions("call", "wait_stack", "stack", "wait_task") + "\n" + body],
-                              capture_output=True, text=True, timeout=timeout,
+                              capture_output=True, text=True, timeout=20,
                               env={"PATH": f"{fake}:/usr/bin:/bin", "STACK_PAUSE": "0", "MIGRATE_POLL": "0", "MIGRATE_REPLAY_PAUSE": "0", **(env or {})})
-        self.seconds = time.monotonic() - started
         self.log = done.stdout + done.stderr
         calls = self.tmp / "calls"
         self.calls = calls.read_text().splitlines() if calls.exists() else []

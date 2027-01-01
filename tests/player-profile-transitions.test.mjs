@@ -118,6 +118,7 @@ async function visit(t, view, { keeper = false, locked = false } = {}) {
       useEntryState: (_, value) => React.useState(value),
     },
     "hooks/useFantasySquads.js": none,
+    "hooks/useCrestColours.js": () => ({}),
     "hooks/useAccess.js": { useAccess: () => (locked ? "locked" : "open") },
     "hooks/useVisibleIntent.js": (_, enabled) => [null, enabled],
     "hooks/useCompactRead.js": (_, query, { enabled }) => {

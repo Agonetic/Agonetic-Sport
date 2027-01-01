@@ -111,7 +111,7 @@
   "record.findDoubt": "de chance de um modelo perfeito se sair pior",
   "record.findGain": "de erro em relação a quem só conhece as médias",
   "record.findRight": "de favoritos vencedores, em {count} jogos",
-  "record.off": "Em laranja, a diferença vai além do acaso. Acima da diagonal, somos prudentes demais.",
+  "record.off": "Em vermelho, a diferença vai além do acaso. Acima da diagonal, somos prudentes demais.",
   "record.true": "Nenhuma diferença vai além do que o acaso daria a um modelo perfeito.",
   "record.note": "Previsões do início do jogo, recalculadas em {date} com o modelo atual: elas não foram arquivadas antes dos jogos.",
   "record.quiz": "Supere o modelo",

@@ -31,6 +31,8 @@
 //  F4 A scores answer that comes after the page is ready is taken when it comes.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createDomHost } from "./support/dom-host.mjs";
+import { recordingSockets } from "./support/live-socket.mjs";
 import { requireLocal as local } from "./support/compile.mjs";
 import { compile } from "./support/render-component.mjs";
 import * as realLiveClient from "../dashboard/frontend/src/services/live-client.js";
@@ -69,125 +71,65 @@ const delta = (match, revision, { minute = 10, home = 0, away = 0, events = [] }
   ...(events.length ? { events } : {}),
 });
 
-function deferred() {
-  let resolve, reject;
-  const promise = new Promise((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-function eventTarget() {
-  const listeners = new Map();
-  return {
-    addEventListener(name, fn) {
-      if (!listeners.has(name)) listeners.set(name, new Set());
-      listeners.get(name).add(fn);
-    },
-    removeEventListener(name, fn) {
-      listeners.get(name)?.delete(fn);
-    },
-    emit(name) {
-      for (const fn of [...(listeners.get(name) || [])]) fn();
-    },
-  };
-}
-
-function createDomHost() {
-  const doc = { ...eventTarget(), nodeType: 9, activeElement: null, visibilityState: "visible" };
-  const element = (name) => ({
-    ...eventTarget(),
-    nodeType: 1,
-    nodeName: name.toUpperCase(),
-    tagName: name.toUpperCase(),
-    ownerDocument: doc,
-    namespaceURI: "http://www.w3.org/1999/xhtml",
-    style: {},
-    textContent: "",
-    setAttribute() {},
-    removeAttribute() {},
-    getRootNode: () => doc,
-  });
-  doc.createElement = element;
-  doc.documentElement = element("html");
-  doc.body = element("body");
-  const view = { ...eventTarget(), document: doc, HTMLIFrameElement: class {}, HTMLElement: class {} };
-  doc.defaultView = view;
-  return { doc, view, container: element("div") };
-}
+const err503 = (retryAfterMs) =>
+  Object.assign(new Error("Direct indisponible."), { status: 503, retryable: true, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) });
 
 function createFakeClock() {
   let nextId = 1;
   let now = 0;
-  const timeouts = new Map();
-  const intervals = new Map();
-  const log = [];
+  const timeouts = new Map(), intervals = new Map();
+  function schedule(queue, fn, delay) {
+    const id = nextId++;
+    const ms = Math.max(queue === intervals ? 1 : 0, Number(delay) || 0);
+    queue.set(id, { fn, delay: ms, due: now + ms });
+    return id;
+  }
   return {
-    get now() {
-      return now;
-    },
     timeouts,
     intervals,
-    log,
-    setTimeout(fn, delay = 0) {
-      const id = nextId++;
-      const ms = Math.max(0, Number(delay) || 0);
-      timeouts.set(id, { fn, delay: ms, due: now + ms });
-      log.push({ kind: "timeout", id, delay: ms });
-      return id;
-    },
-    clearTimeout(id) {
-      timeouts.delete(id);
-    },
-    setInterval(fn, delay = 0) {
-      const id = nextId++;
-      const ms = Math.max(1, Number(delay) || 1);
-      intervals.set(id, { fn, delay: ms, due: now + ms });
-      log.push({ kind: "interval", id, delay: ms });
-      return id;
-    },
-    clearInterval(id) {
-      intervals.delete(id);
-    },
+    setTimeout: (fn, delay) => schedule(timeouts, fn, delay),
+    clearTimeout(id) { timeouts.delete(id); },
+    setInterval: (fn, delay) => schedule(intervals, fn, delay),
+    clearInterval(id) { intervals.delete(id); },
     async advanceBy(ms) {
       const target = now + ms;
       while (true) {
-        let soonest = null;
-        for (const [id, t] of timeouts) {
-          if (t.due <= target && (!soonest || t.due < soonest.due)) soonest = { kind: "timeout", id, ...t };
+        let next;
+        for (const queue of [timeouts, intervals]) {
+          for (const [id, task] of queue) {
+            if (task.due <= target && (!next || task.due < next.task.due)) next = { queue, id, task };
+          }
         }
-        for (const [id, i] of intervals) {
-          if (i.due <= target && (!soonest || i.due < soonest.due)) soonest = { kind: "interval", id, ...i };
-        }
-        if (!soonest) break;
-        now = soonest.due;
-        if (soonest.kind === "timeout") {
-          timeouts.delete(soonest.id);
-          await React.act(async () => {
-            soonest.fn();
-            await Promise.resolve();
-          });
-        } else {
-          const entry = intervals.get(soonest.id);
-          if (entry) entry.due = now + entry.delay;
-          await React.act(async () => {
-            soonest.fn();
-            await Promise.resolve();
-          });
-        }
+        if (!next) break;
+        const { queue, id, task } = next;
+        now = task.due;
+        if (queue === timeouts) queue.delete(id);
+        else task.due += task.delay;
+        await React.act(async () => { task.fn(); });
       }
       now = target;
     },
   };
 }
 
-async function flush() {
-  await React.act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-  });
+async function turn(doc, state) {
+  doc.visibilityState = state;
+  await React.act(async () => doc.emit("visibilitychange"));
+}
+
+async function mountClient(fetcher, fn) {
+  const { sockets, Socket } = recordingSockets();
+  const { fetch, WebSocket } = globalThis;
+  globalThis.WebSocket = Socket;
+  globalThis.fetch = fetcher;
+  try {
+    realLiveClient.forgetLiveConfig();
+    await mountHook(realLiveClient, (hook) => fn({ ...hook, sockets }));
+  } finally {
+    globalThis.fetch = fetch;
+    globalThis.WebSocket = WebSocket;
+    realLiveClient.forgetLiveConfig();
+  }
 }
 
 async function mountHook(liveClientStub, fn, file = "hooks/useLiveMatch.js") {
@@ -200,7 +142,8 @@ async function mountHook(liveClientStub, fn, file = "hooks/useLiveMatch.js") {
     setInterval: globalThis.setInterval,
     clearInterval: globalThis.clearInterval,
   };
-  const { doc, view, container } = createDomHost();
+  const { doc, view } = createDomHost();
+  const container = doc.createElement("div");
   const clock = createFakeClock();
   globalThis.window = view;
   globalThis.document = doc;
@@ -255,30 +198,34 @@ async function mountHook(liveClientStub, fn, file = "hooks/useLiveMatch.js") {
   }
 }
 
-test("H1: early WS messages buffered while current is null and replayed in ascending revision order once readLive resolves", async () => {
-  const read1 = deferred();
+function liveReader(overrides) {
   const subs = [];
-  const reads = [];
   const stub = {
     ...realLiveClient,
     loadLiveConfig: async () => CONFIG,
     forgetLiveConfig: () => {},
+    subscribeLive(id, onMessage, opts) {
+      const sub = { id, onMessage, opts, unsubscribed: false };
+      subs.push(sub);
+      return () => { sub.unsubscribed = true; };
+    },
+    ...overrides,
+  };
+  return { stub, subs };
+}
+
+test("H1: early WS messages buffered while current is null and replayed in ascending revision order once readLive resolves", async () => {
+  const read1 = Promise.withResolvers();
+  const reads = [];
+  const { stub, subs } = liveReader({
     readLive: (id, opts) => {
       reads.push({ id, opts });
       return read1.promise;
     },
-    subscribeLive: (id, onMessage, opts) => {
-      const sub = { id, onMessage, opts, unsubscribed: false };
-      subs.push(sub);
-      return () => {
-        sub.unsubscribed = true;
-      };
-    },
-  };
+  });
 
   await mountHook(stub, async ({ render, getState }) => {
     await render("m_live01", true);
-    await flush();
     assert.equal(reads.length, 1);
     assert.equal(subs.length, 1);
     assert.equal(getState(), null);
@@ -296,7 +243,6 @@ test("H1: early WS messages buffered while current is null and replayed in ascen
     await React.act(async () => {
       read1.resolve(snapshot("m_live01", 4, { minute: 50, home: 1, away: 0 }));
     });
-    await flush();
     assert.equal(getState()?.revision, 6);
     assert.deepEqual(getState()?.score, { home: 2, away: 1 });
     assert.equal(getState()?.minute, 52);
@@ -306,26 +252,16 @@ test("H1: early WS messages buffered while current is null and replayed in ascen
 
 test("H2: early WS buffer with a revision gap applies contiguous prefix and triggers load(maxBufferedRev)", async () => {
   const reads = [];
-  const subs = [];
-  const stub = {
-    ...realLiveClient,
-    loadLiveConfig: async () => CONFIG,
-    forgetLiveConfig: () => {},
+  const { stub, subs } = liveReader({
     readLive: (id, opts) => {
-      const d = deferred();
+      const d = Promise.withResolvers();
       reads.push({ id, opts, d });
       return d.promise;
     },
-    subscribeLive: (id, onMessage, opts) => {
-      const sub = { id, onMessage, opts };
-      subs.push(sub);
-      return () => {};
-    },
-  };
+  });
 
   await mountHook(stub, async ({ render, getState }) => {
     await render("m_live01", true);
-    await flush();
     assert.equal(reads.length, 1);
 
     // Buffered: rev 5 (contiguous with rev 4) AND rev 7 (gap over rev 6!).
@@ -337,7 +273,6 @@ test("H2: early WS buffer with a revision gap applies contiguous prefix and trig
     await React.act(async () => {
       reads[0].d.resolve(snapshot("m_live01", 4, { minute: 60, home: 1, away: 0 }));
     });
-    await flush();
 
     // Contiguous rev 5 applied immediately, AND reload triggered for maxBufferedRev=7!
     assert.equal(getState()?.revision, 5);
@@ -346,7 +281,6 @@ test("H2: early WS buffer with a revision gap applies contiguous prefix and trig
     await React.act(async () => {
       reads[1].d.resolve(snapshot("m_live01", 7, { minute: 65, home: 3, away: 0 }));
     });
-    await flush();
     assert.equal(getState()?.revision, 7);
     assert.deepEqual(getState()?.score, { home: 3, away: 0 });
   });
@@ -354,82 +288,54 @@ test("H2: early WS buffer with a revision gap applies contiguous prefix and trig
 
 test("H3: buffer cleared on stop() (tab hidden), match change, and unmount", async () => {
   const reads = [];
-  const subs = [];
-  const stub = {
-    ...realLiveClient,
-    loadLiveConfig: async () => CONFIG,
-    forgetLiveConfig: () => {},
+  const { stub, subs } = liveReader({
     readLive: (id, opts) => {
-      const d = deferred();
+      const d = Promise.withResolvers();
       reads.push({ id, opts, d });
       return d.promise;
     },
-    subscribeLive: (id, onMessage, opts) => {
-      const sub = { id, onMessage, opts, unsubscribed: false };
-      subs.push(sub);
-      return () => {
-        sub.unsubscribed = true;
-      };
-    },
-  };
+  });
 
   await mountHook(stub, async ({ render, getState, doc }) => {
     await render("m_live01", true);
-    await flush();
     // Buffer rev 5 before readLive resolves, then hide tab (stop()).
     await React.act(async () => {
       subs[0].onMessage(delta("m_live01", 5, { minute: 70, home: 4, away: 0 }));
     });
-    doc.visibilityState = "hidden";
-    await React.act(async () => {
-      doc.emit("visibilitychange");
-    });
+    await turn(doc, "hidden");
     assert.equal(subs[0].unsubscribed, true);
     assert.equal(reads[0].opts.signal.aborted, true, "stop() aborts in-flight readLive");
 
     // Show tab again: new readLive resolves at rev 4; OLD buffered rev 5 from before hide MUST NOT replay!
-    doc.visibilityState = "visible";
-    await React.act(async () => {
-      doc.emit("visibilitychange");
-    });
-    await flush();
+    await turn(doc, "visible");
     assert.equal(reads.length, 2);
     await React.act(async () => {
       reads[1].d.resolve(snapshot("m_live01", 4, { minute: 50, home: 1, away: 0 }));
     });
-    await flush();
     assert.equal(getState()?.revision, 4, "stale pre-hide buffered rev 5 was cleared on stop()");
 
     // Switch match ID: stale state cleared immediately and old messages never leak into m_live02.
     await render("m_live02", true);
-    await flush();
     assert.equal(getState(), null, "switching match ID clears previous match state");
     assert.equal(reads.at(-1).id, "m_live02");
   });
 });
 
 test("H4 & H5: 503 Retry-After bounded retries, non-503 no retry, and timer dedup/cancel on load() & stop()", async () => {
-  const err503 = (retryAfterMs) =>
-    Object.assign(new Error("Direct indisponible."), { status: 503, retryable: true, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) });
   const err500 = () => Object.assign(new Error("Direct indisponible."), { status: 500 });
 
   // 1) 503 with Retry-After 1500 ms -> retries after 1500 ms and recovers on 200 OK.
   {
     let attempt = 0;
-    const stub = {
-      ...realLiveClient,
-      loadLiveConfig: async () => CONFIG,
-      forgetLiveConfig: () => {},
+    const { stub } = liveReader({
       readLive: async () => {
         attempt += 1;
         if (attempt === 1) throw err503(1500);
         return snapshot("m_live01", 2, { minute: 12, home: 1, away: 0 });
       },
-      subscribeLive: () => () => {},
-    };
+    });
     await mountHook(stub, async ({ render, getState, clock }) => {
       await render("m_live01", true);
-      await flush();
       assert.equal(attempt, 1);
       assert.equal(getState(), null);
       assert.equal(clock.timeouts.size, 1);
@@ -447,19 +353,14 @@ test("H4 & H5: 503 Retry-After bounded retries, non-503 no retry, and timer dedu
   // 2) Bounded retries: 3 consecutive 503s stop after RETRIES=3 (2 retries after initial).
   {
     let attempts = 0;
-    const stub = {
-      ...realLiveClient,
-      loadLiveConfig: async () => CONFIG,
-      forgetLiveConfig: () => {},
+    const { stub } = liveReader({
       readLive: async () => {
         attempts += 1;
         throw err503(500);
       },
-      subscribeLive: () => () => {},
-    };
+    });
     await mountHook(stub, async ({ render, clock }) => {
       await render("m_live01", true);
-      await flush();
       assert.equal(attempts, 1);
       await clock.advanceBy(500);
       assert.equal(attempts, 2);
@@ -474,25 +375,16 @@ test("H4 & H5: 503 Retry-After bounded retries, non-503 no retry, and timer dedu
   // 3) Non-503 error does NOT schedule a retry; overlapping load() & stop() cancel pending retry timer!
   {
     let attempts = 0;
-    const subs = [];
-    const stub = {
-      ...realLiveClient,
-      loadLiveConfig: async () => CONFIG,
-      forgetLiveConfig: () => {},
+    const { stub, subs } = liveReader({
       readLive: async () => {
         attempts += 1;
         if (attempts === 1) throw err503(4000);
         if (attempts === 2) throw err503(3000);
         throw err500();
       },
-      subscribeLive: (id, onMessage, opts) => {
-        subs.push({ id, onMessage, opts });
-        return () => {};
-      },
-    };
+    });
     await mountHook(stub, async ({ render, clock, doc }) => {
       await render("m_live01", true);
-      await flush();
       assert.equal(attempts, 1);
       assert.equal(clock.timeouts.size, 1);
 
@@ -500,26 +392,18 @@ test("H4 & H5: 503 Retry-After bounded retries, non-503 no retry, and timer dedu
       await React.act(async () => {
         subs[0].opts.onReconnect();
       });
-      await flush();
       assert.equal(attempts, 2);
       assert.equal(clock.timeouts.size, 1, "zero overlapping retry timers");
       assert.equal([...clock.timeouts.values()][0].delay, 3000);
 
       // Hide tab while 3000ms retry timer is pending -> MUST cancel timer so it never fires while hidden!
-      doc.visibilityState = "hidden";
-      await React.act(async () => {
-        doc.emit("visibilitychange");
-      });
+      await turn(doc, "hidden");
       assert.equal(clock.timeouts.size, 0);
       await clock.advanceBy(10_000);
       assert.equal(attempts, 2, "no retry fired while hidden");
 
       // Show tab -> attempt 3 throws 500 -> NO retry scheduled.
-      doc.visibilityState = "visible";
-      await React.act(async () => {
-        doc.emit("visibilitychange");
-      });
-      await flush();
+      await turn(doc, "visible");
       assert.equal(attempts, 3);
       assert.equal(clock.timeouts.size, 0, "500 does not schedule retry");
     });
@@ -530,10 +414,8 @@ test("H6 & H7: onReconnect immediately reloads state; onRefused forgets config A
   let configCalls = 0;
   let forgetCalls = 0;
   let readCalls = 0;
-  const subs = [];
   const configs = [CONFIG, { ...CONFIG, key: "da2-key-2" }];
-  const stub = {
-    ...realLiveClient,
+  const { stub, subs } = liveReader({
     loadLiveConfig: async () => {
       const idx = Math.min(configCalls, configs.length - 1);
       configCalls += 1;
@@ -546,18 +428,10 @@ test("H6 & H7: onReconnect immediately reloads state; onRefused forgets config A
       readCalls += 1;
       return snapshot("m_live01", readCalls, { minute: 10 + readCalls, home: readCalls, away: 0 });
     },
-    subscribeLive: (id, onMessage, opts) => {
-      const sub = { id, onMessage, opts, unsubscribed: false };
-      subs.push(sub);
-      return () => {
-        sub.unsubscribed = true;
-      };
-    },
-  };
+  });
 
   await mountHook(stub, async ({ render, getState }) => {
     await render("m_live01", true);
-    await flush();
     assert.equal(configCalls, 1);
     assert.equal(readCalls, 1);
     assert.equal(subs.length, 1);
@@ -567,7 +441,6 @@ test("H6 & H7: onReconnect immediately reloads state; onRefused forgets config A
     await React.act(async () => {
       subs[0].opts.onReconnect();
     });
-    await flush();
     assert.equal(readCalls, 2);
     assert.equal(getState()?.revision, 2);
 
@@ -575,7 +448,6 @@ test("H6 & H7: onReconnect immediately reloads state; onRefused forgets config A
     await React.act(async () => {
       subs[0].opts.onRefused();
     });
-    await flush();
     assert.equal(forgetCalls, 1);
     assert.equal(configCalls, 2, "config refreshed immediately without waiting 30 s");
     assert.equal(subs[0].unsubscribed, true);
@@ -585,25 +457,8 @@ test("H6 & H7: onReconnect immediately reloads state; onRefused forgets config A
 
   // P1-1: TWO consecutive stale cached /live/config responses (t=0 immediate refresh AND t=30s inside
   // 60s CloudFront TTL) must NOT spin-loop AND must NOT permanently pin stale key — rotated key at t=60s recovers!
-  const prevFetch = globalThis.fetch;
-  const prevWS = globalThis.WebSocket;
-  const sockets = [];
-  class FakeSocket {
-    constructor(url, protocols) {
-      Object.assign(this, { url, protocols, sent: [], readyState: 1, closed: false });
-      sockets.push(this);
-    }
-    send(text) {
-      this.sent.push(JSON.parse(text));
-    }
-    close() {
-      this.closed = true;
-      this.readyState = 3;
-    }
-  }
   let cfgFetches = 0;
-  globalThis.WebSocket = FakeSocket;
-  globalThis.fetch = async (url) => {
+  await mountClient(async (url) => {
     if (String(url).endsWith("/live/config")) {
       cfgFetches += 1;
       // Fetch #1 (mount), #2 (t=0 refusal refresh), #3 (t=30s inside 60s TTL) -> stale key; #4 (t=60s) -> rotated key!
@@ -611,70 +466,49 @@ test("H6 & H7: onReconnect immediately reloads state; onRefused forgets config A
       return { ok: true, status: 200, json: async () => ({ enabled: true, http: CONFIG.http, realtime: CONFIG.realtime, key }) };
     }
     return { ok: true, status: 200, json: async () => snapshot("m_live01", 1) };
-  };
-  realLiveClient.forgetLiveConfig();
-  try {
-    await mountHook(realLiveClient, async ({ render, clock }) => {
-      await render("m_live01", true);
-      await flush();
-      assert.equal(cfgFetches, 1);
-      assert.equal(sockets.length, 1);
-      // t=0: Refusal triggers immediate /live/config refresh (fetch #2), still stale -> NO spin-loop!
-      await React.act(async () => {
-        sockets[0].onmessage({ data: JSON.stringify({ type: "connection_error" }) });
-      });
-      await flush();
-      assert.equal(cfgFetches, 2);
-      assert.equal(sockets.length, 1, "does not spin-loop on 1st stale key");
-      // t=30s: Still inside 60s CloudFront TTL -> fetch #3 still returns stale key -> NO spin-loop, STILL unpinned!
-      await clock.advanceBy(30_000);
-      await flush();
-      assert.equal(cfgFetches, 3, "t=30s tick re-fetched /live/config");
-      assert.equal(sockets.length, 1, "does not spin-loop on 2nd stale key");
-      // t=60s: CloudFront TTL rolls over -> fetch #4 returns da2-fresh -> WebSocket #2 connects!
-      await clock.advanceBy(30_000);
-      await flush();
-      assert.equal(cfgFetches, 4, "t=60s tick STILL re-fetched /live/config after two stale responses");
-      assert.equal(sockets.length, 2, "reconnects once rotated key propagates at t=60s");
+  }, async ({ render, clock, sockets }) => {
+    await render("m_live01", true);
+    assert.equal(cfgFetches, 1);
+    assert.equal(sockets.length, 1);
+    // t=0: Refusal triggers immediate /live/config refresh (fetch #2), still stale -> NO spin-loop!
+    await React.act(async () => {
+      sockets[0].onmessage({ data: JSON.stringify({ type: "connection_error" }) });
     });
-  } finally {
-    realLiveClient.forgetLiveConfig();
-    globalThis.fetch = prevFetch;
-    globalThis.WebSocket = prevWS;
-  }
+    assert.equal(cfgFetches, 2);
+    assert.equal(sockets.length, 1, "does not spin-loop on 1st stale key");
+    // t=30s: Still inside 60s CloudFront TTL -> fetch #3 still returns stale key -> NO spin-loop, STILL unpinned!
+    await clock.advanceBy(30_000);
+    assert.equal(cfgFetches, 3, "t=30s tick re-fetched /live/config");
+    assert.equal(sockets.length, 1, "does not spin-loop on 2nd stale key");
+    // t=60s: CloudFront TTL rolls over -> fetch #4 returns da2-fresh -> WebSocket #2 connects!
+    await clock.advanceBy(30_000);
+    assert.equal(cfgFetches, 4, "t=60s tick STILL re-fetched /live/config after two stale responses");
+    assert.equal(sockets.length, 2, "reconnects once rotated key propagates at t=60s");
+  });
 });
 
 test("P2-1: same-match config rotation keeps current.current (no rollback to stale rev) and switching id has zero 1-render flash", async () => {
   let cfgIdx = 0;
   const configs = [CONFIG, { ...CONFIG, key: "da2-key-2" }];
   let readIdx = 0;
-  const subs = [];
-  const stub = {
-    ...realLiveClient,
+  const { stub, subs } = liveReader({
     loadLiveConfig: async () => configs[Math.min(cfgIdx++, configs.length - 1)],
-    forgetLiveConfig: () => {},
     readLive: async (id) => {
       readIdx += 1;
       if (id === "m_live01" && readIdx === 1) return snapshot("m_live01", 10, { minute: 60, home: 2, away: 1 });
       if (id === "m_live01" && readIdx === 2) return snapshot("m_live01", 8, { minute: 55, home: 1, away: 1 }); // 2s CloudFront stale
       return snapshot(id, 1, { minute: 5, home: 0, away: 0 });
     },
-    subscribeLive: (id, onMessage, opts) => {
-      subs.push({ id, onMessage, opts });
-      return () => {};
-    },
-  };
+  });
 
   await mountHook(stub, async ({ render, getState, states }) => {
     await render("m_live01", true);
-    await flush();
     assert.equal(getState()?.revision, 10);
 
     // Trigger key rotation on the SAME match ID -> stale CloudFront rev 8 MUST NOT roll state backward!
     await React.act(async () => {
       subs[0].opts.onRefused();
     });
-    await flush();
     assert.equal(readIdx, 2);
     assert.equal(getState()?.revision, 10, "same-match key rotation preserves rev 10 against stale rev 8");
 
@@ -688,82 +522,57 @@ test("P2-1: same-match config rotation keeps current.current (no rollback to sta
       false,
       "switching match id must NEVER expose previous match state even for 1 render",
     );
-    await flush();
     assert.equal(getState()?.match, "m_live02");
   });
 });
 
 test("P2-2: out-of-order stale 404 (null) from older read never wipes a newer snapshot", async () => {
   const reads = [];
-  const subs = [];
-  const stub = {
-    ...realLiveClient,
-    loadLiveConfig: async () => CONFIG,
-    forgetLiveConfig: () => {},
+  const { stub, subs } = liveReader({
     readLive: () => {
-      const d = deferred();
+      const d = Promise.withResolvers();
       reads.push(d);
       return d.promise;
     },
-    subscribeLive: (id, onMessage, opts) => {
-      subs.push({ id, onMessage, opts });
-      return () => {};
-    },
-  };
+  });
 
   await mountHook(stub, async ({ render, getState }) => {
     await render("m_live01", true);
-    await flush();
     assert.equal(reads.length, 1);
 
     // Start read #2 via onReconnect while read #1 is still in flight.
     await React.act(async () => {
       subs[0].opts.onReconnect();
     });
-    await flush();
     assert.equal(reads.length, 2);
 
     // Read #2 resolves FIRST with rev 9, then stale read #1 resolves LATE with null (404)!
     await React.act(async () => {
       reads[1].resolve(snapshot("m_live01", 9, { minute: 75, home: 3, away: 1 }));
     });
-    await flush();
     assert.equal(getState()?.revision, 9);
 
     await React.act(async () => {
       reads[0].resolve(null);
     });
-    await flush();
     assert.equal(getState()?.revision, 9, "stale older 404 must NEVER wipe newer snapshot");
   });
 });
 
 test("P2-3: gap storm preserves active 503 Retry-After timer, keeps unapplied suffix across gap, and recovers 404-before-first-delta", async () => {
-  const err503 = (retryAfterMs) =>
-    Object.assign(new Error("Direct indisponible."), { status: 503, retryable: true, retryAfterMs });
-
   // (a) Gap storm while 503 Retry-After: 10000 timer is active must NOT cancel timer or fire duplicate GETs!
   {
     let reads = 0;
-    const subs = [];
-    const stub = {
-      ...realLiveClient,
-      loadLiveConfig: async () => CONFIG,
-      forgetLiveConfig: () => {},
+    const { stub, subs } = liveReader({
       readLive: async () => {
         reads += 1;
         if (reads === 1) return snapshot("m_live01", 4, { minute: 40, home: 1, away: 0 });
         if (reads === 2) throw err503(10_000);
         return snapshot("m_live01", 17, { minute: 58, home: 2, away: 1 });
       },
-      subscribeLive: (id, onMessage, opts) => {
-        subs.push({ id, onMessage, opts });
-        return () => {};
-      },
-    };
+    });
     await mountHook(stub, async ({ render, getState, clock }) => {
       await render("m_live01", true);
-      await flush();
       assert.equal(getState()?.revision, 4);
       assert.equal(reads, 1);
 
@@ -771,7 +580,6 @@ test("P2-3: gap storm preserves active 503 Retry-After timer, keeps unapplied su
       await React.act(async () => {
         subs[0].onMessage(delta("m_live01", 7, { minute: 45, home: 1, away: 1 }));
       });
-      await flush();
       assert.equal(reads, 2);
       assert.equal(clock.timeouts.size, 1);
       assert.equal([...clock.timeouts.values()][0].delay, 10_000);
@@ -780,7 +588,6 @@ test("P2-3: gap storm preserves active 503 Retry-After timer, keeps unapplied su
       await React.act(async () => {
         for (let r = 8; r <= 17; r += 1) subs[0].onMessage(delta("m_live01", r, { minute: 40 + r, home: 2, away: 1 }));
       });
-      await flush();
       assert.equal(reads, 2, "gap storm MUST NOT bypass active 503 Retry-After timer");
       assert.equal(clock.timeouts.size, 1);
 
@@ -796,24 +603,15 @@ test("P2-3: gap storm preserves active 503 Retry-After timer, keeps unapplied su
   // (b) Unapplied future messages stay buffered in pending across gap (snapshot rev 4 -> rev 6 replays buffered rev 7 & 8).
   {
     const reads = [];
-    const subs = [];
-    const stub = {
-      ...realLiveClient,
-      loadLiveConfig: async () => CONFIG,
-      forgetLiveConfig: () => {},
+    const { stub, subs } = liveReader({
       readLive: () => {
-        const d = deferred();
+        const d = Promise.withResolvers();
         reads.push(d);
         return d.promise;
       },
-      subscribeLive: (id, onMessage, opts) => {
-        subs.push({ id, onMessage, opts });
-        return () => {};
-      },
-    };
+    });
     await mountHook(stub, async ({ render, getState }) => {
       await render("m_live01", true);
-      await flush();
       // Buffer rev 7 and rev 8 while initial snapshot is pending.
       await React.act(async () => {
         subs[0].onMessage(delta("m_live01", 7, { minute: 62, home: 2, away: 0 }));
@@ -823,7 +621,6 @@ test("P2-3: gap storm preserves active 503 Retry-After timer, keeps unapplied su
       await React.act(async () => {
         reads[0].resolve(snapshot("m_live01", 4, { minute: 50, home: 1, away: 0 }));
       });
-      await flush();
       assert.equal(getState()?.revision, 4);
       assert.equal(reads.length, 2);
 
@@ -831,7 +628,6 @@ test("P2-3: gap storm preserves active 503 Retry-After timer, keeps unapplied su
       await React.act(async () => {
         reads[1].resolve(snapshot("m_live01", 6, { minute: 60, home: 1, away: 0 }));
       });
-      await flush();
       assert.equal(getState()?.revision, 8, "unapplied rev 7 & 8 preserved across gap and replayed onto rev 6");
       assert.deepEqual(getState()?.score, { home: 2, away: 1 });
       assert.equal(reads.length, 2, "zero extra reloads needed once buffered suffix closes the gap");
@@ -842,24 +638,15 @@ test("P2-3: gap storm preserves active 503 Retry-After timer, keeps unapplied su
   // arrives while current is null -> buffers it AND immediately kicks off baseline load() (no 30s wait!).
   {
     let reads = 0;
-    const subs = [];
-    const stub = {
-      ...realLiveClient,
-      loadLiveConfig: async () => CONFIG,
-      forgetLiveConfig: () => {},
+    const { stub, subs } = liveReader({
       readLive: async () => {
         reads += 1;
         if (reads === 1) return null; // 404 before kickoff
         return snapshot("m_live01", 0, { minute: 1, home: 0, away: 0 });
       },
-      subscribeLive: (id, onMessage, opts) => {
-        subs.push({ id, onMessage, opts });
-        return () => {};
-      },
-    };
+    });
     await mountHook(stub, async ({ render, getState }) => {
       await render("m_live01", true);
-      await flush();
       assert.equal(reads, 1);
       assert.equal(getState(), null);
 
@@ -867,7 +654,6 @@ test("P2-3: gap storm preserves active 503 Retry-After timer, keeps unapplied su
       await React.act(async () => {
         subs[0].onMessage(delta("m_live01", 1, { minute: 2, home: 1, away: 0 }));
       });
-      await flush();
       assert.equal(reads, 2, "first WS delta after idle 404 immediately triggers baseline load");
       assert.equal(getState()?.revision, 1);
       assert.deepEqual(getState()?.score, { home: 1, away: 0 });
@@ -876,25 +662,8 @@ test("P2-3: gap storm preserves active 503 Retry-After timer, keeps unapplied su
 });
 
 test("H8: real useLiveMatch + real live-client.js end-to-end (503 Retry-After -> 200 + early WS replay + WS drop reconnect)", async () => {
-  const prevFetch = globalThis.fetch;
-  const prevWS = globalThis.WebSocket;
-  const sockets = [];
-  class FakeSocket {
-    constructor(url, protocols) {
-      Object.assign(this, { url, protocols, sent: [], readyState: 1, closed: false });
-      sockets.push(this);
-    }
-    send(text) {
-      this.sent.push(JSON.parse(text));
-    }
-    close() {
-      this.closed = true;
-      this.readyState = 3;
-    }
-  }
   let matchReads = 0;
-  globalThis.WebSocket = FakeSocket;
-  globalThis.fetch = async (url) => {
+  await mountClient(async (url) => {
     if (String(url).endsWith("/live/config")) {
       return { ok: true, status: 200, json: async () => ({ enabled: true, http: CONFIG.http, realtime: CONFIG.realtime, key: CONFIG.key }) };
     }
@@ -906,94 +675,67 @@ test("H8: real useLiveMatch + real live-client.js end-to-end (503 Retry-After ->
       return { ok: true, status: 200, json: async () => snapshot("m_v12345678", 4, { minute: 40, home: 1, away: 0 }) };
     }
     return { ok: true, status: 200, json: async () => snapshot("m_v12345678", 8, { minute: 55, home: 2, away: 1 }) };
-  };
-  realLiveClient.forgetLiveConfig();
-  try {
-    await mountHook(realLiveClient, async ({ render, getState, clock }) => {
-      await render("m_v12345678", true);
-      await flush();
-      // Initial fetch returned 503 Retry-After: 1; WS already connected & pushes early delta rev 5!
-      assert.equal(matchReads, 1);
-      assert.equal(sockets.length, 1);
-      sockets[0].onopen();
-      sockets[0].onmessage({ data: JSON.stringify({ type: "connection_ack" }) });
-      await React.act(async () => {
-        sockets[0].onmessage({
-          data: JSON.stringify({
-            type: "data",
-            id: sockets[0].sent.find((m) => m.type === "subscribe").id,
-            event: JSON.stringify(delta("m_v12345678", 5, { minute: 41, home: 2, away: 0 })),
-          }),
-        });
+  }, async ({ render, getState, clock, sockets }) => {
+    await render("m_v12345678", true);
+    // Initial fetch returned 503 Retry-After: 1; WS already connected & pushes early delta rev 5!
+    assert.equal(matchReads, 1);
+    assert.equal(sockets.length, 1);
+    sockets[0].onopen();
+    sockets[0].onmessage({ data: JSON.stringify({ type: "connection_ack" }) });
+    await React.act(async () => {
+      sockets[0].onmessage({
+        data: JSON.stringify({
+          type: "data",
+          id: sockets[0].sent.find((m) => m.type === "subscribe").id,
+          event: JSON.stringify(delta("m_v12345678", 5, { minute: 41, home: 2, away: 0 })),
+        }),
       });
-      assert.equal(getState(), null);
-
-      // Advance 1000 ms -> 503 Retry-After fires -> 200 OK (rev 4) + buffered rev 5 replayed immediately!
-      await clock.advanceBy(1000);
-      await flush();
-      assert.equal(matchReads, 2);
-      assert.equal(getState()?.revision, 5);
-      assert.deepEqual(getState()?.score, { home: 2, away: 0 });
-
-      // WS drops -> backoff reconnect (~1s) -> connection_ack -> onReconnect reloads rev 8!
-      await React.act(async () => {
-        sockets[0].onclose();
-      });
-      await clock.advanceBy(1000);
-      assert.equal(sockets.length, 2);
-      await React.act(async () => {
-        sockets[1].onopen();
-        sockets[1].onmessage({ data: JSON.stringify({ type: "connection_ack" }) });
-      });
-      await flush();
-      assert.equal(matchReads, 3);
-      assert.equal(getState()?.revision, 8);
-      assert.deepEqual(getState()?.score, { home: 2, away: 1 });
     });
-  } finally {
-    realLiveClient.forgetLiveConfig();
-    globalThis.fetch = prevFetch;
-    globalThis.WebSocket = prevWS;
-  }
+    assert.equal(getState(), null);
+
+    // Advance 1000 ms -> 503 Retry-After fires -> 200 OK (rev 4) + buffered rev 5 replayed immediately!
+    await clock.advanceBy(1000);
+    assert.equal(matchReads, 2);
+    assert.equal(getState()?.revision, 5);
+    assert.deepEqual(getState()?.score, { home: 2, away: 0 });
+
+    // WS drops -> backoff reconnect (~1s) -> connection_ack -> onReconnect reloads rev 8!
+    await React.act(async () => {
+      sockets[0].onclose();
+    });
+    await clock.advanceBy(1000);
+    assert.equal(sockets.length, 2);
+    await React.act(async () => {
+      sockets[1].onopen();
+      sockets[1].onmessage({ data: JSON.stringify({ type: "connection_ack" }) });
+    });
+    assert.equal(matchReads, 3);
+    assert.equal(getState()?.revision, 8);
+    assert.deepEqual(getState()?.score, { home: 2, away: 1 });
+  });
 });
 
 async function openedWithScore({ scores, match }, fn) {
-  const prevFetch = globalThis.fetch,
-    prevWS = globalThis.WebSocket,
-    reads = [];
-  globalThis.WebSocket = class {
-    send() {}
-    close() {}
-  };
-  globalThis.fetch = (url) => {
+  const reads = [];
+  await mountClient((url) => {
     reads.push(String(url).replace(/^.*\/live\//, ""));
     return match();
-  };
-  realLiveClient.forgetLiveConfig();
-  try {
-    await mountHook(realLiveClient, async (hook) => {
-      const { origin, ...config } = CONFIG;
-      hook.view.__vegaLiveFirst = { origin: "", at: Date.now(), config: Promise.resolve(config), scores };
-      await hook.render("m_v12345678", true);
-      await flush();
-      await fn({ ...hook, reads });
-    });
-  } finally {
-    realLiveClient.forgetLiveConfig();
-    globalThis.fetch = prevFetch;
-    globalThis.WebSocket = prevWS;
-  }
+  }, async (hook) => {
+    const { origin, ...config } = CONFIG;
+    hook.view.__vegaLiveFirst = { origin: "", at: Date.now(), config: Promise.resolve(config), scores };
+    await hook.render("m_v12345678", true);
+    await fn({ ...hook, reads });
+  });
 }
 const scoreOnly = (revision, score) => ({ matches: { m_v12345678: { ...snapshot("m_v12345678", revision, score), events: undefined } } });
 const answer = (body) => ({ ok: true, status: 200, json: async () => body });
 
 test("F1: a page that opens with its script's score is drawn once, with the full state", async () => {
-  const read = deferred();
+  const read = Promise.withResolvers();
   await openedWithScore({ scores: Promise.resolve(scoreOnly(5, { home: 1 })), match: () => read.promise }, async ({ getState, reads }) => {
     assert.deepEqual(reads, ["matches/m_v12345678"]);
     assert.equal(getState(), null);
     await React.act(async () => read.resolve(answer(snapshot("m_v12345678", 6, { home: 1 }))));
-    await flush();
     assert.equal(getState()?.revision, 6);
     assert.deepEqual(getState()?.events, []);
   });
@@ -1001,7 +743,6 @@ test("F1: a page that opens with its script's score is drawn once, with the full
 
 test("F2: a match read older than the script's score never takes the score back", async () => {
   await openedWithScore({ scores: Promise.resolve(scoreOnly(5, { home: 1 })), match: async () => answer(snapshot("m_v12345678", 4, { home: 0 })) }, async ({ getState, states }) => {
-    await flush();
     assert.deepEqual(getState()?.score, { home: 1, away: 0 });
     assert.ok(states.every((state) => !state || state.score.home === 1));
   });
@@ -1012,320 +753,187 @@ test("F3: a match read that fails or never answers leaves the page with the scri
     await openedWithScore({ scores: Promise.resolve(scoreOnly(5, { home: 1 })), match }, async ({ getState, clock }) => {
       if (wait) assert.equal(getState(), null);
       await clock.advanceBy(wait);
-      await flush();
       assert.deepEqual(getState()?.score, { home: 1, away: 0 });
     });
   }
 });
 
 test("F4: a scores answer that comes after the page is ready is taken when it comes", async () => {
-  const scores = deferred();
+  const scores = Promise.withResolvers();
   await openedWithScore({ scores: scores.promise, match: () => new Promise(() => {}) }, async ({ getState, clock, reads }) => {
     await clock.advanceBy(1_800);
     assert.equal(getState(), null);
     await React.act(async () => scores.resolve(scoreOnly(5, { home: 1 })));
-    await flush();
     assert.deepEqual(getState()?.score, { home: 1, away: 0 });
     assert.deepEqual(reads, ["matches/m_v12345678"]);
   });
 });
 
-test("L8d: terminal settled match (finished+core or abandoned) stops 30s polling and WS while preserving final state", async () => {
-  let reads = 0;
-  let subCalls = 0;
-  let unsubCalls = 0;
-  const mockLiveClient = {
+// Limit the transport to individual reads so even the ticker exercises the
+// fallback when the batch reader is unavailable.
+function handoff(read) {
+  const calls = { reads: 0, subscriptions: 0, stops: 0 };
+  const client = {
     loadLiveConfig: async () => CONFIG,
     forgetLiveConfig: () => {},
     liveConfigured: realLiveClient.liveConfigured,
     applyLive: realLiveClient.applyLive,
     missing: realLiveClient.missing,
     newer: realLiveClient.newer,
-    readLive: async () => {
-      reads += 1;
-      return {
-        ...snapshot("m_term01", 9, { minute: 90, home: 2, away: 1 }),
-        status: "finished",
-        families: { score: "core", events: "core", stats: "core" },
-      };
-    },
-    subscribeLive: () => {
-      subCalls += 1;
-      return () => {
-        unsubCalls += 1;
-      };
+    readLive: async () => read(++calls.reads),
+    subscribeLive(_id, onMessage) {
+      calls.subscriptions++;
+      calls.send = onMessage;
+      return () => { calls.stops++; };
     },
   };
-  await mountHook(mockLiveClient, async ({ render, getState, clock, doc }) => {
+  return { client, calls };
+}
+
+test("L8d: terminal settled match (finished+core or abandoned) stops 30s polling and WS while preserving final state", async () => {
+  const settled = handoff(() => ({
+    ...snapshot("m_term01", 9, { minute: 90, home: 2, away: 1 }),
+    status: "finished",
+    families: { score: "core", events: "core", stats: "core" },
+  }));
+  await mountHook(settled.client, async ({ render, getState, clock, doc }) => {
     await render("m_term01", true);
-    await flush();
-    assert.equal(reads, 1);
-    assert.equal(subCalls, 1);
-    assert.equal(unsubCalls, 1, "Settled terminal match must unsubscribe WebSocket immediately");
+    assert.equal(settled.calls.reads, 1);
+    assert.equal(settled.calls.subscriptions, 1);
+    assert.equal(settled.calls.stops, 1, "Settled terminal match must unsubscribe WebSocket immediately");
     assert.deepEqual(getState()?.score, { home: 2, away: 1 });
     assert.equal(getState()?.status, "finished");
 
     // Advance 2 minutes + toggle tab visibility -> ZERO additional reads or subscriptions, state stays intact!
     await clock.advanceBy(120_000);
-    await flush();
-    doc.visibilityState = "hidden";
-    await React.act(async () => {
-      doc.emit("visibilitychange");
-    });
-    doc.visibilityState = "visible";
-    await React.act(async () => {
-      doc.emit("visibilitychange");
-    });
-    await flush();
-    assert.equal(reads, 1, "Terminal settled match must not keep polling every 30s");
-    assert.equal(subCalls, 1, "Terminal settled match must not reopen WebSocket on visibilitychange");
+    await turn(doc, "hidden");
+    await turn(doc, "visible");
+    assert.equal(settled.calls.reads, 1, "Terminal settled match must not keep polling every 30s");
+    assert.equal(settled.calls.subscriptions, 1, "Terminal settled match must not reopen WebSocket on visibilitychange");
     assert.deepEqual(getState()?.score, { home: 2, away: 1 });
   });
 
   // Confirmed abandoned (families.score === "core") stops; unconfirmed abandoned (families.score === "live") stays active (PL-06).
-  let abReads = 0;
-  let abSub = 0;
-  let abUnsub = 0;
-  let abOnMsg = null;
-  const mockAbandoned = {
-    ...mockLiveClient,
-    readLive: async () => {
-      abReads += 1;
-      return {
-        ...snapshot("m_term02", 4, { minute: 52, home: 1, away: 0 }),
-        status: "abandoned",
-        families: { score: "live", events: "live", stats: "live" },
-      };
-    },
-    subscribeLive: (_id, onMessage) => {
-      abSub += 1;
-      abOnMsg = onMessage;
-      return () => {
-        abUnsub += 1;
-      };
-    },
-  };
-  await mountHook(mockAbandoned, async ({ render, getState, clock, doc }) => {
+  const abandoned = handoff(() => ({
+    ...snapshot("m_term02", 4, { minute: 52, home: 1, away: 0 }),
+    status: "abandoned",
+    families: { score: "live", events: "live", stats: "live" },
+  }));
+  await mountHook(abandoned.client, async ({ render, getState, clock, doc }) => {
     await render("m_term02", true);
-    await flush();
-    assert.equal(abReads, 1);
-    assert.equal(abSub, 1);
-    assert.equal(abUnsub, 0, "Unconfirmed abandoned (score=live) must stay active for PL-06 resume");
+    assert.equal(abandoned.calls.reads, 1);
+    assert.equal(abandoned.calls.subscriptions, 1);
+    assert.equal(abandoned.calls.stops, 0, "Unconfirmed abandoned (score=live) must stay active for PL-06 resume");
     await React.act(async () => {
-      abOnMsg({
+      abandoned.calls.send({
         match: "m_term02",
         revision: 5,
         families: ["score"],
       });
     });
-    await flush();
-    assert.equal(abUnsub, 1, "Confirmed abandoned (score=core) must unsubscribe WebSocket immediately");
+    assert.equal(abandoned.calls.stops, 1, "Confirmed abandoned (score=core) must unsubscribe WebSocket immediately");
     assert.equal(getState()?.status, "abandoned");
     await clock.advanceBy(120_000);
-    await flush();
-    doc.visibilityState = "hidden";
-    await React.act(async () => {
-      doc.emit("visibilitychange");
-    });
-    doc.visibilityState = "visible";
-    await React.act(async () => {
-      doc.emit("visibilitychange");
-    });
-    await flush();
-    assert.equal(abReads, 1, "Confirmed abandoned match must not keep polling every 30s");
-    assert.equal(abSub, 1, "Confirmed abandoned match must not reopen WebSocket on visibilitychange");
+    await turn(doc, "hidden");
+    await turn(doc, "visible");
+    assert.equal(abandoned.calls.reads, 1, "Confirmed abandoned match must not keep polling every 30s");
+    assert.equal(abandoned.calls.subscriptions, 1, "Confirmed abandoned match must not reopen WebSocket on visibilitychange");
   });
 });
 
 test("L8e: default useLiveMatch preserves MatchDetail family-by-family handoff; scoreOnly quiesces on score=core; no post-stop fetch on buffered gap", async () => {
   // 1) Default mode (MatchDetail): score=core alone MUST NOT stop while events/stats are still live.
-  let detailReads = 0;
-  let detailUnsub = 0;
-  let detailOnMsg = null;
-  const mockDetail = {
-    loadLiveConfig: async () => CONFIG,
-    forgetLiveConfig: () => {},
-    liveConfigured: realLiveClient.liveConfigured,
-    applyLive: realLiveClient.applyLive,
-    missing: realLiveClient.missing,
-    newer: realLiveClient.newer,
-    readLive: async () => {
-      detailReads += 1;
-      return {
-        ...snapshot("m_handoff", 5, { minute: 90, home: 2, away: 1 }),
-        status: "finished",
-        families: { score: "core", events: "live", stats: "live" },
-      };
-    },
-    subscribeLive: (_id, onMessage) => {
-      detailOnMsg = onMessage;
-      return () => {
-        detailUnsub += 1;
-      };
-    },
-  };
-  await mountHook(mockDetail, async ({ render, getState }) => {
+  const scoreConfirmed = () => ({
+    ...snapshot("m_handoff", 5, { minute: 90, home: 2, away: 1 }),
+    status: "finished",
+    families: { score: "core", events: "live", stats: "live" },
+  });
+  const detail = handoff(scoreConfirmed);
+  await mountHook(detail.client, async ({ render, getState }) => {
     await render("m_handoff", true);
-    await flush();
-    assert.equal(detailReads, 1);
-    assert.equal(detailUnsub, 0, "Default useLiveMatch MUST stay alive while events/stats are still live");
+    assert.equal(detail.calls.reads, 1);
+    assert.equal(detail.calls.stops, 0, "Default useLiveMatch MUST stay alive while events/stats are still live");
     await React.act(async () => {
-      detailOnMsg({ match: "m_handoff", revision: 6, families: ["score", "events"] });
+      detail.calls.send({ match: "m_handoff", revision: 6, families: ["score", "events"] });
     });
-    await flush();
-    assert.equal(detailUnsub, 0, "Still waiting for stats=core");
+    assert.equal(detail.calls.stops, 0, "Still waiting for stats=core");
     await React.act(async () => {
-      detailOnMsg({ match: "m_handoff", revision: 7, families: ["score", "events", "stats"] });
+      detail.calls.send({ match: "m_handoff", revision: 7, families: ["score", "events", "stats"] });
     });
-    await flush();
-    assert.equal(detailUnsub, 1, "Stops once all three families reach core");
+    assert.equal(detail.calls.stops, 1, "Stops once all three families reach core");
     assert.equal(getState()?.families?.stats, "core");
   });
 
   // 2) scoreOnly mode (ComingTick): stops immediately when score=core even if stats/events are live.
-  let tickerUnsub = 0;
-  await mountHook(
-    {
-      ...mockDetail,
-      subscribeLive: () => () => {
-        tickerUnsub += 1;
-      },
-    },
-    async ({ render }) => {
-      await render("m_handoff", true, { scoreOnly: true });
-      await flush();
-      assert.equal(tickerUnsub, 1, "scoreOnly ticker card stops immediately once score=core");
-    },
-  );
+  const ticker = handoff(scoreConfirmed);
+  await mountHook(ticker.client, async ({ render }) => {
+    await render("m_handoff", true, { scoreOnly: true });
+    assert.equal(ticker.calls.stops, 1, "scoreOnly ticker card stops immediately once score=core");
+  });
 
   // 3) Post-stop fetch leak guard: WS buffers rev 12 while readLive() resolves with settled rev 10 -> ZERO post-stop reads!
-  let gapReads = 0;
-  let gapUnsub = 0;
-  let gapOnMsg = null;
-  let resolveInitial;
-  const mockGap = {
-    ...mockDetail,
-    readLive: async () => {
-      gapReads += 1;
-      if (gapReads === 1) {
-        return new Promise((r) => {
-          resolveInitial = r;
-        });
-      }
-      return null;
-    },
-    subscribeLive: (_id, onMessage) => {
-      gapOnMsg = onMessage;
-      return () => {
-        gapUnsub += 1;
-      };
-    },
-  };
-  await mountHook(mockGap, async ({ render, clock }) => {
+  const initial = Promise.withResolvers();
+  const gap = handoff((attempt) => attempt === 1 ? initial.promise : null);
+  await mountHook(gap.client, async ({ render, clock }) => {
     await render("m_gapstop", true, { scoreOnly: true });
-    await flush();
-    assert.equal(gapReads, 1);
+    assert.equal(gap.calls.reads, 1);
     // Buffer rev 12 while initial readLive is still in flight
     await React.act(async () => {
-      gapOnMsg({ type: "state", match: "m_gapstop", revision: 12, status: "finished", minute: 90, score: { home: 2, away: 1 } });
+      gap.calls.send({ type: "state", match: "m_gapstop", revision: 12, status: "finished", minute: 90, score: { home: 2, away: 1 } });
     });
     // Resolve initial readLive with settled rev 10 (causes set(next) -> stop())
     await React.act(async () => {
-      resolveInitial({
+      initial.resolve({
         ...snapshot("m_gapstop", 10, { minute: 90, home: 2, away: 1 }),
         status: "finished",
         families: { score: "core", events: "core", stats: "core" },
       });
     });
-    await flush();
     await clock.advanceBy(10_000);
-    await flush();
-    assert.equal(gapUnsub, 1);
-    assert.equal(gapReads, 1, "MUST NOT trigger a post-stop readLive() or retry timer after terminal quiescence");
+    assert.equal(gap.calls.stops, 1);
+    assert.equal(gap.calls.reads, 1, "MUST NOT trigger a post-stop readLive() or retry timer after terminal quiescence");
   });
 
   // 4) onMessage settling with a buffered higher rev MUST NOT trigger a post-stop readLive()!
-  let msgReads = 0;
-  let msgUnsub = 0;
-  let msgOnMsg = null;
-  const mockMsgGap = {
-    ...mockDetail,
-    readLive: async () => {
-      msgReads += 1;
-      return {
-        ...snapshot("m_msggap", 5, { minute: 90, home: 2, away: 1 }),
-        status: "finished",
-        families: { score: "live", events: "live", stats: "live" },
-      };
-    },
-    subscribeLive: (_id, onMessage) => {
-      msgOnMsg = onMessage;
-      return () => {
-        msgUnsub += 1;
-      };
-    },
-  };
-  await mountHook(mockMsgGap, async ({ render, clock }) => {
+  const msg = handoff(() => ({
+    ...snapshot("m_msggap", 5, { minute: 90, home: 2, away: 1 }),
+    status: "finished",
+    families: { score: "live", events: "live", stats: "live" },
+  }));
+  await mountHook(msg.client, async ({ render, clock }) => {
     await render("m_msggap", true, { scoreOnly: true });
-    await flush();
-    assert.equal(msgReads, 1);
-    // First buffer rev 8 (creates gap 6..7 -> triggers a gap read? wait: let's keep inFlight or buffer rev 8 while rev 6 settles!)
-    // Actually deliver rev 8 while current is rev 5 (that triggers read #2), wait for read #2 to resolve at rev 5,
-    // then deliver rev 6 (settling!) while rev 8 is still buffered in pending!
+    assert.equal(msg.calls.reads, 1);
+    // Revision 8 is still pending when revision 6 settles the match.
     await React.act(async () => {
-      msgOnMsg({ type: "state", match: "m_msggap", revision: 8, status: "finished", minute: 90, score: { home: 2, away: 1 } });
+      msg.calls.send({ type: "state", match: "m_msggap", revision: 8, status: "finished", minute: 90, score: { home: 2, away: 1 } });
     });
-    await flush();
-    const readsBeforeSettle = msgReads;
+    const readsBeforeSettle = msg.calls.reads;
     await React.act(async () => {
-      msgOnMsg({ match: "m_msggap", revision: 6, families: ["score"] });
+      msg.calls.send({ match: "m_msggap", revision: 6, families: ["score"] });
     });
-    await flush();
     await clock.advanceBy(10_000);
-    await flush();
-    assert.equal(msgUnsub, 1);
-    assert.equal(msgReads, readsBeforeSettle, "onMessage terminal quiescence MUST NOT fire a post-stop readLive() for buffered gap");
+    assert.equal(msg.calls.stops, 1);
+    assert.equal(msg.calls.reads, readsBeforeSettle, "onMessage terminal quiescence MUST NOT fire a post-stop readLive() for buffered gap");
   });
 
   // 5) PR #392 Codex P2: full-detail MatchDetail subscriber refreshes authoritative corrected score on families-only handoff before settling!
-  let corrReads = 0;
-  let corrUnsub = 0;
-  let corrOnMsg = null;
-  const mockCorr = {
-    ...mockDetail,
-    readLive: async () => {
-      corrReads += 1;
-      if (corrReads === 1) {
-        return {
-          ...snapshot("m_corr01", 4, { minute: 90, home: 2, away: 1 }),
-          status: "finished",
-          families: { score: "live", events: "live", stats: "live" },
-        };
-      }
-      return {
-        ...snapshot("m_corr01", 5, { minute: 90, home: 1, away: 1 }),
-        status: "finished",
-        families: { score: "core", events: "core", stats: "core" },
-      };
-    },
-    subscribeLive: (_id, onMessage) => {
-      corrOnMsg = onMessage;
-      return () => {
-        corrUnsub += 1;
-      };
-    },
-  };
-  await mountHook(mockCorr, async ({ render, getState }) => {
+  const corrected = handoff((attempt) => {
+    const source = attempt === 1 ? "live" : "core";
+    return {
+      ...snapshot("m_corr01", attempt === 1 ? 4 : 5, { minute: 90, home: attempt === 1 ? 2 : 1, away: 1 }),
+      status: "finished",
+      families: { score: source, events: source, stats: source },
+    };
+  });
+  await mountHook(corrected.client, async ({ render, getState }) => {
     await render("m_corr01", true);
-    await flush();
     assert.deepEqual(getState()?.score, { home: 2, away: 1 });
     await React.act(async () => {
-      corrOnMsg({ match: "m_corr01", revision: 5, families: ["score", "events", "stats"] });
+      corrected.calls.send({ match: "m_corr01", revision: 5, families: ["score", "events", "stats"] });
     });
-    await flush();
-    assert.equal(corrReads, 2, "full-detail subscriber must refresh authoritative corrected score before settling");
+    assert.equal(corrected.calls.reads, 2, "full-detail subscriber must refresh authoritative corrected score before settling");
     assert.deepEqual(getState()?.score, { home: 1, away: 1 });
-    assert.equal(corrUnsub, 1, "settles cleanly once corrected rev 5 arrives");
+    assert.equal(corrected.calls.stops, 1, "settles cleanly once corrected rev 5 arrives");
   });
 });
 
@@ -1333,7 +941,7 @@ for (const scoreOnly of [false, true]) {
   for (const gap of [false, true]) {
     test(`a queued score handover verifies the final result after ${gap ? "a missing delta" : "the opening read"} (${scoreOnly ? "ticker" : "detail"})`, async () => {
       const match = "m_corr02";
-      const initial = deferred();
+      const initial = Promise.withResolvers();
       const old = {
         ...snapshot(match, 4, { minute: 90, home: 2, away: 1 }),
         status: "finished",
@@ -1362,20 +970,17 @@ for (const scoreOnly of [false, true]) {
       };
       await mountHook(client, async ({ render, getState, clock, states }) => {
         await render(match, true, { scoreOnly });
-        await flush();
         await React.act(async () => {
           send({ match, revision: 5, families: ["score"] });
           send({ match, revision: 6, families: ["score", "events", "stats"] });
           initial.resolve(gap ? snapshot(match, 3) : old);
         });
-        await flush();
         if (gap) {
           // A cached read can be one revision short of the handover.
           assert.equal(reads.length, 3);
         } else {
           assert.equal(stops, 0);
           await clock.advanceBy(2500);
-          await flush();
         }
         await clock.advanceBy(90_000);
         assert.deepEqual(reads, scoreOnly ? [false, true, true] : ["detail", "detail", "detail"]);
@@ -1399,31 +1004,26 @@ for (const [file, watched] of [
     await mountHook(
       stub,
       async ({ render, unmount, clock, doc }) => {
-        const turn = async (state) => {
-          doc.visibilityState = state;
-          await React.act(async () => doc.emit("visibilitychange"));
-        };
         doc.visibilityState = "hidden";
         await render(watched, true);
-        await flush();
         assert.equal(asked, 0);
-        await turn("visible");
+        await turn(doc, "visible");
         assert.equal(asked, 1);
         await clock.advanceBy(30_000);
         assert.equal(asked, 2);
         // A quick look elsewhere changes nothing.
-        await turn("hidden");
-        await turn("visible");
+        await turn(doc, "hidden");
+        await turn(doc, "visible");
         assert.equal(asked, 2);
-        await turn("hidden");
+        await turn(doc, "hidden");
         await clock.advanceBy(300_000);
         assert.equal(asked, 2);
-        await turn("visible");
+        await turn(doc, "visible");
         assert.equal(asked, 3);
         await clock.advanceBy(30_000);
         assert.equal(asked, 4);
         await unmount();
-        await turn("visible");
+        await turn(doc, "visible");
         await clock.advanceBy(60_000);
         assert.equal(asked, 4);
       },
@@ -1450,12 +1050,10 @@ test("hooks/useLiveScores.js: the events of the matches asked for stay from one 
     async ({ render, getState, states, clock }) => {
       const held = () => [getState().m_live01.revision, getState().m_live01.events?.map((e) => e.seq)];
       await render(ids, true);
-      await flush();
       await clock.advanceBy(60_000);
       assert.deepEqual([held(), reads], [[4, undefined], []], "a list that shows no event reads none");
 
       await render(ids, true, ["m_live01"]);
-      await flush();
       assert.deepEqual([held(), reads], [[4, [1]], ["m_live01"]]);
       const shown = states.length;
       feed = { ...feed, revision: 5, events: [goal, { ...goal, seq: 2, revision: 5 }] };
@@ -1465,11 +1063,9 @@ test("hooks/useLiveScores.js: the events of the matches asked for stay from one 
 
       feed = { ...feed, revision: 8, events: [...feed.events, { ...goal, seq: 3, revision: 8 }] };
       await clock.advanceBy(30_000);
-      await flush();
       assert.deepEqual([held(), reads.length], [[8, [1, 2, 3]], 2], "revisions the socket missed are read again, once");
       await clock.advanceBy(60_000);
       await render([...ids, "m_live03"], true, ["m_live01"]);
-      await flush();
       assert.equal(reads.length, 2, "another match that begins has nothing read again");
       assert.ok(states.slice(shown).every((state) => state.m_live01.events.length), "never without its events in between");
       assert.equal(getState().m_live02.events, undefined);
@@ -1497,7 +1093,6 @@ test("hooks/useLiveScores.js: restarting live tracking discards goals and their 
     stub,
     async ({ render, getState, clock }) => {
       await render([id], true, [id]);
-      await flush();
       assert.equal(getState()[id].events[0].type, "goal");
       score = { match: id, generation: 2, revision: 0, status: "scheduled", score: null };
       await clock.advanceBy(30_000);
@@ -1527,23 +1122,18 @@ test("hooks/useLiveScores.js: a full Saturday is followed match by match, and pa
     stub,
     async ({ render }) => {
       await render(ids.slice(0, 108));
-      await flush();
       assert.equal(new Set(open).size, 108);
       const before = open;
       await render(ids.slice(0, 108).reverse());
-      await flush();
       assert.equal(open, before, "another order of the same matches subscribes nothing again");
       await render(ids, true, [ids[169]]);
-      await flush();
       assert.ok(open.length < 200, "AppSync takes 200 subscriptions per connection");
       assert.deepEqual(open, [ids[169], ...ids.slice(0, open.length - 1)], "a match whose events are shown, then the caller's order");
       const selected = ids.slice(85);
       await render([...selected, ...ids.slice(0, 85)], true, [ids[169]]);
-      await flush();
       assert.equal(open.length, 150);
       assert.ok(selected.every((id) => open.includes(id)), "all 85 fixtures on the newly selected day have subscriptions");
       await render(ids, true, [ids[169]]);
-      await flush();
       assert.deepEqual(new Set(open), new Set([ids[169], ...ids.slice(0, 149)]), "the match showing events retains priority on return");
     },
     "hooks/useLiveScores.js",
@@ -1551,23 +1141,7 @@ test("hooks/useLiveScores.js: a full Saturday is followed match by match, and pa
 });
 
 test("hooks/useLiveScores.js: a match whose subscription AppSync refuses follows the 30 s read, the others the socket", async () => {
-  const sockets = [];
-  class Socket {
-    readyState = 1;
-    sent = [];
-    constructor() {
-      sockets.push(this);
-    }
-    send(text) {
-      this.sent.push(JSON.parse(text));
-    }
-    close() {
-      this.readyState = 3;
-    }
-    says(message) {
-      this.onmessage({ data: JSON.stringify(message) });
-    }
-  }
+  const { sockets, Socket } = recordingSockets();
   const ids = ["m_live01", "m_live02", "m_live03"];
   const feed = Object.fromEntries(ids.map((id) => [id, snapshot(id, 1)]));
   let configs = 0;
@@ -1583,7 +1157,6 @@ test("hooks/useLiveScores.js: a match whose subscription AppSync refuses follows
     stub,
     async ({ render, getState, clock }) => {
       await render(ids);
-      await flush();
       const [socket] = sockets;
       socket.onopen();
       socket.says({ type: "connection_ack" });
@@ -1601,7 +1174,6 @@ test("hooks/useLiveScores.js: a match whose subscription AppSync refuses follows
       await goal("m_live03");
       assert.deepEqual(scores(), [1, 0, 0]);
       await clock.advanceBy(30_000);
-      await flush();
       assert.deepEqual(scores(), [1, 0, 1], "the refused one at the next read");
       assert.deepEqual([sockets.length, socket.readyState, configs], [1, 1, 2], "same connection, no more reads of the settings");
     },

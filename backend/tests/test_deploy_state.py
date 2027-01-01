@@ -21,7 +21,7 @@ import time
 import unittest
 
 import deploy_fakes
-from deploy_repo import machine_host
+from deploy_repo import DecisionRepo, deploy_functions, git, machine_host, run_ecs_wait
 
 ROOT = Path(__file__).resolve().parents[2]
 ACCOUNT = "361769570630"
@@ -130,69 +130,44 @@ class MaintenanceEntriesTest(unittest.TestCase):
                 self.assertNotIn("checks", self.doc())
 
     def test_DC1_auto_deploys_again_a_read_api_whose_checks_have_not_passed(self):
-        script = str(ROOT / "infra/aws/deploy_components.py")
-        repo = self.tmp / "repo"
-        (repo / "backend/vega").mkdir(parents=True)
-        (repo / "backend/api/src/routes").mkdir(parents=True)
-        (repo / "infra/aws").mkdir(parents=True)
-        (repo / "backend/Dockerfile.dockerignore").write_text("*\n!backend/vega/**\n")
-        git = ["git", "-c", "init.defaultBranch=main", "-c", "user.name=T", "-c", "user.email=t@e.invalid", "-c", "commit.gpgsign=false"]
-
-        def commit(path, text):
-            (repo / path).write_text(text)
-            subprocess.run([*git, "add", "."], cwd=repo, check=True)
-            subprocess.run([*git, "commit", "-q", "-m", path], cwd=repo, check=True)
-            return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-
-        subprocess.run([*git, "init", "-q"], cwd=repo, check=True)
-        base = commit("backend/api/src/routes/sample.mjs", "// 1\n")
-        live = subprocess.run([sys.executable, script, "live-digest"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-
-        def decided(deployed, target, *flags):
-            done = subprocess.run([sys.executable, script, "decide", "--git-dir", str(repo / ".git"), "--target", target, "--deployed-all", deployed,
-                                   "--deployed-api", deployed, "--deployed-worker", deployed, "--deployed-alerts", deployed,
-                                   "--deployed-live-sha", live, "--deploy-grants", "3", *flags], cwd=repo, capture_output=True, text=True)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            return done.stdout.splitlines()[0].partition("=")[2], done.stdout
+        repo = DecisionRepo(self.tmp / "repo", ROOT)
+        base = repo.commit("backend/api/src/routes/sample.mjs", "// 1\n")
 
         # Only a full Deploy refreshes the account front and the live service.
-        (repo / "dashboard/shared").mkdir(parents=True)
-        (repo / "backend/vega/panna").mkdir()
         for path, expected in (("dashboard/shared/plan-access.js", "all"), ("dashboard/shared/mail-page.js", "all"),
                                ("backend/vega/power.py", "all"), ("backend/vega/panna/halves.py", "all"),
                                ("dashboard/shared/sample.js", "api"), ("backend/vega/panna/sample.py", "worker")):
             with self.subTest(path=path):
                 before = base
-                base = commit(path, "# isolated change\n")
-                self.assertEqual(decided(before, base)[0], expected)
+                base = repo.commit(path, "# isolated change\n")
+                self.assertEqual(repo.decide(before, base)[0], expected)
         # A reviewed non-runtime file by itself must be a no-op, even when it
         # lives under backend/. Unknown neighbours still need full validation.
-        (repo / "backend/tools").mkdir()
         for path, expected in (("backend/README.md", "none"), ("backend/tools/evaluate_unified_models.py", "none"),
                                ("backend/tools/unknown.py", "all"), ("backend/unknown.md", "all")):
             with self.subTest(path=path):
                 before = base
-                base = commit(path, "# offline\n")
-                self.assertEqual(decided(before, base)[0], expected)
+                base = repo.commit(path, "# offline\n")
+                self.assertEqual(repo.decide(before, base)[0], expected)
         # An image dependency outranks any exact exemption.
-        before = commit("backend/Dockerfile.dockerignore", "*\n!backend/vega/**\n!backend/tools/**\n")
-        after = commit("backend/tools/evaluate_unified_models.py", "# copied\n")
-        self.assertEqual(decided(before, after)[0], "worker")
-        base = commit("backend/Dockerfile.dockerignore", "*\n!backend/vega/**\n")
+        before = repo.commit("backend/Dockerfile.dockerignore", "*\n!backend/vega/**\n!backend/tools/**\n")
+        after = repo.commit("backend/tools/evaluate_unified_models.py", "# copied\n")
+        self.assertEqual(repo.decide(before, after)[0], "worker")
+        base = repo.commit("backend/Dockerfile.dockerignore", "*\n!backend/vega/**\n")
 
-        self.assertEqual(decided(base, base)[0], "none")
-        component, said = decided(base, base, "--api-unchecked")  # B1
+        self.assertEqual(repo.decide(base, base)[0], "none")
+        component, said = repo.decide(base, base, "--api-unchecked")  # B1
         self.assertEqual(component, "api")
         self.assertIn("checks have not passed", said)
-        edited = commit("backend/api/src/routes/sample.mjs", "// 2\n")
-        self.assertEqual(decided(base, edited, "--api-unchecked")[0], "api")  # B2
-        self.assertEqual(decided(edited, base, "--api-unchecked")[0], "api")  # B4
+        edited = repo.commit("backend/api/src/routes/sample.mjs", "// 2\n")
+        self.assertEqual(repo.decide(base, edited, "--api-unchecked")[0], "api")  # B2
+        self.assertEqual(repo.decide(edited, base, "--api-unchecked")[0], "api")  # B4
         for path in ("backend/vega/sample_worker.py", "infra/aws/alerts.yaml"):  # B3
             with self.subTest(path):
-                head = commit(path, "# 1\n")
-                before = subprocess.run(["git", "rev-parse", "HEAD~1"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-                self.assertIn(decided(before, head)[0], ("worker", "alerts"))
-                self.assertEqual(decided(before, head, "--api-unchecked")[0], "all")
+                head = repo.commit(path, "# 1\n")
+                before = git(repo.path, "rev-parse", "HEAD~1")
+                self.assertIn(repo.decide(before, head)[0], ("worker", "alerts"))
+                self.assertEqual(repo.decide(before, head, "--api-unchecked")[0], "all")
 
     def test_GH157_ac_abandon_refuses_what_the_deploy_can_check(self):
         self.held("gh-5551-1")
@@ -330,12 +305,8 @@ class MachineIdentityTest(unittest.TestCase):
 
     def test_GH348_R6_stopping_task_turning_missing_fails_closed(self):
         """R5 P2-3: a task first seen in list-tasks STOPPED with lastStatus=STOPPING must NEVER be masked by --aged-out if it turns MISSING."""
-        import re
         deploy_text = (ROOT / "infra/aws/deploy.sh").read_text(encoding="utf-8")
-        m_fn = re.search(r"(?m)^wait_ecs_family_stopped\(\) \{.*?\n\}", deploy_text, re.S)
-        self.assertIsNotNone(m_fn, "wait_ecs_family_stopped() missing from deploy.sh")
-        fn_body = m_fn.group(0)
-        py_bin = str(Path(sys.executable).parent)
+        fn_body = deploy_functions(deploy_text, "wait_ecs_family_stopped")
         script = f"""set -euo pipefail
 {fn_body}
 ITER=0
@@ -360,14 +331,7 @@ wait_ecs_family_stopped vega-v2-daily 1 0 "daily task" nohold
 """
         for label, cwd in (("with_deploy_components", str(ROOT)), ("inline_fallback", tempfile.gettempdir())):
             with self.subTest(mode=label):
-                res = subprocess.run(
-                    ["bash", "-c", script],
-                    cwd=cwd,
-                    capture_output=True,
-                    text=True,
-                    env={"PATH": f"{py_bin}:/usr/bin:/bin"},
-                    timeout=15,
-                )
+                res = run_ecs_wait(script, cwd=cwd)
                 self.assertNotEqual(res.returncode, 0, f"STOPPING->MISSING must fail closed ({label}): stdout={res.stdout} stderr={res.stderr}")
 
 

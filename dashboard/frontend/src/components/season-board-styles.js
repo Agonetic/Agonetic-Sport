@@ -2,8 +2,8 @@
 // table only, after the shared league styles.
 export const boardStyles = `
 .sb{
-  --sb-a:light-dark(#2262aa,#4f97ee);--sb-b:light-dark(#975906,#c98423);
-  --sb-plus:light-dark(#096c50,#70dbad);--sb-minus:light-dark(#aa342d,#ff8980);
+  --sb-a:var(--club);--sb-b:var(--chart-other);
+  --sb-plus:var(--win);--sb-minus:var(--danger);
   --sb-line:color-mix(in srgb,var(--ink) 13%,transparent);--sb-row:var(--bg);
   --sb-cell:color-mix(in srgb,var(--ink) 6%,var(--bg));
   --sb-sheet:light-dark(#fbfaf7,#15171b);
@@ -243,8 +243,8 @@ export const boardStyles = `
 .sb-hist b{position:absolute;bottom:calc(100% + 2px);left:50%;transform:translateX(-50%);font-size:11px;font-weight:600;color:var(--ink-strong);white-space:nowrap}
 .sb-hist span{position:absolute;top:calc(100% + 4px);left:50%;transform:translateX(-50%);min-width:15px;font-size:10px;line-height:14px;text-align:center;border-radius:4px;color:var(--muted)}
 .sb-hist [data-now] span{background:light-dark(#0b0d0f,#f4f1ea);color:light-dark(#f4f1ea,#07080b);font-weight:600}
-.sb-hist[data-two=true] [data-now=a] span{background:var(--sb-a);color:light-dark(#fff,#07080b)}
-.sb-hist[data-two=true] [data-now=b] span{background:var(--sb-b);color:light-dark(#fff,#07080b)}
+.sb-hist[data-two=true] [data-now=a] span{background:var(--sb-a);color:var(--bg)}
+.sb-hist[data-two=true] [data-now=b] span{background:var(--sb-b);color:var(--bg)}
 .sb-list{margin:0;padding:0;list-style:none}
 .sb-list a{display:grid;align-items:center;gap:8px;min-height:34px;border-bottom:1px solid var(--sb-line);color:inherit;text-decoration:none}
 .sb-list li:first-child a{border-top:1px solid var(--sb-line)}

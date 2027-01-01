@@ -321,7 +321,6 @@ export function Banner({
   actions,
   mark,
   title,
-  medal,
 }) {
   const copy = (
     <>
@@ -340,7 +339,7 @@ export function Banner({
     </>
   );
   return (
-    <div className="rb-banner" data-medal={medal}>
+    <div className="rb-banner">
       <Media
         name=""
         initials={false}

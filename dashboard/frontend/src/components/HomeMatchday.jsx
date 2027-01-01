@@ -1,12 +1,6 @@
 "use client";
 import Link from "next/link";
-import React, {
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import Icon from "./Icon.jsx";
 import Apart from "./Apart.jsx";
 import { codeOf, part } from "../services/part-code.js";
@@ -706,7 +700,6 @@ const W = 560,
 /** Expected goals over the match; hovering follows the minute and the nearest shot. */
 function XgRace({ match, timeline, active, onActive, onPin, visible }) {
   const { t } = useI18n();
-  const id = useId().replace(/:/g, "");
   const [hover, setHover] = useState(null);
   const { lines, total, goals, events, end } = timeline;
   const top = Math.max(1, total.home, total.away) * 1.15;
@@ -718,8 +711,6 @@ function XgRace({ match, timeline, active, onActive, onPin, visible }) {
         (p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`,
       )
       .join("");
-  const area = (pts) =>
-    `${path(pts)}L${X(end).toFixed(1)},${Y(0)}L${X(0)},${Y(0)}Z`;
   const ticks = [0, 1, 2, 3, 4, 5, 6].filter((v) => v <= top);
   const valueAt = (side, minute) => {
     let value = 0;
@@ -806,16 +797,6 @@ function XgRace({ match, timeline, active, onActive, onPin, visible }) {
           onActive(null);
         }}
       >
-        <defs>
-          <linearGradient id={`${id}h`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="var(--home)" stopOpacity=".3" />
-            <stop offset="1" stopColor="var(--home)" stopOpacity="0" />
-          </linearGradient>
-          <linearGradient id={`${id}a`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="var(--away)" stopOpacity=".24" />
-            <stop offset="1" stopColor="var(--away)" stopOpacity="0" />
-          </linearGradient>
-        </defs>
         <rect x="0" y="0" width={W} height={H} fill="transparent" />
         {ticks.map((v) => (
           <g key={v}>
@@ -855,8 +836,6 @@ function XgRace({ match, timeline, active, onActive, onPin, visible }) {
           stroke="var(--border-strong)"
           strokeDasharray="2 3"
         />
-        <path d={area(lines.home)} fill={`url(#${id}h)`} />
-        <path d={area(lines.away)} fill={`url(#${id}a)`} />
         <path
           d={path(lines.home)}
           className="home-line"
@@ -1009,7 +988,7 @@ function ShotMap({ points, active, onActive, onPin, hover }) {
         aria-label={t("home.shotMapAria", { count: points.length })}
         onPointerLeave={() => onActive(null)}
       >
-        <g fill="none" strokeWidth=".35" stroke="light-dark(#a3bbb0, #475e58)">
+        <g fill="none" strokeWidth=".35" stroke="var(--pitch-line)">
           <rect x="0" y="0" width="105" height="68" />
           <line x1="52.5" y1="0" x2="52.5" y2="68" />
           <circle cx="52.5" cy="34" r="9.15" />

@@ -360,7 +360,7 @@ export default function PlayerProjection({ profile, profiles, team, ready }) {
       .ps-role-fit{margin-bottom:20px}
       .ps-role-fit table,.ps-depth{font-size:13px}
       .ps-role-fit th,.ps-depth th{white-space:normal;overflow-wrap:anywhere}
-      .ps-role-fit td:nth-child(2),.ps-depth tr[data-self] :is(th,td){color:var(--ps-blue);font-weight:600}
+      .ps-role-fit td:nth-child(2),.ps-depth tr[data-self] :is(th,td){color:var(--ink-strong);font-weight:600}
       .ps-depth tr[data-self]{background:var(--ps-tint)}
       .ps-proj-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
       .ps-proj-controls>*{max-width:100%}

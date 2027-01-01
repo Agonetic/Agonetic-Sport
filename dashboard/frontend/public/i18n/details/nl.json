@@ -387,7 +387,7 @@
   "club.kpi.goalsPerMatch": "{gf} – {ga} / wed.",
   "club.kpi.matchesCount": "{count} wed.",
   "club.lastMatches.allMatches": "Alle wedstrijden",
-  "club.lastMatches.text": "Alle competities · balken: xG voor (blauw) en tegen (oranje)",
+  "club.lastMatches.text": "Alle competities · balken: xG voor (clubkleur) en tegen (grijs)",
   "club.lastMatches.title": "Laatste wedstrijden",
   "club.leagueMedian": "Competitiemediaan",
   "club.leagueTable.actual": "Echt",
@@ -3157,5 +3157,6 @@
   "analysis.player.unclassifiedShots": "Van sommige meegetelde schoten is de spelsituatie onbekend. Daar kunnen strafschoppen bij zijn.",
   "player.peers.A": "aanvallers",
   "player.proj.roleGap": "De rolindex van de geselecteerde speler min die van de speler in deze rij. Beide scores worden vóór het aftrekken afgerond.",
-  "cup.seriesAria": "Uitslagen van de best-of-three in de getoonde teamvolgorde"
+  "cup.seriesAria": "Uitslagen van de best-of-three in de getoonde teamvolgorde",
+  "match.coverage.partialGoals": "De lijst met doelpuntenmakers is onvolledig."
 }

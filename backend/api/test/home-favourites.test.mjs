@@ -84,31 +84,15 @@ with db.transaction():
     x("INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, position_id) SELECT season_id, match_id, team_id, player_id, played, 61 FROM others")
     x("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals, touches)
          SELECT season_id, match_id, team_id, player_id, 45, 0, 20 FROM others WHERE played""")
-# The worker's daily pass keeps the partitions' statistics (ops.analyze_partitioned); the planner reads them.
-x("ANALYZE core.player_match_stats")
-x("ANALYZE core.lineup_players")
-`;
-  const done = spawnSync("python3", ["-c", script, backend, process.env.VEGA_V2_API_NODE_TEST_DSN], { encoding: "utf8" });
-  assert.equal(done.status, 0, done.stderr);
-});
 
-// GH220.4 (the reopened #220): a season of many matches and three followed players with many appearances in it, outside
-// the displayed week (2025-09-01 → 2025-09-07), and their few matches of the week (GH220-t–x).
-//   t_bk0001…t_bk0040 (9701…9740): 40 clubs; 1 500 finished matches between them, 1 Jul → 31 Aug 2025, in edition 1.
-//   p_bulk01 (club t_bk0001): 40 of them, and m_wk0001 (3 Sep, t_bk0001 – t_bk0002) and m_wk0002 (5 Sep, t_bk0003 – t_bk0001).
-//   p_bulk02 (club t_bk0002): 40 of them, m_wk0001 too (GH220-u), m_wk0004 (1 Sep, the week's first day) and m_wk0005
-//            (31 Aug, the day before: GH220-w).
-//   p_bulk03 (club t_bk0003): 40 of them, m_wk0002 for his club and m_wk0003 (4 Sep) for t_natio1 in an international
-//            edition of 2025 (l_intern: outside leagues=l_3FJFUl, GH220-v).
-before(() => {
-  if (skip) return;
-  const backend = fileURLToPath(new URL("../..", import.meta.url));
-  const script = `
-import sys
-sys.path[:0] = [sys.argv[1]]
-from vega.store import connect_local
-db = connect_local(sys.argv[2])
-x = db.execute
+# GH220.4 (the reopened #220): a season of many matches and three followed players with many appearances in it, outside
+# the displayed week (2025-09-01 → 2025-09-07), and their few matches of the week (GH220-t–x).
+#   t_bk0001…t_bk0040 (9701…9740): 40 clubs; 1 500 finished matches between them, 1 Jul → 31 Aug 2025, in edition 1.
+#   p_bulk01 (club t_bk0001): 40 of them, and m_wk0001 (3 Sep, t_bk0001 – t_bk0002) and m_wk0002 (5 Sep, t_bk0003 – t_bk0001).
+#   p_bulk02 (club t_bk0002): 40 of them, m_wk0001 too (GH220-u), m_wk0004 (1 Sep, the week's first day) and m_wk0005
+#            (31 Aug, the day before: GH220-w).
+#   p_bulk03 (club t_bk0003): 40 of them, m_wk0002 for his club and m_wk0003 (4 Sep) for t_natio1 in an international
+#            edition of 2025 (l_intern: outside leagues=l_3FJFUl, GH220-v).
 with db.transaction():
     for i in range(40):
         x("INSERT INTO core.teams(id, name, country_code) VALUES (%s, %s, 'FRA')", (9701 + i, 'Club %02d' % (i + 1)))
@@ -117,8 +101,6 @@ with db.transaction():
     matches = []
     for i in range(1500):
         home, away = 9701 + i % 40, 9701 + (i // 40 + i % 40 + 1) % 40
-        if away == home:
-            away = 9701 + (away - 9701 + 1) % 40
         matches.append((9700 + i, 1, 'm_bk%04d' % (i + 1), '2025-%02d-%02d' % ((7, 1 + i % 31) if i % 62 < 31 else (8, 1 + i % 31)), home, away))
     week = [(11201, 1, 'm_wk0001', '2025-09-03', 9701, 9702), (11202, 1, 'm_wk0002', '2025-09-05', 9703, 9701),
             (11203, 9717, 'm_wk0003', '2025-09-04', 9601, 9602), (11204, 1, 'm_wk0004', '2025-09-01', 9702, 9704),
@@ -138,6 +120,7 @@ with db.transaction():
             x("INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, position_id) VALUES (2025,%s,%s,%s,true,81)", (mid, team, pid))
             x("INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals, touches) VALUES (2025,%s,%s,%s,90,%s,40)",
               (mid, team, pid, mid % 2))
+# The worker's daily pass keeps the partitions' statistics (ops.analyze_partitioned); the planner reads them.
 x("ANALYZE core.matches")
 x("ANALYZE core.provider_ids")
 x("ANALYZE core.player_match_stats")
@@ -231,24 +214,34 @@ test("GH220-l the validator and a stale publication", { skip }, async () => {
   assert.deepEqual([stale.response.status, stale.body.error.code], [409, "PUBLICATION_CHANGED"]);
 });
 
-test("GH220-m each read of the followed player's appearances looks at his rows only, never the season's", { skip }, async () => {
-  const params = new URLSearchParams("season=2025/2026&leagues=all&personalPlayers=p_aaaab4");
+async function appearancePlan(players) {
+  const params = new URLSearchParams(`season=2025/2026&leagues=all&personalPlayers=${players}`);
   const filters = parseHomeRead(params, { personal: true });
   // What the route runs: its editions resolved, then the read.
   const { sql, values } = homeFavouritesQuery(filters, params, context.now, await resolveEditions(context.reader.read, filters.scope));
   const [row] = await context.reader.read(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, values);
-  // Rows each scan of the appearance tables looked at: those it returned and those its filter dropped, per loop.
+  return row["QUERY PLAN"][0].Plan;
+}
+
+// Rows each scan looked at in this subtree: returned and dropped by its filter, per loop.
+function scansIn(plan, relations) {
   const scans = [];
   const walk = (node) => {
-    if (/^(player_match_stats|lineup_players)(_s\d{4}|_archive)?$/.test(node["Relation Name"] || ""))
-      scans.push({ relation: node["Relation Name"], examined: ((node["Actual Rows"] || 0) + (node["Rows Removed by Filter"] || 0)) * (node["Actual Loops"] || 1) });
+    const relation = node["Relation Name"] || "";
+    if (relations.test(relation))
+      scans.push({ relation, node: node["Node Type"], examined: ((node["Actual Rows"] || 0) + (node["Rows Removed by Filter"] || 0)) * (node["Actual Loops"] || 1) });
     for (const child of node.Plans || []) walk(child);
   };
-  walk(row["QUERY PLAN"][0].Plan);
+  walk(plan);
+  return scans;
+}
+
+test("GH220-m each read of the followed player's appearances looks at his rows only, never the season's", { skip }, async () => {
+  const scans = scansIn(await appearancePlan("p_aaaab4"), /^(player_match_stats|lineup_players)(_s\d{4}|_archive)?$/);
   const examined = scans.reduce((n, s) => n + s.examined, 0);
   assert.ok(scans.length > 0, "the statement reads the appearance tables");
-  // The season holds 180 000 rows of other players; the followed player has two matches. The four reads together, each
-  // through his id at the tables, look at a few dozen rows.
+  // The season holds 180 000 rows of other players; the followed player has two matches. The shared followed_played read
+  // looks up his appearances by player id.
   assert.ok(examined <= 200, `the appearance scans looked at ${examined} rows: ${JSON.stringify(scans)}`);
   // And the answer is the one the route gives.
   const d = await followed("p_aaaab4");
@@ -256,7 +249,6 @@ test("GH220-m each read of the followed player's appearances looks at his rows o
   assert.deepEqual(d.yourPlayers.map((p) => p.matches.map((m) => m.matchId)), [["m_aaaaa1", "m_aaaaa4"]]);
 });
 
-// Rows each scan of `relations` looked at inside the CTE `name` of a JSON plan: returned and dropped by its filter, per loop.
 function examinedIn(plan, name, relations) {
   const found = [];
   const find = (node) => {
@@ -265,29 +257,18 @@ function examinedIn(plan, name, relations) {
   };
   find(plan);
   assert.equal(found.length, 1, `the plan holds the CTE ${name}`);
-  const scans = [];
-  const walk = (node) => {
-    const relation = node["Relation Name"] || "";
-    if (relations.test(relation))
-      scans.push({ relation, node: node["Node Type"], examined: ((node["Actual Rows"] || 0) + (node["Rows Removed by Filter"] || 0)) * (node["Actual Loops"] || 1) });
-    for (const child of node.Plans || []) walk(child);
-  };
-  walk(found[0]);
-  return scans;
+  return scansIn(found[0], relations);
 }
 
 test("GH220-t the followed players' matches of the week read the week's fixtures only, never the season's", { skip }, async () => {
-  const params = new URLSearchParams("season=2025/2026&leagues=all&personalPlayers=p_bulk01,p_bulk02,p_bulk03");
-  const filters = parseHomeRead(params, { personal: true });
-  const { sql, values } = homeFavouritesQuery(filters, params, context.now, await resolveEditions(context.reader.read, filters.scope));
-  const [row] = await context.reader.read(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, values);
-  const plan = row["QUERY PLAN"][0].Plan;
-  const count = (scans, relation) => scans.filter((s) => s.relation === relation).reduce((n, s) => n + s.examined, 0);
+  const plan = await appearancePlan("p_bulk01,p_bulk02,p_bulk03");
   const scans = examinedIn(plan, "your_matches", /^(matches|provider_ids)$/);
-  // The season holds 1 500 matches of other clubs and each followed player 40 appearances outside the week; the week
-  // holds five matches of theirs.
-  assert.ok(count(scans, "matches") <= 100, `matches: ${JSON.stringify(scans)}`);
-  assert.ok(count(scans, "provider_ids") <= 500, `provider_ids: ${JSON.stringify(scans)}`);
+  // Beyond the 1 500 earlier matches (40 appearances each), six appearances share four fixtures in the week.
+  // The fifth fixture, on 31 August, falls just outside the week.
+  for (const [relation, limit] of [["matches", 100], ["provider_ids", 500]]) {
+    const examined = scans.filter((s) => s.relation === relation).reduce((n, s) => n + s.examined, 0);
+    assert.ok(examined > 0 && examined <= limit, `${relation}: ${JSON.stringify(scans)}`);
+  }
 });
 
 const BASE_X = "c12b6ebe6fa24de5b373ff3d58f7d5303ffb74066c936820572879bd14661217";

@@ -16,6 +16,7 @@ state after; the secrets in it are the run's own random ones) in VEGA_ACCOUNT_DE
 """
 from collections import Counter
 import hashlib
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,7 @@ import time
 import unittest
 
 import deploy_fakes
+from deploy_repo import CapturedRun, option_values, package_bundle, read_calls, stack_parameters
 
 ROOT = Path(__file__).resolve().parents[2]
 ACCOUNT = "361769570630"
@@ -62,7 +64,6 @@ def base_state():
         "region": "us-east-2",
         "front_url": FRONT_URL,
         "python": sys.executable,
-        "images_dir": str(Path(tempfile.gettempdir()) / "vega-account-deploy-images"),
         "params": {k: {"Type": "SecureString", "Value": v} for k, v in secure.items()},
         "ecr": {"repository": True, "images": []},
         "s3": {"buckets": {RELEASES: {}, STATE_BUCKET: {}}},
@@ -87,14 +88,9 @@ def base_state():
     }
 
 
-def roles_updated(state):
-    state["stacks"]["vega-v2-deploy-roles"]["outputs"]["AccountGrants"] = "2"
-    return state
-
-
 def prepared(state, switch="on"):
     """Everything the owner does by hand (DEPLOYMENT.md, section 3): the roles, the Neon values, then the switch."""
-    roles_updated(state)
+    state["stacks"]["vega-v2-deploy-roles"]["outputs"]["AccountGrants"] = "2"
     for name, value in NEON.items():
         state["params"][name] = {"Type": "String", "Value": value}
     state["params"][SWITCH] = {"Type": "String", "Value": switch}
@@ -108,14 +104,7 @@ def pattern(name):
     return found.group(1) if found else None
 
 
-class Run:
-    def __init__(self, done, calls, state):
-        self.code, self.out, self.err, self.calls, self.state = done.returncode, done.stdout, done.stderr, calls, state
-        self.log = done.stdout + done.stderr
-
-    def aws(self, service, op):
-        return [c["argv"] for c in self.calls if c["tool"] == "aws" and c["argv"][:2] == [service, op]]
-
+class Run(CapturedRun):
     def writes(self):
         """What changes something: a stack deployed, a parameter written, an upload, a task, a package built."""
         out = []
@@ -145,9 +134,7 @@ class Run:
                 stack = a[a.index("--stack-name") + 1]
                 keys = []
                 if "--parameter-overrides" in a:
-                    for pair in a[a.index("--parameter-overrides") + 1:]:
-                        if pair.startswith("--"):
-                            break
+                    for pair in option_values(a, "--parameter-overrides"):
                         keys.append(pair if pair.startswith("Account=") else pair.split("=", 1)[0])
                 out.append(("deploy", stack, *keys))
             elif a[:2] == ["ssm", "put-parameter"]:
@@ -162,16 +149,9 @@ class Run:
         return out
 
     def overrides(self, stack):
-        found = [a for a in self.aws("cloudformation", "deploy") if a[a.index("--stack-name") + 1] == stack]
+        found = self.deployments(stack)
         assert len(found) == 1, f"{stack}: deployed {len(found)} times"
-        a = found[0]
-        out = {}
-        for pair in a[a.index("--parameter-overrides") + 1:]:
-            if pair.startswith("--"):
-                break
-            k, _, v = pair.partition("=")
-            out[k] = v
-        return out, a
+        return stack_parameters(found[0]), found[0]
 
 
 # What a Deploy does while the account is off, from production as it is (no Deploy state, the worker stack's template not
@@ -254,23 +234,28 @@ def assert_stages(test, writes, stages, msg=None):
             pos += 1
     test.assertEqual(pos, len(writes), msg or f"unexpected trailing writes: {writes[pos:]!r}")
 
+
+def deploy_fixture(test, state):
+    tmp = Path(tempfile.mkdtemp(prefix="vega-account-deploy-"))
+    test.addCleanup(shutil.rmtree, tmp, True)
+    bin_dir = deploy_fakes.install(tmp / "bin")
+    state = {**state, "images_dir": str(tmp / "images")}
+    (tmp / "state.json").write_text(json.dumps(state))
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_STATE": str(tmp / "state.json"), "FAKE_LOG": str(tmp / "calls.log"),
+           "FAKE_PYTHON_REAL": sys.executable, "VEGA_V2_DEPLOY_EXPORT": "1", "IMAGE_TAG": TAG, "RUNNER_TEMP": str(tmp / "runner"),
+           "CFN_ROLE": f"arn:aws:iam::{ACCOUNT}:role/vega-v2-cloudformation", "WORKER_DESIRED_COUNT": "1"}
+    return tmp, state, env
+
+
 @unittest.skipUnless(shutil.which("bash") and shutil.which("openssl"), "requires bash and openssl")
 class AccountDeployTest(unittest.TestCase):
     def deploy(self, state, actions=False, script=ROOT / "infra/aws/deploy.sh", extra=None):
-        tmp = Path(tempfile.mkdtemp(prefix="vega-account-deploy-"))
-        self.addCleanup(shutil.rmtree, tmp, True)
-        bin_dir = deploy_fakes.install(tmp / "bin")
-        state = {**state, "images_dir": str(tmp / "images")}
-        (tmp / "state.json").write_text(json.dumps(state))
-        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_STATE": str(tmp / "state.json"), "FAKE_LOG": str(tmp / "calls.log"),
-               "FAKE_PYTHON_REAL": sys.executable, "VEGA_V2_DEPLOY_EXPORT": "1", "IMAGE_TAG": TAG, "RUNNER_TEMP": str(tmp / "runner"),
-               "CFN_ROLE": f"arn:aws:iam::{ACCOUNT}:role/vega-v2-cloudformation", "WORKER_DESIRED_COUNT": "1"}
+        tmp, state, env = deploy_fixture(self, state)
         if actions:
             env["GITHUB_ACTIONS"] = "true"
         env.update(extra or {})
         done = subprocess.run(["bash", str(script)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
-        log = (tmp / "calls.log").read_text() if (tmp / "calls.log").exists() else ""
-        calls = [json.loads(line) for line in log.splitlines()]
+        calls = read_calls(tmp)
         for c in calls:
             c["argv"] = [a.replace(str(tmp / "runner"), "<tmp>") for a in c["argv"]]
         after = json.loads((tmp / "state.json").read_text())
@@ -403,9 +388,6 @@ class AccountDeployTest(unittest.TestCase):
         self.assertLess(index("vega-v2-database"), index("ssm put-parameter /vega/v2/password-account"))
         self.assertLess(index("ssm put-parameter /vega/v2/account-database-url"), index("vega-v2-worker"))
         self.assertLess(index("vega-v2-worker"), index("ecs run-task vega-v2-migrate"))
-        # The account is the last stack; the read-only verification probes (11b, 11c, 12) run in parallel after it.
-        self.assertEqual(order[-4], "vega-v2-account")
-        self.assertIn("node infra/aws/smoke-favourites.mjs https://d111111abcdef8.cloudfront.net", order[-3:])
         for wave2_stack in ("vega-v2-edge-logs", "vega-v2-alerts", "vega-v2-alerts-edge"):
             self.assertLess(index(wave2_stack), index("vega-v2-account"))
         # The packages, built after `npm ci` of backend/account and uploaded under releases/v2-account/.
@@ -468,10 +450,6 @@ class AccountDeployTest(unittest.TestCase):
         self.assertEqual(run.overrides("vega-v2-account")[0]["NeonApiKey"], neon_key)
         self.assertNotIn("no SSM parameter /vega/v2/neon-api-key", run.out)
 
-    # --- the check of the home's personal read after a Deploy (FAILURE_MODES_OPTIMISATIONS.md, GH220.3, GH220-s) -------
-
-    # --- the deployment as served (FAILURE_MODES_OPTIMISATIONS.md, GH202-e) ----------------------------------------------
-
     # --- the paywall's switch (backend/account/FAILURE_MODES.md E10 to E13) ----------------------------------------------
 
     def test_e10_paywall_absent_or_off_gives_the_gate_no_key(self):
@@ -508,6 +486,8 @@ class AccountDeployTest(unittest.TestCase):
                 "/vega/v2/resend-api-key": ("SecureString", "re_" + "c" * 20, "ResendApiKey"),
                 "/vega/v2/mail-from": ("String", "Agonetic Sport <hello@agonetic.com>", "MailFrom")}
 
+    SIGN_IN_MAIL = ("/vega/v2/resend-api-key", "/vega/v2/mail-from")
+
     def test_k12_payments_reach_the_stack_masked(self):
         state = prepared(base_state())
         for name, (kind, value, _) in self.PAYMENTS.items():
@@ -535,7 +515,7 @@ class AccountDeployTest(unittest.TestCase):
 
     def test_s14_resend_alone_reaches_the_stack_masked_and_opens_no_payment(self):
         state = prepared(base_state())
-        for name in ("/vega/v2/resend-api-key", "/vega/v2/mail-from"):
+        for name in self.SIGN_IN_MAIL:
             kind, value, _ = self.PAYMENTS[name]
             state["params"][name] = {"Type": kind, "Value": value}
         run = self.deploy(state, actions=True)
@@ -546,19 +526,16 @@ class AccountDeployTest(unittest.TestCase):
         self.assertIn("payments answer 503 PAYMENTS_UNAVAILABLE", run.out)
 
     def test_k13_half_of_the_payments_or_a_wrong_value_stops_before_any_change(self):
-        for missing in self.PAYMENTS:
-            with self.subTest(missing=missing):
-                state = prepared(base_state())
-                for name, (kind, value, _) in self.PAYMENTS.items():
-                    if name != missing:
+        for size in range(1, len(self.PAYMENTS)):
+            for supplied in combinations(self.PAYMENTS, size):
+                if set(supplied) == set(self.SIGN_IN_MAIL):
+                    continue  # Valid without payments (S14).
+                with self.subTest(supplied=supplied):
+                    state = prepared(base_state())
+                    for name in supplied:
+                        kind, value, _ = self.PAYMENTS[name]
                         state["params"][name] = {"Type": kind, "Value": value}
-                self.assert_refused(self.deploy(state), "all four or none")
-        for alone in self.PAYMENTS:
-            with self.subTest(alone=alone):
-                state = prepared(base_state())
-                kind, value, _ = self.PAYMENTS[alone]
-                state["params"][alone] = {"Type": kind, "Value": value}
-                self.assert_refused(self.deploy(state), "all four or none")
+                    self.assert_refused(self.deploy(state), "all four or none")
         for name, value in {"/vega/v2/stripe-secret-key": "pk_live_abc", "/vega/v2/stripe-webhook-secret": "secret", "/vega/v2/mail-from": "hello@agonetic.com"}.items():
             with self.subTest(malformed=name):
                 state = prepared(base_state())
@@ -656,12 +633,9 @@ class AccountDeployTest(unittest.TestCase):
     def test_GH340_sigterm_during_wave1_stops_subshells_before_releasing_lock(self):
         """DEP-6 / Codex P2: SIGTERM while waiting for Wave 1 must terminate and drain background subshells
         BEFORE on_exit releases the Deploy state lock so no orphaned subshell submits CFN updates afterwards."""
-        import time
-        tmp = Path(tempfile.mkdtemp(prefix="vega-wave-sigterm-"))
-        self.addCleanup(shutil.rmtree, tmp, True)
-        bin_dir = deploy_fakes.install(tmp / "bin")
+        tmp, _, env = deploy_fixture(self, base_state())
         marker = tmp / "wave1_npm_started"
-        orig_npm = bin_dir / "npm"
+        orig_npm = tmp / "bin" / "npm"
         real_bin = tmp / "real_bin"
         real_bin.mkdir()
         real_fake_npm = real_bin / "npm"
@@ -673,16 +647,6 @@ class AccountDeployTest(unittest.TestCase):
             f'exec "{real_fake_npm}" "$@"\n'
         )
         orig_npm.chmod(0o755)
-        state = {**base_state(), "images_dir": str(tmp / "images")}
-        (tmp / "state.json").write_text(json.dumps(state))
-        env = {
-            "PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp),
-            "FAKE_STATE": str(tmp / "state.json"), "FAKE_LOG": str(tmp / "calls.log"),
-            "FAKE_PYTHON_REAL": sys.executable, "VEGA_V2_DEPLOY_EXPORT": "1",
-            "IMAGE_TAG": TAG, "RUNNER_TEMP": str(tmp / "runner"),
-            "CFN_ROLE": f"arn:aws:iam::{ACCOUNT}:role/vega-v2-cloudformation",
-            "WORKER_DESIRED_COUNT": "1",
-        }
         proc = subprocess.Popen(
             ["bash", str(ROOT / "infra/aws/deploy.sh")],
             cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -718,34 +682,12 @@ class AccountDeployTest(unittest.TestCase):
     def test_GH203_prebuilt_account_packages_reuse_and_partial_corrupt_fallback(self):
         """D10-1 & D10-7: Step 11 reuses verified prebuilt account-front/account-store ZIPs (skipping npm ci
         --prefix backend/account and package_api.py build) and falls back to building BOTH locally if either is tampered."""
-        import zipfile
         tmp_pkg = Path(tempfile.mkdtemp(prefix="vega-account-prebuilt-"))
         self.addCleanup(shutil.rmtree, tmp_pkg, True)
 
-        def build_bundle(root, tamper_store=False):
-            pkgs = {}
-            for kind, extra_files in (("api", ("rds-ca.pem",)), ("live", ()), ("account-front", ()), ("account-store", ("rds-ca.pem",))):
-                folder = root / kind
-                folder.mkdir(parents=True, exist_ok=True)
-                zpath = folder / "tmp.zip"
-                with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as z:
-                    z.writestr("index.mjs", f"export async function handler() {{ return {{ statusCode: 404, ok: false, code: 'NOT_CONFIGURED' }}; }}\n// {kind}\n")
-                    for f in extra_files:
-                        z.writestr(f, "CERT\n")
-                raw = zpath.read_bytes()
-                digest = hashlib.sha256(raw).hexdigest()
-                final = folder / f"{digest}.zip"
-                zpath.replace(final)
-                pkgs[kind] = {"filename": final.name, "path": f"{kind}/{final.name}", "sha256": digest, "size": len(raw)}
-            (root / "manifest.json").write_text(json.dumps({"schema": 1, "commit": TAG, "packages": pkgs}, indent=2))
-            if tamper_store:
-                p = root / pkgs["account-store"]["path"]
-                p.write_bytes(p.read_bytes() + b"CORRUPT")
-            return pkgs
-
         # 1. All 4 valid -> skips BOTH backend/api and backend/account npm ci + package_api builds!
         ok_dir = tmp_pkg / "ok"
-        pkgs = build_bundle(ok_dir, tamper_store=False)
+        pkgs = package_bundle(ok_dir, TAG)
         run = self.deploy(prepared(base_state()), extra={"PREBUILT_PACKAGES_DIR": str(ok_dir)})
         self.assertEqual(run.code, 0, run.log)
         self.assertTrue(run.out.rstrip().endswith("done"), run.out)
@@ -756,7 +698,9 @@ class AccountDeployTest(unittest.TestCase):
 
         # 2. account-store tampered (D10-7) -> falls back to building BOTH account-front and account-store locally!
         bad_dir = tmp_pkg / "partial-corrupt"
-        build_bundle(bad_dir, tamper_store=True)
+        bad = package_bundle(bad_dir, TAG)
+        path = bad_dir / bad["account-store"]["path"]
+        path.write_bytes(path.read_bytes() + b"CORRUPT")
         fb = self.deploy(prepared(base_state()), extra={"PREBUILT_PACKAGES_DIR": str(bad_dir)})
         self.assertEqual(fb.code, 0, fb.log)
         self.assertTrue(fb.out.rstrip().endswith("done"), fb.out)

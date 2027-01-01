@@ -16,7 +16,6 @@ import detailsFr from "../dashboard/frontend/src/i18n/details-fr.js";
 
 const tdFr = (key, vars) => detailsClient.translateDetail(detailsFr, key, vars);
 
-// ===== BH-02: home-upcoming excludes postponed/canceled/abandoned/awarded =====
 test("BH-02: Home ahead() excludes postponed/canceled/abandoned/awarded", () => {
   const NOW = Date.parse("2026-12-05T15:00:00Z");
   const FUTURE = Date.parse("2026-12-05T18:00:00Z");
@@ -34,7 +33,6 @@ test("BH-02: Home ahead() excludes postponed/canceled/abandoned/awarded", () => 
   }
 });
 
-// ===== BH-03 & BH-01b: liveFeed abandoned without kickoff =====
 test("BH-03 & BH-01b: liveFeed omits kickoff on unplayed abandoned", () => {
   // 1. liveFeed for pre-kickoff abandoned (null score, null minute, empty events) must NOT show "Coup d’envoi"
   const unplayedAb = {
@@ -49,7 +47,44 @@ test("BH-03 & BH-01b: liveFeed omits kickoff on unplayed abandoned", () => {
   assert.equal(feed.some((r) => r.marker === "kickoff"), false, `Pre-kickoff abandoned must NOT emit Coup d’envoi row: ${JSON.stringify(feed)}`);
 });
 
-// ===== BH-05: UEFA Champions League mixed Qualifying + League Phase J1..J8 inference + anti-swap guard + Qualifications FR =====
+function fourClubGroups(games) {
+  const clubs = ["A", "B", "C", "D"].map((x) => ({ id: `t_${x}`, name: `Club ${x}` }));
+  const rounds = {};
+  const matches = games.map(([id, home, away, timeUtc, name]) => {
+    if (name) rounds[id] = { name, playoff: false };
+    return {
+      id,
+      date: timeUtc.slice(0, 10),
+      timeUtc,
+      status: name ? "finished" : "not_started",
+      home: clubs[home],
+      away: clubs[away],
+    };
+  });
+  return matchdays.matchdayGroups(matches, rounds);
+}
+
+function checkPostponedLeg(id, timeUtc) {
+  // C-D can be rescheduled before or after its reverse fixture in J4.
+  const scheduled = [
+    [id, 2, 3, timeUtc],
+    ["j4_ba", 1, 0, "2026-08-22T15:00:00Z"],
+    ["j4_dc", 3, 2, "2026-08-22T17:00:00Z"],
+  ];
+  const groups = fourClubGroups([
+    ["j1_ab", 0, 1, "2026-08-01T15:00:00Z", "1"],
+    ["j2_ac", 0, 2, "2026-08-08T15:00:00Z", "2"],
+    ["j2_bd", 1, 3, "2026-08-08T17:00:00Z", "2"],
+    ["j3_ad", 0, 3, "2026-08-15T15:00:00Z", "3"],
+    ["j3_bc", 1, 2, "2026-08-15T17:00:00Z", "3"],
+    ...scheduled.sort((a, b) => a[3].localeCompare(b[3])),
+  ]);
+  const rounds = matchNav.inferRounds(groups);
+  const ids = (n) => rounds.find((g) => g.key === `regular:${n}`).matches.map((m) => m.id);
+  assert.deepEqual(ids(1), ["j1_ab", id], `${id}: J1 must receive its postponed C-D leg`);
+  assert.deepEqual(ids(4), ["j4_ba", "j4_dc"], `${id}: J4 must keep B-A and D-C`);
+}
+
 test("BH-05: inferRounds infers UEFA League Phase J6..J8 alongside Qualifying, blocks postponed/reverse swap, and localizes Qualifying", () => {
   // 1. UEFA-style 36-club League Phase with Qualifying prefix (80 matches) + named J1..J5 (18 each) + unnamed J6..J8 (54 matches)
   const clubs = Array.from({ length: 36 }, (_, i) => ({ id: `t_u${i}`, name: `Club ${i}` }));
@@ -95,54 +130,14 @@ test("BH-05: inferRounds infers UEFA League Phase J6..J8 alongside Qualifying, b
   assert.ok(built.some((g) => g.name === "Qualifying"), "Qualifying stage must be preserved");
   assert.equal(built.reduce((s, g) => s + g.matches.length, 0), 1 + 8 * 18, "All Qualifying + 8 League Phase rounds must be retained in MatchNav");
 
-  // 2. Astra #5: 4-club league where J1 C-D is postponed AFTER J4 D-C (both C-D and D-C unnamed in rest, J2 & J3 complete)
-  const T = ["A", "B", "C", "D"].map((x) => ({ id: `t_${x}`, name: `Club ${x}` }));
-  const mk = (id, hi, ai, iso, r) => ({
-    id,
-    date: iso.slice(0, 10),
-    timeUtc: iso,
-    status: r ? "finished" : "not_started",
-    home: T[hi],
-    away: T[ai],
-  });
-  const swapMatches = [
-    mk("j1_ab", 0, 1, "2026-08-01T15:00:00Z", "1"),
-    mk("j2_ac", 0, 2, "2026-08-08T15:00:00Z", "2"),
-    mk("j2_bd", 1, 3, "2026-08-08T17:00:00Z", "2"),
-    mk("j3_ad", 0, 3, "2026-08-15T15:00:00Z", "3"),
-    mk("j3_bc", 1, 2, "2026-08-15T17:00:00Z", "3"),
-    // J4 scheduled Aug 22 (reverse fixtures B-A and D-C), while postponed J1 C-D is rescheduled to Aug 29!
-    mk("j4_ba", 1, 0, "2026-08-22T15:00:00Z", null),
-    mk("j4_dc", 3, 2, "2026-08-22T17:00:00Z", null),
-    mk("j1_cd_postponed", 2, 3, "2026-08-29T15:00:00Z", null),
-  ];
-  const swapRounds = {
-    j1_ab: { name: "1", playoff: false },
-    j2_ac: { name: "2", playoff: false },
-    j2_bd: { name: "2", playoff: false },
-    j3_ad: { name: "3", playoff: false },
-    j3_bc: { name: "3", playoff: false },
-  };
-  const swapOut = matchNav.inferRounds(matchdays.matchdayGroups(swapMatches, swapRounds));
-  const j1 = swapOut.find((g) => g.key === "regular:1");
-  const j4 = swapOut.find((g) => g.key === "regular:4");
-  assert.deepEqual(
-    j1.matches.map((m) => m.id),
-    ["j1_ab", "j1_cd_postponed"],
-    `J1 must receive its true postponed leg C-D, not J4 reverse D-C: ${JSON.stringify(j1.matches.map((m) => m.id))}`,
-  );
-  assert.deepEqual(
-    j4.matches.map((m) => m.id),
-    ["j4_ba", "j4_dc"],
-    `J4 must keep its true matches B-A and D-C: ${JSON.stringify(j4?.matches?.map((m) => m.id))}`,
-  );
+  // 2. Astra #5: J1 C-D after J4 D-C.
+  checkPostponedLeg("j1_cd_postponed", "2026-08-29T15:00:00Z");
 
   // 3. Qualifying localization in French
   assert.equal(matchdays.roundLabel("Qualifying"), "Qualifications");
   assert.equal(detailsClient.localizeRoundLabel("Qualifying", tdFr, "fr-FR"), "Qualifications");
 });
 
-// ===== BH-06: defaultMatchday resists advance J23 hijack & matchdayGroups falls back to fixture round_name =====
 test("BH-06: defaultMatchday picks in-progress J15 over sparse advance J23, and matchdayGroups falls back to match.round_name", () => {
   const NOW = Date.parse("2026-12-05T20:00:00Z");
   const groups = [
@@ -180,7 +175,6 @@ test("BH-06: defaultMatchday picks in-progress J15 over sparse advance J23, and 
   assert.deepEqual(fallbackGroups.map((g) => g.key), ["regular:1/2", "regular:final"]);
 });
 
-// ===== BH-07: Native hyphenated season normalization (2026-2027 -> 2026/2027) =====
 test("BH-07: completeFixtures normalizes hyphenated native seasons 2026-2027 -> 2026/2027 before calling /api/fixtures/season", async () => {
   const seenUrls = [];
   const origFetch = globalThis.fetch;
@@ -204,7 +198,6 @@ test("BH-07: completeFixtures normalizes hyphenated native seasons 2026-2027 -> 
   }
 });
 
-// ===== BH-08: Knockout brackets — Copa Libertadores 2024 ("Finals, Final") & native penalty shootout champions =====
 test("BH-08: Knockout brackets resolve Copa Libertadores prefixed stages and native penalty shootout winners/champions", () => {
   // 1. Copa Libertadores 2024 ("Finals, Semifinals" & "Finals, Final" with normalized round "Demi-finales" / "Finale")
   const libMatches = [
@@ -242,67 +235,16 @@ test("BH-08: Knockout brackets resolve Copa Libertadores prefixed stages and nat
 
 // ===== Round-2 Adversarial Review Regressions (Fable & Astra) =====
 test("GH409-R2-1: inferRounds handles Astra #1 (12-day gap) and Fable #7 (2-day gap) before J4, plus UEFA league-phase label inheritance", () => {
-  const T = ["A", "B", "C", "D"].map((x) => ({ id: `t_${x}`, name: `Club ${x}` }));
-  const mk = (id, hi, ai, iso, r) => ({
-    id,
-    date: iso.slice(0, 10),
-    timeUtc: iso,
-    status: r ? "finished" : "not_started",
-    home: T[hi],
-    away: T[ai],
-  });
-  const basePlayed = [
-    mk("j1_ab", 0, 1, "2026-08-01T15:00:00Z", "1"),
-    mk("j2_ac", 0, 2, "2026-08-08T15:00:00Z", "2"),
-    mk("j2_bd", 1, 3, "2026-08-08T17:00:00Z", "2"),
-    mk("j3_ad", 0, 3, "2026-08-15T15:00:00Z", "3"),
-    mk("j3_bc", 1, 2, "2026-08-15T17:00:00Z", "3"),
-  ];
-  const baseRounds = Object.fromEntries(basePlayed.map((m, i) => [m.id, { name: i === 0 ? "1" : i <= 2 ? "2" : "3", playoff: false }]));
+  checkPostponedLeg("j1_cd_10", "2026-08-10T18:00:00Z");
+  checkPostponedLeg("j1_cd_20", "2026-08-20T18:00:00Z");
 
-  // Astra #1: C-D postponed to Aug 10 (12 days before J4 Aug 22 [B-A, D-C])
-  const out12d = matchNav.inferRounds(
-    matchdays.matchdayGroups(
-      [
-        ...basePlayed,
-        mk("j1_cd_10", 2, 3, "2026-08-10T18:00:00Z", null),
-        mk("j4_ba", 1, 0, "2026-08-22T15:00:00Z", null),
-        mk("j4_dc", 3, 2, "2026-08-22T17:00:00Z", null),
-      ],
-      baseRounds,
-    ),
-  );
-  assert.deepEqual(out12d.find((g) => g.key === "regular:1").matches.map((m) => m.id), ["j1_ab", "j1_cd_10"]);
-  assert.deepEqual(out12d.find((g) => g.key === "regular:4").matches.map((m) => m.id), ["j4_ba", "j4_dc"]);
-
-  // Fable #7: C-D replayed Aug 20 (2 days before J4 Aug 22 [B-A, D-C])
-  const out2d = matchNav.inferRounds(
-    matchdays.matchdayGroups(
-      [
-        ...basePlayed,
-        mk("j1_cd_20", 2, 3, "2026-08-20T18:00:00Z", null),
-        mk("j4_ba", 1, 0, "2026-08-22T15:00:00Z", null),
-        mk("j4_dc", 3, 2, "2026-08-22T17:00:00Z", null),
-      ],
-      baseRounds,
-    ),
-  );
-  assert.deepEqual(out2d.find((g) => g.key === "regular:1").matches.map((m) => m.id), ["j1_ab", "j1_cd_20"]);
-  assert.deepEqual(out2d.find((g) => g.key === "regular:4").matches.map((m) => m.id), ["j4_ba", "j4_dc"]);
-
-  // Fable #8: UEFA league-phase label carries forward to inferred J6
-  const uefaGroups = matchdays.matchdayGroups(
-    [
-      mk("u1", 0, 1, "2026-09-15T19:00:00Z", "League Stage - Round 1"),
-      mk("u2", 2, 3, "2026-09-15T20:00:00Z", "League Stage - Round 1"),
-      mk("u3", 0, 2, "2026-10-01T19:00:00Z", null),
-      mk("u4", 1, 3, "2026-10-01T20:00:00Z", null),
-    ],
-    {
-      u1: { name: "League Stage - Round 1", playoff: false },
-      u2: { name: "League Stage - Round 1", playoff: false },
-    },
-  );
+  // Fable #8: UEFA league-phase label carries forward to inferred J2.
+  const uefaGroups = fourClubGroups([
+    ["u1", 0, 1, "2026-09-15T19:00:00Z", "League Stage - Round 1"],
+    ["u2", 2, 3, "2026-09-15T20:00:00Z", "League Stage - Round 1"],
+    ["u3", 0, 2, "2026-10-01T19:00:00Z"],
+    ["u4", 1, 3, "2026-10-01T20:00:00Z"],
+  ]);
   const inferred = matchNav.inferRounds(uefaGroups);
   assert.equal(inferred.find((g) => g.key === "regular:2")?.label, "Phase de ligue · 2ᵉ journée");
 });

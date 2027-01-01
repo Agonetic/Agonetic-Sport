@@ -2,6 +2,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useTabParam } from "../hooks/useTabParam.js";
+import useBoxWidth from "../hooks/useBoxWidth.js";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import {
   Card,
@@ -729,9 +730,17 @@ function FormChart({ matches, max, locale }) {
   const { td, t } = useI18n();
   const [index, focus] = useState(null);
   const hasXg = matches.some((m) => isNumber(m.xgFor) || isNumber(m.xgAgainst));
-  const i = index != null && matches[index] ? index : matches.length - 1;
+  // The last match whose xG is known, so that the chart opens on values.
+  const last = matches.findLastIndex((m) => isNumber(m.xgFor));
+  const i =
+    index != null && matches[index]
+      ? index
+      : last < 0
+        ? matches.length - 1
+        : last;
   const active = matches[i];
-  const x = (n) => ((n + 0.5) * 500) / matches.length;
+  const [container, width] = useBoxWidth(500);
+  const x = (n) => ((n + 0.5) * width) / matches.length;
   const y = (value) => 148 - (140 * value) / max;
   const points = matches.reduce(
     (v, m) =>
@@ -740,10 +749,10 @@ function FormChart({ matches, max, locale }) {
     0,
   );
   return (
-    <div data-form-row="" className={s.formChart}>
+    <div data-form-row="" className={s.formChart} ref={container}>
       {hasXg ? (
         <svg
-          viewBox="0 0 500 154"
+          viewBox={`0 -8 ${width} 162`}
           aria-hidden="true"
           onPointerMove={(event) => {
             const box = event.currentTarget.getBoundingClientRect();
@@ -755,25 +764,26 @@ function FormChart({ matches, max, locale }) {
           }}
         >
           <rect
-            x={x(i) - 250 / matches.length}
-            width={500 / matches.length}
+            x={x(i) - width / 2 / matches.length}
+            width={width / matches.length}
             y={7}
             height={141}
-            fill="var(--surface-subtle)"
+            fill="var(--veil)"
           />
           {Array.from({ length: max + 1 }, (_, n) => (
             <g key={n}>
-              <path d={"M0 " + y(n) + "h500"} stroke="var(--border)" />
-              <text x="1" y={y(n) + 3} fontSize={12} fill="var(--muted)">
+              <path d={"M0 " + y(n) + "h" + width} stroke="var(--grid)" />
+              <text x="1" y={y(n) - 3} fontSize={11} fill="var(--muted)">
                 {n}
               </text>
             </g>
           ))}
-          {["xgFor", "xgAgainst"].map((key, j) => (
+          {["xgAgainst", "xgFor"].map((key) => (
             <g
               key={key}
-              fill={j ? "var(--form-against)" : "var(--form-for)"}
-              stroke={j ? "var(--form-against)" : "var(--form-for)"}
+              fill={key === "xgFor" ? "var(--c)" : "var(--chart-other)"}
+              stroke={key === "xgFor" ? "var(--c)" : "var(--chart-other)"}
+              strokeWidth="2"
             >
               {matches.map(
                 (m, n) =>

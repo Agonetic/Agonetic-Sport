@@ -217,7 +217,7 @@
 }
 
 .dg {
-  color: light-dark(#13804f, #5cc28f);
+  color: var(--win);
 }
 
 .db {

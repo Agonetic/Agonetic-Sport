@@ -1164,7 +1164,7 @@
   "club.perf.watchOut": "À surveiller",
   "club.perf.seeStyle": "Voir le style de jeu",
   "club.lastMatches.title": "Derniers matchs",
-  "club.lastMatches.text": "Toutes compétitions · barres : xG pour (bleu) et contre (orange)",
+  "club.lastMatches.text": "Toutes compétitions · barres : xG pour (couleur du club) et contre (gris)",
   "club.lastMatches.allMatches": "Tous les matchs",
   "club.upcoming.title": "Prochains matchs",
   "club.upcoming.text": "Difficulté : centile de l’adversaire parmi les clubs du championnat (différence de xG, ou Elo hors championnat)",
@@ -3157,5 +3157,6 @@
   "analysis.player.unclassifiedShots": "Certains tirs ont été comptés sans indication de la situation de jeu. Il peut s’agir de penalties.",
   "player.peers.A": "attaquants",
   "player.proj.roleGap": "Indice de rôle du joueur étudié moins celui du joueur de cette ligne. Les deux indices sont arrondis avant la soustraction.",
-  "cup.seriesAria": "Scores de la série au meilleur des trois matchs dans l’ordre des équipes affichées"
+  "cup.seriesAria": "Scores de la série au meilleur des trois matchs dans l’ordre des équipes affichées",
+  "match.coverage.partialGoals": "Liste des buteurs incomplète."
 }

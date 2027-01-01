@@ -305,7 +305,7 @@
 .favorites-delete:hover,
 .favorites-rows .research-bookmark.icon-button:hover {
   background: light-dark(rgb(181 54 48 / 0.1), rgb(255 138 128 / 0.14));
-  color: light-dark(#b53630, #ff8a80);
+  color: var(--danger);
 }
 
 .favorites-rows .research-bookmark.icon-button:hover .icon {

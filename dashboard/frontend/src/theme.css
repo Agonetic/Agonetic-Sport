@@ -26,6 +26,16 @@
   --media-64: 64px;
   --media-96: 96px;
 
+  /* Charts (docs/DESIGN.md). `--club`: who the page is about, from its crest (useCrestColours); ink when nobody is.
+   * `--chart-other`: what it is compared with. `--chart-rest`: the many behind. */
+  --club: var(--ink-strong);
+  --chart-other: light-dark(#8a8b86, #7c7f86);
+  --chart-rest: light-dark(#c3c3bd, #484b52);
+  /* The one green and the one red: a result, or a gap with a sign. The red is --danger. */
+  --win: light-dark(#157047, #58d4a0);
+  --pitch: var(--bg);
+  --pitch-line: color-mix(in srgb, var(--ink) 26%, transparent);
+
   --radius-xs: 4px;
   --radius-sm: 6px;
   --radius: 10px;

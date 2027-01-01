@@ -111,7 +111,7 @@
   "record.findDoubt": "chance that a perfect model would look worse",
   "record.findGain": "error against someone who only knows the averages",
   "record.findRight": "of favourites won, over {count} matches",
-  "record.off": "In orange, the gap goes beyond chance. Above the diagonal, we are too cautious.",
+  "record.off": "In red, the gap goes beyond chance. Above the diagonal, we are too cautious.",
   "record.true": "No gap goes beyond what chance would give a perfect model.",
   "record.note": "Kick-off forecasts, worked out again on {date} with the present model: they were not archived before the matches.",
   "record.quiz": "Beat the model",

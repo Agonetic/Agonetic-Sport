@@ -2,13 +2,8 @@
 // After Crystal Palace–Arsenal (27 Dec 2026), set MATCH_PREVIEW_URL to the path or URL
 // of an upcoming league game with forecasts, players and previous meetings.
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { reviewScreens } from "./three-screens.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium, webkit, devices } = require(
-  process.env.PLAYWRIGHT_CORE || "playwright-core",
-);
 const [
   ,
   ,
@@ -24,30 +19,11 @@ match.searchParams.set("view", "context");
 match.searchParams.delete("preview");
 const id = match.searchParams.get("id");
 assert.ok(id, "MATCH_PREVIEW_URL must identify an upcoming match");
-await mkdir(dir, { recursive: true });
 
-for (const width of [1440, 390, 320]) {
-  const mobile = width < 600;
-  const browser = await (mobile ? webkit : chromium).launch();
-  try {
-    const page = await browser.newPage({
-      ...(mobile ? devices["iPhone 13"] : {}),
-      viewport: { width, height: mobile ? 844 : 960 },
-      locale: "fr",
-      colorScheme: mobile ? "light" : "dark",
-    });
-    const errors = [];
-    page.on("pageerror", (e) => errors.push(e.message));
-    await page
-      .context()
-      .addCookies([{ name: "vega.lang", value: "fr", url: match.origin }]);
-    await page.addInitScript(() =>
-      localStorage.setItem(
-        "vega.consent.v1",
-        JSON.stringify({ measurement: false, at: new Date().toISOString() }),
-      ),
-    );
-    const click = (node) => (mobile ? node.tap() : node.click());
+await reviewScreens(
+  match.origin,
+  dir,
+  async ({ page, width, mobile, click, pageErrors: errors }) => {
     const card = (name) => page.locator('[data-preview="' + name + '"]');
     const nav = page.getByRole("navigation", { name: "Contexte", exact: true });
     const button = (parent, name) =>
@@ -210,7 +186,5 @@ for (const width of [1440, 390, 320]) {
     await check(null, "Pronostic", likely);
     assert.deepEqual(errors, []);
     console.log("PASS match preview", width, id);
-  } finally {
-    await browser.close();
-  }
-}
+  },
+);

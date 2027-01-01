@@ -85,7 +85,7 @@ try {
   const file = await page.request.get(new URL(dataPath, origin).href);
   assert.ok(file.ok());
   const { matches, credits } = await file.json();
-  assert.equal(Object.keys(matches).length, 36);
+  assert.equal(Object.keys(matches).length, 95);
   assert.equal(credits, "/data/league-goals-credits.txt");
   const issue = await page.request.get(new URL(credits, origin).href);
   assert.ok(issue.ok());

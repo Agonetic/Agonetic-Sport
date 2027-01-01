@@ -1,4 +1,4 @@
-"""This tree as a Deploy reads it, for the deploy tests (test_deploy_flow.py, test_image_identity.py; GH157/GH158).
+"""Offline Deploy fixtures: the tree and package inputs, and captured calls from the stand-ins (GH157/GH158).
 
 `copy_tree` copies the files git would export from this checkout (tracked and untracked-not-ignored, under backend,
 infra and dashboard: the uncommitted change under test included, node_modules and caches left out); `Repo` makes a
@@ -8,12 +8,15 @@ stand-ins stay this checkout's): the product files before a change, to show the 
 """
 import atexit
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = Path(os.environ.get("VEGA_DEPLOY_TREE") or ROOT)
@@ -57,7 +60,8 @@ def git(cwd, *args, env=None):
             "GIT_AUTHOR_NAME": "deploy test", "GIT_AUTHOR_EMAIL": "deploy-test@example.invalid",
             "GIT_COMMITTER_NAME": "deploy test", "GIT_COMMITTER_EMAIL": "deploy-test@example.invalid"}
     done = subprocess.run(["git", *args], cwd=cwd, env={**base, **(env or {})}, capture_output=True, text=True)
-    assert done.returncode == 0, done.stderr
+    if done.returncode:
+        raise AssertionError(done.stderr)
     return done.stdout.strip()
 
 
@@ -109,3 +113,123 @@ class Repo:
     def checkout(self, commit):
         git(self.path, "checkout", "-q", commit)
         self.head = commit
+
+
+class DecisionRepo:
+    """Small commit history for the component selector, without copying the checkout."""
+
+    def __init__(self, path, source):
+        self.path = path
+        self.script = str(source / "infra/aws/deploy_components.py")
+        git(self.path.parent, "init", "-q", "-b", "main", str(path))
+        (path / "backend").mkdir()
+        (path / "backend/Dockerfile.dockerignore").write_text("*\n!backend/vega/**\n")
+        self.live = subprocess.run([sys.executable, self.script, "live-digest"], cwd=path, check=True,
+                                   capture_output=True, text=True).stdout.strip()
+
+    def commit(self, path, text):
+        target = self.path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        git(self.path, "add", ".")
+        git(self.path, "commit", "-q", "-m", path)
+        return git(self.path, "rev-parse", "HEAD")
+
+    def decide(self, deployed, target, *flags, legacy=False):
+        result = subprocess.run(
+            [sys.executable, self.script, "decide", "--git-dir", str(self.path / ".git"), "--target", target,
+             "--deployed-all", deployed, "--deployed-api", deployed, "--deployed-worker", deployed,
+             "--deployed-alerts", deployed, "--deployed-live-sha", "" if legacy else self.live, "--deploy-grants", "3", *flags],
+            cwd=self.path, capture_output=True, text=True,
+        )
+        if result.returncode:
+            raise AssertionError(result.stderr)
+        key, _, component = result.stdout.partition("\n")[0].partition("=")
+        if key != "AUTO_COMPONENT" or not component:
+            raise AssertionError(f"missing component decision: {result.stdout!r}")
+        return component, result.stdout
+
+
+def docker_ready(executable):
+    return bool(executable) and subprocess.run([executable, "info"], capture_output=True, timeout=60).returncode == 0
+
+
+def deploy_functions(script, *names):
+    """The named shell functions, extracted from the script under test in caller order."""
+    bodies = []
+    for name in names:
+        found = re.search(rf"(?m)^{re.escape(name)}\(\) \{{.*?\n\}}", script, re.S)
+        if not found:
+            raise AssertionError(f"{name}() missing from deploy.sh")
+        bodies.append(found.group(0))
+    return "\n".join(bodies)
+
+
+def run_ecs_wait(script, *, cwd=None, **env):
+    """Run an extracted ECS wait with the caller's scripted aws or call function."""
+    return subprocess.run(["bash", "-c", script], cwd=cwd, capture_output=True, text=True, timeout=15,
+                          env={"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin", **env})
+
+
+def read_calls(tmp):
+    log = tmp / "calls.log"
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def option_values(argv, flag):
+    """Values after the first occurrence of flag, up to the next option."""
+    for value in argv[argv.index(flag) + 1:]:
+        if value.startswith("--"):
+            break
+        yield value
+
+
+def stack_parameters(argv):
+    overrides = {}
+    for pair in option_values(argv, "--parameter-overrides"):
+        key, _, value = pair.partition("=")
+        overrides[key] = value
+    return overrides
+
+
+class CapturedRun:
+    def __init__(self, done, calls, state):
+        self.code, self.out, self.err, self.calls, self.state = done.returncode, done.stdout, done.stderr, calls, state
+        self.log = done.stdout + done.stderr
+
+    def aws(self, service, op):
+        return [c["argv"] for c in self.calls if c["tool"] == "aws" and c["argv"][:2] == [service, op]]
+
+    def deployments(self, stack):
+        return [a for a in self.aws("cloudformation", "deploy") if a[a.index("--stack-name") + 1] == stack]
+
+
+def write_package(root, kind, handler, *, certificate=None):
+    folder = root / kind
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "tmp.zip"
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("index.mjs", handler)
+        if certificate is not None:
+            z.writestr("rds-ca.pem", certificate)
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    final = folder / f"{digest}.zip"
+    path.replace(final)
+    return {"filename": final.name, "path": f"{kind}/{final.name}", "sha256": digest, "size": len(raw)}
+
+
+def package_bundle(root, commit, *, handlers=None, certificate="CERT\n"):
+    """Build the four deploy placeholders by default, or supplied handlers for offline verification."""
+    if handlers is None:
+        handlers = {
+            kind: f"export async function handler() {{ return {{ statusCode: 404, ok: false, code: 'NOT_CONFIGURED' }}; }}\n// {kind}\n"
+            for kind in ("api", "live", "account-front", "account-store")
+        }
+    packages = {}
+    for kind, code in handlers.items():
+        cert = certificate if kind in ("api", "account-store") else None
+        packages[kind] = write_package(root, kind, code, certificate=cert)
+    manifest = {"schema": 1, "commit": commit, "packages": packages}
+    (root / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    return packages

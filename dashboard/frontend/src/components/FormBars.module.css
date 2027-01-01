@@ -1,8 +1,6 @@
-/* Recent form: thin bars on a faint rail, a hairline curve over their tops (FormBars.jsx).
-   Tones come from the chart tokens (--mq-*) set on the player page. */
+/* Recent form, one column per match (FormBars.jsx). */
 .root {
   position: relative;
-  --form-rail: light-dark(#eef1f5, #1c1f24);
 }
 
 .plot {
@@ -16,9 +14,6 @@
 .base {
   stroke: var(--grid);
 }
-.rail {
-  fill: var(--form-rail);
-}
 .average {
   stroke: var(--muted-light);
   stroke-width: 1;
@@ -28,18 +23,6 @@
   fill: var(--muted);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
-}
-.curve {
-  fill: none;
-  stroke: var(--accent);
-  stroke-opacity: 0.75;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-}
-.dot {
-  fill: var(--bg);
-  stroke: var(--accent);
-  stroke-width: 1.5;
 }
 .value {
   fill: var(--ink);
@@ -137,10 +120,10 @@
   background: var(--muted-light);
 }
 .score i[data-result="V"] {
-  background: var(--accent);
+  background: var(--win);
 }
 .score i[data-result="D"] {
-  background: light-dark(#aa3d43, #e98c91);
+  background: var(--danger);
 }
 .date {
   color: var(--muted-light);

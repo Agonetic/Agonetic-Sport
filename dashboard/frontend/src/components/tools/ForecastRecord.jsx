@@ -130,7 +130,7 @@ function Curve({ bands, picked, onPick }) {
                       x2={x(b.said)}
                       y1={y(b.low)}
                       y2={y(b.high)}
-                      stroke={off ? "var(--an-b)" : "var(--an-a)"}
+                      stroke={off ? "var(--danger)" : "var(--an-a)"}
                       strokeWidth="3"
                       strokeLinecap="round"
                       opacity=".5"
@@ -145,7 +145,7 @@ function Curve({ bands, picked, onPick }) {
                             b.count / Math.max(...bands.map((q) => q.count)),
                           )
                       }
-                      fill={off ? "var(--an-b)" : "var(--an-a)"}
+                      fill={off ? "var(--danger)" : "var(--an-a)"}
                       stroke="var(--bg)"
                       strokeWidth="2"
                     />

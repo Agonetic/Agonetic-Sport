@@ -7,13 +7,9 @@ Documented failure modes & edge cases verified below:
 - FM-L7-2: Club Elo v2 goal-margin monotonicity, 5-goal cap, W_m=1 on draws, legacy opt-out.
 - FM-L7-3: Club Elo v2 strictly causal per-league pooled home advantage, [15, 115] bounds,
   neutral matches excluded from league home-edge accumulator, 8-tuple fallback.
-- FM-L7-4: forecast-v4 fit_attack_defense default ridge=1.50 regularization, 9-tuple xG blend
-  (0.45 goals + 0.55 xG) with exact integer-goal Dixon-Coles rho, invalid/missing xG fallback,
-  7-tuple backward compatibility.
-- FM-L7-5: forecast-v4 hybrid_rates geometric blend, neutral symmetry, and refresh() wiring
-  with MODEL_VERSION='forecast-v4' and non-double-counted probable-lineup shifts.
-- FM-L7-6: forecast-v4 simulate() & simulate_cup() hybrid parity (_replays == _league_replays)
-  and probability simplex invariants.
+- FM-L7-4: attack/defence shrinkage, xG blend and finite estimates with missing or invalid xG.
+- FM-L7-5: geometric blend of hybrid rates and neutral-ground symmetry.
+- FM-L7-6: league projections agree with seeded replays and position probabilities sum to one.
 - FM-L7-7: Numpy-lazy import invariant preserved for probable & power.
 """
 
@@ -110,7 +106,7 @@ class Lot7ClubEloV2Test(unittest.TestCase):
 class Lot7ForecastV4Test(unittest.TestCase):
     """FM-L7-4..FM-L7-7: forecast-v4 (F4) ridge=1.50, xG-blended A/D, 50/50 hybrid, projections."""
 
-    def test_l7_4_model_version_and_ad_ridge_xg_blend_with_integer_rho(self):
+    def test_l7_4_ad_ridge_xg_blend_and_finite_estimates(self):
         base = date(2026, 12, 1)
         # Small-sample club C_SMALL won 4-0 once: ridge=1.50 shrinks attack strictly more than ridge=0.05
         matches_small = [

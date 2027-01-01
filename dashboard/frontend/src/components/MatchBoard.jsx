@@ -356,11 +356,6 @@ function PitchLines({ tall }) {
       aria-hidden="true"
     >
       <g transform={tall ? "matrix(0 -1 1 0 0 105)" : undefined}>
-        <path
-          className={s.mown}
-          strokeWidth="10.5"
-          d="M5.25 0V68M26.25 0V68M47.25 0V68M68.25 0V68M89.25 0V68"
-        />
         <path d="M.2.2H104.8V67.8H.2ZM52.5 0V68M0 13.84H16.5V54.16H0M0 24.84H5.5V43.16H0M105 13.84H88.5V54.16H105M105 24.84H99.5V43.16H105M16.5 26.69A9.15 9.15 0 0 1 16.5 41.31M88.5 26.69A9.15 9.15 0 0 0 88.5 41.31" />
         <circle cx="52.5" cy="34" r="9.15" />
       </g>

@@ -111,7 +111,7 @@
   "record.findDoubt": "de probabilidad de que un modelo perfecto pareciera peor",
   "record.findGain": "de error frente a alguien que solo conoce las medias",
   "record.findRight": "de los favoritos ganaron, en {count} partidos",
-  "record.off": "En naranja, la diferencia supera el azar. Por encima de la diagonal, somos demasiado prudentes.",
+  "record.off": "En rojo, la diferencia supera el azar. Por encima de la diagonal, somos demasiado prudentes.",
   "record.true": "Ninguna diferencia supera lo que el azar daría a un modelo perfecto.",
   "record.note": "Pronósticos del saque inicial, recalculados el {date} con el modelo actual: no se archivaron antes de los partidos.",
   "record.quiz": "Hazlo mejor que el modelo",

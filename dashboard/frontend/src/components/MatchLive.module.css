@@ -301,7 +301,7 @@
   letter-spacing: 0.02em;
 }
 .deltaPos {
-  color: light-dark(#0f8a5f, #34d399);
+  color: var(--win);
   font-weight: 650;
 }
 .deltaNeg {
@@ -344,7 +344,7 @@
   font-weight: 650;
 }
 .tpValue em {
-  color: light-dark(#0f8a5f, #34d399);
+  color: var(--win);
   font-style: normal;
   font-weight: 600;
 }
@@ -572,7 +572,7 @@
   opacity: 0.45;
 }
 .subIn {
-  fill: light-dark(#1a8f4c, #6ddf9c);
+  fill: var(--win);
 }
 .subOut {
   fill: var(--danger);
@@ -661,7 +661,7 @@
   border-radius: 50%;
 }
 .scored {
-  background: light-dark(#1a8f4c, #6ddf9c);
+  background: var(--win);
 }
 .missedKick {
   border: 2px solid var(--danger);

@@ -26,11 +26,9 @@ html[data-theme="light"]
   padding-top: 10px;
   --overview-gap: clamp(16px, 1.8vw, 26px);
   --overview-panel: light-dark(#f5f6f7, #191b1e);
-  --overview-blue: light-dark(#236399, #90c5ff);
   --overview-line: light-dark(#dce0e5, #303338);
   --overview-secondary: light-dark(#545c69, #acb2bc);
   --overview-hero: 120px;
-  --home-win: light-dark(#157047, #58d4a0);
   font-variant-numeric: tabular-nums;
   .home-bento {
     gap: var(--overview-gap);
@@ -195,10 +193,7 @@ html[data-theme="light"]
   justify-content: center;
 }
 :root main.workspace.home-page .home-shot-map {
-  border-radius: 7px;
-  background:
-    repeating-linear-gradient(90deg, transparent 0 10%, #ffffff04 10% 20%),
-    light-dark(#eef6f1, #152725);
+  background: var(--pitch);
 }
 
 /* The club identities stay aligned across unequal goal lists. */
@@ -278,9 +273,6 @@ html[data-theme="light"]
     text-decoration: underline;
     text-underline-offset: 3px;
     color: var(--ink-strong);
-  }
-  .home-stat-track {
-    background: var(--overview-line);
   }
   .home-stat-bar > b {
     font-weight: 550;
@@ -473,7 +465,7 @@ html[data-theme="light"]
   justify-content: space-between;
 }
 .home-page .home-motw-content .home-stat-track {
-  height: 4px;
+  height: 8px;
 }
 .home-page .home-motw-content .home-shot-hit,
 .home-page .home-xg-race[role="slider"] {
@@ -611,7 +603,7 @@ html[data-theme="light"]
   object-fit: contain;
 }
 .home-page .home-potw-bar:has(i.is-current) b {
-  color: var(--home-win);
+  color: var(--ink-strong);
 }
 @media (min-width: 980px) and (max-width: 1180px) {
   .home-page .home-potw .home-potw-form li i {
@@ -670,8 +662,8 @@ html[data-theme="light"]
     overflow: hidden;
     background: linear-gradient(
       110deg,
-      color-mix(in srgb, var(--home-win) 17%, transparent),
-      color-mix(in srgb, var(--home-win) 7%, transparent)
+      color-mix(in srgb, var(--club) 14%, transparent),
+      color-mix(in srgb, var(--club) 5%, transparent)
     );
   }
   .home-potw-ghost {
@@ -826,7 +818,7 @@ html[data-theme="light"]
     letter-spacing: -0.05em;
     line-height: 1;
     font-weight: 680;
-    color: var(--overview-blue);
+    color: var(--ink-strong);
   }
   .home-number .home-kicker,
   .home-columns {
@@ -836,9 +828,6 @@ html[data-theme="light"]
     font-weight: 570;
     letter-spacing: 0.045em;
     color: var(--overview-secondary);
-  }
-  .home-number .home-kicker::before {
-    display: none;
   }
   .home-number-copy {
     display: grid;
@@ -1116,12 +1105,10 @@ html[data-theme="light"]
     border: none;
     padding: 0;
     background: none;
+    color: var(--ink-strong);
     font-size: 16px;
     font-weight: 620;
     letter-spacing: -0.015em;
-  }
-  .home-standouts .home-grade[data-high] {
-    color: var(--home-win);
   }
 }
 
@@ -1488,9 +1475,6 @@ html[data-theme="light"]
       font-size: 13.5px;
       gap: 5px;
       min-width: 0;
-    }
-    .home-kicker::before {
-      flex: none;
     }
     .home-kicker-meta {
       font-size: 10.5px;

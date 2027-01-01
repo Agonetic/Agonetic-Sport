@@ -107,20 +107,6 @@
   font-weight: 500;
   white-space: nowrap;
 }
-.pc-rating.is-high {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-}
-.pc-rating.is-high strong,
-.pc-rating.is-high small {
-  color: var(--accent-dark);
-}
-.pc-rating.is-high small {
-  border-color: var(--accent-line);
-}
-.pc-rating.is-low strong {
-  color: var(--danger);
-}
 .pc-fixture {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);

@@ -119,6 +119,9 @@ test("standings: a finished season played in groups, from its matches, once none
   assert.deepEqual([body.source, body.format, body.season, body.competition], ["Vega", "split", "2025-2026", "1. liga"]);
   assert.deepEqual(body.tables.map((t) => [t.stage, t.name, t.rows.length]), [["playoffs", "Championship Round", 6], ["playoffs", "Relegation Round", 6], ["regular", "", 12]]);
   assert.deepEqual(body.tables[1].rows.map((r) => [r.position, r.name, r.played]).at(0), [7, "Slovak 07", 32]);
+  const snapshot = await get("/api/cup-snapshot?kind=standings&competition=l_4MU9Yh&season=2025-2026");
+  assert.equal(snapshot.response.status, 200);
+  assert.deepEqual(snapshot.body.tables, body.tables);
   assert.equal((await get("/api/standings?competition=l_4MU9Yh&season=2019-2020")).response.status, 404);
 });
 

@@ -1,41 +1,17 @@
 /* Home page: matchday bento built on the theme tokens of theme.css. */
 :root,
 html[data-theme="dark"] {
-  --home-win: #3ccf8e;
+  --home-win: var(--win);
   --home-draw: #6e7581;
-  --home-loss: #ff8a80;
-  --home-c1: #7fb0ff;
-  --home-c2: #f2c14e;
-  --home-c3: #3ccf8e;
-  --home-c4: #e58cf2;
-  --home-c5: #ff9f6b;
-  --home-c6: #6ed4d4;
+  --home-loss: var(--danger);
 }
 html[data-theme="light"] {
-  --home-win: #14935b;
   --home-draw: #a3adba;
-  --home-loss: #b53630;
-  --home-c1: #1d6fd6;
-  --home-c2: #b07c00;
-  --home-c3: #14935b;
-  --home-c4: #a43fb8;
-  --home-c5: #c45a1c;
-  --home-c6: #0c8181;
 }
 .home-kicker {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-}
-.home-kicker::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.home-kicker-green::before {
-  background: var(--home-win);
 }
 .home-meta {
   display: inline-flex;
@@ -425,9 +401,11 @@ html[data-theme="light"] {
   justify-content: flex-end;
 }
 .home-stat-track.is-home i {
+  border-radius: 3px 0 0 3px;
   background: var(--home);
 }
 .home-stat-track.is-away i {
+  border-radius: 0 3px 3px 0;
   background: var(--away);
 }
 .home-motw-actions {
@@ -461,7 +439,7 @@ html[data-theme="light"] {
 }
 .home-motm > b {
   margin-left: auto;
-  color: var(--home-win);
+  color: var(--ink-strong);
   letter-spacing: -0.02em;
 }
 .home-potw {
@@ -511,9 +489,6 @@ html[data-theme="light"] {
 .home-potw-big b {
   display: block;
   color: var(--ink-strong);
-}
-.home-potw-big div:first-child b {
-  color: var(--home-win);
 }
 .home-potw-season {
   margin: 0;
@@ -780,7 +755,7 @@ a.home-tick-team:hover span:not(.crest),
 }
 .home-potw-bar:hover i,
 .home-potw-bar:focus-visible i {
-  background: var(--home-win);
+  background: var(--club);
 }
 .home-potw-bar:focus-visible {
   outline: 2px solid var(--accent);
@@ -788,10 +763,10 @@ a.home-tick-team:hover span:not(.crest),
 }
 .home-potw-form li i {
   width: 100%;
-  background: color-mix(in srgb, var(--home-win) 35%, var(--surface-subtle));
+  background: var(--chart-rest);
 }
 .home-potw-form li i.is-current {
-  background: var(--home-win);
+  background: var(--club);
 }
 
 /* Best defence */

@@ -341,11 +341,11 @@
   font-variant-numeric: tabular-nums;
 }
 :root .power-ranking-page .power-delta-up {
-  color: light-dark(#0f8a5f, #34d399);
+  color: var(--win);
   font-weight: 500;
 }
 :root .power-ranking-page .power-delta-down {
-  color: light-dark(#c0272d, #f87171);
+  color: var(--danger);
   font-weight: 500;
 }
 :root .power-ranking-page .power-delta-flat {
@@ -370,12 +370,12 @@
   color: var(--muted);
 }
 :root .power-ranking-page .power-record b[data-r="V"] {
-  background: color-mix(in srgb, light-dark(#0f8a5f, #34d399) 16%, transparent);
-  color: light-dark(#0f8a5f, #34d399);
+  background: color-mix(in srgb, var(--win) 16%, transparent);
+  color: var(--win);
 }
 :root .power-ranking-page .power-record b[data-r="D"] {
-  background: color-mix(in srgb, light-dark(#c0272d, #f87171) 16%, transparent);
-  color: light-dark(#c0272d, #f87171);
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
 }
 :root .power-ranking-page .power-nation-flag {
   display: inline-grid;

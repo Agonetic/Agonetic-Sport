@@ -1,3 +1,23 @@
+# One art direction (1 January 2027, `claude/charte-graphique`)
+
+- Question (owner): one chart has a style, the site has ten others, the e-mails another: it does not look professional. Write somewhere that it has to stay the same everywhere.
+- What was there: about 750 colours written by hand in 91 files, seven grounds for a pitch, eight blues for « the main series », a bar from 2 to 10 px thick, two bubbles. No page said which one was right, so each new screen made its own.
+- Done: `docs/DESIGN.md` says it in one rule (colour says who we are talking about, the rest is ink or grey), `AGENTS.md` sends every session there, and a test refuses a colour written by hand.
+- Nothing changes on the site yet: the charts that do not follow the rule are named at the end of the guide, to redraw with the owner's approval.
+- Trap: the test holds a number for each file, never an exact count, and it knows the two files of the assistant that are not on `main` yet: two green pull requests merged one after the other do not turn `main` red.
+
+# A crowd on the players' and the clubs' pages (1 January 2027, `claude/kept-pages-in-a-crowd`)
+
+- Question (owner): every page in 2 to 3 s whatever the crowd. 4,100 visitors in ten seconds were sent to the public API on 1 January: the live match held, 40 % of the players' pages and 27 % of the clubs' had a hole.
+- Why: the base was asked for 28 to 32 things at once on two processors for sixteen seconds. Its average over the minute said 39 %. A player's page kept ready still cost it up to 25 ms, to check at each visit that nothing had moved.
+- Done: the calculator does that check in turns, and a visit reads one row. The clubs' seasons and the lists of the players of one position are kept ready too (`agg.kept_reads`, migration 372), at their usual addresses: nothing changes in the site.
+- The price: after a goal, a club's season may be a minute late (fifteen at most, if the calculator stops) and a player's page some minutes (thirty at most).
+- On paper, the same crowd then opens every page whole, and twice that crowd too. To be sent again once online.
+- Trap: a club's page does not name the first page in its HTML and names it in the browser. Keyed on the address as it is, the reads of the HTML would never have found theirs, without any error; the test that has the site itself write the addresses saw it.
+- A reviewer found that after a stop of the calculator, answers hours old came back for some minutes: the time is now counted from the last moment an answer was known to be right.
+- To see that it lives: the worker writes `kept reads ready clubs=… lists=… players=…` every ten minutes.
+- To put online: a full Deploy, for the worker and the API. No change of the site.
+
 # A comparison in Claude says what its figures are counted by (1 January 2027, `claude/mcp-comparaison-par-90`)
 
 - Seen on the owner's capture of Claude: « Buts » 1.09 and 0.96 on our chart, 25 and 22 in Claude's own table, and nothing that said « par 90 minutes ».
@@ -664,3 +684,11 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - hugo: « les prix doivent être en rouble », then « met en rouble, on va trouver une solution ». Plus 599 ₽ a month, 5 990 ₽ a year; Pro 1 790 ₽ and 17 900 ₽: the euro's prices at the Bank of Russia's rate of the day (88.50), rounded. They live in `src/services/visitor-offer.js`, shown and never charged: nothing changed in Stripe.
 - Nothing is sold there: Stripe says a card issued in Russia will not pass and does not take Mir, and the Union forbids its companies to connect to Mir or SBP since 25 January 2026 (Regulation 833/2014, article 5ac). The buttons say « Pas encore en vente », the trial and the terms of a sale leave; a free account and an own subscription stay.
 - The pages are one file for every country: the proxy sends Russia to a page of its own for `/offres`, and a session cookie (`vega.country`) tells the browser for the price on a lock. The terms of sale keep their euros as long as nothing is sold in roubles.
+
+# Every chart follows the one art direction (1 January 2027, `claude/graphiques-une-regle`, on the beta first)
+
+- hugo chose, on an image of five real screens: « La couleur du club, le reste en gris ». `docs/DESIGN.md` holds the rule; this branch applies it to the home page, the page of a match before and after it, the pages of a player and a club, the competitions, the calendar, the rankings and the comparison of two players.
+- Shared now instead of redrawn per page: `--club` (ink when no club is set), `--chart-other`, `--chart-rest`, `--win` beside `--danger`, `--pitch` and `--pitch-line`. Some ten greens and reds written by hand are gone.
+- `useCrestColours(club)` with one argument gives `--club`; with two it still gives both sides, so a second club not loaded yet must be passed as `null`.
+- A yellow crest gives its next colour (`clubColour`): yellow cannot be read on paper and looks like a card.
+- Left for later, named in `docs/DESIGN.md`: the thin bars of a match's statistics, some tracks, the nations.

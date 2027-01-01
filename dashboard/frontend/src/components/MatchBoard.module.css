@@ -5,8 +5,8 @@
   --rule: color-mix(in srgb, var(--ink-strong) 12%, var(--bg));
   --one: color-mix(in srgb, var(--home) 86%, var(--ink-strong));
   --two: color-mix(in srgb, var(--away) 86%, var(--ink-strong));
-  --grass: light-dark(#d9e6ec, #14222b);
-  --grass-line: light-dark(#93a8b3, #4d6070);
+  --grass: var(--pitch);
+  --grass-line: var(--pitch-line);
   --caution: light-dark(#dca51b, #f1c84b);
   --dismissal: light-dark(#c8372d, #ef6a5e);
   display: grid;
@@ -258,10 +258,6 @@
   fill: none;
   stroke: var(--grass-line);
   stroke-width: 0.22;
-}
-.pitchLines .mown {
-  stroke: light-dark(rgb(255 255 255 / 0.32), rgb(255 255 255 / 0.028));
-  stroke-width: 10.5;
 }
 .shot {
   position: absolute;

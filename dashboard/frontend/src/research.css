@@ -409,7 +409,7 @@
   background: var(--accent-soft);
 }
 .context-score[data-result="D"] {
-  color: light-dark(#aa3d43, #e98c91);
+  color: var(--danger);
 }
 .context-players {
   display: grid;

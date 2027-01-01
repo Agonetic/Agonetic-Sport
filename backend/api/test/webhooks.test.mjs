@@ -95,12 +95,11 @@ test("extractMatchKey handles match.finished, match.status, and match.lineups", 
 });
 
 test("createWebhookHandler enforces HTTP contract, size cap, and secret configuration", async () => {
-  const logs = [];
   const handler = createWebhookHandler({
     getSecrets: async () => ["whsec_1"],
     enqueue: async () => "queued",
     now: () => 1_765_000_000_000,
-    log: (obj) => logs.push(obj),
+    log: () => {},
   });
 
   assert.equal((await handler({ version: "1.0" })).statusCode, 400);
@@ -273,60 +272,26 @@ test("createWebhookHandler rejects bad signatures, malformed payloads, and enque
   // Missing signature -> 401
   assert.equal((await handler(makeEvent({ body: "{}" }))).statusCode, 401);
 
+  async function expectStatus(body, status) {
+    const headers = { "x-pitchapi-signature": sign("whsec_secret", nowSec, body) };
+    const response = await handler(makeEvent({ body, headers }));
+    assert.equal(response.statusCode, status, body);
+  }
+
   // Invalid JSON with valid signature -> 400
   const badJson = "{not-json";
-  assert.equal(
-    (
-      await handler(
-        makeEvent({
-          body: badJson,
-          headers: { "x-pitchapi-signature": sign("whsec_secret", nowSec, badJson) },
-        }),
-      )
-    ).statusCode,
-    400,
-  );
+  await expectStatus(badJson, 400);
 
   // Missing event fields -> 400
   const missingFields = JSON.stringify({ id: "", type: "match.finished" });
-  assert.equal(
-    (
-      await handler(
-        makeEvent({
-          body: missingFields,
-          headers: { "x-pitchapi-signature": sign("whsec_secret", nowSec, missingFields) },
-        }),
-      )
-    ).statusCode,
-    400,
-  );
+  await expectStatus(missingFields, 400);
 
   // Invalid match key -> 400
   const badMatch = JSON.stringify({ id: "evt_bad", type: "match.status", data: { id: "bad_key" } });
-  assert.equal(
-    (
-      await handler(
-        makeEvent({
-          body: badMatch,
-          headers: { "x-pitchapi-signature": sign("whsec_secret", nowSec, badMatch) },
-        }),
-      )
-    ).statusCode,
-    400,
-  );
+  await expectStatus(badMatch, 400);
 
   // Enqueue failure -> 500 so PitchAPI retries
   shouldFailEnqueue = true;
   const goodBody = JSON.stringify({ id: "evt_retry", type: "match.status", data: { id: "m_08LEIz" } });
-  assert.equal(
-    (
-      await handler(
-        makeEvent({
-          body: goodBody,
-          headers: { "x-pitchapi-signature": sign("whsec_secret", nowSec, goodBody) },
-        }),
-      )
-    ).statusCode,
-    500,
-  );
+  await expectStatus(goodBody, 500);
 });

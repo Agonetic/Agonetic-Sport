@@ -529,10 +529,7 @@ function Report({ row, sort, mode, summaryRows, detail, back }) {
             <span>{metric(m.key, t)}</span>
             <i>
               {m.percentile != null && (
-                <i
-                  data-high={m.percentile >= 75}
-                  style={{ width: m.percentile + "%" }}
-                />
+                <i style={{ width: m.percentile + "%" }} />
               )}
             </i>
             <b>{fmt(m.percentile)}</b>

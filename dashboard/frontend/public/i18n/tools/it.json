@@ -111,7 +111,7 @@
   "record.findDoubt": "di probabilità che un modello perfetto sembri peggiore",
   "record.findGain": "di errore rispetto a chi conosce solo le medie",
   "record.findRight": "dei favoriti ha vinto, su {count} partite",
-  "record.off": "In arancione, lo scarto supera il caso. Sopra la diagonale, siamo troppo prudenti.",
+  "record.off": "In rosso, lo scarto supera il caso. Sopra la diagonale, siamo troppo prudenti.",
   "record.true": "Nessuno scarto supera ciò che il caso darebbe a un modello perfetto.",
   "record.note": "Pronostici del calcio d’inizio, ricalcolati il {date} con il modello attuale: non sono stati archiviati prima delle partite.",
   "record.quiz": "Fai meglio del modello",

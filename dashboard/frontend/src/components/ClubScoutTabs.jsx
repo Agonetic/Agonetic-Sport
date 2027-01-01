@@ -1691,11 +1691,11 @@ export function Squad({ dossier, detailState }) {
           </div>
           <div className={c.trendLegend} style={{ marginTop: 10 }}>
             <span>
-              <i style={{ background: "var(--accent)" }} />{" "}
+              <i style={{ background: "var(--club)" }} />{" "}
               {td("club.shots.fig.goals")}
             </span>
             <span>
-              <i style={{ background: "var(--mq-series-3)" }} />{" "}
+              <i style={{ background: "var(--chart-other)" }} />{" "}
               {td("club.squad.assistsLegend")}
             </span>
           </div>

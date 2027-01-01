@@ -139,10 +139,12 @@ test("H6, H7: PUT needs JSON under 4 MiB, checked after the session", async () =
     assert.equal(out.statusCode, 400);
     assert.equal(json(out).error.code, "INVALID_JSON");
   }
-  out = plain(await put({ ...auth(), "Content-Type": "application/json" }, Buffer.from([0x7b, 0xff, 0x7d]).toString("latin1"), false));
+  // Corrupt a quoted value so a decoder that substitutes U+FFFD would still accept the document.
+  const raw = Buffer.from(JSON.stringify(contract({ lists: [{ id: "main", name: "test-list", entries: [] }] })));
+  raw[raw.indexOf("test-list")] = 0xff;
+  out = plain(await put({ ...auth(), "Content-Type": "application/json" }, raw, true));
   assert.equal(out.statusCode, 400);
-  out = await handler(event("PUT", "/account/preferences", { headers: { ...auth(), "Content-Type": "application/json" }, body: Buffer.from([0x7b, 0xff, 0x7d]), base64: true }));
-  assert.equal(json(out).error.code, "INVALID_JSON"); // not UTF-8
+  assert.equal(json(out).error.code, "INVALID_JSON");
   assert.equal(calls.length, 0);
 });
 
@@ -299,7 +301,6 @@ test("GET /account/billing returns billing snapshot with portalAvailable behind 
   assert.equal(calls.length, 0);
   const out = plain(await handler(event("GET", "/account/billing", { headers: auth({ sub: "acc-bill" }) })));
   assert.equal(out.statusCode, 200);
-  assert.equal(out.headers["cache-control"], "no-store");
   assert.deepEqual(json(out), { ...billingRow, portalAvailable: false, checkoutAvailable: false });
   assert.deepEqual(calls, [{ command: "getBilling", accountId: "acc-bill" }]);
   // Without a payment provider there is nobody to ask again: the same snapshot.

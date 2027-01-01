@@ -170,9 +170,7 @@ test("B4 B5 two statements, one on a 304, and a new version with each result of 
   assert.equal(first.statements.length, 2);
   const again = await ask(path, { "if-none-match": first.etag });
   assert.deepEqual([again.status, again.statements.length], [304, 1]);
-  await owner.query("BEGIN");
   await owner.query("INSERT INTO ops.resource_versions(resource_kind,resource_id,version) VALUES ('competition_season',9712,50) ON CONFLICT (resource_kind,resource_id) DO UPDATE SET version=ops.resource_versions.version+1");
-  await owner.query("COMMIT");
   const changed = await on(FEBRUARY)(path, { "if-none-match": first.etag });
   assert.equal(changed.status, 200);
   assert.notEqual(changed.etag, first.etag);

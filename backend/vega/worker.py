@@ -571,6 +571,7 @@ class Worker:
         self._home_snapshots = None  # which home is kept ready next, and when (home_snapshots.Keeper)
         self._match_pages = None  # which finished match's page is kept ready next, and when (match_pages.Keeper)
         self._player_pages = None  # whose page is kept ready next, and when (player_pages.Keeper)
+        self._kept_reads = None  # which club's season or list is kept ready next, and when (kept_reads.Keeper)
         self._highlights = None  # when official YouTube highlights were last polled (highlights.refresh)
         self._highlights_look = None  # when the matches just played may next be looked at in between
         self._highlights_looked = {}  # when each channel last was
@@ -1193,6 +1194,26 @@ class Worker:
         except Exception as error:
             emit_metric("player_pages", (time.monotonic() - started) * 1000, outcome="error")
             print(f"player pages error={getattr(error, 'code', None) or error_code(error)}", flush=True)
+
+    def kept_reads(self):
+        """The clubs' seasons and the players' comparison groups, kept ready (kept_reads.py): one when it is due. In the
+        calculator's process, as the players' pages."""
+        started = time.monotonic()
+        try:
+            if self._kept_reads is None:
+                from . import kept_reads
+
+                self._kept_reads = kept_reads.keeper()
+            done = self._kept_reads.step(self.calc_conn)
+            if done == "written":
+                emit_metric("kept_reads", (time.monotonic() - started) * 1000, outcome="ok")
+            elif done == "listed":
+                from . import kept_reads
+
+                print(f"kept reads ready {kept_reads.ready(self.calc_conn, self._kept_reads.season)}", flush=True)
+        except Exception as error:
+            emit_metric("kept_reads", (time.monotonic() - started) * 1000, outcome="error")
+            print(f"kept reads error={getattr(error, 'code', None) or error_code(error)}", flush=True)
 
     def list_rows(self):
         """The rows every player list reads, kept in the base's memory (list_rows.py). In the calculator's process: the
@@ -2899,6 +2920,8 @@ def calc_loop(worker, *, stop, every=CALC_EVERY, sleep=time.sleep, clock=time.mo
                 worker.match_pages()
             if hasattr(worker, "player_pages"):
                 worker.player_pages()
+            if hasattr(worker, "kept_reads"):
+                worker.kept_reads()
             tick = clock()
             if tick - last_ideas >= 300 and hasattr(worker, "signing_ideas"):
                 worker.signing_ideas()

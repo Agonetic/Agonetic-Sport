@@ -2,20 +2,11 @@
 // React adds this stylesheet once, when a completed match is first opened.
 export const summaryStyles = /* css */ `
 .match-detail[data-summary] {
-  --ms-blue: #91c3fa;
-  --ms-gold: #f3c384;
-  --ms-green: #78ccaf;
-  --ms-pitch: #16232c;
-  --ms-pitch-line: #70808a;
+  --ms-blue: var(--ink-strong);
+  --ms-gold: var(--chart-other);
+  --ms-green: var(--win);
   --ms-fill: color-mix(in srgb, var(--ink-strong) 6%, var(--bg));
   --ms-line: color-mix(in srgb, var(--ink-strong) 11%, var(--bg));
-}
-html[data-theme="light"] .match-detail[data-summary] {
-  --ms-blue: #2264a9;
-  --ms-gold: #975814;
-  --ms-green: #17775b;
-  --ms-pitch: #e4eef3;
-  --ms-pitch-line: #8496a0;
 }
 .ms-fixture-toggle {
   background: var(--ms-fill); color: var(--muted); display: grid; place-items: center;
@@ -84,8 +75,8 @@ html[data-theme="light"] .match-detail[data-summary] {
 .ms-period button > span + span { display: none; }
 .ms-chart-choice select option { color: var(--ink-strong); background: var(--surface); }
 .ms-chart-choice .icon { position: absolute; pointer-events: none; right: 0; color: var(--muted); }
-.ms-summary [data-side="home"] { --side: color-mix(in srgb,var(--home) 83%,var(--ink-strong)); }
-.ms-summary [data-side="away"] { --side: color-mix(in srgb,var(--away) 83%,var(--ink-strong)); }
+.ms-summary [data-side="home"] { --side: var(--home); }
+.ms-summary [data-side="away"] { --side: var(--away); }
 .ms-gridline { stroke: var(--ms-line); }
 .ms-summary svg [data-side] { color: var(--side); }
 .ms-summary svg [data-shot] { cursor: pointer; outline: 0; }
@@ -127,7 +118,7 @@ html[data-theme="light"] .match-detail[data-summary] {
 .ms-team-name small { color: color-mix(in srgb,var(--ink-strong) 75%,transparent); line-height: 1.4; font-size: 11.5px; text-wrap: balance; }
 .ms-area-grid {
  position:relative; display:grid; grid-template-columns:repeat(8,1fr); grid-template-rows:repeat(6,1fr);
- width:100%; max-width:397px; margin:auto; aspect-ratio:105/68; gap:1.5px; background:var(--ms-pitch);
+ width:100%; max-width:397px; margin:auto; aspect-ratio:105/68; gap:1.5px; background:var(--pitch);
 }
 .ms-control .ms-zones-key small { display:flex; align-items:center; gap:5px; }
 .ms-area-grid > svg { position:absolute; inset:0; pointer-events:none; width:100%; height:100%; color:var(--ink-strong); opacity:.69; }
@@ -192,7 +183,7 @@ html[data-theme="light"] .match-detail[data-summary] {
 .ms-when button:disabled { opacity:.32; cursor:default; }
 .ms-summary .ms-when button { border:1px solid var(--ms-line); }
 .ms-action { flex:1; display:flex; flex-direction:column; }
-.ms-lens { position:relative; flex:1; display:grid; place-items:center; min-height:115px; overflow:hidden; border-radius:6px; background:color-mix(in srgb,var(--ms-pitch) 72%,var(--bg)); }
+.ms-lens { position:relative; flex:1; display:grid; place-items:center; min-height:115px; overflow:hidden; border-radius:6px;  }
 .ms-lens .ms-pitch { display:block; width:100%; max-height:207px; }
 .ms-lens > small { position:absolute; bottom:8px; right:10px; color:var(--ink-strong); font-variant-numeric:tabular-nums; }
 .ms-finish { justify-content:space-between; gap:9px; margin-top:12px; }
@@ -237,9 +228,6 @@ html[data-theme="light"] .match-detail[data-summary] {
 .ms-zoom .ms-control .ms-area-grid { max-width:620px; }
 .ms-control .ms-zones-key { max-width:620px; margin:auto; display:flex; align-items:center; justify-content:space-between; }
 .ms-control .ms-zones-key span { color:var(--side); }
-html[data-theme=light] .ms-summary [data-side] { --side:color-mix(in srgb,var(--home) 62%,var(--ink-strong)); }
-html[data-theme=light] .ms-summary [data-side=away] { --side:color-mix(in srgb,var(--away) 62%,var(--ink-strong)); }
-html[data-theme=light] .ms-summary [data-side=draw] { --side:var(--muted); }
 
 @container(max-width:1120px) {
  .ms-stage { grid-template-columns:minmax(0,1.6fr) minmax(340px,1fr); }

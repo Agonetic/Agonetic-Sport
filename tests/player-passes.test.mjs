@@ -65,3 +65,20 @@ test("the pointer finds the pass under it, and none far from all", () => {
   assert.equal(passNear(passes, { x: 30, y: 33 }), passes[0]);
   assert.equal(passNear(passes, { x: 30, y: 48 }), null);
 });
+
+test("the three progressive thresholds include exact gains on the provider grid", () => {
+  for (const [x, y, ex, ey] of [[1, 41, 29.4, 50], [48.5, 50, 62.9, 45.5], [87, 40, 95, 50]]) {
+    const eligible = (end, marks = 1) => PASS_FILTERS.progressive(one(5, x, y, end, ey, marks));
+    assert.deepEqual([eligible(ex - 0.1), eligible(ex), eligible(ex + 0.1)], [false, true, true]);
+    assert.deepEqual([eligible(ex, 129), eligible(ex, 257)], [false, false]);
+  }
+});
+
+test("a six-metre average route qualifies in either order, a shorter one does not", () => {
+  const count = (end, reverse) => {
+    const rows = Array.from({ length: 7 }, (_, i) => [i, 12, 50, i === 6 ? end : 17.7, 50, 1]);
+    return passRoutes(passesByMatch(read(...(reverse ? rows.reverse() : rows))).get("m_aaaaa1")).length;
+  };
+  for (const reversed of [false, true])
+    assert.deepEqual([17.7, 17.8, 17.9].map(end => count(end, reversed)), [0, 1, 1]);
+});

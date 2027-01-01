@@ -1,0 +1,88 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { React, renderToStaticMarkup, resolveI18nStub } from "./support/render-component.mjs";
+import { tree } from "./support/render-tree.mjs";
+import * as models from "../dashboard/frontend/src/services/analysis-models.js";
+import * as numbers from "../dashboard/frontend/src/services/format.js";
+
+const key = (value) => value;
+const rows = [86, 87, 88].map((grade, i) => ({
+  matchId: i,
+  teamId: 7,
+  minutes: 60,
+  grade,
+  date: "2025-02-01",
+}));
+const matches = rows.map(({ matchId }) => ({ id: matchId, home: { id: 7 }, away: { id: matchId, name: "Team" } }));
+const strength = new Map(matches.map(({ id }) => [id, { score: 1701 + id }]));
+const curves = new Map([
+  [
+    "p",
+    [
+      { age: 21, score: 56, season: "2024/2025" },
+      { age: 22, score: 63, season: "2025/2026" },
+    ],
+  ],
+]);
+const PlayerAnalysis = tree({
+  "i18n/I18nProvider.jsx": { useI18n: () => ({ t: key, td: key, lang: "fr", locale: "fr-FR" }) },
+  "i18n/tools.js": { useTools: () => ({ tl: key }) },
+  "i18n/details-client.js": resolveI18nStub("../i18n/details-client.js"),
+  "hooks/FootballContext.jsx": { useFootballData: () => ({ season: "2025/2026", data: { matches } }) },
+  "hooks/useAgeCurves.js": () => curves,
+  "hooks/useBoxWidth.js": () => [null, 640],
+  "services/club-scout.js": { useEuropeLevels: () => ({ status: "ready", value: { strength } }) },
+  "services/power-ranking.js": { useWholeRanking: () => ({}) },
+  "services/analysis-models.js": models,
+  "services/format.js": numbers,
+  "components/UI.jsx": { Skeleton: ({ label }) => label, Empty: ({ children }) => children },
+  "components/ToolLink.jsx": {},
+  "components/PlanGate.jsx": () => null,
+  "components/HomeCommon.jsx": {},
+  "components/SeasonTip.jsx": ({ children }) => children,
+  "components/SelectPill.jsx": () => null,
+  "components/analysis-boards.jsx": {},
+  "components/analysis-styles.js": { analysisStyles: "" },
+})("components/PlayerAnalysis.jsx").default;
+const render = (props) =>
+  renderToStaticMarkup(
+    React.createElement(PlayerAnalysis, {
+      view: "analysis",
+      id: "p",
+      name: "Player",
+      power: null,
+      shots: [],
+      profile: { rows: [] },
+      ...props,
+    }),
+  );
+
+test("a keeper's incidental shot never links to a hidden finishing chart", () => {
+  const html = render({ profile: { rows: [], role: { group: "G" } }, shots: [{ xg: 0.1 }] });
+  assert.doesNotMatch(html, /analysis.player.findGoals|player-finishing/);
+  assert.match(html, /analysis.player.few/);
+});
+
+test("an unranked forward waits for shots, then gets either the chart or an empty state", () => {
+  const pending = render({ shotsPending: true });
+  assert.match(pending, /id="player-finishing".*ui.loading/);
+  assert.doesNotMatch(pending, /analysis.player.few|analysis.player.findGoals/);
+  const known = render({ shots: [{ xg: 0.1 }] });
+  assert.match(known, /analysis.player.findGoals.*id="player-finishing"/);
+  assert.match(
+    render({
+      shots: [
+        { situation: "penalty", xg: 0.7 },
+        { isOwnGoal: true, xg: 0.1 },
+      ],
+    }),
+    /analysis.player.few/,
+  );
+});
+
+test("grade, opponent rating and age curves keep their fractional tick values", () => {
+  const html = render({ profile: { rows }, power: { score: 63, rank: 1 } });
+  const labels = [...html.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map(([, text]) => text.replace(/\s/g, ""));
+  for (const tick of ["8,5", "9,5", "1701,5", "1702,5", "57,5"])
+    assert.ok(labels.includes(tick), `Missing ${tick} among ${labels.join(" ")}`);
+});

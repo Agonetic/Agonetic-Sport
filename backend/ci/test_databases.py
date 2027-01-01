@@ -127,8 +127,6 @@ def _part_keys(part, lane=None):
     modules = {t.id().split(".", 1)[0] for t in (python_suites.lane(chosen, lane) if lane else chosen)}
     found = set()
     for mod in modules:
-        if mod == "test_ci_zones":
-            continue
         path = TESTS / f"{mod}.py"
         if not path.is_file():
             # Fail safe: create every Python test DB if a discovered module cannot be inspected.

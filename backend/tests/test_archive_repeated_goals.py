@@ -16,6 +16,8 @@ from vega.store import Store
 DSN = os.getenv("VEGA_V2_ARCHIVE_CORRECTIONS_TEST_DSN")
 REPEATS = "repair-archive-repeated-goals"
 HEADERS = "repair-archive-goal-scores"
+GAPS = "repair-archive-goal-gaps"
+CASSEL = "g:fra-coupe-de-france:2022-10-29:2196"
 VEN = "g:fra-coupe-de-france:2021-11-27:2233"
 NORWICH = "g:eng-league-cup:1991-10-09:478"
 MOLDE = "g:nor-eliteserien:2012-10-07:3187"
@@ -121,6 +123,81 @@ class ArchiveRepeatedGoals(unittest.TestCase):
         self.assertEqual(self.cli("--at-most", str(count), "--plan-sha256", retry["plan_sha256"])["updated"], 0)
         self.assertEqual(self.images(), after)
         self.assertEqual(self.x("SELECT count(*) FROM ops.archive_plans").fetchone()[0], 1)
+
+    def cassel(self):
+        self.mode = GAPS
+        self.seed(734496, 1, 2022, 6606, CASSEL, "g:fra-coupe-de-france", "France", "2022-10-29",
+                  (12850, "Pays de Cassel", "US Pays de Cassel", None),
+                  (12929, "CS Chaumontois", "CS Chaumontois", None), (2, 1), 930,
+                  [(75, "Alexis Zmijak", 1, 0, 12850), (90, "Nicolas Bruneel", 2, 0, 12850)], disagreement=True)
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                  VALUES ('team','opta','1yrczgyi4wd5eis94u3coeh3o',12850,true)""")
+        for kind, native, owner in (("match", "2405992a", 734496), ("team", "e0be2f05", 12850),
+                                    ("team", "1c5a1dd7", 12929)):
+            self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                      VALUES (%s,'fbref',%s,%s,true)""", (kind, native, owner))
+            self.x("""INSERT INTO ops.identity_baseline_keys
+                      VALUES (%s,'fbref',%s,%s,true,false,false)""", (kind, native, owner))
+
+    def test_restore_one_equaliser_and_the_full_clock_with_original_owners_and_a_receipt(self):
+        self.cassel()
+        self.assertEqual(self.public(2022)[2], (2, 1, 2))
+        original = self.images()[CASSEL]["events"]
+        keys = "SELECT to_jsonb(p),xmin::text FROM core.provider_ids p ORDER BY entity_type,provider,provider_key"
+        before = self.x(keys).fetchall()
+        self.apply(1)
+        self.assertEqual(self.public(2022), (
+            (2, 1, None, None, None, None, None, None, 3),
+            [("75", "Alexis Zmijak", "Pays de Cassel", 1, 0, None),
+             ("89", "Lucas Depeaux", "CS Chaumontois", 1, 1, None),
+             ("90+3", "Nicolas Bruneel", "Pays de Cassel", 2, 1, None)], (3, 1, 0)))
+        self.assertEqual(self.x(keys).fetchall(), before)
+        events = self.images()[CASSEL]["events"]
+        self.assertEqual(events[0], original[0] | dict(score_disagreement=None, is_penalty=True))
+        self.assertEqual(events[2], original[1] | dict(seq=2, minute_added=3, source_minute="90+3",
+                                                     score_away=1, score_disagreement=None))
+        self.assertIsNone(events[1]["player_id"])
+        self.assertEqual(events[1]["minute"], 89)
+        self.assertIsNone(events[1]["minute_added"])
+        self.assertIsNone(events[1]["is_penalty"])
+        self.assertIsNone(events[1]["period"])
+
+    def test_goal_gap_never_borrows_a_name_or_overrides_an_ownership_hold(self):
+        self.cassel()
+        preview = self.cli("--dry-run")
+        self.assertEqual(preview["matches"], 1)
+        self.cli("--at-most", "1", status="invalid_scope")
+        self.cli("--dry-run", "--season", "2022", status="invalid_scope")
+        self.cli("--at-most", "2", "--plan-sha256", preview["plan_sha256"], status="invalid_scope")
+        for mutation in (
+            "DELETE FROM ops.identity_baseline_keys WHERE entity_type='match'",
+            "UPDATE ops.identity_baseline_keys SET withheld=true WHERE entity_id=12929",
+            "UPDATE core.provider_ids SET is_current=false WHERE provider='fbref' AND entity_id=12850",
+            "UPDATE core.provider_ids SET provider_key='different' WHERE provider='fbref' AND entity_type='match'",
+            """INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+               VALUES ('match','opta','unverified',734496,false)""",
+            "UPDATE core.matches SET home_team_id=away_team_id,away_team_id=home_team_id",
+            "UPDATE core.matches SET computed_extra_time=true",
+            "UPDATE core.matches SET revision=revision+1",
+            "UPDATE core.matches SET match_date=match_date+1",
+            "UPDATE core.match_events SET is_penalty=false WHERE seq=0",
+            "UPDATE core.match_events SET player_name='Other' WHERE seq=1",
+            "UPDATE core.match_events SET period='second_half' WHERE seq=1",
+            "UPDATE core.match_events SET team_id=12929 WHERE seq=1",
+            "UPDATE core.match_events SET source_minute='90+1' WHERE seq=1",
+            "DELETE FROM core.match_events WHERE seq=1",
+        ):
+            with self.subTest(mutation=mutation), self.db.transaction(force_rollback=True):
+                from vega.panna.archive_goal_gaps import repair
+                self.x(mutation)
+                original = self.images()
+                self.x("SET LOCAL ROLE vega_collect")
+                report = repair(self.db, at_most=1, plan_sha256=preview["plan_sha256"])
+                self.assertEqual((report["status"], report["matches"]), ("plan_changed", 0))
+                self.assertEqual(self.images(), original)
+        self.x("UPDATE core.provider_ids SET is_current=is_current WHERE provider='fbref' AND entity_type='match'")
+        self.cli("--at-most", "1", "--plan-sha256", preview["plan_sha256"], status="plan_changed")
+        self.assertEqual(self.x("SELECT count(*) FROM ops.archive_plans").fetchone()[0], 0)
 
     def test_direct_shootout_keeps_both_clocks_and_all_source_values(self):
         self.venissieux()

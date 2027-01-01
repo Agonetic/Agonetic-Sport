@@ -94,7 +94,6 @@ test("P2 local: the competition's country, never a European cup, nothing without
 test("P3–P5 the local candidates: the billboard's window, the chosen scope, once each", () => {
   // nan-gre, soc-dun (Monday) and bre-pfc once; psg-lor (Saturday 28) is past the billboard's window.
   assert.deepEqual(ids(localOf(FRA)).sort(), ["bre-pfc", "nan-gre", "soc-dun"]);
-  assert.equal(localOf(FRA).filter((m) => m.fixture.id === "bre-pfc").length, 1);
   assert.equal(localOf(FRA).find((m) => m.fixture.id === "bre-pfc"), BILLBOARD.find((m) => m.fixture.id === "bre-pfc"));
   // No window stated by the API: home-local's own matches stay out, the billboard's local one counts.
   assert.deepEqual(ids(localOf(FRA, { window: null })), ["bre-pfc"]);

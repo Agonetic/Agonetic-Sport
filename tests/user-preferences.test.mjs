@@ -173,17 +173,16 @@ test("U7 the favourites are derived from every list, never stored", () => {
 });
 
 // ---------- The sync seam ----------
-function harness({ contract = toContract(STORES) } = {}) {
-  const timers = [], log = { reads: 0, writes: [], saves: [], reports: [] };
-  let state = contract;
+function harness() {
+  const timers = [], log = { reads: 0, writes: [], reports: [] };
+  let state = toContract(STORES);
   const sync = createPreferencesSync({
     read: () => (log.reads++, state),
     write: (value) => {
       log.writes.push(value);
       state = value;
     },
-    delay: 1000,
-    setTimer: (fn, ms) => (timers.push({ fn, ms, live: true }), timers.length - 1),
+    setTimer: (fn) => (timers.push({ fn, live: true }), timers.length - 1),
     clearTimer: (id) => timers[id] && (timers[id].live = false),
     report: (error) => log.reports.push(error),
   });
@@ -191,7 +190,7 @@ function harness({ contract = toContract(STORES) } = {}) {
     for (const t of timers.splice(0)) if (t.live) t.fn();
   };
   const set = (patch) => (state = { ...state, ...patch });
-  return { sync, timers, log, fire, set, get: () => state };
+  return { sync, timers, log, fire, set };
 }
 const tick = () => new Promise((r) => setTimeout(r, 0));
 function deferred() {
@@ -254,7 +253,6 @@ test("Y2–Y3 debounced, serialized, last write wins", async () => {
   assert.equal(saving.length, 1);
   saving[0].done();
   await tick();
-  await tick();
   assert.equal(saving.length, 2);
   assert.equal(saving[1].value.country, "ESP"); // STORES is BRA: a value different from the first save
   saving[1].done();
@@ -271,7 +269,6 @@ test("Y4 the account's contract is applied once, without an echo", async () => {
   const account = { ...toContract(STORES), country: "FRA", extra: 1 };
   let loads = 0;
   h.sync.setAdapter({ load: async () => (loads++, account), save: async (v) => saves.push(v) });
-  await tick();
   await tick();
   assert.equal(loads, 1);
   assert.equal(h.log.writes.length, 1);
@@ -294,11 +291,9 @@ test("Y5 a failed save never throws and is retried on the next change", async ()
   h.set({ theme: "dark" });
   assert.doesNotThrow(() => (h.sync.changed(), h.fire()));
   await tick();
-  await tick();
   assert.equal(calls, 1);
   fail = false;
   h.sync.changed(), h.fire(); // same state, but the last save failed: tried again
-  await tick();
   await tick();
   assert.equal(calls, 2);
   h.sync.changed(), h.fire();
@@ -315,7 +310,6 @@ test("Y6 no save before load; a failed load retried; null or invalid writes noth
   assert.equal(saves, 0);
   pending.resolve(null);
   await tick();
-  await tick();
   assert.equal(h.log.writes.length, 0);
   // The change made while loading is saved once the load has answered.
   h.fire();
@@ -326,9 +320,7 @@ test("Y6 no save before load; a failed load retried; null or invalid writes noth
   let first = true;
   h.sync.setAdapter({ load: async () => { loads++; if (first) { first = false; throw new Error("down"); } return { v: 9 }; }, save: async () => saves++ });
   await tick();
-  await tick();
   h.set({ theme: "dark" }), h.sync.changed(), h.fire();
-  await tick();
   await tick();
   assert.equal(loads, 2);
   assert.equal(h.log.writes.length, 0); // v 9: refused, nothing written
@@ -370,7 +362,6 @@ test("S3 undefined or null from save: nothing re-applied", async () => {
     await tick();
     h.set({ theme: "dark" }), h.sync.changed(), h.fire();
     await tick();
-    await tick();
     assert.equal(saves, 1);
     assert.equal(h.log.writes.length, 0);
     h.sync.changed(), h.fire();
@@ -387,18 +378,15 @@ test("S4 an invalid returned contract is ignored and reported, like a bad load",
     await tick();
     h.set({ theme: "dark" }), h.sync.changed(), h.fire();
     await tick();
-    await tick();
     assert.equal(h.log.writes.length, 0, JSON.stringify(answer));
     assert.equal(h.log.reports.length, 1);
     h.set({ theme: "light" }), h.sync.changed(), h.fire();
-    await tick();
     await tick();
     assert.equal(saves, 2, "the sync keeps working");
   }
   // A bad load is reported the same way.
   const h = harness();
   h.sync.setAdapter({ load: async () => ({ v: 9 }), save: async () => {} });
-  await tick();
   await tick();
   assert.equal(h.log.reports.length, 1);
 });
@@ -422,7 +410,6 @@ test("S5 a change made during the in-flight save is saved next, on top of the re
   // Another device changed the country and the theme; the merge hands this back.
   saving[0].answer({ ...saving[0].value, country: "ITA", theme: "light", extra: 1 });
   await tick();
-  await tick();
   assert.equal(h.log.writes.length, 1);
   assert.deepEqual([h.log.writes[0].country, h.log.writes[0].theme, h.log.writes[0].focus], ["ITA", "light", "europe"]);
   assert.ok(!("extra" in h.log.writes[0]));
@@ -432,7 +419,6 @@ test("S5 a change made during the in-flight save is saved next, on top of the re
   assert.equal(saving.length, 2);
   assert.deepEqual([saving[1].value.country, saving[1].value.theme, saving[1].value.focus], ["ITA", "light", "europe"]);
   saving[1].answer(undefined);
-  await tick();
   await tick();
   h.sync.changed(), h.fire();
   await tick();
@@ -450,7 +436,6 @@ test("R1 setPreferencesSync passes the adapter's report; without one, nothing th
     const reports = [];
     setPreferencesSync({ load: async () => ({ v: 9 }), save: async () => {}, report: (e) => reports.push(e) });
     await tick();
-    await tick();
     assert.equal(reports.length, 1);
     assert.ok(reports[0] instanceof Error);
     // A bad contract returned by save reaches it too.
@@ -463,7 +448,6 @@ test("R1 setPreferencesSync passes the adapter's report; without one, nothing th
     assert.equal(saved.length, 1);
     // Without report: no throw, for either.
     setPreferencesSync({ load: async () => ({ v: 9 }), save: async () => {} });
-    await tick();
     await tick();
     let saves = 0;
     setPreferencesSync({ load: async () => null, save: async () => (saves++, "x") });
@@ -487,7 +471,6 @@ test("C1 clearPreferences empties the stores once signed out, never an account",
   try {
     // Signed in: refused, nothing written, nothing saved.
     setPreferencesSync({ load: async () => null, save: async () => void saves++ });
-    await tick();
     await tick();
     assert.equal(clearPreferences(), false);
     assert.equal(writes, 0);
@@ -549,13 +532,11 @@ test("C3 currentContract is the one reader of the browser's contract", async () 
     assert.deepEqual(currentContract(), { ...toContract(STORES), country: "FRA" }); // validated, unknown keys dropped
     setPreferencesSync({ load: async () => (calls++, null), save: async () => void calls++ });
     await tick();
-    await tick();
     const before = calls;
     assert.equal(currentContract().country, "FRA");
     await tick();
     assert.equal(calls, before);
     assert.equal(writes, 0);
-    setPreferencesSync(null);
   } finally {
     setPreferencesSync(null);
     disconnect();

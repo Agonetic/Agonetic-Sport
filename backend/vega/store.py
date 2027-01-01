@@ -1217,7 +1217,8 @@ class Store:
                     "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('competition','pitchapi',%s,%s) ON CONFLICT DO NOTHING",
                     (key, ident),
                 )
-        changed = ident is None or linked_existing_opta
+        was_new = ident is None or linked_existing_opta
+        changed = was_new
         if ident is None:
             if kind == "player" and row.get("name") is None:
                 # An observed provider ID is a fact even if its profile is absent.
@@ -1361,7 +1362,7 @@ class Store:
                 ):
                     self._bump("competition_season", edition)
             self._bump("home", 1)
-        if kind in ("team", "player"):
+        if was_new and kind in ("team", "player"):
             from .profiles import queue_first_seen
 
             queue_first_seen(self.conn, kind, ident)
@@ -1471,13 +1472,13 @@ class Store:
             merges = kind in ("team", "player") and "merged_into" in self.columns.get(table, ())
             held = self.conn.execute(
                 sql.SQL(
-                    """SELECT p.provider_key, p.entity_id, {opta}{cols}
+                    """SELECT p.provider_key, p.entity_id, {opta},
+                              p.entity_type IN ('team','player') AND NOT EXISTS (
+                                  SELECT 1 FROM ops.reference_state r WHERE r.provider=p.provider
+                                    AND r.entity_type=p.entity_type AND r.entity_id=p.entity_id){cols}
                        FROM core.provider_ids p JOIN core.{table} e ON e.id = p.entity_id
                        WHERE p.entity_type=%s AND p.provider='pitchapi' AND p.provider_key = ANY(%s)
-                         AND p.is_current{live}
-                         AND (p.entity_type NOT IN ('team','player') OR EXISTS (
-                             SELECT 1 FROM ops.reference_state r WHERE r.provider=p.provider
-                               AND r.entity_type=p.entity_type AND r.entity_id=p.entity_id))"""
+                         AND p.is_current{live}"""
                 ).format(
                     opta=sql.SQL(
                         """EXISTS(SELECT 1 FROM core.provider_ids o
@@ -1489,10 +1490,18 @@ class Store:
                     table=sql.Identifier(table),
                     live=sql.SQL(" AND e.merged_into IS NULL" if merges else ""),
                 ),
-                (kind, list(rows)),
-            ).fetchall() if rows else ()
+                (kind, list(refs)),
+            ).fetchall()
             spellings = []
-            for key, ident, is_opta, *values in sorted(held):
+            for key, ident, is_opta, untracked, *values in sorted(held):
+                # Leaving coverage retires tracking but keeps the identity. A new
+                # appearance restarts it even if the picture or metadata changed.
+                if untracked:
+                    from .profiles import queue_first_seen
+
+                    queue_first_seen(self.conn, kind, ident)
+                if key not in rows:
+                    continue
                 row = rows[key]
                 if row and ident not in locked.get(kind, ()):
                     continue

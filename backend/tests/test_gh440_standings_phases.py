@@ -171,6 +171,21 @@ class GH440PhaseResolutionUnitTests(unittest.TestCase):
             sportscore.check(sportscore.resolve_phases(sportscore.parse(overlap, "x")))
         self.assertEqual(caught2.exception.code, "DUPLICATE_GROUP")
 
+    def test_playoff_draws_need_opponents_in_the_other_rows(self):
+        regular = [{"team": team, "pos": i, "w": 0, "l": 0, "p": 3, "d": 3, "pts": 3, "gf": 0, "ga": 0,
+                    "promo_name": "Play Offs" if i <= 2 else ""} for i, team in enumerate("ABCD", 1)]
+        for gains, valid in (((1, 1), True), ((2, 0), False), ((3, 1), False)):
+            total = [dict(row, p=3 + extra, d=3 + extra, pts=3 + extra) for row, extra in zip(regular, (*gains, 0, 0))]
+            for first, second in ((regular, total), (total, regular)):
+                with self.subTest(gains=gains, reversed=first is total):
+                    body = {"sport": "football", "competition_slug": "league", "tables": [{"rows": first}, {"rows": second}]}
+                    tables = sportscore.resolve_phases(sportscore.parse(body, "league"))
+                    if valid:
+                        self.assertEqual(len(tables), 1)
+                    else:
+                        with self.assertRaisesRegex(SourceError, "DUPLICATE_GROUP"):
+                            sportscore.check(tables)
+
     def test_fm_ph_20_other_repeated_tables_are_still_refused(self):
         def places(value):
             return lambda regular, total: [r.update(promo_name=value) for r in regular]

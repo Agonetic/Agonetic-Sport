@@ -759,6 +759,16 @@ class Opta(Base):
         self.assertEqual(self.db.execute("SELECT entity_id FROM ops.provider_links WHERE provider_key = %s UNION ALL SELECT entity_id FROM core.provider_ids WHERE provider_key = %s", (moved, moved)).fetchall(), [])
         self.again([*FIRST, *SECOND])
 
+    def test_26_a_manual_link_still_holds_a_copy_that_would_be_redirected(self):
+        own, _ = self.accrington()
+        self.db.execute("""INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule)
+                           VALUES ('match', 'open_matchday', 'reviewed', %s, 'manual')""", (own,))
+        report = self.read([*FIRST, *SECOND])
+        self.assertIn("MATCH_HAS_DEPENDENTS", [code for code, _ in report])
+        self.assertEqual(self.one("SELECT entity_id FROM ops.provider_links WHERE provider_key='reviewed'"), own)
+        self.assertEqual(self.one("SELECT id FROM core.matches WHERE id=%s", own), own)
+        self.assertIsNone(self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id=%s", own))
+
     def test_23_the_log_says_what_holds_a_row(self):
         own, _ = self.accrington()
         self.db.execute("UPDATE core.matches SET attendance = 4000 WHERE id = %s", (own,))

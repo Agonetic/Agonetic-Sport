@@ -24,7 +24,7 @@ reviewed decision of its own (VI-21) and does not pass through here.
 
 from psycopg.errors import LockNotAvailable
 
-from . import SourceError
+from . import SourceError, fixture_identity
 
 # Results a later, complete snapshot of their source really withdrew or left unplayed, written here
 # once reviewed: {(provider, match provider key): "reviewer, date: reason"}. The next read of the
@@ -152,7 +152,7 @@ LAPSING = ("agg.match_forecasts.match_id", "core.international_goals.match_id", 
 PARENT_FIELDS = ("kickoff_at", "venue_id", "referee_id", "attendance")
 
 
-def _guard_dependents(conn, provider, ids, stat_columns, follows=(), own_fields=False, *, redirects=None):
+def _guard_dependents(conn, provider, ids, stat_columns, follows=(), own_fields=False, *, redirects=None, check_dates=None):
     """{match id: what holds it} of the withdrawn matches (locked by _claim) that must stay: another authority's
     statistics, a parent field no snapshot writes, or anything else naming the match but an ordinary forecast."""
     held = {}
@@ -197,6 +197,9 @@ def _guard_dependents(conn, provider, ids, stat_columns, follows=(), own_fields=
                ORDER BY 1, 2""", (batch, owned, batch_seasons, batch)).fetchall():
             if dependency == "core.match_redirects.match_id" and redirects and match in redirects:
                 continue  # follows the proven successor only if no other fact holds this row
+            if dependency == "ops.provider_links.entity_id" and check_dates is not None:
+                check_dates.add(match)  # check every link after gathering all dependencies
+                continue
             held.setdefault(match, dependency)
     return held
 
@@ -264,7 +267,15 @@ def remove(conn, provider, before, keep, stat_columns=None, held=None, follows=(
     if gone:
         if not dry_run:
             _claim(conn, provider, gone)
-        holding = _guard_dependents(conn, provider, sorted(gone), stat_columns, follows, own_fields, redirects=redirects)
+        check_dates = set() if provider == "open_matchday" else None
+        holding = _guard_dependents(conn, provider, sorted(gone), stat_columns, follows, own_fields,
+                                     redirects=redirects, check_dates=check_dates)
+        dates = {}
+        if check_dates:
+            linked = {mid: gone[mid] for mid in check_dates if mid not in holding}
+            dates = fixture_identity.withdrawn_dates(conn, linked, redirects, dry_run)
+            for mid in linked.keys() - dates.keys():
+                holding[mid] = "ops.provider_links.entity_id"
         if holding and held is None:
             match = min(holding)
             raise SourceError("MATCH_HAS_DEPENDENTS", f"{provider}: match {match} is held by {holding[match]}")
@@ -278,6 +289,8 @@ def remove(conn, provider, before, keep, stat_columns=None, held=None, follows=(
             for match in sorted(gone):
                 if match in redirects:
                     conn.execute("UPDATE core.match_redirects SET match_id=%s WHERE match_id=%s", (redirects[match], match))
+        if dates:
+            fixture_identity.retire_dates(conn, dates, gone)
         conn.execute("DELETE FROM core.provider_ids WHERE entity_type='match' AND provider=%s AND entity_id = ANY(%s)",
                      (provider, list(gone)))
         conn.execute("DELETE FROM core.matches WHERE id=ANY(%s)", (list(gone),))

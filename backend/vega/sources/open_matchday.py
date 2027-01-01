@@ -510,9 +510,8 @@ def _show(conn, m, home, away, round_id, place, final=None):
     return changed
 
 
-# What is said of the source's row alone, and goes with it when another stays in its place: PitchAPI has the same tie
-# (identity.duplicates), the other days the row had (fixture_identity).
-ITS_OWN = ("ops.data_warnings.match_id", "ops.provider_links.entity_id")
+# The duplicate warning names the copy alone. Snapshot checks any schedule links before retirement.
+ITS_OWN = ("ops.data_warnings.match_id",)
 
 
 def _drop_beside(conn, beside, stored, report):
@@ -527,8 +526,6 @@ def _drop_beside(conn, beside, stored, report):
             conn.execute("""INSERT INTO core.match_redirects(old_match_id, match_id) VALUES (%s, %s)
                             ON CONFLICT (old_match_id) DO UPDATE SET match_id=EXCLUDED.match_id""", (m["id"], stored[other]["id"]))
     if len(left) < len(beside):
-        conn.execute("DELETE FROM ops.provider_links WHERE entity_type='match' AND provider='open_matchday' AND entity_id = ANY(%s)",
-                     ([m["id"] for k, (m, _) in beside.items() if k not in left],))
         match_reports.follow(conn)
     return len(beside) - len(left)
 

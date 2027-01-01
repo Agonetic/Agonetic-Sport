@@ -47,6 +47,29 @@ FEED = {
 
 
 class PureTest(unittest.TestCase):
+    def test_replay_file_keeps_penalties_suspension_and_abandonment_details(self):
+        from tempfile import TemporaryDirectory
+
+        frames = [
+            {"status": "in_play", "period": "penalties", "home_penalty_score": 3, "away_penalty_score": 2},
+            {"status": "in_play", "is_suspended": True},
+            {"status": "abandoned", "status_reason": "awarded"},
+            {"status": "scheduled"},
+        ]
+        with TemporaryDirectory() as work:
+            path = Path(work) / "feed.json"
+            path.write_text(json.dumps({**FEED, "snapshots": {"f1": frames}}))
+            replay = ReplayAdapter(path)
+        fixture = replay.fixtures(KICKOFF, KICKOFF)[0]
+        for frame in frames:
+            with self.subTest(frame=frame):
+                item = replay.poll(fixture)
+                self.assertEqual((item.home_penalty_score, item.away_penalty_score, item.is_suspended, item.status_reason),
+                                 (frame.get("home_penalty_score"), frame.get("away_penalty_score"),
+                                  frame.get("is_suspended", False), frame.get("status_reason")))
+        with self.assertRaises(LiveError):
+            snapshot({"status": "in_play", "is_suspended": "false"})
+
     def test_a_store_error_never_replays_a_write_with_weaker_conditions(self):
         for action in ("match", "ingestor", "watermarks"):
             with self.subTest(action=action):

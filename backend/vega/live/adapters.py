@@ -30,6 +30,10 @@ def snapshot(data):
         is_stale=data.get("is_stale", False),
         fetched_at=_when(data["fetched_at"]) if data.get("fetched_at") else None,
         age_seconds=data.get("age_seconds"),
+        home_penalty_score=data.get("home_penalty_score"),
+        away_penalty_score=data.get("away_penalty_score"),
+        is_suspended=data.get("is_suspended", False),
+        status_reason=data.get("status_reason"),
     )
 
 

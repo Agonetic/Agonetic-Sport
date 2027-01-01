@@ -7,7 +7,7 @@ import os
 import re
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -79,6 +79,12 @@ class Base:
 
         return patch.multiple(kept_reads, compare=compare, due=due, write=write, prune=lambda conn, keys: self.pruned.append(now()),
                               mark=lambda conn, season, read: self.marks.get(read["key"], "") if read["kind"] == "club" else "")
+
+
+@contextmanager
+def _both(first, second):
+    with first, second:
+        yield
 
 
 class KeeperTest(unittest.TestCase):
@@ -169,14 +175,25 @@ class KeeperTest(unittest.TestCase):
         self.assertEqual(sorted(set(f"c{n}" for n in range(20)) - set(self.base.rows)), ["c3", "c5"])
         self.assertEqual(sum(key == "c3" for _, key, _ in api.asked), 1)
         self.assertEqual(len(self.base.rows), 48)
-        self.assertEqual({done for _, done in seen}, {"written", "aside", "HTTP_503"})
+        self.assertEqual({done for _, done in seen}, {"written", "aside", "listed", "HTTP_503"})
+
+    def test_KR_E15_an_answer_the_base_refuses_is_set_aside(self):
+        api, tried = Api(3, 0), []
+
+        def refuse(conn, marks, answer):
+            tried.append(answer["key"])
+            raise SourceError("refused")
+
+        with patch.object(self.base, "patched", lambda patched=self.base.patched: _both(patched(), patch.object(kept_reads, "write", refuse))):
+            self.run_for(api, 900)
+        self.assertEqual(tried, ["c0", "c1", "c2"])
 
     def test_KR_E7_the_night_s_levels_change_the_lists_what_to_keep_is_asked_again_at_once(self):
         api = Api(20, 30)
         self.run_for(api, 50)
         api.reads = api.reads[:20] + [{"key": f"n{n}", "kind": "peers", "club": f"t_{n}"} for n in range(30)]
         seen = self.run_for(api, 120)
-        self.assertEqual([done for _, done in seen if done != "written"], ["aside"], "one 404, not one a list, and no pause")
+        self.assertEqual([done for _, done in seen if done != "written"], ["aside", "listed"], "one 404, not one a list, and no pause")
         self.assertTrue({f"n{n}" for n in range(30)} <= set(self.base.rows))
 
     def test_KR_E8_another_shape_of_the_answers_makes_all_of_them_again(self):
@@ -247,6 +264,14 @@ class WorkerTest(unittest.TestCase):
             held.kept_reads()
         self.assertIn("kept reads error=HTTP_503", out.getvalue())
         self.assertNotIn("secret-key", out.getvalue())
+
+    def test_KR_E16_what_is_ready_is_said_each_time_the_list_is_asked(self):
+        out, held = io.StringIO(), self.held()
+        held._kept_reads = type("K", (), {"season": 2026, "step": lambda self, conn: "listed"})()
+        held._calc_conn = type("C", (), {"closed": False, "execute": lambda self, *a: type("R", (), {"fetchone": lambda self: (131, 528, 2950)})()})()
+        with redirect_stdout(out):
+            held.kept_reads()
+        self.assertEqual(out.getvalue(), "kept reads ready clubs=131 lists=528 players=2950\n")
 
     def test_KR_E14_the_calculator_asks_between_two_of_its_passes(self):
         now, order = [0.0], []

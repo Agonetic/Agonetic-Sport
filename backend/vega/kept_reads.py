@@ -45,10 +45,12 @@ CROSS JOIN LATERAL (SELECT coalesce(c.merged_into, c.id) AS id FROM core.teams c
   CASE WHEN x.club ~ '^t_v\d{7}$' THEN substr(x.club, 4)::integer END) OFFSET 0) t
 JOIN agg.club_season_marks k ON k.team_id = t.id AND k.season_id = %(season)s"""
 
+# Since when a club's answer may be wrong: the last time it was known to be right, not when it is seen to have moved. After a stop of the
+# comparisons, an old answer is not given again. One of a club no longer listed, or that no row answers for, has moved too.
 COMPARE = f"""
 WITH now_marks AS MATERIALIZED ({MARKS}),
-moved AS (UPDATE agg.kept_reads r SET moved_at = now() FROM now_marks n
-  WHERE r.key = n.key AND r.moved_at IS NULL AND r.marks <> n.marks RETURNING r.key)
+moved AS (UPDATE agg.kept_reads r SET moved_at = greatest(r.read_at, (SELECT k.began_at FROM agg.kept_turns k WHERE k.kind = 'club'))
+  WHERE r.kind = 'club' AND r.moved_at IS NULL AND NOT EXISTS (SELECT FROM now_marks n WHERE n.key = r.key AND n.marks = r.marks) RETURNING r.key)
 INSERT INTO agg.kept_turns AS t (kind, began_at) SELECT 'club', now() FROM (SELECT count(*) FROM moved) done
 ON CONFLICT (kind) DO UPDATE SET began_at = EXCLUDED.began_at WHERE t.began_at < EXCLUDED.began_at AND t.began_at IS DISTINCT FROM EXCLUDED.began_at"""
 
@@ -81,6 +83,18 @@ def mark(conn, season, read):
         return ""
     row = conn.execute(MARKS, {"keys": [read["key"]], "clubs": [read["club"]], "season": season}).fetchone()
     return row[1] if row else None
+
+
+def ready(conn, season):
+    """What a visitor finds ready now, in one line for the log: without it, a base that nothing is kept in says nothing."""
+    clubs, lists, players = conn.execute(
+        """SELECT count(*) FILTER (WHERE kind = 'club' AND moved_at IS NULL), count(*) FILTER (WHERE kind = 'peers'),
+             (SELECT count(*) FROM agg.player_pages p WHERE p.season_id = %(season)s AND NOT EXISTS
+               (SELECT FROM agg.player_pages_moved m WHERE m.season_id = p.season_id AND m.player_id = p.player_id))
+           FROM agg.kept_reads""",
+        {"season": season},
+    ).fetchone()
+    return f"clubs={clubs} lists={lists} players={players}"
 
 
 def prune(conn, keys):
@@ -123,8 +137,8 @@ class Keeper:
         self.failures = 0
 
     def step(self, conn):
-        """The next answer when one is due: "written", "aside" (it cannot be kept now), or None when nothing was. An error is raised
-        once the next pass is planned."""
+        """The next answer when one is due: "written", "aside" (it cannot be kept now), "listed" once what there is to keep was asked, or None
+        when nothing was due. An error is raised once the next pass is planned."""
         now = self.clock()
         if self.off:
             return None
@@ -137,7 +151,7 @@ class Keeper:
         self.next = now + NEXT_SECONDS
         if now - self.listed >= LIST_SECONDS:
             self._list(conn, now)
-            return None
+            return "listed"
         if not self.queue:
             self.aside = {key: until for key, until in self.aside.items() if until > now}
             self.queue = [key for key in due(conn, self.form, self.reads) if key not in self.aside]
@@ -163,7 +177,11 @@ class Keeper:
             return "aside"
         if answer["form"] != self.form:
             self.listed = float("-inf")  # a Deploy reached the API
-        return "written" if write(conn, marks, answer) else None
+        try:
+            return "written" if write(conn, marks, answer) else None
+        except Exception:
+            self.aside[read["key"]] = now + ASIDE_SECONDS  # one the base refuses takes no turn of the others
+            raise
 
     def _season(self):
         return quote(player_pages.label(self.season), safe="")

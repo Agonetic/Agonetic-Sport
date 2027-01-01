@@ -178,7 +178,7 @@ test("KR-4 a club whose season moved is read again first, and given in the meant
   assert.deepEqual(due([first, last]), [last, first]);
 });
 
-test("KR-5 too old, compared by nobody, a base without the table, a row that cannot be opened: the live answer, never an error", { skip }, async () => {
+test("KR-5 too old, compared by nobody, a base without the table, a row that cannot be opened: the live answer; a base that does not answer is not asked for more", { skip }, async () => {
   const reads = await listed(), known = await addresses(), { error } = console;
   for (const kind of ["club", "peers"]) {
     await clear();
@@ -203,6 +203,8 @@ test("KR-5 too old, compared by nobody, a base without the table, a row that can
       const gone = asker({ refuse: (text) => (text.includes("api.kept_reads") ? Object.assign(new Error("refused"), { code: "42P01" }) : null) });
       const answer = await gone(address);
       assert.deepEqual([answer.status, answer.line.kept], [200, undefined]);
+      const late = await asker({ refuse: () => Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" }) })(address);
+      assert.deepEqual([late.status, late.statements.length], [503, 1]);
       await sql("UPDATE agg.kept_reads SET body='\\x1f8b00'");
       const broken = await asker()(address);
       assert.deepEqual([broken.status, broken.line.kept], [200, undefined]);
@@ -212,6 +214,24 @@ test("KR-5 too old, compared by nobody, a base without the table, a row that can
     await sql("UPDATE agg.kept_reads SET form='0'");
     assert.deepEqual([(await asker()(address)).line.kept, due([read.key])], [undefined, [read.key]], "another shape");
   }
+});
+
+test("KR-9 after a stop of the comparisons, an answer that moved meanwhile is not given again; nor one of a club no longer listed", { skip }, async () => {
+  const reads = (await listed()).filter((read) => read.kind === "club"), [read, other] = reads, address = (await addresses()).get(read.key).address;
+  const kept = async () => (await asker()(address)).line.kept;
+  const stopped = async (change, resumed) => {
+    await clear();
+    keep(read, { ...(await toKeep(read)), at: new Date(Date.now() - 3 * 3_600_000).toISOString() });
+    compare(reads);
+    await sql("UPDATE agg.kept_turns SET began_at=now()-interval '2 hours'");
+    await change();
+    assert.equal(await kept(), undefined, "nobody compares");
+    compare(resumed);
+    return [await kept(), due([read.key])];
+  };
+  assert.deepEqual(await stopped(() => {}, reads), ["kept", []]);
+  assert.deepEqual(await stopped(() => sql("UPDATE core.teams SET name=name||' II' WHERE id=api.internal_id('team', $1)", [read.club]), reads), [undefined, [read.key]]);
+  assert.deepEqual(await stopped(() => {}, [other]), [undefined, [read.key]]);
 });
 
 test("KR-7 a row never goes back in time; those nobody asks for any more go a day later", { skip }, async () => {

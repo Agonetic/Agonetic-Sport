@@ -1204,8 +1204,13 @@ class Worker:
                 from . import kept_reads
 
                 self._kept_reads = kept_reads.keeper()
-            if self._kept_reads.step(self.calc_conn) == "written":
+            done = self._kept_reads.step(self.calc_conn)
+            if done == "written":
                 emit_metric("kept_reads", (time.monotonic() - started) * 1000, outcome="ok")
+            elif done == "listed":
+                from . import kept_reads
+
+                print(f"kept reads ready {kept_reads.ready(self.calc_conn, self._kept_reads.season)}", flush=True)
         except Exception as error:
             emit_metric("kept_reads", (time.monotonic() - started) * 1000, outcome="error")
             print(f"kept reads error={getattr(error, 'code', None) or error_code(error)}", flush=True)

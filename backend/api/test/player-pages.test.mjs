@@ -211,10 +211,10 @@ test("PK-4 whatever the page is made from moves: it is made again, and given in 
   ]) {
     await clear();
     keep(ident, await toKeep(player));
+    compared([ident]);
     assert.equal(await kept(), true, `before: ${change}`);
     const [{ n }] = await sql(`WITH u AS (${change} RETURNING 1) SELECT count(*)::int AS n FROM u`, values);
     assert.ok(n > 0, `nothing changed: ${change}`);
-    assert.equal(await kept(), false, change);
     // The worker compares: the page is due, and still given while it is made again.
     compared([ident]);
     assert.deepEqual(worker(`out = pages.due(db, ${YEAR}, "${PLAYER_PAGE_FORM}", given)`, [ident]), [ident], `due: ${change}`);
@@ -239,6 +239,11 @@ test("PK-8 a page is given without being compared only while the worker compares
   assert.deepEqual(await ask(), ["kept", 2], "the worker stopped comparing: the read does");
   await sql("UPDATE core.players SET shirt_number=coalesce(shirt_number,0)+1 WHERE id=$1", [player.ident]);
   assert.deepEqual(await ask(), [undefined, 2], "and sees that he moved");
+  // The comparisons go on: the page moved since the last one, not since now, and is not given again.
+  await sql("UPDATE agg.kept_turns SET began_at=now()-interval '2 hours'");
+  await sql("UPDATE agg.player_pages SET read_at=now()-interval '3 hours'");
+  compared([player.ident]);
+  assert.deepEqual(await ask(), [undefined, 2], "an old page does not come back");
   // Made again, he is no longer one that moved.
   compared([player.ident]);
   assert.equal(keep(player.ident, { ...(await toKeep(player)), at: new Date(Date.now() + 1000).toISOString() }), true);

@@ -62,14 +62,15 @@ WHERE r.season_id = %(season)s AND r.competition_season_id = ANY(ARRAY(
   WHERE cs.season_id = %(season)s AND k.provider_key = ANY(%(main)s)))
 GROUP BY r.player_id ORDER BY max(l.score) DESC NULLS LAST, r.player_id LIMIT {KEPT}"""
 
-# Writes down which of `ids` have a page made from what has moved since, his merger included; and says when it looked.
+# Writes down which of `ids` have a page made from what has moved since, his merger included; and says when it looked. Moved since the last
+# time the page was known to be right, not since now: after a stop of the comparisons, an old page is not given again.
 COMPARE = """
 WITH now_marks AS MATERIALIZED (
   SELECT x.id AS player_id, k.id, k.marks FROM unnest(%(ids)s::integer[]) x(id)
   LEFT JOIN LATERAL (SELECT m.id, m.marks FROM agg.player_page_marks m WHERE m.player_id = x.id AND m.season_id = %(season)s OFFSET 0) k ON true),
 moved AS (
   INSERT INTO agg.player_pages_moved (season_id, player_id, moved_at)
-  SELECT p.season_id, p.player_id, now() FROM now_marks n JOIN agg.player_pages p ON p.season_id = %(season)s AND p.player_id = n.player_id
+  SELECT p.season_id, p.player_id, greatest(p.read_at, (SELECT k.began_at FROM agg.kept_turns k WHERE k.kind = 'player')) FROM now_marks n JOIN agg.player_pages p ON p.season_id = %(season)s AND p.player_id = n.player_id
   WHERE (p.id, p.marks) IS DISTINCT FROM (n.id, n.marks)
   ON CONFLICT DO NOTHING RETURNING player_id)
 SELECT now(), count(*) FROM moved"""

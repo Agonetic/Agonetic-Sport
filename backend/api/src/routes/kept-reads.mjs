@@ -136,14 +136,16 @@ export function createKeptReadRoute(answer, read, { key = null, clock = Date.now
   return async (req, path, params) => {
     if (path === "/api/ops/kept-reads" || ONE.test(path)) return toKeep(req, path, params);
     if (!mayBeKept(path, params) || live.has(req)) return null;
-    try {
-      const [row] = await read(HELD, [keyOfRead(path, params), KEPT_READ_FORM, new Date(clock()).toISOString(), heldDigests(req.headers.get("if-none-match"))], KEPT_PLAN);
-      if (!row) return null;
-      const serialized = await textOf(row.body, MAX_BYTES);
-      return send(req, null, 200, { serialized, etag: etagOf(row.digest), ttl: KINDS[row.kind].ttl, maxBytes: MAX_BYTES, headers: { [HOME_KEPT_HEADER]: "kept" } });
-    } catch (error) {
-      console.error("kept read unreadable", error.code || error.name);
-      return null;
-    }
+    // No such table yet, or not for this role: the route's own read. A base that does not answer is not asked for more: that read, worked out,
+    // would wait behind all the others. 503, which the distribution replaces by the copy it holds.
+    const [row] = await read(HELD, [keyOfRead(path, params), KEPT_READ_FORM, new Date(clock()).toISOString(), heldDigests(req.headers.get("if-none-match"))], KEPT_PLAN).catch((error) => {
+      if (!["42P01", "42501"].includes(error.code)) throw error;
+      console.error("kept reads refused", error.code);
+      return [];
+    });
+    if (!row) return null;
+    const serialized = await textOf(row.body, MAX_BYTES).catch((error) => console.error("kept read unreadable", error.code || error.name));
+    if (row.body && !serialized) return null;
+    return send(req, null, 200, { serialized, etag: etagOf(row.digest), ttl: KINDS[row.kind].ttl, maxBytes: MAX_BYTES, headers: { [HOME_KEPT_HEADER]: "kept" } });
   };
 }

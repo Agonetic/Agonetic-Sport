@@ -10,8 +10,6 @@ alongside the posterior mean and percentile.
 
 from math import erfc, sqrt
 
-from .transfermarkt_disputes import DISPUTED
-
 MODEL_VERSION = "breakout-v3"
 MIN_MINUTES = 270
 TOP_SHARE = 0.8
@@ -33,7 +31,7 @@ def exceedance_probability(observed_own, minutes, threshold, *, noise_minutes=PO
     return max(0.0, min(1.0, 0.5 * erfc(z)))
 
 
-_SOURCE_CTE = f"""
+_SOURCE_CTE = """
 pool AS (
   SELECT lv.player_id, lv.position AS role, lv.team_id, lv.universe, lv.eligible, lv.linked,
     lv.minutes, lv.own::float8 AS rate
@@ -44,25 +42,6 @@ pool AS (
   FROM agg.player_power p
   WHERE p.season_id = %(season)s AND p.rate IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM agg.player_level WHERE season_id = %(season)s)
-),
-linked_dob AS (
-  {DISPUTED}
-  SELECT DISTINCT ON (i.entity_id) i.entity_id AS player_id, pp.birth_date
-  FROM core.provider_ids i
-  JOIN core.provider_players pp ON pp.provider = i.provider AND pp.provider_key = i.provider_key
-  WHERE i.entity_type = 'player' AND i.is_current
-    AND i.provider IN ('transfermarkt', 'opta')
-    AND pp.birth_date IS NOT NULL
-    AND NOT EXISTS (
-      SELECT 1 FROM disputed d
-      WHERE i.provider = 'transfermarkt' AND d.entity_type = 'player' AND d.entity_id = i.entity_id
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM ops.provider_links l
-      WHERE i.provider = 'opta' AND l.entity_type = 'player' AND l.provider = i.provider
-        AND l.provider_key = i.provider_key AND l.quarantined_at IS NOT NULL
-    )
-  ORDER BY i.entity_id, CASE i.provider WHEN 'transfermarkt' THEN 0 ELSE 1 END, i.provider_key
 )
 """
 
@@ -92,7 +71,11 @@ SELECT p.player_id, p.role, p.team_id, p.universe, p.minutes, p.rate,
   (p.regulars - p.at_or_above) * 100.0 / p.regulars AS percentile, p.regulars, p.threshold, p.role_sd
 FROM placed p
 JOIN core.players pl ON pl.id = p.player_id
-LEFT JOIN linked_dob linked ON linked.player_id = p.player_id
+LEFT JOIN LATERAL (
+  SELECT d.birth_date FROM agg.breakout_birth_dates d
+  WHERE pl.birth_date IS NULL AND d.player_id = p.player_id
+  ORDER BY (d.provider = 'transfermarkt') DESC LIMIT 1
+) linked ON true
 WHERE {_CANDIDATES}
   AND NOT EXISTS (SELECT 1 FROM agg.player_level e
                   WHERE e.player_id = p.player_id AND e.season_id < %(season)s AND e.eligible)

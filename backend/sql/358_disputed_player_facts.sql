@@ -45,33 +45,43 @@ SELECT r.player_id AS player_key, api.public_id('team', r.team_id) AS team_id, t
 FROM agg.player_returns r
 JOIN core.teams t ON t.id = r.team_id;
 
--- Completed seasons need not run again. Recheck a disputed birth date on
--- the small list already published, keeping the calculator's order, age
--- cutoff (breakout-v3) and independently attested dates. On release the
--- original list becomes visible again without rewriting its history.
+-- A decision follows both its recorded owner and the new owner of the
+-- same key. Scope it to the provider, so an independent date remains usable.
+-- The calculator and the published list share this private lookup.
+CREATE VIEW agg.breakout_birth_dates AS
+SELECT i.entity_id AS player_id, i.provider, pp.birth_date
+FROM core.provider_ids i
+JOIN core.provider_players pp USING (provider, provider_key)
+WHERE i.entity_type = 'player' AND i.is_current AND i.provider IN ('transfermarkt', 'opta')
+  AND pp.birth_date IS NOT NULL
+  AND NOT EXISTS (SELECT FROM ops.provider_links d WHERE d.entity_type = 'player' AND d.provider = i.provider
+                  AND d.quarantined_at IS NOT NULL AND d.entity_id = i.entity_id)
+  AND NOT EXISTS (SELECT FROM ops.provider_links d WHERE d.entity_type = 'player' AND d.provider = i.provider
+                  AND d.quarantined_at IS NOT NULL AND d.provider_key = i.provider_key)
+  AND NOT EXISTS (SELECT FROM ops.reep_links d WHERE d.entity_type = 'player' AND d.target_provider = i.provider
+                  AND d.status = 'quarantined' AND d.entity_id = i.entity_id)
+  AND NOT EXISTS (SELECT FROM ops.reep_links d WHERE d.entity_type = 'player' AND d.target_provider = i.provider
+                  AND d.status = 'quarantined' AND d.target_key = i.provider_key);
+GRANT SELECT ON agg.breakout_birth_dates TO vega_calc;
+
+-- Completed seasons need not run again. Recheck the small published set
+-- using the calculator's order, preferred date and strict age cutoff.
+-- Preserve old snapshots with no linked source at all, unless disputed.
 CREATE VIEW agg.breakout_places AS
 SELECT b.season_id, b.player_id,
   row_number() OVER (PARTITION BY b.season_id ORDER BY b.rank, b.player_id)::integer AS rank
 FROM agg.player_breakouts b
 JOIN core.players p ON p.id = b.player_id
-WHERE p.birth_date IS NOT NULL OR (
-  NOT EXISTS (SELECT FROM core.disputed_transfermarkt_entities d WHERE d.entity_type = 'player' AND d.entity_id = b.player_id)
-  AND NOT EXISTS (
-    SELECT FROM core.provider_ids i
-    JOIN ops.provider_links l USING (entity_type, provider, provider_key)
-    WHERE i.entity_type = 'player' AND i.entity_id = b.player_id AND i.provider = 'opta'
-      AND i.is_current AND l.quarantined_at IS NOT NULL
-  )
-) OR coalesce(
-  (SELECT pp.birth_date FROM core.absence_squad_links i
-   JOIN core.provider_players pp ON pp.provider = 'transfermarkt' AND pp.provider_key = i.provider_key
-   WHERE i.entity_type = 'player' AND i.entity_id = b.player_id),
-  (SELECT pp.birth_date FROM core.provider_ids i
-   JOIN core.provider_players pp USING (provider, provider_key)
-   WHERE i.entity_type = 'player' AND i.entity_id = b.player_id AND i.provider = 'opta' AND i.is_current
-     AND NOT EXISTS (SELECT FROM ops.provider_links l WHERE l.entity_type = i.entity_type AND l.provider = i.provider
-                     AND l.provider_key = i.provider_key AND l.quarantined_at IS NOT NULL))
-) > make_date(b.season_id - 23, 8, 1);
+WHERE coalesce(
+  coalesce(p.birth_date, (SELECT d.birth_date FROM agg.breakout_birth_dates d WHERE d.player_id = b.player_id
+                          ORDER BY (d.provider = 'transfermarkt') DESC LIMIT 1)) > make_date(b.season_id - 23, 8, 1),
+  NOT EXISTS (SELECT FROM core.provider_ids i WHERE i.entity_type = 'player' AND i.entity_id = b.player_id
+              AND i.provider IN ('transfermarkt', 'opta'))
+  AND NOT EXISTS (SELECT FROM ops.provider_links d WHERE d.entity_type = 'player' AND d.entity_id = b.player_id
+                  AND d.provider IN ('transfermarkt', 'opta') AND d.quarantined_at IS NOT NULL)
+  AND NOT EXISTS (SELECT FROM ops.reep_links d WHERE d.entity_type = 'player' AND d.entity_id = b.player_id
+                  AND d.target_provider IN ('transfermarkt', 'opta') AND d.status = 'quarantined')
+);
 
 CREATE OR REPLACE VIEW api.breakout_runs AS
 SELECT r.season_id, r.version, r.computed_at, r.candidates,

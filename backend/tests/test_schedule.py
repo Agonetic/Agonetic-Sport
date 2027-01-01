@@ -12,8 +12,10 @@ from unittest.mock import patch
 
 if __package__:
     from .cli_signals import run_cli
+    from .worker_samples import LockConnection, SeasonConnection, idle_client, readiness
 else:
     from cli_signals import run_cli
+    from worker_samples import LockConnection, SeasonConnection, idle_client, readiness
 
 from vega import forecast, rounds, schedule, worker as worker_mod
 from vega.store import Store
@@ -121,10 +123,6 @@ class WorkerNightWindowGatingTest(unittest.TestCase):
                     return types.SimpleNamespace(fetchall=lambda: list(match_rows))
                 if "FROM agg.power_runs" in s:
                     return types.SimpleNamespace(fetchall=lambda: [(2026, now - timedelta(hours=1))])
-                if "FROM agg.league_rounds WHERE season_id" in s:
-                    return types.SimpleNamespace(fetchall=lambda: [])
-                if "FROM agg.league_round_matches" in s:
-                    return types.SimpleNamespace(fetchall=lambda: [])
                 if "FROM agg.season_projections" in s:
                     if "c.country_code" in s:
                         return types.SimpleNamespace(fetchall=lambda: list(stale_proj_rows))
@@ -180,12 +178,7 @@ class WorkerNightWindowGatingTest(unittest.TestCase):
         conn_legacy, _ = self._make_fake_conn(
             now=noon, editions=editions, match_rows=fra_match, stale_proj_rows=[(2026, 10, "FRA")], daily_steps=[],
         )
-        with patch.object(worker_mod, "due_seasons", return_value=[2026]), \
-             patch.object(worker_mod, "elo_due", return_value=False), \
-             patch("vega.award.due", return_value=[]), \
-             patch("vega.actions.pending", return_value=[]), \
-             patch("vega.lineup.usuals_due", return_value=[]), \
-             patch("vega.power.stale_rankings", return_value=[]):
+        with readiness(seasons=[2026]):
             legacy = worker_mod.daily_work_due(conn_legacy, conn_legacy, noon, check_sources=False)
         self.assertIn("due_seasons", legacy)
         self.assertIn("rounds", legacy)
@@ -216,48 +209,16 @@ class WorkerNightWindowGatingTest(unittest.TestCase):
         conn, _ = self._make_fake_conn(
             now=now, editions=editions, match_rows=bra_match, stale_proj_rows=[(2026, 20, "BRA")], daily_steps=daily_steps,
         )
-        with patch.object(worker_mod, "due_seasons", return_value=[2026]), \
-             patch.object(worker_mod, "elo_due", return_value=False), \
-             patch("vega.actions.pending", return_value=[]), \
-             patch("vega.lineup.usuals_due", return_value=[]), \
-             patch("vega.power.stale_rankings", return_value=[]):
+        with readiness(seasons=[2026]):
             reasons = worker_mod.daily_work_due(conn, conn, now, check_sources=False, schedule_windows=True)
         self.assertEqual(reasons, ["due_seasons"])
 
 
 class WorkerDailyRegionalExecutionTest(unittest.TestCase):
-    def _dummy_conn(self, editions):
-        class DummyCur:
-            def fetchone(self):
-                return (0,)
-
-            def fetchall(self):
-                return []
-
-            def __iter__(self):
-                return iter(())
-
-        class DummyConn:
-            closed = False
-
-            def execute(self, sql, params=None):
-                s = str(sql)
-                if "SELECT DISTINCT season_id FROM core.matches" in s:
-                    return types.SimpleNamespace(fetchall=lambda: [(2026,)])
-                if "SELECT cs.id, c.country_code" in s:
-                    return types.SimpleNamespace(fetchall=lambda: list(editions))
-                return DummyCur()
-
-            @contextlib.contextmanager
-            def transaction(self):
-                yield
-
-        return DummyConn()
-
     def test_worker_daily_skips_completely_during_european_daytime(self):
         noon = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
-        conn = self._dummy_conn([(10, "FRA"), (20, "BRA")])
-        client = types.SimpleNamespace(wait_seconds=lambda: 0.0, cooldown_seconds=lambda: 0.0)
+        conn = SeasonConnection([(10, "FRA"), (20, "BRA")])
+        client = idle_client()
         w = worker_mod.Worker(Store(conn), client, clock=lambda: noon, source_get=None, schedule_windows=True)
 
         out = io.StringIO()
@@ -276,8 +237,8 @@ class WorkerDailyRegionalExecutionTest(unittest.TestCase):
 
     def test_worker_daily_in_americas_east_window_runs_only_americas_editions(self):
         americas_night = datetime(2026, 12, 8, 6, 30, tzinfo=timezone.utc)
-        conn = self._dummy_conn([(10, "FRA"), (20, "BRA"), (21, "ARG"), (30, "KSA")])
-        client = types.SimpleNamespace(wait_seconds=lambda: 0.0, cooldown_seconds=lambda: 0.0)
+        conn = SeasonConnection([(10, "FRA"), (20, "BRA"), (21, "ARG"), (30, "KSA")])
+        client = idle_client()
         w = worker_mod.Worker(Store(conn), client, clock=lambda: americas_night, source_get=None, schedule_windows=True)
 
         rounds_calls = []
@@ -444,40 +405,18 @@ class ScopedRefreshAndDispatcherTest(unittest.TestCase):
     def test_main_passes_schedule_windows_from_env_and_cli_override(self):
         seen = []
 
-        class FakeCur:
-            def __init__(self, sql):
-                self._sql = str(sql)
-
-            def fetchone(self):
-                return (True,) if "pg_try_advisory_lock" in self._sql else (None,)
-
-            def fetchall(self):
-                return []
-
-            def __iter__(self):
-                return iter(())
-
-        class FakeConn:
-            closed = False
-
-            def execute(self, sql, params=None):
-                return FakeCur(sql)
-
-            def close(self):
-                self.closed = True
-
         def fake_run_once(worker, *, stop=None, lock_held=False):
             seen.append(worker.schedule_windows)
             return "ok"
 
         base_env = {"V2_DATABASE_URL": "postgresql://u:p@127.0.0.1:5432/vega_v2"}
         with patch.dict(os.environ, {**base_env, "VEGA_SCHEDULE_WINDOWS": "1"}, clear=True), \
-             patch.object(worker_mod, "connect", return_value=FakeConn()), \
+             patch.object(worker_mod, "connect", return_value=LockConnection(acquired=True)), \
              patch.object(worker_mod, "run_daily_once", side_effect=fake_run_once):
             self.assertEqual(run_cli(worker_mod.main, ["--side-work", "once", "--calc-work", "off"]), 0)
             self.assertEqual(run_cli(worker_mod.main, ["--side-work", "once", "--calc-work", "off", "--no-schedule-windows"]), 0)
         with patch.dict(os.environ, base_env, clear=True), \
-             patch.object(worker_mod, "connect", return_value=FakeConn()), \
+             patch.object(worker_mod, "connect", return_value=LockConnection(acquired=True)), \
              patch.object(worker_mod, "run_daily_once", side_effect=fake_run_once):
             self.assertEqual(run_cli(worker_mod.main, ["--side-work", "once", "--calc-work", "off"]), 0)
             self.assertEqual(run_cli(worker_mod.main, ["--side-work", "once", "--calc-work", "off", "--schedule-windows"]), 0)

@@ -8,11 +8,8 @@
 // group roles are created empty to check that they hold nothing on the schema.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
-import { migrations } from "./support.mjs";
+import { freshBase, migrations, skipDb as skip } from "./support.mjs";
 
-const DSN = process.env.VEGA_V2_ACCOUNT_TEST_DSN;
-const skip = !DSN && "requires VEGA_V2_ACCOUNT_TEST_DSN (local vega_v2_account_test)";
 // Every file of sql/, in order: what a deployment applies (001 the tables, 002 the account API's additions).
 const MIGRATION = migrations().map((m) => m.sql).join("\n");
 const TABLES = ["accounts", "preferences", "stripe_customers", "subscriptions", "stripe_events", "erasures", "grants", "withdrawals", "weekly_matches", "assistant_attempts", "assistant_usage", "assistant_conversations", "assistant_turns", "alert_targets", "alerts", "alert_finds", "alert_deliveries", "mcp_apps", "mcp_keys", "mcp_usage", "match_dossiers", "sale_terms"];
@@ -21,16 +18,9 @@ let db;
 
 before(async () => {
   if (skip) return;
-  const target = new URL(DSN);
-  if (!["localhost", "127.0.0.1", "[::1]"].includes(target.hostname) || target.pathname !== "/vega_v2_account_test")
-    throw new Error("dedicated local account test DB required");
-  db = new pg.Client({ connectionString: DSN });
-  await db.connect();
-  await db.query("DROP SCHEMA IF EXISTS account CASCADE");
-  for (const role of OTHERS) await db.query(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${role}') THEN CREATE ROLE ${role} NOLOGIN; END IF; END $$`);
-  await db.query("BEGIN");
-  for (const file of migrations()) await db.query(file.sql);
-  await db.query("COMMIT");
+  db = await freshBase(async (client) => {
+    for (const role of OTHERS) await client.query(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${role}') THEN CREATE ROLE ${role} NOLOGIN; END IF; END $$`);
+  });
 });
 after(() => db?.end());
 
@@ -220,7 +210,6 @@ test("S16: an erasure outlives the account row, holds the id and the instant, an
   assert.equal(await one("SELECT count(*)::int FROM account.erasures WHERE account_id = $1 AND erased_at <= now()", [id]), 1);
   await refused("INSERT INTO account.erasures (account_id) VALUES ($1)", [id], UNIQUE);
   await refused("INSERT INTO account.erasures (account_id) VALUES ($1)", ["a b"], CHECK);
-  for (const role of OTHERS) assert.equal(await one("SELECT has_table_privilege($1, 'account.erasures', 'SELECT')", [role]), false, role);
 });
 
 test("S18: a grant raises the level, survives no deletion, and the account role only reads it", { skip }, async () => {
@@ -261,12 +250,10 @@ test("S20: existing accounts are backfilled onboarded, new accounts start false,
     assert.equal(row.is_onboarded, true, id);
     assert.ok(row.onboarded_at instanceof Date, id);
   }
-  // A newly created account defaults to false / null.
   const id = await account("s20-new");
   const [fresh] = await rows("SELECT is_onboarded, onboarded_at FROM account.accounts WHERE account_id = $1", [id]);
   assert.equal(fresh.is_onboarded, false);
   assert.equal(fresh.onboarded_at, null);
-  // Inconsistent states are refused by check constraint.
   await refused("UPDATE account.accounts SET is_onboarded = true, onboarded_at = NULL WHERE account_id = $1", [id], CHECK);
   await refused("UPDATE account.accounts SET is_onboarded = false, onboarded_at = now() WHERE account_id = $1", [id], CHECK);
   // The account role can complete onboarding; other roles hold nothing.

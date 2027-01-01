@@ -54,7 +54,7 @@ export function CalendarBadge({ team, season, defer, priority }) {
       className="calendar-club-link"
       aria-label={name}
       title={name}
-      href={f.href(route, { id: team.id })}
+      href={f.href(route, { id: team.profileId || team.id })}
       prefetch={false}
     >
       {crest}

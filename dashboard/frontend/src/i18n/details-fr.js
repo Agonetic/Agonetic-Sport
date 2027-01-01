@@ -2,6 +2,7 @@
 const detailsFr = {
   "match.coverage.partial":
     "Certaines statistiques ne sont pas disponibles pour ce match.",
+  "match.coverage.partialGoals": "Liste des buteurs incomplète.",
   "match.coverage.result": "Seul le résultat est disponible pour ce match.",
   "match.coverage.updating": "Statistiques en cours d’actualisation.",
   "match.network.estimated":

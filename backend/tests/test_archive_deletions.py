@@ -9,7 +9,6 @@ run the real builders and edition.mjs.
 
 import hashlib
 import io
-import json
 import os
 from pathlib import Path
 import shutil
@@ -18,7 +17,6 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import redirect_stdout
 from unittest.mock import patch
 from urllib.parse import urlparse
 
@@ -77,13 +75,10 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.x = self.db.execute
         self.x("RESET ROLE")
-        # (ops.archive_plan_seasons comes with migration 140: absent, the RED run still exercises each behaviour.)
-        extra = ", ops.archive_plan_seasons" if self.x("SELECT to_regclass('ops.archive_plan_seasons')").fetchone()[0] else ""
         # Identities restart below: an old tombstone (§24) would refuse a new row with its id.
-        extra += ", ops.archive_removals" if self.x("SELECT to_regclass('ops.archive_removals')").fetchone()[0] else ""
-        self.x(f"""TRUNCATE core.matches, core.rounds, core.competition_seasons, core.competitions, core.provider_ids, core.teams,
-                  core.source_revisions, ops.resource_versions, ops.parse_failures, ops.archive_plans{extra}
-                  RESTART IDENTITY CASCADE""")
+        self.x("""TRUNCATE core.matches, core.rounds, core.competition_seasons, core.competitions, core.provider_ids, core.teams,
+                  core.source_revisions, ops.resource_versions, ops.parse_failures, ops.archive_plans,
+                  ops.archive_plan_seasons, ops.archive_removals RESTART IDENTITY CASCADE""")
         self.work = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.work, True)
         self.n = 0

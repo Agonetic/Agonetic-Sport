@@ -5,10 +5,8 @@ The builders, edition.mjs, the loader, the plan and the apply run for real on a 
 the real read API handler under the vega_read role.
 """
 
-import contextlib
 import copy
 import csv
-import gzip
 import io
 import json
 import os
@@ -48,16 +46,6 @@ def goal_rows(changes):
         else:
             rows[index] = row
     return {"eng-premier-league": rows}
-
-
-def champs_zip(path, rows, name="europe-champions-league-master/2008-09/champs.csv"):
-    text = io.StringIO()
-    writer = csv.writer(text)
-    writer.writerow(["Round", "Date", "Team 1", "FT", "HT", "Team 2"])
-    writer.writerows(rows)
-    with zipfile.ZipFile(path, "w") as z:
-        z.writestr(name, text.getvalue())
-    return path
 
 
 def plain_zip(path, name, rows):
@@ -147,8 +135,7 @@ class CorrectionsTest(unittest.TestCase):
         self.x("RESET ROLE")
         self.x("""TRUNCATE core.matches, core.rounds, core.competition_seasons, core.competitions, core.provider_ids, core.teams,
                   core.source_revisions, ops.resource_versions, ops.parse_failures, ops.archive_plans RESTART IDENTITY CASCADE""")
-        if self.x("SELECT to_regclass('ops.archive_removals')").fetchone()[0]:
-            self.x("TRUNCATE ops.archive_removals")  # identities restart: an old tombstone would refuse a new row (§24)
+        self.x("TRUNCATE ops.archive_removals")  # identities restart: an old tombstone would refuse a new row (§24)
         self.work = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.work, True)
         self.n = 0
@@ -284,7 +271,7 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
     def ordinal_sources(self, champs_rows, england_rows=()):
         source = self.sources()
         folder = source / "openfootball"
-        champs_zip(folder / "footballcsv-europe-test.zip", champs_rows)
+        plain_zip(folder / "footballcsv-europe-test.zip", "europe-champions-league-master/2008-09/champs.csv", champs_rows)
         plain_zip(folder / "footballcsv-england-test.zip", "england-master/1990-91/eng.1.csv", england_rows)
         plain_zip(folder / "footballcsv-deutschland-test.zip", "deutschland-master/1990-91/de.1.csv", [])
         plain_zip(folder / "footballcsv-soccerdata-test.zip", "soccerdata-master/1990-91/eng.2.csv", [])

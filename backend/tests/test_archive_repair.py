@@ -16,7 +16,6 @@ import shutil
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 from urllib.parse import urlparse
 import zipfile
 

@@ -115,16 +115,13 @@ test("N10: sub, exp and iat are required, sub has the shape of an account id", a
 test("N11: a rotated key is fetched at once, never pinned", async () => {
   const old = makeKey("k1"),
     next = makeKey("k2");
-  let served = [old];
-  let now = NOW;
-  const server = jwksServer(() => served);
-  const verifier = createSessionVerifier({ authUrl: AUTH_URL, fetchJwks: server.fetch, clock: () => now });
+  const { keys, server, verifier, at } = setup({ keys: [old] });
   assert.equal((await verifier.verify(token(old))).ok, true);
   assert.equal(server.calls, 1);
   assert.equal((await verifier.verify(token(old))).ok, true);
   assert.equal(server.calls, 1); // cached
-  served = [old, next];
-  now += JWKS_COOLDOWN; // the last fetch was 30 s ago
+  keys.push(next);
+  at(NOW + JWKS_COOLDOWN);
   assert.equal((await verifier.verify(token(next))).ok, true);
   assert.equal(server.calls, 2);
 });
@@ -144,17 +141,16 @@ test("N12: unknown kids cause at most one fetch per 30 s, shared by concurrent r
 test("N13: a key removed from Neon's set is refused once the set is older than 10 minutes", async () => {
   const k1 = makeKey("k1"),
     k2 = makeKey("k2");
-  let served = [k1, k2];
-  let now = NOW;
-  const server = jwksServer(() => served);
-  const verifier = createSessionVerifier({ authUrl: AUTH_URL, fetchJwks: server.fetch, clock: () => now });
+  const clock = setup({ keys: [k1, k2] });
+  const { keys, verifier, at } = clock;
   assert.equal((await verifier.verify(token(k2))).ok, true);
-  served = [k1];
-  now = NOW + JWKS_MAX_AGE - 1;
-  assert.equal((await verifier.verify(token(k2, { iat: now - 10, exp: now + 800 }))).ok, true); // still within the set's age
-  now = NOW + JWKS_MAX_AGE;
-  assert.deepEqual(await verifier.verify(token(k2, { iat: now - 10, exp: now + 800 })), { ok: false, reason: "key" });
-  assert.equal((await verifier.verify(token(k1, { iat: now - 10, exp: now + 800 }))).ok, true);
+  keys.pop();
+  const signed = (key) => token(key, { iat: clock.now - 10, exp: clock.now + 800 });
+  at(NOW + JWKS_MAX_AGE - 1);
+  assert.equal((await verifier.verify(signed(k2))).ok, true);
+  at(NOW + JWKS_MAX_AGE);
+  assert.deepEqual(await verifier.verify(signed(k2)), { ok: false, reason: "key" });
+  assert.equal((await verifier.verify(signed(k1))).ok, true);
 });
 
 test("N14: Neon's key set cannot be fetched: unavailable, or the stale set within one hour", async () => {

@@ -1,27 +1,8 @@
-"""The isolated pilot (.github/workflows/pilot.yml; docs/calculs/09-audit-2026-11/FAILURE_MODES_OPTIMISATIONS.md, GH194):
-by hand from main, its own provider key, a bounded run. Offline: no provider, no AWS, no database (the AWS CLI is a stub
-on PATH). Written before the change; revised after the review of 25 Nov 2026 (the base's 1 to 306 matches, the inputs
-through the environment, the cap of a full season, its time) before the workflow.
+"""Offline checks for the manual pilot on main (.github/workflows/pilot.yml).
 
-Failure modes and expected outcomes (GH194.2):
-- GH194-a a push touching backend/** -> no pilot run (no push, schedule or pull-request trigger);
-- GH194-b a run asked by hand from another branch -> the job is skipped (main only);
-- GH194-c the steps -> never the worker's /vega/v2/pitchapi-key, no GitHub secret; the key is /vega/v2/pitchapi-pilot-key;
-- GH194-d the pilot parameter absent, empty or malformed -> the key step fails, before any provider command;
-- GH194-e every --interval of the workflow -> 0.5 or more; the pilot's CLI refuses 0.25;
-- GH194-f max_matches any whole number from 1 to 306 (default 1, as the base), the regressions on request, worker jobs
-  0/100/300/700 -> accepted; the budgets 20 x n + 20 (pilot.default_budget(n), every n), 100 or 0, 2 x jobs;
-- GH194-g max_matches empty, 0, 307, 1.5, abc, +5, -1, 05, " 5", "5 ", "5\n", 1e2, 99999999999999999999, $(echo 5);
-  worker jobs 701 or empty; regressions yes -> the bounds step fails naming the input, nothing written;
-- GH194-h the commands -> the inputs through their step's environment (the checked outputs), quoted; no expression in
-  any script; each provider command with its budget;
-- GH194-i a failed pilot command -> not run again by the workflow;
-- GH194-j PitchClient(max_requests=...) -> each attempt counted, retries included; spent, the next attempt refused unsent;
-- GH194-k the pilot's CLI without a key, or with a malformed one -> exit 1, MISSING_API_KEY, no database, no provider call;
-- GH194-l the budgets reach the clients: the pilot's default 20 per match + 20 (6 140 for 306 matches, its cap: 6 141 and
-  307 matches refused), the worker's --max-requests (none without it);
-- GH194-m the job's time limit -> 120 minutes or more (7 640 attempts at 0.5 s at most: about 64 minutes);
-- GH194-n the role vega-v2-pilot -> trust refs/heads/main exactly, the workflow, this repository; the pilot parameter only.
+GH194 covers the pilot's separate provider key, input limits, pacing and request budgets
+(docs/calculs/09-audit-2026-11/FAILURE_MODES_OPTIMISATIONS.md). A stub AWS CLI on PATH
+keeps the checks local. They use no provider, AWS service or database.
 """
 
 import contextlib

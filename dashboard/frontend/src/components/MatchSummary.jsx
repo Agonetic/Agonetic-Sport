@@ -151,9 +151,11 @@ export function SummaryBanner({ review, afterNote, phoneTitle, href, picker }) {
   const timeZone = useVisitorTimeZone();
   const { match, halfTime } = review;
   const notice =
-    match.archive || reviewedInterval(match)
-      ? "partial"
-      : match.coverage?.notice;
+    match.archive?.partialGoals && review.archived?.length
+      ? "partialGoals"
+      : match.archive || reviewedInterval(match)
+        ? "partial"
+        : match.coverage?.notice;
   const goals = review.archived?.length ? review.archived : review.goals;
   const stadium =
     typeof match.stadium === "string" ? match.stadium : match.stadium?.name;

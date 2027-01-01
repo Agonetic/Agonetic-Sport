@@ -1,17 +1,13 @@
-"""Open Matchday's sliding window, written before the code: FAILURE_MODES.md §41 (41a–41r).
+"""Open Matchday's sliding window (FAILURE_MODES.md §41).
 
-On a disposable local PostgreSQL (VEGA_V2_WINDOW_TEST_DSN, database vega_v2_window_test), the real writer runs through
-sources.run_due under vega_collect, the Elo through Worker.daily under vega_calc, and the restore tool as the owner, with
-consecutive real versions of the source's results files (fixtures/open_matchday/history, provenance.json: commits of
-github.com/oladeeayo/open-matchday) and, for 41n, the reviewed captures of the 35 English matches
+On disposable local PostgreSQL (VEGA_V2_WINDOW_TEST_DSN, database vega_v2_window_test), sources.run_due writes
+as vega_collect and Worker.daily updates Elo as vega_calc. Consecutive source files and their provenance are in
+fixtures/open_matchday/history.
+
+Cases 41a–41g distinguish a sliding window and a corrected score from withdrawals, moves and unrelated versions.
+Cases 41k–41l check when to refuse creation, 41o checks Elo after creation, and 41q–41r check contradictions
+and attestation pins. The separate 41n restoration rehearsal used the archived captures of 35 English matches
 (docs/audits/2026-11-17/controles/verification-integree/35-matchs-identites-et-elo.zip).
-
-Failure modes: a version that drops results by its left edge freezing a folder without attestation (41a, 41b); a
-withdrawal inside the window, a moved result or a version unrelated to the stored one passing as a slide (41c–41f); a
-score correction refused while the window slides (41g); results the source published, then dropped, never created
-(41h–41j), or created twice, under the wrong teams, or beside a match that already holds them (41i, 41k, 41l); the 35
-created under new ids, or duplicated once the restore tool brought them back (41m, 41n); the Elo left behind by a
-creation (41o); the organizer's final of 8625 freezing its edition (41p); the remaining refusals weakened (41q, 41r).
 """
 
 import contextlib

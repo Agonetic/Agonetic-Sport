@@ -80,11 +80,7 @@ export function performanceSpots(edition, seasonYear) {
   return new Set(scores.slice(0, 2).map(([country]) => country));
 }
 
-/** First year of a season label: "2026/2027" → 2026, "2026" → 2026. */
-export function seasonStartYear(season) {
-  const year = Number(String(season || "").slice(0, 4));
-  return Number.isInteger(year) && year > 1900 ? year : null;
-}
+export { seasonStartYear } from "./competition-standings.js";
 
 /**
  * Promotion and relegation zones of a league, by row index, from the places

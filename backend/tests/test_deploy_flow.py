@@ -27,7 +27,10 @@ from unittest.mock import patch
 from urllib.parse import urlsplit, urlunsplit
 
 import deploy_fakes
-from deploy_repo import ROOT, SOURCE, CapturedRun, Repo, option_values, package_bundle, read_calls, stack_parameters, write_package
+from deploy_repo import (
+    ROOT, SOURCE, CapturedRun, DecisionRepo, Repo, deploy_functions, docker_ready, option_values, package_bundle,
+    read_calls, run_ecs_wait, stack_parameters, write_package,
+)
 from prerequisites import required
 
 try:
@@ -83,11 +86,7 @@ def redacted(value):
     return text.replace(password, "<redacted>") if password else text
 
 
-def docker_ready():
-    return bool(DOCKER) and subprocess.run([DOCKER, "info"], capture_output=True, timeout=60).returncode == 0
-
-
-READY = psycopg is not None and local(DSN) and docker_ready()
+READY = psycopg is not None and local(DSN) and docker_ready(DOCKER)
 
 
 def sha(path):
@@ -1670,57 +1669,16 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
         deploy_src = (SOURCE / "infra/aws/deploy.sh").read_text()
         self.assertIn('--waf-probes "${WAF_PROBES:-}"', deploy_src)
         with tempfile.TemporaryDirectory() as td:
-            repo = Path(td) / "repo"
-            repo.mkdir()
-            g = ["git", "-c", "init.defaultBranch=main", "-c", "user.name=T", "-c", "user.email=t@e.invalid", "-c", "commit.gpgsign=false"]
-            subprocess.run([*g, "init", "-q"], cwd=repo, check=True)
-            (repo / "backend/vega").mkdir(parents=True)
-            (repo / "backend/Dockerfile.dockerignore").write_text("*\n!backend/vega/**\n")
-            (repo / "backend/vega/sample_worker.py").write_text("# v1\n")
-            subprocess.run([*g, "add", "."], cwd=repo, check=True)
-            subprocess.run([*g, "commit", "-q", "-m", "base"], cwd=repo, check=True)
-            base_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-            git_dir = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-            script = str(SOURCE / "infra/aws/deploy_components.py")
-            default_live_sha = subprocess.run(
-                [sys.executable, script, "live-digest"],
-                cwd=repo, check=True, capture_output=True, text=True,
-            ).stdout.strip()
-            # 1. Same commit + --waf-probes off/on -> api (never none).
+            repo = DecisionRepo(Path(td) / "repo", SOURCE)
+            base = repo.commit("backend/vega/sample_worker.py", "# v1\n")
             for probes in ("off", "on"):
-                same = subprocess.run(
-                    [sys.executable, script, "decide", "--git-dir", git_dir, "--target", base_sha,
-                     "--deployed-all", base_sha, "--deployed-api", base_sha, "--deployed-worker", base_sha,
-                     "--deployed-alerts", base_sha, "--deployed-live-sha", default_live_sha,
-                     "--waf-probes", probes, "--deploy-grants", "3"],
-                    cwd=repo, capture_output=True, text=True,
-                )
-                self.assertEqual(same.returncode, 0, same.stderr)
-                self.assertIn("AUTO_COMPONENT=api", same.stdout)
-                self.assertIn(f"WAF_PROBES={probes}", same.stdout)
-            # 1b. Missing --deployed-live-sha on a legacy baseline MUST force 'all' so a kill-switch clear is never skipped (Astra P2-01)!
-            missing_digest = subprocess.run(
-                [sys.executable, script, "decide", "--git-dir", git_dir, "--target", base_sha,
-                 "--deployed-all", base_sha, "--deployed-api", base_sha, "--deployed-worker", base_sha,
-                 "--deployed-alerts", base_sha, "--deployed-live-sha", "", "--deploy-grants", "3"],
-                cwd=repo, capture_output=True, text=True,
-            )
-            self.assertEqual(missing_digest.returncode, 0, missing_digest.stderr)
-            self.assertIn("AUTO_COMPONENT=all", missing_digest.stdout)
-            # 2. Worker-only commit + --waf-probes off -> all (so both worker and WAF probes apply).
-            (repo / "backend/vega/sample_worker.py").write_text("# v2\n")
-            subprocess.run([*g, "add", "."], cwd=repo, check=True)
-            subprocess.run([*g, "commit", "-q", "-m", "worker edit"], cwd=repo, check=True)
-            worker_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-            mixed = subprocess.run(
-                [sys.executable, script, "decide", "--git-dir", git_dir, "--target", worker_sha,
-                 "--deployed-all", base_sha, "--deployed-api", base_sha, "--deployed-worker", base_sha,
-                 "--deployed-alerts", base_sha, "--deployed-live-sha", default_live_sha,
-                 "--waf-probes", "off", "--deploy-grants", "3"],
-                cwd=repo, capture_output=True, text=True,
-            )
-            self.assertEqual(mixed.returncode, 0, mixed.stderr)
-            self.assertIn("AUTO_COMPONENT=all", mixed.stdout)
+                component, said = repo.decide(base, base, "--waf-probes", probes)
+                self.assertEqual(component, "api")
+                self.assertIn(f"WAF_PROBES={probes}", said)
+            # A legacy baseline has no live digest. A full Deploy must apply a possible kill-switch clear.
+            self.assertEqual(repo.decide(base, base, legacy=True)[0], "all")
+            worker = repo.commit("backend/vega/sample_worker.py", "# v2\n")
+            self.assertEqual(repo.decide(base, worker, "--waf-probes", "off")[0], "all")
 
 
 class DeployFakesDaemonTest(unittest.TestCase):
@@ -1742,23 +1700,11 @@ class DeployFakesDaemonTest(unittest.TestCase):
     def test_wait_live_ingestor_stopped_fails_closed_on_timeout_and_cli_error(self):
         # Committed test for wait_ecs_family_stopped() + wait_live_ingestor_stopped() extracted directly from infra/aws/deploy.sh (Astra P1-06).
         deploy_text = (SOURCE / "infra/aws/deploy.sh").read_text(encoding="utf-8")
-        fns = []
-        for fn_name in ("call", "wait_ecs_family_stopped", "wait_live_ingestor_stopped"):
-            m = re.search(rf"(?m)^{fn_name}\(\) \{{.*?\n\}}", deploy_text, re.S)
-            self.assertIsNotNone(m, f"{fn_name}() missing from deploy.sh")
-            fns.append(m.group(0))
-        fn_body = "\n\n".join(fns)
-        py_bin = str(Path(sys.executable).parent)
+        fn_body = deploy_functions(deploy_text, "call", "wait_ecs_family_stopped", "wait_live_ingestor_stopped")
 
         def run_wait(fake_aws_body):
             script = f"set -euo pipefail\naws() {{\n{fake_aws_body}\n}}\n{fn_body}\nwait_live_ingestor_stopped\n"
-            return subprocess.run(
-                ["bash", "-c", script],
-                capture_output=True,
-                text=True,
-                env={"PATH": f"{py_bin}:/usr/bin:/bin", "LIVE_STOP_WAIT_SECONDS": "1", "LIVE_STOP_POLL_SECONDS": "1"},
-                timeout=15,
-            )
+            return run_ecs_wait(script, LIVE_STOP_WAIT_SECONDS="1", LIVE_STOP_POLL_SECONDS="1")
 
         # 1. Empty / None across RUNNING and STOPPED -> exits 0.
         ok = run_wait('echo "None"')
@@ -1834,13 +1780,7 @@ call() {{
 wait_ecs_family_stopped vega-v2-daily 4 0 "daily task" nohold
 echo "$ITER"
 """
-        aged_out_ok = subprocess.run(
-            ["bash", "-c", p1_2_script],
-            capture_output=True,
-            text=True,
-            env={"PATH": f"{py_bin}:/usr/bin:/bin"},
-            timeout=15,
-        )
+        aged_out_ok = run_ecs_wait(p1_2_script)
         self.assertEqual(aged_out_ok.returncode, 0, f"Claude R4 P1-2: aged-out STOPPED task T0 while T1 stops must succeed: {aged_out_ok.stderr}")
         self.assertEqual(aged_out_ok.stdout, "5\n", "three active polls, the stop, and the final re-list")
 
@@ -1863,27 +1803,20 @@ call() {{
 }}
 wait_ecs_family_stopped vega-v2-daily 1 0 "daily task" nohold
 """
-        running_missing = subprocess.run(
-            ["bash", "-c", running_missing_script],
-            capture_output=True,
-            text=True,
-            env={"PATH": f"{py_bin}:/usr/bin:/bin"},
-            timeout=15,
-        )
+        running_missing = run_ecs_wait(running_missing_script)
         self.assertNotEqual(running_missing.returncode, 0, "Claude R4 P1-2: task seen in RUNNING turning MISSING MUST fail closed")
 
     def test_alerts_only_preserves_watch_live_and_fails_closed_on_describe_error(self):
         # Astra P2-07: alerts-only deploy MUST fail closed if describe-stacks vega-v2-alerts errors (never silently WatchLive=false!).
         deploy_text = (SOURCE / "infra/aws/deploy.sh").read_text(encoding="utf-8")
-        m_call = re.search(r"(?m)^call\(\) \{.*?\n\}", deploy_text, re.S)
-        self.assertIsNotNone(m_call)
+        call = deploy_functions(deploy_text, "call")
         # Extract the alerts-only LIVE_PROVIDER preservation block inside `if [ "$COMPONENTS" = alerts ]; then ... fi`
         m_block = re.search(r"  if \[ -z \"\$\{LIVE_PROVIDER:-\}\" \]; then\n(.*?)\n  fi\nfi\nif \[ \"\$COMPONENTS\" = all \]; then", deploy_text, re.S)
         self.assertIsNotNone(m_block, "alerts-only WatchLive lookup block missing from deploy.sh")
         block = "if [ -z \"${LIVE_PROVIDER:-}\" ]; then\n" + m_block.group(1) + "\nfi\n"
 
         def lookup(reply):
-            script = (f"set -euo pipefail\n{m_call.group(0)}\naws() {{ {reply}; }}\n"
+            script = (f"set -euo pipefail\n{call}\naws() {{ {reply}; }}\n"
                       f'LIVE_PROVIDER=\n{block}echo "LP=$LIVE_PROVIDER"\n')
             return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
 

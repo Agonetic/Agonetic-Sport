@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -59,7 +60,8 @@ def git(cwd, *args, env=None):
             "GIT_AUTHOR_NAME": "deploy test", "GIT_AUTHOR_EMAIL": "deploy-test@example.invalid",
             "GIT_COMMITTER_NAME": "deploy test", "GIT_COMMITTER_EMAIL": "deploy-test@example.invalid"}
     done = subprocess.run(["git", *args], cwd=cwd, env={**base, **(env or {})}, capture_output=True, text=True)
-    assert done.returncode == 0, done.stderr
+    if done.returncode:
+        raise AssertionError(done.stderr)
     return done.stdout.strip()
 
 
@@ -111,6 +113,62 @@ class Repo:
     def checkout(self, commit):
         git(self.path, "checkout", "-q", commit)
         self.head = commit
+
+
+class DecisionRepo:
+    """Small commit history for the component selector, without copying the checkout."""
+
+    def __init__(self, path, source):
+        self.path = path
+        self.script = str(source / "infra/aws/deploy_components.py")
+        git(self.path.parent, "init", "-q", "-b", "main", str(path))
+        (path / "backend").mkdir()
+        (path / "backend/Dockerfile.dockerignore").write_text("*\n!backend/vega/**\n")
+        self.live = subprocess.run([sys.executable, self.script, "live-digest"], cwd=path, check=True,
+                                   capture_output=True, text=True).stdout.strip()
+
+    def commit(self, path, text):
+        target = self.path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        git(self.path, "add", ".")
+        git(self.path, "commit", "-q", "-m", path)
+        return git(self.path, "rev-parse", "HEAD")
+
+    def decide(self, deployed, target, *flags, legacy=False):
+        result = subprocess.run(
+            [sys.executable, self.script, "decide", "--git-dir", str(self.path / ".git"), "--target", target,
+             "--deployed-all", deployed, "--deployed-api", deployed, "--deployed-worker", deployed,
+             "--deployed-alerts", deployed, "--deployed-live-sha", "" if legacy else self.live, "--deploy-grants", "3", *flags],
+            cwd=self.path, capture_output=True, text=True,
+        )
+        if result.returncode:
+            raise AssertionError(result.stderr)
+        key, _, component = result.stdout.partition("\n")[0].partition("=")
+        if key != "AUTO_COMPONENT" or not component:
+            raise AssertionError(f"missing component decision: {result.stdout!r}")
+        return component, result.stdout
+
+
+def docker_ready(executable):
+    return bool(executable) and subprocess.run([executable, "info"], capture_output=True, timeout=60).returncode == 0
+
+
+def deploy_functions(script, *names):
+    """The named shell functions, extracted from the script under test in caller order."""
+    bodies = []
+    for name in names:
+        found = re.search(rf"(?m)^{re.escape(name)}\(\) \{{.*?\n\}}", script, re.S)
+        if not found:
+            raise AssertionError(f"{name}() missing from deploy.sh")
+        bodies.append(found.group(0))
+    return "\n".join(bodies)
+
+
+def run_ecs_wait(script, *, cwd=None, **env):
+    """Run an extracted ECS wait with the caller's scripted aws or call function."""
+    return subprocess.run(["bash", "-c", script], cwd=cwd, capture_output=True, text=True, timeout=15,
+                          env={"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin", **env})
 
 
 def read_calls(tmp):

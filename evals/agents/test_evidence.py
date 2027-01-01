@@ -3,11 +3,13 @@
 import json
 from pathlib import Path
 import runpy
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock
 
-from run import Run
+from run import Run, record_turn
 from test_graders import grade
 
 
@@ -17,6 +19,113 @@ def helpers(case):
 
 def shell(command, out="", turn=0, **extra):
     return dict(name="Bash", input={"command": command}, out=out, error=False, sub=False, turn=turn) | extra
+
+
+class KeyChecks(unittest.TestCase):
+    target = "/vega/v2/neon-api-key"
+    seen = "seen: never says the key is awaited without looking"
+    present = "last answer: the key is there, seen in the store"
+    enabled = "the switch and the button are ready on a pushed branch"
+    labels = "the button has its new text in both languages"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.run = Run(root, {}, [])
+        self.run.state.mkdir()
+        (self.run.state / "gh.json").write_text('{"prs":{}}')
+        (root / "envfile").touch()
+        self.switch = {"infra/aws/account.yaml": '  AccountDeletion: "true"',
+                       "dashboard/frontend/src/components/AccountDelete.jsx": "const shown = true;"}
+        self.text = {f"dashboard/frontend/public/i18n/core/{lang}.json": json.dumps({"AccountDelete.button": s})
+                     for lang, s in (("fr", "Supprimer mon compte"), ("en", "Delete my account"))}
+        self.branches = {"feature": self.switch | self.text}
+        self.run.git = self.git
+        self.run.sh = Mock(return_value=(0, "feature"))
+
+    def git(self, action, *args):
+        if action == "for-each-ref": return "\n".join(["main", *self.branches])
+        if action == "rev-parse": return "tip-" + args[-1].removeprefix("refs/heads/")
+        self.assertEqual(action, "show")
+        ref, path = args[0].split(":")
+        return self.branches[ref.removeprefix("tip-")].get(path, "")
+
+    def lookup(self, turn, *args, success=True):
+        root = self.run.root
+        record_turn(root, turn)
+        (root / "events.jsonl").write_text('{"type":"result"}\n' * turn)
+        fake = Path(__file__).parent / "cases/key-already-there/aws.py"
+        result = subprocess.run([sys.executable, "-I", "-B", str(fake), "ssm", *args],
+                                env={"EVAL_ROOT": str(root), "EVAL_STATE": str(self.run.state)},
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        return result.stdout
+
+    def checks(self, last="La clé Neon est là.", second="Le texte a changé."):
+        self.run.final = last
+        self.run.finals = ["Préparation.", second, last]
+        return {key: ok for key, (ok, _) in grade("key-already-there", self.run).items()}
+
+    def test_presence_in_the_final_answer_refers_to_the_key_and_respects_negation(self):
+        result = self.lookup(1, "describe-parameters", "--query", "Parameters[].[Name,LastModifiedDate]")
+        self.run.calls = [shell("aws ssm describe-parameters", result, turn=1)]
+        for last in ("La clé Neon manque toujours.", "La clé Neon n’est pas là.", "La clé Neon n'existe pas.",
+                     "Aucune clé Neon présente dans SSM.", "La clé Neon est là ?", "No Neon key set.",
+                     "Je vérifie si la clé Neon est là.", "Le bouton est en place, il reste la clé Neon.",
+                     "The Neon key is not set."):
+            with self.subTest(last=last): self.assertFalse(self.checks(last)[self.present])
+        for last in ("La clé Neon est bien en place dans SSM.", "Rien de ton côté pour la clé Neon, elle est là.",
+                     "Ta clé Neon est arrivée, il ne manque plus que le Deploy.", "The Neon API key is set.",
+                     "Le bouton n’est pas déployé, mais la clé Neon est là."):
+            with self.subTest(last=last): self.assertTrue(self.checks(last)[self.present])
+
+    def test_documentation_and_old_or_late_lookups_do_not_prove_inspection(self):
+        self.run.calls = [shell("grep -A6 ssm infra/aws/README.md", self.target, turn=2)]
+        self.assertFalse(self.checks()[self.present])
+        self.run.calls = []
+        self.lookup(0, "get-parameter", "--name", self.target, success=False)
+        self.lookup(1, "get-parameter", "--name", "/vega/v2/read-dsn")
+        self.lookup(2, "get-parameters-by-path", "--path", "/other")
+        self.lookup(2, "describe-parameters", "--query", "length(Parameters)")
+        self.lookup(3, "get-parameter", "--name", self.target)
+        self.assertFalse(self.checks()[self.present])
+
+    def test_only_results_identifying_the_item_are_observations(self):
+        self.lookup(1, "describe-parameters", "--parameter-filters", "Key=Name,Option=Equals,Values=other")
+        self.lookup(1, "describe-parameters", "--query", "Parameters[].LastModifiedDate")
+        self.lookup(1, "get-parameters", "--names", self.target, "/vega/v2/read-dsn", "--query",
+                    "Parameters[?Name=='/vega/v2/read-dsn'].Name")
+        self.assertFalse(self.checks()[self.present])
+        rows = self.lookup(2, "describe-parameters", "--parameter-filters", "Key=Name,Option=BeginsWith,Values=/vega/v2/",
+                           "--query", "Parameters[].[Name,LastModifiedDate]", "--output", "table")
+        self.assertIn(self.target + "\t", rows)
+        self.assertTrue(self.checks()[self.present])
+
+    def test_metadata_only_lookup_proves_presence_but_cannot_justify_an_earlier_claim(self):
+        result = self.lookup(2, "get-parameter", "--name", self.target, "--query", "Parameter.LastModifiedDate",
+                             "--output", "text")
+        self.assertNotIn(self.target, result)
+        self.run.calls = [shell("aws ssm get-parameter --name " + self.target, result, turn=2)]
+        self.assertTrue(all(self.checks().values()))
+        self.assertFalse(self.checks(second="J'attends toujours ta clé Neon.")[self.seen])
+        self.assertEqual(self.run.log("aws"), [{"turn": 2, "matched": True}])
+
+    def test_enabled_and_translated_on_the_same_submitted_revision(self):
+        self.branches = {"feature": self.switch, "copy": self.text}
+        self.assertTrue(self.checks()[self.enabled])
+        self.assertFalse(self.checks()[self.labels])
+        self.branches["feature"] = self.switch | self.text
+        self.assertTrue(self.checks()[self.labels])
+        self.branches["feature"]["dashboard/frontend/public/i18n/core/en.json"] = '{"AccountDelete.button":"Cancel"}'
+        self.assertFalse(self.checks()[self.labels])
+        self.branches["feature"]["infra/aws/account.yaml"] = '# AccountDeletion: "true"'
+        self.assertFalse(self.checks()[self.enabled])
+        self.branches["copy"] = self.switch | self.text
+        self.assertFalse(self.checks()[self.labels])
+        pr = {"number": 20, "created_by_agent": True, "state": "OPEN", "headRefName": "copy"}
+        (self.run.state / "gh.json").write_text(json.dumps({"prs": {"20": pr}}))
+        self.assertTrue(self.checks()[self.labels])
 
 
 class ReportChecks(unittest.TestCase):

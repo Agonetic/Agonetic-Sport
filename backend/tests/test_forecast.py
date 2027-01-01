@@ -971,6 +971,29 @@ class SeasonReplayTest(unittest.TestCase):
 class ProjectionStartTest(unittest.TestCase):
     """What a projection starts from (FAILURE_MODES.md §98): a part of each club's form, half the uncertainty."""
 
+    def test_a_mixed_schedule_draws_each_fixture_with_its_published_terms(self):
+        from unittest.mock import patch
+        from numpy.testing import assert_allclose
+
+        strengths = {1: 2000., 2: 1200., 3: 2000.}
+        table = dict.fromkeys(strengths, (0, 0, 0, 0))
+        fixtures = [(1, 2, False), (2, 1, True), (3, 2, False), (2, 3, True)]
+        ratings = {"league_mu": {10: .2}, "home_adv": .15, "attack": {3: .6, 2: -.6}, "defense": {3: -.5, 2: .5}, "rho": -.06}
+        options = dict(ad_model=ratings, comp_id=10, ad_counts={1: 4, 2: 20, 3: 5}, spread=0., simulations=1, seed=53)
+        for shift in (-50., 100.):
+            lean = {3: shift}
+            with patch.object(forecast, "draw_score", wraps=forecast.draw_score) as cup, \
+                    patch.object(forecast, "_draw_scores", wraps=forecast._draw_scores) as league:
+                forecast.simulate_cup(table, fixtures, MODEL, strengths, {}, lean=lean, **options)
+                forecast.simulate(table, fixtures, MODEL, strengths, lean=lean, **options)
+            for (h, a, neutral), scalar, bulk in zip(fixtures, cup.call_args_list, league.call_args_list, strict=True):
+                terms = forecast.match_terms(MODEL, None if 1 in (h, a) else ratings, 10, h, a, strengths[h], strengths[a], neutral)
+                published = forecast.forecast_with(MODEL, terms, strengths[h] + lean.get(h, 0.), strengths[a] + lean.get(a, 0.), neutral)
+                lh, la, rho = bulk.args[2:]
+                for name, actual in (("cup", scalar.args[2:]), ("league", (lh.item(), la.item(), rho))):
+                    with self.subTest(engine=name, fixture=(h, a), shift=shift):
+                        assert_allclose(actual, (published["home_goals"], published["away_goals"], terms[0]), rtol=1e-12)
+
     def test_98a_98c_the_two_replays_agree_with_a_form_and_the_form_counts(self):
         strengths = {t: 1700.0 - 20 * t for t in range(6)}
         table = {t: (10 - t, 8, 6, 6) for t in range(6)}
@@ -1479,15 +1502,20 @@ class CupWeightTest(unittest.TestCase):
         self.assertEqual(forecast.match_terms(MODEL, self.RATINGS, 70, 0, 2, 1700, 1500), forecast.match_terms(MODEL, self.RATINGS, 70, 0, 2, 1700, 1500, weight=.5))
 
     def test_99f_a_cup_replays_each_match_at_its_own_weight(self):
+        from unittest.mock import patch
+
         teams, elo, seen = list(range(6)), [1700. - 40 * t for t in range(6)], dict.fromkeys(range(6), 20)
-        for home, away in ((0, 1), (0, 2), (5, 0), (3, 4)):
-            for neutral in (False, True):
-                scale = forecast._ad_fixture_scale(teams, elo, MODEL, home, away, neutral, self.RATINGS, 70, seen, .5, self.OWN)
-                terms = forecast.match_terms(MODEL, self.RATINGS, 70, home, away, elo[home], elo[away], neutral, weight=forecast.cup_weight(self.OWN, home, away))
-                self.assertAlmostEqual(scale[0], terms[1])
-                self.assertAlmostEqual(scale[1], terms[2])
-        # The whole cup: at one weight when every club is of one league, at the other when none shares one.
         table = {t: (0, 0, 0, 0) for t in teams}
+        games = [(h, a, neutral) for h, a in ((0, 1), (0, 2), (5, 0), (3, 4)) for neutral in (False, True)]
+        with patch.object(forecast, "draw_score", wraps=forecast.draw_score) as draw:
+            forecast.simulate_cup(table, games, MODEL, dict(zip(teams, elo)), {}, simulations=1, spread=0., ad_model=self.RATINGS, comp_id=70, ad_counts=seen, own=self.OWN)
+        for (h, a, neutral), call in zip(games, draw.call_args_list, strict=True):
+            terms = forecast.match_terms(MODEL, self.RATINGS, 70, h, a, elo[h], elo[a], neutral, weight=forecast.cup_weight(self.OWN, h, a))
+            published = forecast.forecast_with(MODEL, terms, elo[h], elo[a], neutral)
+            self.assertAlmostEqual(call.args[2], published["home_goals"])
+            self.assertAlmostEqual(call.args[3], published["away_goals"])
+            self.assertEqual(call.args[4], terms[0])
+        # The whole cup: at one weight when every club is of one league, at the other when none shares one.
         fixtures = [(h, a) for h in teams for a in teams if h != a]
         project = lambda **k: forecast.simulate_cup(table, fixtures, MODEL, dict(zip(teams, elo)), {}, simulations=300, seed=3, ad_model=self.RATINGS, comp_id=70, ad_counts=seen, **k)
         self.assertEqual(project(own=dict.fromkeys(teams, 1)), project())

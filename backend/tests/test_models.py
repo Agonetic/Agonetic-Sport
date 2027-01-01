@@ -3506,6 +3506,50 @@ class LeagueRoundsTest(unittest.TestCase):
         self.assertEqual(self.refresh("2026-05-10 08:00"), {1})
         self.assertEqual(self.rounds(), {"r501": "closed"})
 
+    def test_the_replacement_keeps_the_postponed_slot_ahead_of_other_fixtures(self):
+        from vega import worker
+
+        self.match(1, 1, 2, "2026-12-05")
+        self.play(1, 0.5)
+        self.name_rounds(1)
+        self.match(2, 3, 4, "2026-12-06")
+        self.x("UPDATE core.matches SET status='postponed' WHERE id=2")
+        self.match(4, 3, 4, "2026-12-08")
+        for home, away, day in ((3, 5, "2026-12-07"), (4, 3, "2026-12-07"), (4, 3, "2026-12-06")):
+            with self.subTest(opponent=(home, away), day=day), self.db.transaction(force_rollback=True):
+                self.match(3, home, away, day)
+                self.refresh("2026-12-06 01:00")
+                before = self.rows()
+                # The intervening fixture is stale. The replacement still has 23 hours.
+                self.assertEqual(worker.rounds_due(self.db, datetime(2026, 12, 10, 21, tzinfo=timezone.utc)), [])
+                self.assertEqual(self.refresh("2026-12-10 21:00"), set())
+                self.assertEqual(self.rows(), before)
+                self.assertEqual(self.refresh("2026-12-11 21:00"), {1})
+                self.assertEqual(self.rounds(), {"r501": "closed"})
+
+    def test_a_replacement_can_hold_only_one_of_two_overlapping_rounds(self):
+        from vega import worker
+
+        self.match(1, 1, 2, "2026-12-05")
+        self.match(2, 3, 4, "2026-12-06")
+        self.x("UPDATE core.matches SET status='postponed' WHERE id=2")
+        self.match(3, 4, 3, "2026-12-06")
+        self.x("UPDATE core.matches SET kickoff_at='2026-12-06 21:00Z' WHERE id=3")
+        self.match(4, 3, 4, "2026-12-07")  # equidistant from the two rounds
+        self.match(5, 1, 2, "2026-12-09")
+        self.play(1, 0.5)
+        self.play(5, 0.5)
+        self.name_rounds(1, 5)
+        self.refresh("2026-12-09 20:30")
+        self.assertEqual(self.rounds(), {"r501": "open", "r505": "open"})
+        now = datetime(2026, 12, 10, 8, tzinfo=timezone.utc)
+        self.assertEqual(worker.rounds_due(self.db, now), [2026])
+        self.assertEqual(self.refresh("2026-12-10 08:00"), {1})
+        self.assertEqual(self.rounds(), {"r501": "open", "r505": "closed"})
+        self.assertEqual(worker.rounds_due(self.db, now), [])
+        self.assertEqual(self.refresh("2026-12-10 21:00"), {1})
+        self.assertEqual(self.rounds(), {"r501": "closed", "r505": "closed"})
+
     def test_closure_waits_for_the_grade_year_of_the_recorded_match_date(self):
         from vega import worker
 
@@ -3527,6 +3571,41 @@ class LeagueRoundsTest(unittest.TestCase):
                 self.assertEqual(worker.rounds_due(self.db, now), [2026])
                 self.assertEqual(self.refresh("2026-08-01 10:00"), {1})
                 self.assertEqual(self.rounds(), {"r501": "closed"})
+
+    def test_round_spanning_august_needs_each_grade_year_through_its_own_final_whistle(self):
+        from vega import worker
+
+        now = datetime(2026, 8, 1, 10, tzinfo=timezone.utc)
+        self.x("UPDATE agg.power_runs SET started_at='2026-07-31 09:00Z' WHERE season_id=2025")
+        self.x("UPDATE agg.power_runs SET started_at='2026-08-01 03:00Z' WHERE season_id=2026")
+        for july, august, hour in ((1, 2, "16:00"), (1, 2, "23:30"), (2, 1, "23:30")):
+            with self.subTest(july=july, hour=hour), self.db.transaction(force_rollback=True):
+                self.match(july, 1, 2, "2026-07-31")
+                self.match(august, 3, 4, "2026-08-01")
+                self.name_rounds(1)
+                self.x("""UPDATE core.matches SET round_id=501, status='finished', home_score=1, away_score=0,
+                         kickoff_at=CASE WHEN id=%s THEN %s::timestamptz ELSE '2026-07-31 23:30Z' END""",
+                       (july, f"2026-07-31 {hour}Z"))
+                self.refresh("2026-08-01 03:00")
+                before = self.rows()
+                self.assertEqual(worker.rounds_due(self.db, now), [])
+                self.assertEqual(self.refresh("2026-08-01 10:00"), set())
+                self.assertEqual(self.rows(), before)
+                with self.db.transaction(force_rollback=True):
+                    # The hard cap still applies when a ranking never catches up.
+                    self.assertEqual(self.refresh("2026-08-08 00:00"), {1})
+                    self.assertEqual(self.rounds(), {"r501": "closed"})
+                self.x("""UPDATE agg.power_runs SET started_at=(SELECT kickoff_at + interval '2 hours'
+                          FROM core.matches WHERE id=%s) WHERE season_id=2025""", (july,))
+                with self.db.transaction(force_rollback=True):
+                    # A late game outside the round's on-time window cannot hold closure.
+                    self.move(august, "2026-08-06")
+                    self.assertEqual(self.refresh("2026-08-07 08:00"), {1})
+                    self.assertEqual(self.rounds(), {"r501": "closed"})
+                self.assertEqual(worker.rounds_due(self.db, now), [2026])
+                self.assertEqual(self.refresh("2026-08-01 10:00"), {1})
+                self.assertEqual(self.rounds(), {"r501": "closed"})
+                self.assertEqual(worker.rounds_due(self.db, now), [])
 
     def test_a_result_moved_from_an_open_round_counts_in_the_projection(self):
         from vega import forecast

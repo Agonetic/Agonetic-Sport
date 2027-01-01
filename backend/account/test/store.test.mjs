@@ -224,6 +224,32 @@ test("export: every row the base holds for the account, nothing of another (X1, 
   });
 });
 
+test("S21: billing prefers a live subscription, then level, period end and latest update, independently of a grant", { skip }, async () => {
+  const accountId = "billing-order";
+  await ok({ command: "session", accountId });
+  await db.query("INSERT INTO account.grants (account_id, level, reason) VALUES ($1, 4, 'founder')", [accountId]);
+  const expect = async (subscriptionId, active) => {
+    const billing = await ok({ command: "getBilling", accountId });
+    assert.equal(billing.level, 4);
+    assert.equal(billing.hasActiveSubscription, active);
+    assert.equal(billing.subscription.subscriptionId, subscriptionId);
+  };
+  await db.query(`INSERT INTO account.subscriptions
+    (account_id, subscription_id, level, status, current_period_end, access_until, event_created)
+    VALUES ($1, 'sub_canceled', 3, 'canceled', now() + interval '1 year', NULL, now()),
+           ($1, 'sub_late', 2, 'past_due', now() - interval '1 day', now() + interval '1 day', now())`, [accountId]);
+  await expect("sub_late", true);
+  await db.query("UPDATE account.subscriptions SET access_until = NULL WHERE account_id = $1", [accountId]);
+  await expect("sub_canceled", false);
+  await db.query(`INSERT INTO account.subscriptions
+    (account_id, subscription_id, level, status, current_period_end, event_created, updated_at)
+    VALUES ($1, 'sub_lower', 2, 'active', now() + interval '3 days', now(), now()),
+           ($1, 'sub_short', 3, 'active', now() + interval '1 day', now(), now()),
+           ($1, 'sub_old', 3, 'active', now() + interval '2 days', now(), now() - interval '1 day'),
+           ($1, 'sub_latest', 3, 'trialing', now() + interval '2 days', now(), now())`, [accountId]);
+  await expect("sub_latest", true);
+});
+
 test("D11: the seam refuses a payload beyond 6 MB either way, in both transports", { skip }, async () => {
   const client = createStoreClient(localInvoker(store.handle));
   await assert.rejects(client.call("putPreferences", { accountId: "d11", preferences: { v: 1, pad: "x".repeat(MAX_PAYLOAD) } }), (e) => e instanceof StoreRefusal && e.code === "PAYLOAD_TOO_LARGE");

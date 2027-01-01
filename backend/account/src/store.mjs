@@ -237,10 +237,7 @@ const GET_BILLING_SQL = `SELECT
        EXISTS (SELECT 1 FROM account.erasures WHERE account_id = $1) AS is_erased,
        greatest(1, account.level_of($1))::smallint AS level,
        EXISTS (SELECT 1 FROM account.stripe_customers WHERE account_id = $1) AS has_stripe_customer,
-       EXISTS (
-         SELECT 1 FROM account.subscriptions
-         WHERE account_id = $1 AND ${IS_LIVE}
-       ) AS has_active_subscription,
+       coalesce(s.is_live, false) AS has_active_subscription,
        g.level AS grant_level,
        g.reason AS grant_reason,
        g.granted_at AS grant_at,
@@ -254,11 +251,11 @@ const GET_BILLING_SQL = `SELECT
 FROM (SELECT $1::text AS account_id) q
 LEFT JOIN account.grants g ON g.account_id = q.account_id
 LEFT JOIN LATERAL (
-  SELECT *
+  SELECT *, ${IS_LIVE} AS is_live
   FROM account.subscriptions
   WHERE account_id = q.account_id
   ORDER BY
-    (${IS_LIVE}) DESC,
+    is_live DESC,
     level DESC,
     current_period_end DESC,
     updated_at DESC

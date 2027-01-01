@@ -4,21 +4,18 @@
  * of the prepared facts; then what its statement reads.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
-import pg from "pg";
+import { directoryPage, directoryPlan, prepareFacts, seedWide } from "./directory-fixture.mjs";
+import { asOwner, openOwner } from "./owner.mjs";
 import { context, skip, vacuum } from "./context.mjs";
-import { createReader, PLANNER_SETTINGS } from "../src/db.mjs";
-import { createHandler } from "../src/handler.mjs";
+import { createReader } from "../src/db.mjs";
 
-const S = encodeURIComponent("2025/2026"), LIMIT = 20;
+const LIMIT = 20;
 let owner, reader, finished;
 before(async () => {
   if (skip) return;
-  owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-  for (const statement of readFileSync(new URL("./read-10x.sql", import.meta.url), "utf8").split(/;\s*\n/).filter((s) => s.trim()))
-    await owner.query(statement);
+  owner = await openOwner();
+  await seedWide(owner);
   // Grades that tie, and one player in five without any; photos for everyone.
   await owner.query(`INSERT INTO agg.player_match_grades(season_id,match_id,player_id,award_season,team_id,role,minutes,z,first_z,run_id)
     SELECT 2025,match_id,player_id,2025,team_id,'winger',minutes_played,(player_id%7)/4.0-0.5,0,(SELECT min(id) FROM agg.power_runs)
@@ -42,18 +39,11 @@ before(async () => {
 });
 after(() => Promise.all([owner?.end(), reader?.end()]));
 
-async function ask(query) {
-  const statements = [];
-  const read = (sql, values, options) => (statements.push({ sql, values, options }), reader.read(sql, values, options));
-  const response = await createHandler({ read, clock: () => context.now, versions: { strict: true } })(new Request(`https://api.test/api/read/players?depth=full&season=${S}&${query}`));
-  const body = await response.json();
-  assert.equal(response.status, 200, query + " " + JSON.stringify(body).slice(0, 300));
-  return { players: body.data.players, teams: body.data.teams, total: body.pagination.total, statements };
-}
+const ask = (query) => directoryPage(reader, context, query);
 const STATES = {
   none: () => owner.query("DELETE FROM agg.dated_player_state"),
-  half: () => prepare(finished.filter((_, i) => i % 2)),
-  all: () => prepare(finished),
+  half: () => prepareFacts(owner, finished.filter((_, i) => i % 2)),
+  all: () => prepareFacts(owner, finished),
   // Changed since they were prepared: these matches are read live again.
   corrected: () => owner.query(`UPDATE core.player_match_stats SET minutes_played=minutes_played WHERE season_id=2025 AND match_id=300200;
     INSERT INTO ops.dated_player_pending(season_id,match_id) VALUES (2025,300200),(2025,300201) ON CONFLICT DO NOTHING`),
@@ -64,11 +54,6 @@ async function reach(state) {
   if (state === current) return;
   await STATES[state]();
   current = state;
-}
-async function prepare(matches) {
-  await owner.query("DELETE FROM agg.dated_player_state");
-  for (let i = 0; i < matches.length; i += 128)
-    await owner.query("SELECT agg.refresh_dated_player_facts(2025::smallint,$1::int[])", [matches.slice(i, i + 128)]);
 }
 const HOME = "a.team_id=a.home_team_id", AWAY = "a.team_id=a.away_team_id", BOTH = `(${HOME} OR ${AWAY})`;
 const own = `CASE WHEN ${HOME} THEN a.home_score ELSE a.away_score END`, other = `CASE WHEN ${HOME} THEN a.away_score ELSE a.home_score END`;
@@ -172,22 +157,15 @@ test("A6, A7: named leagues and the whole season agree, short period or long", {
 });
 
 /** The statement as it ran, with 512 kB of memory: rows read by table, temporary blocks, and the nodes on the facts. */
-async function plan({ sql, values, options }, memory = "512kB") {
-  await owner.query("BEGIN; SET LOCAL ROLE vega_read; SET LOCAL search_path=api; SET LOCAL jit=off; SET LOCAL max_parallel_workers_per_gather=0; SET LOCAL enable_seqscan=off; SET LOCAL work_mem='" + memory + "'");
-  try {
-    for (const name of options?.plan ?? []) await owner.query(`SET LOCAL ${PLANNER_SETTINGS[name]}`);
-    const { rows: [row] } = await owner.query("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, values);
-    const root = row["QUERY PLAN"][0].Plan, tables = {}, facts = [];
-    (function walk(node) {
-      const name = node["Relation Name"];
-      if (name) tables[name] = (tables[name] ?? 0) + node["Actual Loops"] * (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0));
-      if (name === "dated_player_facts") facts.push(node);
-      for (const child of node.Plans ?? []) walk(child);
-    })(root);
-    return { tables, facts, temp: (root["Temp Read Blocks"] ?? 0) + (root["Temp Written Blocks"] ?? 0) };
-  } finally {
-    await owner.query("ROLLBACK");
+async function plan(statement, memory = "512kB") {
+  const { nodes, temp } = await directoryPlan(owner, statement, memory);
+  const tables = {}, facts = [];
+  for (const node of nodes) {
+    const name = node["Relation Name"];
+    if (name) tables[name] = (tables[name] ?? 0) + node["Actual Loops"] * (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0));
+    if (name === "dated_player_facts") facts.push(node);
   }
+  return { tables, facts, temp };
 }
 
 // The plan checks only read the prepared facts. Refresh their visibility map once for all five plans.
@@ -244,9 +222,7 @@ test("D1: a few dead rows do not keep their pages out of the index-only read", {
 });
 
 test("D2, D3: another session's snapshot is waited for, and named when it stays", { skip }, async () => {
-  const other = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await other.connect();
-  try {
+  await asOwner(async (other) => {
     await other.query("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 FROM core.players LIMIT 1");
     await rewrite(20);
     await assert.rejects(vacuum(owner, "agg.dated_player_facts", { within: 200 }), /agg\.dated_player_facts: \d+ pages/);
@@ -255,9 +231,7 @@ test("D2, D3: another session's snapshot is waited for, and named when it stays"
     await other.query("COMMIT");
     await waiting;
     assert.equal(await hidden(), 0);
-  } finally {
-    await other.end();
-  }
+  });
 });
 
 test("B2: names, clubs and scores by id: the views' own rows, without reading them whole, nested loops or not", { skip }, async () => {
@@ -296,7 +270,7 @@ test("C1, C2: one unique key that carries six columns, and a refresh that leaves
   await STATES.all();
   assert.deepEqual(await versions(), before);
   await owner.query("UPDATE agg.player_match_grades SET z=1.75 WHERE season_id=2025 AND match_id=300200 AND player_id=(SELECT min(player_id) FROM agg.player_match_grades WHERE season_id=2025 AND match_id=300200)");
-  await prepare([300200]);
+  await prepareFacts(owner, [300200]);
   const changed = (await versions()).filter((r, i) => r.xmin !== before[i].xmin);
   assert.deepEqual(changed.map((r) => [r.match_id, r.grade_z]), [[300200, 1.75]]);
 });

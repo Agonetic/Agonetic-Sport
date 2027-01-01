@@ -4,7 +4,7 @@
 // gap beyond 50 for weaker leagues. The closer profile wins a tie.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
+import { openOwner } from "./owner.mjs";
 import { get, skip } from "./context.mjs";
 
 const AXES = ["possession_pct", "field_tilt_pct", "directness_pct", "ppda_approx", "crosses_pm", "set_share_pct", "def_actions_adj", "xg_pm", "xga_pm", "pass_accuracy_pct"];
@@ -26,9 +26,8 @@ const FIT = [
 let db;
 before(async () => {
   if (skip) return;
-  db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  await setup((sql, values) => db.query(sql, values));
+  db = await openOwner();
+  await setup(db.query.bind(db));
 });
 after(() => db?.end());
 

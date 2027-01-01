@@ -13,17 +13,11 @@ import { adapt } from "../../../infra/aws/transport.mjs";
 import { createReader } from "../src/db.mjs";
 import { createHandler } from "../src/handler.mjs";
 import { send } from "../src/http.mjs";
+import { event } from "./function-event.mjs";
 import { gate, standIn, until } from "./pg-stand-in.mjs";
 
 const LINE_KEYS = ["conditional", "connect", "db", "dbOpens", "dbReopens", "ms", "path", "queries", "reconnect", "request", "route", "status"];
 
-const event = (path = "/api/x", headers = {}, method = "GET") => ({
-  version: "2.0",
-  rawPath: path,
-  rawQueryString: "",
-  headers,
-  requestContext: { http: { method } },
-});
 const answering = (cacheControl, status = 200) =>
   adapt(async () => new Response(status === 304 ? null : "{}", { status, headers: cacheControl === null ? {} : { "Cache-Control": cacheControl } }));
 const cacheControl = async (value, status) => (await answering(value, status)(event())).headers["cache-control"];

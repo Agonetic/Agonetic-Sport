@@ -224,15 +224,9 @@ MATCH_STATUSES = (
 STATUS_ALIASES = {"started": "in_play"}
 
 
-def _match_day(item):
-    """The day of a match, in UTC as Agonetic keeps it; None when the provider gives none it can read."""
-    for value in (item.get("time_utc"), item.get("date")):
-        if isinstance(value, str):
-            try:
-                return date.fromisoformat(value[:10])
-            except ValueError:
-                continue
-    return None
+def edition_day(row):
+    """Choose the season by the normalized UTC kickoff, falling back to the supplied day."""
+    return row["kickoff_at"].date() if row.get("kickoff_at") else row.get("match_date")
 
 
 def _sprint(out, league, item):
@@ -274,21 +268,7 @@ def _match(out, item):
         or not re.fullmatch(r"\d{4}(?:/\d{4})?", item["season"])
     ):
         raise NormalizationError("INVALID_SEASON")
-    competition, label = None, item.get("season")
-    if item.get("league") is not None:
-        league = _ref(out, "competition", item["league"])
-        competition, label = vega_edition(league, label, _match_day(item))
-        if competition != league:
-            _sprint(out, league, item["league"])
-    row = {
-        "id": mid,
-        "home_team_id": _ref(out, "team", item.get("home_team")),
-        "away_team_id": _ref(out, "team", item.get("away_team")),
-    }
-    if competition is not None:
-        row["provider_competition_id"] = competition
-    if label is not None:
-        row["provider_season"] = label
+    row = {"id": mid}
     status = item.get("status")
     if status is not None:
         status = STATUS_ALIASES.get(status, status)
@@ -336,6 +316,18 @@ def _match(out, item):
     # finished match of the base between 20 October and 10 November 2026).
     if row.get("match_date") is None and row.get("kickoff_at") is not None:
         row["match_date"] = row["kickoff_at"].date()
+    label = item.get("season")
+    if item.get("league") is not None:
+        league = _ref(out, "competition", item["league"])
+        competition, label = vega_edition(league, label, edition_day(row))
+        if competition != league:
+            _sprint(out, league, item["league"])
+        if competition is not None:
+            row["provider_competition_id"] = competition
+    if label is not None:
+        row["provider_season"] = label
+    row["home_team_id"] = _ref(out, "team", item.get("home_team"))
+    row["away_team_id"] = _ref(out, "team", item.get("away_team"))
     if "has_playoff" in item:
         row["has_playoff"] = _bool(item["has_playoff"])
     if item.get("referee"):

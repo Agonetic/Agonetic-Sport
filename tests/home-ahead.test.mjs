@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { openPage } from "./support/drive-component.mjs";
 import {
   React,
+  renderToStaticMarkup,
   compile,
   defaultI18nStub,
 } from "./support/render-component.mjs";
@@ -182,6 +183,17 @@ test("a home made hours ago is drawn with its own time, then with the visitor's 
     opened = Date.parse("2027-12-26T15:20:00Z");
   t.mock.timers.enable({ apis: ["Date"], now: opened });
   const asked = [];
+  const Home = await homeComponent(made, (kind, params, { clock }) => {
+    if (kind === "home") asked.push(clock);
+    return { loading: true };
+  });
+  await openPage(t).mount(Home);
+  const at = (time) => Math.floor(time / 300_000);
+  assert.equal(asked[0], at(made), "React needs the server's own drawing first");
+  assert.equal(asked.at(-1), at(opened));
+});
+
+async function homeComponent(made, read) {
   const football = {
     season: "2027/2028",
     focus: "europe",
@@ -193,20 +205,23 @@ test("a home made hours ago is drawn with its own time, then with the visitor's 
   // What the page imports and this test does not look at gives nothing.
   const nothing = new Proxy({}, { get: () => () => null });
   const given = {
-    "../i18n/I18nProvider.jsx": defaultI18nStub,
-    "../hooks/FootballContext.jsx": { useFootball: () => football },
+    "../components/Layout.jsx": { __esModule: true, default: ({ children }) => children },
+    "../components/UI.jsx": { Empty: () => "empty week" },
+    "../components/HomeMatchday.jsx": { HomeTicker: ({ internationals }) => internationals.map(match => match.id).join() },
+    "../services/competition-identity.js": { competitionIndex: () => new Map() },
+    "../services/fixtures.js": { fixtureWeek: () => ({ start: "2027-12-20" }), parisDay: () => "2027-12-26" },
+    "../services/home-upcoming.js": { chooseUpcoming: () => [] },
+    "../i18n/I18nProvider.jsx": { ...defaultI18nStub, I18nContext: React.createContext() },
+    "../hooks/FootballContext.jsx": { FootballContext: React.createContext(), useFootball: () => football },
     "../services/resource-bootstrap.js": {
       useResourceBootstrap: () => ({ now: made, visitorCountry: "FR" }),
     },
     "../services/preference-effects.js": {
-      favouriteSets: () => ({ order: {} }),
+      favouriteSets: () => ({ order: {} }), titleRaceOpening: () => null,
     },
     "../hooks/useCompactRead.js": {
       __esModule: true,
-      default: (kind, params, { clock }) => {
-        if (kind === "home") asked.push(clock);
-        return { loading: true };
-      },
+      default: read,
     },
     "next/navigation": { useSearchParams: () => new URLSearchParams() },
   };
@@ -217,8 +232,17 @@ test("a home made hours ago is drawn with its own time, then with the visitor's 
       get: (known, name) => known[name] ?? nothing,
     }),
   );
-  await openPage(t).mount(Home);
-  const at = (time) => Math.floor(time / 300_000);
-  assert.equal(asked[0], at(made), "React needs the server's own drawing first");
-  assert.equal(asked.at(-1), at(opened));
+  return Home;
+}
+
+test("a week with only international results still shows the home ticker", async () => {
+  const data = { period: { start: "2027-12-20" }, internationals: [] };
+  const Home = await homeComponent(Date.parse("2027-12-26T14:00:00Z"),
+    kind => kind === "home" ? { value: { data } } : {});
+  const render = () => renderToStaticMarkup(React.createElement(Home));
+  assert.match(render(), /empty week/);
+  data.internationals.push({ id: "national-result" });
+  assert.match(render(), /national-result/);
+  data.period.start = "2028-01-03";
+  assert.match(render(), /empty week/);
 });

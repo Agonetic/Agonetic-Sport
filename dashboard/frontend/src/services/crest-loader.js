@@ -146,6 +146,18 @@ export async function loadCrestColours(
   const target = crestTarget(resolved);
   if (!target) return [];
 
+  // Reuse a score mark already requested by the document. On any failure
+  // keep the usual direct, CORS retry and same-origin recovery path.
+  const onPage = documentImpl?.querySelector?.(`img[src="${target.fallback}"]`);
+  if (onPage) {
+    const sampled = await loadImageColours(target.fallback, {
+      crossOrigin: "anonymous",
+      ImageImpl,
+      documentImpl,
+    });
+    if (sampled.ok) return sampled.colours;
+  }
+
   const direct = await loadImageColours(target.direct, {
     crossOrigin: "anonymous",
     ImageImpl,

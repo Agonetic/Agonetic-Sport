@@ -1,9 +1,11 @@
 // The crest route (FAILURE_MODES § 64, R25): an image copy's address only, kept a year.
 import test from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { GET } from "../dashboard/frontend/app/api/crest/[...path]/route.js";
 
-const HASH = "a".repeat(64);
+const COPY_BYTES = new Uint8Array([1, 2, 3]);
+const HASH = createHash("sha256").update(COPY_BYTES).digest("hex");
 const call = (file) =>
   GET(new Request("http://site/api/crest/" + file), { params: Promise.resolve({ path: file.split("/") }) });
 const COPY = "data/sources/v2/images/";
@@ -12,7 +14,7 @@ test("R25 the crest route serves an image copy's address only, immutable", async
   const asked = [];
   t.mock.method(globalThis, "fetch", async (url) => {
     asked.push(String(url));
-    return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+    return new Response(COPY_BYTES, { status: 200 });
   });
   for (const bad of [
     "../secret",

@@ -153,20 +153,24 @@ function MediaSource({
   sampleColours,
 }) {
   const [failed, setFailed] = useState(false);
-  const [directFailed, setDirectFailed] = useState(false);
+  const [missed, setMissed] = useState("");
   const [fallbackFailed, setFallbackFailed] = useState(false);
   const [loaded, setLoaded] = useState(null);
   // In the page's own HTML, as opposed to drawn later by the browser.
   const hydrated = useHydrated();
   const [served] = useState(!hydrated);
   const source = failed ? fallbackUrl : url;
-  const direct = directMediaCopy(source);
+  const copy = directMediaCopy(source);
+  // Only the two sampled score crests start on the page connection.
+  // The full-size marks and team links use the same URL and CORS mode.
+  const local = sampleColours && copy && !missed;
+  const direct = local ? "/api/crest" + new URL(copy).pathname : copy;
   const src = mediaImageSource(
     url,
     fallbackUrl,
     failed,
     fallbackFailed,
-    !directFailed && direct,
+    missed !== "copy" && direct,
   );
   // Only the matching viewport needs a head start. Let native lazy loading
   // (or the API's visibility observer on failure) handle the actual image.
@@ -226,10 +230,10 @@ function MediaSource({
           referrerPolicy="no-referrer"
           onLoad={() => setLoaded(src)}
           onError={() => {
-            if (src === direct) setDirectFailed(true);
+            if (src === direct) setMissed(local ? "local" : "copy");
             else if (!failed && src === safeImageUrl(url)) {
               setFailed(true);
-              setDirectFailed(false);
+              setMissed("");
             } else setFallbackFailed(true);
           }}
         />

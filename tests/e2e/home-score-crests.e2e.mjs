@@ -16,9 +16,7 @@ for (const width of [390, 1350]) {
   test(`the score and its colours need no second connection for the two marks at ${width}px`, async (t) => {
     const page = await browser.newPage({ viewport: { width, height: 844 } });
     t.after(() => page.close());
-    const direct = [];
     await page.route("https://**/data/sources/**", (route) => {
-      direct.push(new URL(route.request().url()).pathname);
       return route.abort();
     });
     await page.goto(home, { waitUntil: "domcontentloaded" });

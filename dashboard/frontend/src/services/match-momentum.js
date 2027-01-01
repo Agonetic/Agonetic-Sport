@@ -7,7 +7,7 @@
  * belongs to the period it ends, never to the next minute. Extra time (from 91) is a third panel.
  */
 
-import { byClock, minuteOf, placeOf } from "./match-clock.js";
+import { byClock, clockOf, minuteOf, placeOf } from "./match-clock.js";
 
 const PANELS = [
   {
@@ -53,15 +53,14 @@ function shareOf(points) {
 /** The slot a goal is drawn at: in stoppage time, its panel's first fractional slot after the minute. */
 function slotOf(goal, panel) {
   const minutes = panel.points.map((p) => p.minute);
-  if (goal.minute_added > 0) {
-    const stoppage = minutes.find(
-      (m) => m > goal.minute && m < goal.minute + 1,
-    );
+  const minute = clockOf(goal);
+  if (goal.minute > minute || (goal.minuteAdded ?? goal.minute_added) > 0) {
+    const stoppage = minutes.find((m) => m > minute && m < minute + 1);
     if (stoppage != null) return stoppage;
   }
   let best = minutes[0];
   for (const m of minutes)
-    if (Math.abs(m - goal.minute) < Math.abs(best - goal.minute)) best = m;
+    if (Math.abs(m - minute) < Math.abs(best - minute)) best = m;
   return best;
 }
 

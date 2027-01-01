@@ -27,7 +27,7 @@ FILES = [
 ]
 START = "2026-11-25"
 TERMINAL = "2026-12-07"
-VERSION = 1
+VERSION = 2  # Recompute history on unchanged inventories after correcting stint attribution.
 
 
 def pins(manifest, now, previous):

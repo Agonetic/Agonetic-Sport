@@ -196,8 +196,9 @@ class BoundaryCoversTheRolesTest(unittest.TestCase):
         self.assertIn('[ -z "$ARCHIVES" ] && ARCHIVES=$RELEASES', DEPLOY)
         for name, value in DEPLOYED["worker.yaml"].items():
             if name.endswith("Parameter") and value.startswith("/"):
-                self.assertIn(f"--name {value} ", DEPLOY, name)
-                self.assertIn(f'{name}="$', DEPLOY, name)
+                lookup = re.search(rf"^([A-Z_]+)=\$\(ssm_optional {re.escape(value)} Name\)$", DEPLOY, re.MULTILINE)
+                self.assertIsNotNone(lookup, name)
+                self.assertIn(f'{name}="${lookup[1]}"', DEPLOY, name)
 
     def test_the_boundary_covers_every_right_of_every_role(self):
         bounds = boundary()

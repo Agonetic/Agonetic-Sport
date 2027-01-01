@@ -64,7 +64,7 @@ SELECT m.id, coalesce(k.provider_key, 'm_v' || lpad(m.id::text, 7, '0')) AS key,
   md5(concat_ws('|', h.name, h.crest_asset_id, a.name, a.crest_asset_id, c.name, c.logo_asset_id, r.name,
     (SELECT string_agg(concat_ws(':', g.player_id, g.team_id, g.role, g.minutes, round((100 / (1 + power(10, -g.z / 4.0)))::numeric, 1)), ',' ORDER BY g.z DESC, g.player_id)
        FROM agg.player_match_grades g WHERE g.season_id = m.season_id AND g.match_id = m.id),
-    (SELECT string_agg(concat_ws(':', x.shot_no, round(x.xg::numeric, 3)), ',' ORDER BY x.shot_no)
+    (SELECT string_agg(concat_ws(':', x.shot_no, round(x.xg::numeric, 3), x.shot_version), ',' ORDER BY x.shot_no)
        FROM agg.shot_xg x WHERE x.season_id = m.season_id AND x.match_id = m.id),
     (SELECT string_agg(concat_ws(':', w.channel_key, w.platform, w.video_id, w.embeddable), ',' ORDER BY w.channel_key, w.platform, w.video_id)
        FROM core.match_highlights w WHERE w.match_id = m.id),

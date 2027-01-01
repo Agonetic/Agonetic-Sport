@@ -1824,7 +1824,7 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
                           SELECT * FROM unnest(%(sids)s::smallint[], %(mids)s::integer[])
                         ),
                         expected AS (
-                          SELECT z.season_id, z.match_id, z.shot_no,
+                          SELECT z.season_id, z.match_id, z.shot_no, z.shot_version,
                             CASE WHEN z.penalty THEN %(penalty)s::float8 ELSE 1 / (1 + exp(-greatest(-30::float8, least(30::float8,
                               %(intercept)s::float8 + %(angle)s::float8 * z.th + %(distance)s::float8 * z.d + %(distance_sq)s::float8 * z.d * z.d / 100
                               + %(angle_distance)s::float8 * z.th * z.d / 10 + coalesce(%(log_distance)s::float8, 0) * ln(1 + z.d)
@@ -1833,7 +1833,7 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
                                   WHEN 'fast_break' THEN %(fast_break)s::float8 WHEN 'free_kick' THEN %(free_kick)s::float8
                                   WHEN 'throw_in_set_piece' THEN %(throw_in)s::float8 WHEN 'individual_play' THEN %(individual_play)s::float8 ELSE 0 END)))) END AS exp_xg
                           FROM (
-                            SELECT s.season_id, s.match_id, s.shot_no,
+                            SELECT s.season_id, s.match_id, s.shot_no, s.shot_version,
                                    s.situation IS NOT DISTINCT FROM 'penalty' AS penalty,
                                    coalesce(s.situation::text, 'regular_play') AS situation,
                                    coalesce(s.body_part::text, 'right_foot') AS body,
@@ -1844,7 +1844,7 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
                           WHERE NOT z.penalty OR %(penalty)s::float8 IS NOT NULL
                         ),
                         stored AS (
-                          SELECT sx.season_id, sx.match_id, sx.shot_no, sx.xg, sx.model_id
+                          SELECT sx.season_id, sx.match_id, sx.shot_no, sx.xg, sx.model_id, sx.shot_version
                           FROM agg.shot_xg sx
                           JOIN cand c ON c.season_id = sx.season_id AND c.match_id = sx.match_id
                         )
@@ -1856,7 +1856,8 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
                           LEFT JOIN expected ex
                             ON ex.season_id = st.season_id AND ex.match_id = st.match_id AND ex.shot_no = st.shot_no
                           WHERE st.season_id = c.season_id AND st.match_id = c.match_id
-                            AND (ex.shot_no IS NULL OR st.model_id <> %(model)s OR abs(st.xg - ex.exp_xg) > 1e-4)
+                            AND (ex.shot_no IS NULL OR st.shot_version IS DISTINCT FROM ex.shot_version
+                                 OR st.model_id <> %(model)s OR abs(st.xg - ex.exp_xg) > 1e-4)
                         ) OR EXISTS (
                           -- Missing expected shot row while stored rows exist (partial/stale)
                           SELECT 1 FROM expected ex

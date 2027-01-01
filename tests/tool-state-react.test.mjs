@@ -10,6 +10,7 @@ import { tree } from "./support/render-tree.mjs";
 import * as toolState from "../dashboard/frontend/src/services/tool-state.js";
 import * as format from "../dashboard/frontend/src/services/format.js";
 import { bench } from "../dashboard/frontend/src/services/bench.js";
+import { EUROPE_FOCUS } from "../dashboard/shared/competition-scope.js";
 
 const h = React.createElement;
 const SHAPE = { equipe: "", minute: [60, 0, 90] };
@@ -133,7 +134,7 @@ test("reopening a shared bench restores the cards, tempo and advice", async t =>
 
 const goals = [9, 17, 28, 47].map(minute => ({ kind: "goal", side: "home", minute }));
 
-for (const query of ["minute=50.5", "ecart=1.5", "ecart=-1e-16", "minute=%20"]) {
+for (const query of ["minute=50.5", "ecart=1.5", "ecart=-1e-16", "minute=%20", "cote=other&enjeu=other"]) {
   test("invalid bench settings fall back to the real score and default minute: " + query, async t => {
     const page = open(t, "/matchs?preview=bench&" + query);
     const tool = await tactics(page, goals.slice(0, 2));
@@ -159,4 +160,60 @@ test("the verdict follows the played margin and event cards beyond the seven cha
   assert.equal(tool.points(), model.best(60, 0).value);
   await tool.move("minute", 61);
   assert.equal(tool.points(), model.best(61, -4).value);
+});
+
+const sample = [
+  { id: "m1", date: "2025-08-03", result: 0, goals: [1, 0], chances: [0.94, 0.03, 0.03] },
+  { id: "m2", date: "2026-09-10", result: 1, goals: [0, 0], chances: [0.5, 0.3, 0.2] },
+].map((game, i) => ({ ...game, league: EUROPE_FOCUS[i].id, home: "h", away: "a" }));
+
+async function accuracy(t, query, resource = { value: { list: sample } }) {
+  const page = open(t, "/matchs?tab=record" + query);
+  const { default: Record } = tree({
+    "i18n/tools.js": { useTools: () => ({ tl: key => key }) },
+    "i18n/I18nProvider.jsx": { useI18n: () => ({ t: key => key }) },
+    "i18n/details-client.js": { formatDayMonthIso: String },
+    "hooks/FootballContext.jsx": { useFootballData: () => ({ href: String }) },
+    "services/resources.js": { useResource: () => resource },
+    "components/HomeCommon.jsx": { clubLabel: String },
+    "components/ToolView.jsx": () => null,
+    "components/SelectPill.jsx": "select",
+    "components/UI.jsx": { Empty: "aside", Skeleton: "progress", Segments: "nav" },
+    "components/SeasonTip.jsx": () => null,
+  })("components/tools/ForecastRecord.jsx");
+  const tool = await page.mount(Record().props.children.type);
+  return { ...page, ...tool };
+}
+
+test("unknown accuracy filters open the full record and leave the link usable", async t => {
+  const tool = await accuracy(t, "&ligue=missing&saison=other");
+  assert.equal(tool.find(el => el.props.label === "home.seasonLabel")?.props.value, "all");
+  assert.equal(tool.find(el => el.props.label === "nav.competitions")?.props.value, "all");
+  await tool.wait();
+  assert.equal(tool.here(), "/matchs?tab=record");
+});
+
+test("an empty selection keeps the controls once accuracy data has loaded", async t => {
+  const read = { loading: true };
+  const tool = await accuracy(t, "&saison=now&ligue=" + EUROPE_FOCUS[0].id, read);
+  assert.ok(tool.has(el => el.props.label === "ui.loading"));
+  Object.assign(read, { loading: false, value: { list: sample } });
+  await tool.render({});
+  assert.ok(tool.has(el => el.props.children === "ui.noData"));
+  await tool.fire(el => el.props.label === "home.seasonLabel", "onChange", "all");
+  assert.ok(tool.has(el => el.props.bands));
+});
+
+test("choosing less bold forecasts moves a vanished band to an actual plotted point", async t => {
+  const tool = await accuracy(t, "");
+  const curve = () => tool.find(el => el.props.bands).props;
+  await tool.fire(el => el.props.bands, "onPick", 0.9);
+  assert.equal(curve().picked, 0.9);
+  await tool.fire(el => el.type === "input", "onChange", { target: { value: "60" } });
+  const { bands, picked } = curve();
+  assert.equal(bands.find(b => b.from === 0.9).count, 0);
+  const selected = bands.find(b => b.from === picked);
+  assert.ok(selected.count > 0);
+  const headline = tool.find(el => el.props.items?.[0]?.to === "record-curve").props.items[0].value;
+  assert.equal(headline, `${format.percent(selected.said)} → ${format.percent(selected.happened)}`);
 });

@@ -1,4 +1,5 @@
 // What an analysis tool shows, in the address (docs/FAILURE_MODES_TOOLS.md § 7).
+// A text setting can be a list of allowed values, default first.
 // A numeric setting has [default, least, most] and optionally a whole-number slider step.
 
 /** The state an address asks for; what is missing or out of bounds is the default. */
@@ -7,6 +8,8 @@ export const readState = (shape, params) =>
     Object.entries(shape).map(([key, start]) => {
       const raw = params?.get(key);
       if (!Array.isArray(start)) return [key, raw || start];
+      if (typeof start[0] === "string")
+        return [key, start.includes(raw) ? raw : start[0]];
       const [fallback, min, max, step] = start;
       const n = raw?.trim() ? Number(raw) : NaN;
       const valid =

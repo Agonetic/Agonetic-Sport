@@ -30,8 +30,8 @@ import {
 const GAPS = [3, 2, 1, 0, -1, -2, -3];
 // Without a gap in the address, the bench follows the real score, or starts level.
 const SHAPE = {
-  cote: "home",
-  enjeu: "league",
+  cote: ["home", "away"],
+  enjeu: ["league", "cup"],
   minute: [60, 0, 90, 1],
   ecart: [null, -3, 3, 1],
   rougesDom: [0, 0, 2, 1],
@@ -167,10 +167,8 @@ function Policy({ plan, steps, minute, gap, onPick }) {
 function BenchTool({ match, live }) {
   const { tl } = useTools();
   const [state, patch] = useToolState(SHAPE),
-    { minute, attaque: more, risque: risk } = state,
-    away = state.cote === "away",
-    side = away ? "away" : "home",
-    worth = state.enjeu === "cup" ? "cup" : "league",
+    { minute, cote: side, enjeu: worth, attaque: more, risque: risk } = state,
+    away = side === "away",
     played = live.status === "finished",
     cards = away ? ["rougesExt", "rougesDom"] : ["rougesDom", "rougesExt"],
     [mine, theirs] = cards.map((key) => state[key]);

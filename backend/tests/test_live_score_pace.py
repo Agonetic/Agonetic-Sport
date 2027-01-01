@@ -372,6 +372,43 @@ class ScorePaceTest(unittest.TestCase):
     def test_a_daily_budget_keeps_the_usual_cadences(self):
         self.assertUsual(self.round(self.adapter(50, daily_budget=4000)), "daily_budget")
 
+    def test_only_the_local_budget_was_spent_so_the_new_utc_day_can_start(self):
+        last_minute = SATURDAY.replace(hour=23, minute=59)
+        midnight = last_minute + timedelta(minutes=1)
+        for remaining in (500, None):
+            for path in ("precheck", "dispatch", "conditional"):
+                with self.subTest(remaining=remaining, path=path):
+                    self.now = last_minute
+                    ad = self.adapter(25, store=MemoryStore(), daily_budget=1, quota_reserve=200)
+                    self.assertTrue(ad._admit_call("m_000001", self.now))
+                    ad._sync_quota_headers({"remaining": remaining, "limit": 5000, "reset_seconds": 600}, self.now)
+                    if path == "precheck":
+                        self.assertFalse(ad._can_admit_call(self.now, check_durable=True))
+                    else:
+                        self.assertFalse(ad._admit_call("m_000002", self.now, skip_reads=path == "conditional"))
+                    self.assertEqual(ad._daily_paused_until, midnight)
+                    self.now = midnight + timedelta(seconds=1)
+                    self.assertTrue(ad._admit_call("m_000003", self.now))
+                    self.assertFalse(ad._admit_call("m_000004", self.now))
+
+    def test_a_real_provider_refusal_outlasts_the_utc_budget(self):
+        for remaining, paused in ((200, False), (500, True)):
+            with self.subTest(remaining=remaining, paused=paused):
+                self.now = SATURDAY.replace(hour=23, minute=59)
+                reset = self.now + timedelta(minutes=10)
+                store = MemoryStore()
+                ad = self.adapter(25, store=store, daily_budget=1, quota_reserve=200)
+                self.assertTrue(ad._admit_call("m_000001", self.now))
+                store.record_provider_quota(
+                    self.now.date().isoformat(), remaining=remaining, reset_at=reset.timestamp(),
+                    paused_until=reset.timestamp() if paused else None, now=self.now.timestamp(),
+                )
+                self.assertFalse(ad._can_admit_call(self.now, check_durable=True))
+                self.now += timedelta(seconds=61)
+                self.assertFalse(ad._admit_call("m_000002", self.now))
+                self.now = reset
+                self.assertTrue(ad._admit_call("m_000003", self.now))
+
     def test_a_store_that_does_not_answer_leaves_the_usual_cadences(self):
         class Down(MemoryStore):
             down = True

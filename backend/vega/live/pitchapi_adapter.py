@@ -2221,10 +2221,16 @@ class PitchApiLiveAdapter(LiveAdapter):
         age_key = last_poll if last_poll is not None else first_due
         return (tier, age_key, due, state["match"])
 
+    def _local_budget_spent(self, item):
+        return self.daily_budget > 0 and item.get("live_calls", 0) >= self.daily_budget
+
     def _apply_quota_refusal(self, utc_day, quota_item, now):
         item = quota_item or {}
         paused_ts = item.get("provider_paused_until")
-        if not paused_ts:
+        remaining = item.get("provider_remaining")
+        # A healthy provider's reset time does not govern our own UTC call limit.
+        local_only = self._local_budget_spent(item) and (remaining is None or remaining > self.quota_reserve)
+        if not paused_ts and not local_only:
             raw_rst = item.get("provider_reset_at")
             raw_rem_until = item.get("provider_remaining_until")
             if isinstance(raw_rst, (int, float)) and isinstance(raw_rem_until, (int, float)):
@@ -2306,14 +2312,13 @@ class PitchApiLiveAdapter(LiveAdapter):
                 else reset_at
             )
             paused_until = item.get("provider_paused_until") or 0
-            budget_hit = self.daily_budget > 0 and item.get("live_calls", 0) >= self.daily_budget
             if not allowed:
                 # If refused strictly because in-flight calls reach quota_reserve (while provider_remaining > reserve),
                 # block this burst WITHOUT latching _daily_paused_until until midnight!
                 inflight_only = (
                     inflight > 0
                     and paused_until <= now.timestamp()
-                    and not budget_hit
+                    and not self._local_budget_spent(item)
                     and rem is not None
                     and rem > self.quota_reserve
                     and (rem - inflight) <= self.quota_reserve

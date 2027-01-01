@@ -178,7 +178,7 @@ class ArchiveRepeatedGoals(unittest.TestCase):
             """INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
                VALUES ('match','opta','unverified',734496,false)""",
             "UPDATE core.matches SET home_team_id=away_team_id,away_team_id=home_team_id",
-            "UPDATE core.matches SET computed_extra_time=true",
+            "UPDATE core.matches SET computed_extra_time=ARRAY[1,1,2,1]::smallint[]",
             "UPDATE core.matches SET revision=revision+1",
             "UPDATE core.matches SET match_date=match_date+1",
             "UPDATE core.match_events SET is_penalty=false WHERE seq=0",

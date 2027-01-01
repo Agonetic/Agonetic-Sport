@@ -346,6 +346,7 @@ def _match(out, item):
 
 
 def _player_stats(out, row, groups, *, half=False):
+    distances = set()
     for group in _list(groups):
         group = _object(group)
         stats = _object(group.get("stats"))
@@ -388,10 +389,16 @@ def _player_stats(out, row, groups, *, half=False):
             row[column] = number(stat.get("value"), PLAYER_STATS_COLUMNS[column])
             if "total" in stat:
                 total = PLAYER_TOTAL_KEYS.get(key, column + "_total")
-                if total in PLAYER_STATS_COLUMNS:
+                if total == "distance_m":
+                    distances.add(number(stat["total"], PLAYER_STATS_COLUMNS[total]))
+                elif total in PLAYER_STATS_COLUMNS:
                     row[total] = number(stat["total"], PLAYER_STATS_COLUMNS[total])
                 elif key not in ("shot_accuracy",):
                     _unknown(out, "player_stats." + str(key) + ".total")
+    # Components repeat the player's distance. Trust them only if the known totals agree.
+    if distances and row.get("distance_m") is None:
+        distances.discard(None)
+        row["distance_m"] = distances.pop() if len(distances) == 1 else None
 
 
 def _display(value, fmt):

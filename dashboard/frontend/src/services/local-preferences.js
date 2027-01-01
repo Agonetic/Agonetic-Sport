@@ -194,51 +194,52 @@ export function applyLanguage(lang, { emit = true, store = true } = {}) {
   return normalized;
 }
 
-/** Synced fantasy league links ({ fpl: "21918", ... }) kept locally alongside other synced preferences, or null. */
-export function readFantasyLinks() {
+function readPreference(key, clean) {
   try {
-    const raw = window.localStorage.getItem(FANTASY_KEY);
-    return raw ? cleanFantasyLinks(JSON.parse(raw)) : null;
+    const raw = window.localStorage.getItem(key);
+    return raw ? clean(JSON.parse(raw)) : null;
   } catch {
     return null;
   }
 }
 
-export function writeFantasyLinks(links, { emit = true } = {}) {
-  const clean = cleanFantasyLinks(links);
+function persistPreference(key, event, value, emit, encode = JSON.stringify) {
   try {
-    if (clean) window.localStorage.setItem(FANTASY_KEY, JSON.stringify(clean));
-    else window.localStorage.removeItem(FANTASY_KEY);
+    if (value) window.localStorage.setItem(key, encode(value));
+    else window.localStorage.removeItem(key);
   } catch {}
   if (emit && typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent(FANTASY_EVENT, { detail: clean }));
+    window.dispatchEvent(new CustomEvent(event, { detail: value }));
   }
-  return clean;
+  return value;
+}
+
+/** Synced fantasy league links ({ fpl: "21918", ... }) kept locally alongside other synced preferences, or null. */
+export function readFantasyLinks() {
+  return readPreference(FANTASY_KEY, cleanFantasyLinks);
+}
+
+export function writeFantasyLinks(links, { emit = true } = {}) {
+  return persistPreference(
+    FANTASY_KEY,
+    FANTASY_EVENT,
+    cleanFantasyLinks(links),
+    emit,
+  );
 }
 
 /** Synced notification channel preferences, or null when not customised yet. */
 export function readNotificationPrefs() {
-  try {
-    const raw = window.localStorage.getItem(NOTIFICATIONS_KEY);
-    return raw ? cleanNotificationPrefs(JSON.parse(raw)) : null;
-  } catch {
-    return null;
-  }
+  return readPreference(NOTIFICATIONS_KEY, cleanNotificationPrefs);
 }
 
 export function writeNotificationPrefs(prefs, { emit = true } = {}) {
-  const clean = cleanNotificationPrefs(prefs);
-  try {
-    if (clean)
-      window.localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(clean));
-    else window.localStorage.removeItem(NOTIFICATIONS_KEY);
-  } catch {}
-  if (emit && typeof window !== "undefined") {
-    window.dispatchEvent(
-      new CustomEvent(NOTIFICATIONS_EVENT, { detail: clean }),
-    );
-  }
-  return clean;
+  return persistPreference(
+    NOTIFICATIONS_KEY,
+    NOTIFICATIONS_EVENT,
+    cleanNotificationPrefs(prefs),
+    emit,
+  );
 }
 
 /** Device-local push toggle (never synced across devices). */
@@ -251,13 +252,11 @@ export function readDevicePush() {
 }
 
 export function writeDevicePush(enabled, { emit = true } = {}) {
-  const next = Boolean(enabled);
-  try {
-    if (next) window.localStorage.setItem(DEVICE_PUSH_KEY, "1");
-    else window.localStorage.removeItem(DEVICE_PUSH_KEY);
-  } catch {}
-  if (emit && typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent(DEVICE_PUSH_EVENT, { detail: next }));
-  }
-  return next;
+  return persistPreference(
+    DEVICE_PUSH_KEY,
+    DEVICE_PUSH_EVENT,
+    Boolean(enabled),
+    emit,
+    () => "1",
+  );
 }

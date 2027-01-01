@@ -438,6 +438,93 @@ class ApiViewTest(LeagueFixture):
                 continue
             self.db.execute(f"SELECT * FROM {view} LIMIT 5").fetchall()
 
+    def test_two_leg_round_needs_both_results(self):
+        query = "SELECT legs,legs_played,winner_team_id,decided_by FROM api.cup_ties WHERE round_id=2"
+        with self.db.transaction(force_rollback=True):
+            self.assertEqual(self.one(query), (1, 1, 3, "score"))
+            self.db.execute("UPDATE core.rounds SET is_two_legged=true WHERE id=2")
+            self.db.execute("UPDATE core.matches SET leg=1 WHERE id=5")
+            self.assertEqual(self.one(query), (1, 1, None, "pending"))
+            self.db.execute("UPDATE core.matches SET round_id=2,leg=2 WHERE id=4")
+            self.assertEqual(self.one(query), (2, 1, None, "pending"))
+            self.db.execute("UPDATE core.matches SET status='finished',home_score=1,away_score=0 WHERE id=4")
+            self.assertEqual(self.one(query), (2, 2, 3, "score"))
+            self.db.execute("UPDATE core.matches SET leg=1 WHERE id=4")
+            self.assertEqual(self.one(query), (2, 2, None, "pending"))
+            self.db.execute("UPDATE core.matches SET leg=NULL WHERE id=4")
+            self.assertEqual(self.one(query), (2, 2, 3, "score"))
+
+    def test_shootout_uses_the_return_leg_without_kickoff_times(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse), self.db.transaction(force_rollback=True):
+                self.db.execute("UPDATE core.rounds SET is_two_legged=true WHERE id=2")
+                self.db.execute("DELETE FROM core.matches WHERE id=5")
+                legs = [(6, 1, 3, "2026-03-01", None, None), (7, 3, 1, "2026-03-08", 4, 3)]
+                for leg in reversed(legs) if reverse else legs:
+                    self.db.execute("""INSERT INTO core.matches(id,home_team_id,away_team_id,match_date,
+                        home_penalty_score,away_penalty_score,competition_season_id,season_id,source,
+                        round_id,status,home_score,away_score)
+                        VALUES (%s,%s,%s,%s,%s,%s,1,2025,'pitchapi',2,'finished',1,0)""", leg)
+                query = "SELECT pens_a,pens_b,winner_team_id,decided_by FROM api.cup_ties WHERE round_id=2"
+                self.assertEqual(self.one(query), (3, 4, 3, "penalties"))
+                self.db.execute("UPDATE core.matches SET leg=id-5,match_date=NULL WHERE id IN (6,7)")
+                self.assertEqual(self.one(query), (3, 4, 3, "penalties"))
+
+    def test_shot_sides_must_belong_to_the_match(self):
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""INSERT INTO core.shots(season_id,match_id,shot_no,team_id,outcome,xg,is_own_goal) VALUES
+                (2025,1,1,1,'goal',0.5,false),(2025,1,2,2,'miss',0.25,NULL),
+                (2025,1,3,NULL,'miss',0.15,false),(2025,1,4,3,'goal',0.5,false),
+                (2025,1,5,1,'goal',0.1,true)""")
+            self.db.execute("SET LOCAL ROLE vega_read")
+            rows = self.db.execute("""SELECT team_id,side,shots,xg,goals FROM api.team_shot_situations
+                WHERE competition_season_id=1 AND season_id=2025 ORDER BY team_id,side""").fetchall()
+            self.assertEqual(rows, [(1, "against", 1, 0.25, 0), (1, "for", 1, 0.5, 1),
+                                    (2, "against", 1, 0.5, 1), (2, "for", 1, 0.25, 0)])
+
+    def test_archive_counts_either_side_and_booking_points(self):
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""INSERT INTO core.footballdata_matches(file_key,row_number,division,season_id,
+                match_date,home_name,away_name,home_goals,away_goals,home_shots,away_shots,
+                home_booking_points,away_booking_points)
+                SELECT 'E0/1920',n,'E0',2019,'2019-10-01','Home'||n,'Away',1,0,
+                       CASE WHEN n=2 THEN 1 END,CASE WHEN n=3 THEN 0 END,
+                       CASE WHEN n=4 THEN 10 END,CASE WHEN n=5 THEN 10 END
+                FROM generate_series(2,6) n""")
+            self.db.execute("SET LOCAL ROLE vega_read")
+            self.assertEqual(self.one("""SELECT matches,with_stats,with_odds FROM api.archive_detail_coverage
+                WHERE division='E0' AND season_id=2019"""), (5, 4, 0))
+
+    def test_existing_results_and_scoped_reads(self):
+        from test_classements_plans import explain, nodes
+
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""INSERT INTO core.shots(season_id,match_id,shot_no,team_id,outcome,xg,situation)
+                VALUES (2025,1,1,1,'goal',0.5,'regular_play'),(2025,1,2,2,'miss',0.25,'from_corner')""")
+            self.db.execute("""INSERT INTO core.footballdata_matches(file_key,row_number,division,season_id,
+                match_date,home_name,away_name,home_goals,away_goals,home_shots,away_shots)
+                VALUES ('E0/1920',2,'E0',2019,'2019-10-01','Home','Away',1,0,9,10)""")
+            for source, view, scope in (
+                ("012_api_views.sql", "cup_ties", "round_id=2"),
+                ("012_api_views.sql", "team_shot_situations", "season_id=2025 AND competition_season_id=1"),
+                ("140_football_data.sql", "archive_detail_coverage", "division='E0' AND season_id=2019"),
+            ):
+                old = (ROOT / "sql" / source).read_text().split(f"CREATE VIEW api.{view} AS", 1)[1].split(";", 1)[0]
+                read = f"SELECT * FROM api.{view} WHERE {scope}"
+                counts = self.one(f"""WITH former AS (SELECT * FROM ({old}) v WHERE {scope}), current AS ({read})
+                    SELECT (SELECT count(*) FROM former),
+                        (SELECT count(*) FROM (TABLE former EXCEPT ALL TABLE current) x),
+                        (SELECT count(*) FROM (TABLE current EXCEPT ALL TABLE former) y)""")
+                self.assertGreater(counts[0], 0, view)
+                self.assertEqual(counts[1:], (0, 0), view)
+                plan = explain(self.db, read, (), analyze=True)
+                self.assertEqual(plan["Temp Written Blocks"], 0)
+                scans = [n for n in nodes(plan) if "Relation Name" in n and n["Actual Loops"]]
+                self.assertLessEqual(sum(n["Actual Rows"] * n["Actual Loops"] for n in scans), 20, view)
+                if view == "team_shot_situations":
+                    self.assertEqual({n["Relation Name"] for n in scans if n["Relation Name"].startswith("shots")},
+                                     {"shots_s2025"})
+
     def test_season_values_are_computed_on_covered_minutes(self):
         xg_p90, pass_pct = self.one("SELECT xg_p90, pass_completion_pct FROM api.player_season WHERE player_id=10")
         self.assertAlmostEqual(xg_p90, 0.8, places=4)

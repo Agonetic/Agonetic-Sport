@@ -34,9 +34,11 @@ INSERT INTO agg.player_level(season_id,player_id,position,team_id,universe,eligi
 SELECT 2025,p,CASE WHEN p%2=0 THEN 'winger' ELSE 'centre_back' END,31001+p%40,CASE WHEN p%10=0 THEN 'women' ELSE 'men' END,true,true,900,1500,1,1,1,1,1,1500,(3000-(p-30000))/40.0,
   100+row_number() OVER (PARTITION BY p%10=0 ORDER BY p),row_number() OVER (PARTITION BY p%10=0,p%2 ORDER BY p),(SELECT max(run_id) FROM agg.player_level WHERE season_id=2025),true
 FROM generate_series(30002,33000) p;
+-- The seed's later failed run has no published rows.
 INSERT INTO agg.player_award(season_id,player_id,team_id,position,universe,eligible,linked,top_division,measured,individual,collective,card_points,fair_play_minutes,fair_play,z_individual,z_collective,z_fair_play,level,score,rank,reason,run_id)
-SELECT season_id,player_id,team_id,position,universe,true,true,true,true,1,1,1,1,1,1,1,1,1,score,CASE WHEN universe='men' THEN rank+100 END,CASE WHEN universe='men' THEN NULL ELSE 'minutes' END,(SELECT max(id) FROM agg.award_runs WHERE season_id=2025)
-FROM agg.player_level WHERE season_id=2025 AND player_id>30000 AND EXISTS (SELECT 1 FROM agg.award_runs WHERE season_id=2025);
+SELECT season_id,player_id,team_id,position,universe,true,true,true,true,1,1,1,1,1,1,1,1,1,score,CASE WHEN universe='men' THEN rank+100 END,CASE WHEN universe='men' THEN NULL ELSE 'minutes' END,r.id
+FROM agg.player_level l JOIN agg.award_runs r USING(season_id)
+WHERE season_id=2025 AND player_id>30000 AND r.status='published';
 INSERT INTO agg.player_power(season_id,player_id,role,team_id,matches,minutes,total,rate,eligible,score,rank,role_rank,run_id,universe,index_season,linked,top_division)
 SELECT season_id,player_id,CASE WHEN position='winger' THEN 'winger' ELSE 'centre_back' END,team_id,10,900,1,1,true,score,rank+100,position_rank+100,(SELECT max(run_id) FROM agg.player_power WHERE season_id=2025),universe,-1-rank/1000.0,true,true
 FROM agg.player_level WHERE season_id=2025 AND player_id>30000;

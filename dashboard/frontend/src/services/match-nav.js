@@ -7,6 +7,7 @@
 import { normalizeText } from "../model.js";
 import { readPages } from "../season_data.js";
 import { completeFixtures, normalizeFixtureSeason } from "./fixture-pages.js";
+import { withoutUnsetTimes } from "./competition-matches.js";
 import { measuredXg } from "./match-gaps.js";
 import { json } from "./resources.js";
 import {
@@ -421,33 +422,7 @@ export function inferRounds(groups) {
   return remaining.length ? [...out, { ...unknown, matches: remaining }] : out;
 }
 
-const kickoffUtc = (m) => m.timeUtc || m.time_utc || "";
-const midnight = (m) => /T00:00(:00(\.0+)?)?Z$/.test(kickoffUtc(m));
-/** The provider's matches whose time is not set yet carry midnight UTC (« 02:00 » in Paris): a midnight kick-off shared
- * by five matches or more is a date without its time, shown « à venir » (§ 73). One real kick-off at midnight UTC (an
- * evening match in the Americas) keeps its time. */
-const UNSET_SHARED = 5;
-export function withoutUnsetTimes(matches) {
-  const count = new Map();
-  for (const m of matches)
-    if (midnight(m))
-      count.set(kickoffUtc(m), (count.get(kickoffUtc(m)) || 0) + 1);
-  return matches.map((m) =>
-    midnight(m) && count.get(kickoffUtc(m)) >= UNSET_SHARED
-      ? { ...m, timeUtc: null, time_utc: null }
-      : m,
-  );
-}
-
-/** The same rule for one match, among its season's (`matches`, undefined while they are read): true when its time is
- * not set, null while that is not known. */
-export function unsetTime(match, matches) {
-  if (!midnight(match)) return false;
-  if (!matches) return null;
-  return (
-    matches.filter((m) => m.timeUtc === match.timeUtc).length >= UNSET_SHARED
-  );
-}
+export { unsetTime, withoutUnsetTimes } from "./competition-matches.js";
 
 /** Rounds in order, each with its matches by kick-off (times not set yet left out); a league's rounds to come read from
  * the dates (inferRounds); round-less competitions partitioned into weekly matchweeks; undated matches left out. */

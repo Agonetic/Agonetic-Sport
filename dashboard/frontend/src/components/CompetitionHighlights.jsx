@@ -36,7 +36,7 @@ function HighlightMatch({ match, competition, season, upcoming }) {
         day: "numeric",
         month: "short",
         year: "numeric",
-        timeZone,
+        timeZone: kickoff === null ? "UTC" : timeZone,
       })
     : td("comp.highlights.dateTbd");
   const hour =
@@ -78,24 +78,6 @@ function HighlightMatch({ match, competition, season, upcoming }) {
       ))}
     </Link>
   );
-}
-
-// The standings card's own height, table and legend: on /competitions the card stretches to the column's foot
-// (§ 82), so its box would only give back the column's height and nothing would ever be trimmed (hugo, 27 Nov
-// 2026: « le super gap que tu as laissé sous le classement »). The veil's stretch is taken off.
-function tableHeight(card) {
-  const height = card.getBoundingClientRect().height;
-  const veil = card.querySelector(".competition-standings");
-  const first = veil?.firstElementChild,
-    last = veil?.lastElementChild;
-  if (!first || !last) return height;
-  const style = window.getComputedStyle(veil);
-  const content =
-    last.getBoundingClientRect().bottom -
-    first.getBoundingClientRect().top +
-    (Number.parseFloat(style.paddingTop) || 0) +
-    (Number.parseFloat(style.paddingBottom) || 0);
-  return height - Math.max(0, veil.getBoundingClientRect().height - content);
 }
 
 // A result row's own height: on /competitions the rows share the card's rest (§ 82d), so their box is taller than
@@ -158,7 +140,7 @@ export default function CompetitionHighlights({
       if (!row) return;
       const gap = Number.parseFloat(window.getComputedStyle(aside).rowGap) || 0;
       const sizes = {
-        standingsHeight: tableHeight(standings),
+        standingsHeight: standings.getBoundingClientRect().height,
         upcomingHeight: nextCard.getBoundingClientRect().height,
         headerHeight: header.getBoundingClientRect().height,
         rowHeight: rowHeight(row),
@@ -182,10 +164,6 @@ export default function CompetitionHighlights({
     const observer =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
     observer?.observe(standings);
-    const table = standings.querySelector(
-      ".competition-standings",
-    )?.firstElementChild;
-    if (table) observer?.observe(table);
     observer?.observe(nextCard);
     observer?.observe(header);
     window.addEventListener("resize", update);

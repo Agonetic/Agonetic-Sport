@@ -237,6 +237,32 @@ class InternationalDecisions(unittest.TestCase):
             job.result()
         self.assertEqual(before, self.snapshot())
 
+    def test_only_the_confirmed_archive_copy_may_share_the_international_result(self):
+        original = self.command("--dry-run")
+        for side, key in [("United States", "823638f1"), ("Peru", "ea9a15e2"), ("Morocco", "unrelated")]:
+            self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                      SELECT 'match','fbref',%s,id FROM core.matches WHERE home_team_name=%s""", (key, side))
+        current = self.command("--dry-run")
+        self.assertEqual((current["matches"], current["held"]), (2, {FINAL: "fixture"}))
+        before = self.snapshot()
+        self.apply(original, "changed")
+        self.assertEqual(self.snapshot(), before)
+        with self.db.transaction(force_rollback=True):
+            self.x("""UPDATE core.provider_ids SET provider_key='other'
+                      WHERE provider='fbref' AND provider_key='823638f1'""")
+            self.assertEqual(self.command("--dry-run")["held"], {FINAL: "fixture", EXTRA: "fixture"})
+        with self.db.transaction(force_rollback=True):
+            self.x("UPDATE core.provider_ids SET is_current=false WHERE provider='fbref' AND provider_key='823638f1'")
+            self.apply(current, "changed")
+        with self.db.transaction(force_rollback=True):
+            self.x("UPDATE core.provider_ids SET is_current=is_current WHERE provider='fbref' AND provider_key='823638f1'")
+            self.apply(current, "changed")
+        self.assertEqual(self.apply(current)["updated"], 2)
+        self.assertEqual(self.snapshot()[2:5], before[2:5])
+        self.assertEqual(self.save(GENERIC, self.body, "Replayed"), 0)
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        self.assertEqual(self.read()[EXTRA], (1, 0, 0, 0, 1, 0, *NONE))
+
     def test_reviewed_opta_results_survive_an_unrelated_edition_refresh(self):
         # A local date the next day in UTC, an extended score and a scoreless direct shoot-out.
         cases = [

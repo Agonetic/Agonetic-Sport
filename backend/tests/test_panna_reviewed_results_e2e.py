@@ -158,6 +158,12 @@ raise SystemExit(__main__.main(sys.argv[2:]))
         self.assertEqual(self.command("--dry-run")["matches"], 0)
 
     def test_international_results_held_by_opta_use_their_own_keys_and_stored_day(self):
+        names = {
+            "47fglt6dgwbe8e0j40aj3s7x0": ("2024-03-23|Tunisia|Croatia", "FIFA Series"),
+            "8whi9e2hacmol6tp9oaim6psk": ("2025-08-13|United States Virgin Islands|Turks and Caicos Islands",
+                                          "Outrigger Challenge Cup"),
+            "1rmowvnllzenvx67whnyd2zo4": ("2025-11-23|Papua New Guinea|Vanuatu", "MSG Prime Minister's Cup"),
+        }
         cases = [
             ("47fglt6dgwbe8e0j40aj3s7x0", "ctp7ovvf34m7fzshua9ogbr6i", "4njsfszcgd9m765d6suktsz2a",
              2023, "2024-03-23", (0, 0), (0, 0, 0, 0, None, None, 4, 5)),
@@ -168,18 +174,38 @@ raise SystemExit(__main__.main(sys.argv[2:]))
         ]
         editions, expected = {}, {}
         for key, home, away, sid, day, final, wanted in cases:
-            mid, eid, _, _ = self.game((key, home, away, sid, day, (*final, *(None,) * 6)))
+            mid, eid, h, a = self.game((key, home, away, sid, day, (*final, *(None,) * 6)))
             if sid in editions:
                 self.x("UPDATE core.matches SET competition_season_id=%s WHERE id=%s", (editions[sid], mid))
             else:
                 self.x("UPDATE core.competition_seasons SET cup_key=%s WHERE id=%s",
                        (f"nations-results:internationals:{sid}/{sid+1}", eid))
                 editions[sid] = eid
+            alias, stage = names[key]
+            _, hname, aname = alias.split("|")
+            rid, = self.x("INSERT INTO core.rounds(competition_season_id,name) VALUES(%s,%s) RETURNING id",
+                          (editions[sid], stage)).fetchone()
+            self.x("UPDATE core.matches SET home_team_name=%s,away_team_name=%s,round_id=%s WHERE id=%s",
+                   (hname, aname, rid, mid))
+            for kind, external, local in (("match", alias, mid), ("team", hname, h), ("team", aname, a)):
+                self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                          VALUES(%s,'international_results',%s,%s)""", (kind, external, local))
             expected[mid] = wanted
         before = self.snapshot()
         plan = self.command("--dry-run")
         self.assertEqual((plan["matches"], plan["events"]), (3, 0))
         self.assertEqual(before, self.snapshot())
+        with self.db.transaction(force_rollback=True):
+            self.x("""UPDATE core.provider_ids SET is_current=false
+                      WHERE provider='international_results' AND entity_type='team' AND provider_key='Tunisia'""")
+            self.x("UPDATE core.matches SET home_team_name='Unrelated' WHERE home_team_name='Papua New Guinea'")
+            self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                      SELECT 'match','open_matchday','late',id FROM core.matches WHERE home_team_name='United States Virgin Islands'""")
+            blocked = self.snapshot()
+            withheld = self.command("--dry-run")
+            self.assertEqual((withheld["matches"], len(withheld["held"])), (0, 3))
+            self.apply(plan, "changed")
+            self.assertEqual(self.snapshot(), blocked)
         self.assertEqual(self.apply(plan)["updated"], 3)
         self.assertEqual({mid: self.read(mid) for mid in expected}, expected)
         self.assertEqual(before[1:4], self.snapshot()[1:4])

@@ -38,7 +38,7 @@ async function windows(match, rows, answer, access = "open") {
       default: useMatchSection,
     },
     "../hooks/useAccess.js": { useAccess: () => access },
-    "../services/match-clock.js": stub,
+    "../services/match-lens.js": stub,
     "../services/match-xg.js": stub,
     "../services/match-phases.js": {
       matchPhases: (data) => (data?.actions?.length ? data : null),
@@ -102,7 +102,10 @@ test("E5-E6 a failed or empty read no longer waits", async () => {
 test("E7 without the plan the actions are not asked", async () => {
   const answer = { loading: true, data: null };
   const locked = await windows(finished, [{}], answer, "locked");
-  assert.deepEqual([locked.asked, locked.loading, locked.data], [false, false, null]);
+  assert.deepEqual(
+    [locked.asked, locked.loading, locked.data],
+    [false, false, null],
+  );
   const pending = await windows(finished, [{}], answer, "pending");
   assert.deepEqual([pending.asked, pending.loading], [false, true]);
 });

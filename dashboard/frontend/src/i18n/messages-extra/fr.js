@@ -193,7 +193,7 @@ export default {
     "Connectez-vous sur fantasy.premierleague.com, ouvrez l'onglet Points et copiez le nombre dans l'adresse (…/entry/21918/event/…), ou collez directement l'URL ici.",
   "account.fantasy.teamPlaceholder": "Identifiant, ex. {example}",
   "account.fantasy.invalidId":
-    "Identifiant non valide (lettres, chiffres, points, tirets uniquement).",
+    "Identifiant invalide. Exemple pour cette ligue : {example}",
   "account.fantasy.savedStatus": "Identifiant enregistré.",
   "account.fantasy.linkedBadge": "Lié",
   "account.fantasy.syncReadyBadge": "Synchro prête",

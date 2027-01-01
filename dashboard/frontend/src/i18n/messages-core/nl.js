@@ -290,7 +290,7 @@ export default {
   "ranking.nationsCount": "{count} teams",
   "ranking.atThisPosition": " op deze positie",
   "ranking.playersFallbackNote":
-    "Alle spelers die dit seizoen speelden, gerangschikt op hun Agonetic-score",
+    "Maximaal 30 spelers met de hoogste Agonetic-scores dit seizoen",
   "ranking.playerScoreHint":
     "Agonetic-score op 100: bijdrage gecorrigeerd voor het competitieniveau. Aan het begin van het seizoen telt het vorige seizoen nog licht mee.",
   "ranking.context": "Context",
@@ -840,7 +840,7 @@ export default {
   "report.copied": "Tekst gekopieerd",
   "report.copyText": "Tekst kopiëren",
   "report.downloadAll": "Alles downloaden",
-  "report.imageAlt": "{title}, afbeelding {index} van 6",
+  "report.imageAlt": "{title}, afbeelding {index} van {total}",
   "report.download": "Downloaden",
   "report.printPdf": "Afdrukken of opslaan als PDF",
   "report.generatedFooter":

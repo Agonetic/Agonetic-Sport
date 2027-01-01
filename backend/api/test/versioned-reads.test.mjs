@@ -167,7 +167,8 @@ test("a club's and a player's own reads: the publication's answer, validated by 
     // Unchanged for whoever holds it: the version alone (actor ids cached for 60 s per #142).
     const again = await get(path, { "if-none-match": response.headers.get("etag") });
     assert.equal(again.response.status, 304, path);
-    assert.equal(queries(again.response), 1);
+    // A club's season is first looked for among those kept ready (kept-reads.mjs).
+    assert.equal(queries(again.response), path === OWN[0] ? 2 : 1, path);
   }
   // The pages after the first name the version the first gave.
   const first = (await get(club + "&include=appearances&limit=2")).body;

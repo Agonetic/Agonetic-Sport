@@ -79,6 +79,8 @@ const PATTERNS = [
   `/api/ops/match-pages/${ID.m}`,
   // The player whose page it is about to keep (player-page.mjs).
   `/api/ops/player-pages/${ID.p}`,
+  // The read it is about to keep, by the digest of its address (kept-reads.mjs).
+  `/api/ops/kept-reads/${"a".repeat(64)}`,
 ];
 const LIVE = ["/live/config", "/live/scores", `/live/matches/${ID.m}`];
 

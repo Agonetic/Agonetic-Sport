@@ -122,6 +122,24 @@ class GH432StandingsDatabaseTests(unittest.TestCase):
                 (cs_id, tid),
             )
 
+    def _official(self, edition, at):
+        self.db.execute(
+            """INSERT INTO core.standings_official(competition_season_id, source, stage, group_name, team_id, position, played, won, drawn, lost, goals_for, goals_against, points, basis, as_of)
+               SELECT %s, 'sportscore', NULL, NULL, team_id, row_number() OVER (ORDER BY results[2]*3+results[3] DESC, team_id),
+                      results[1], results[2], results[3], results[4], results[5], results[6], results[2]*3+results[3], results, %s
+               FROM core.table_results(%s)""",
+            (edition, at, edition),
+        )
+
+    def _aggregate(self, edition, at):
+        self.db.execute(
+            """INSERT INTO agg.standings(competition_season_id, stage, group_name, team_id, position, played, won, drawn, lost, goals_for, goals_against, points, updated_at)
+               SELECT %s, NULL, NULL, team_id, row_number() OVER (ORDER BY results[2]*3+results[3] DESC, team_id),
+                      results[1], results[2], results[3], results[4], results[5], results[6], results[2]*3+results[3], %s
+               FROM core.table_results(%s)""",
+            (edition, at, edition),
+        )
+
     def test_gh432_3_4_5_mls_two_conferences_and_playoff_authority(self):
         # 8 real MLS clubs (4 East + 4 West) + 2 bracket placeholders with 0 finished matches
         east = [(801, "t_mls001", "Inter Miami CF"), (802, "t_mls002", "FC Cincinnati"),
@@ -182,12 +200,7 @@ class GH432StandingsDatabaseTests(unittest.TestCase):
                VALUES (%s, 2026, 8601, 801, 805, 'finished', 1, 0, '2026-12-03T20:00Z', '2026-12-03', '2026-12-03T22:00Z', 'pitchapi')""",
             (mid,),
         )
-        self.db.execute(
-            """INSERT INTO agg.standings(competition_season_id, stage, group_name, team_id, position, played, won, drawn, lost, goals_for, goals_against, points, updated_at)
-               SELECT 8601, NULL, NULL, team_id, row_number() OVER (ORDER BY results[2]*3+results[3] DESC, team_id),
-                      results[1], results[2], results[3], results[4], results[5], results[6], results[2]*3+results[3], '2026-12-04T00:00Z'
-               FROM core.table_results(8601)"""
-        )
+        self._aggregate(8601, "2026-12-04T00:00Z")
         # api.standings MUST keep serving official SportScore East & West conferences (NOT flat ungrouped vega!)
         served = self.db.execute(
             "SELECT DISTINCT source, group_name FROM api.standings WHERE competition_season_id = 8601 ORDER BY 1, 2"
@@ -209,12 +222,7 @@ class GH432StandingsDatabaseTests(unittest.TestCase):
             )
             mid += 1
         # Store SportScore official 1-1 table with basis matching regular season
-        self.db.execute(
-            """INSERT INTO core.standings_official(competition_season_id, source, stage, group_name, team_id, position, played, won, drawn, lost, goals_for, goals_against, points, basis, as_of)
-               SELECT 8602, 'sportscore', NULL, NULL, team_id, row_number() OVER (ORDER BY results[2]*3 DESC, team_id),
-                      results[1], results[2], results[3], results[4], results[5], results[6], results[2]*3, results, '2026-11-02T00:00Z'
-               FROM core.table_results(8602)"""
-        )
+        self._official(8602, "2026-11-02T00:00Z")
         # Knockout starts (1 labelled knockout + 1 unlabelled round_id NULL semi-final leg)
         self.db.execute(
             """INSERT INTO core.matches(id, season_id, competition_season_id, round_id, home_team_id, away_team_id,
@@ -223,12 +231,7 @@ class GH432StandingsDatabaseTests(unittest.TestCase):
                       (%s, 2026, 8602, NULL, 810, 812, 'finished', 1, 0, '2026-12-03T20:00Z', '2026-12-03', '2026-12-03T22:00Z', 'pitchapi')""",
             (mid, mid + 1),
         )
-        self.db.execute(
-            """INSERT INTO agg.standings(competition_season_id, stage, group_name, team_id, position, played, won, drawn, lost, goals_for, goals_against, points, updated_at)
-               SELECT 8602, NULL, NULL, team_id, row_number() OVER (ORDER BY results[2]*3 DESC, team_id),
-                      results[1], results[2], results[3], results[4], results[5], results[6], results[2]*3, '2026-12-04T00:00Z'
-               FROM core.table_results(8602)"""
-        )
+        self._aggregate(8602, "2026-12-04T00:00Z")
         sources_served = [r[0] for r in self.db.execute("SELECT DISTINCT source FROM api.standings WHERE competition_season_id = 8602").fetchall()]
         self.assertEqual(sources_served, ["sportscore"])
 
@@ -244,24 +247,14 @@ class GH432StandingsDatabaseTests(unittest.TestCase):
                VALUES (900300, 2026, 8603, 86031, 830, 831, 'finished', 1, 0, '2026-04-01T20:00Z', '2026-04-01', 'pitchapi'),
                       (900301, 2026, 8603, 86031, 832, 833, 'finished', 2, 0, '2026-04-01T20:00Z', '2026-04-01', 'pitchapi')"""
         )
-        self.db.execute(
-            """INSERT INTO core.standings_official(competition_season_id, source, stage, group_name, team_id, position, played, won, drawn, lost, goals_for, goals_against, points, basis, as_of)
-               SELECT 8603, 'sportscore', NULL, NULL, team_id, row_number() OVER (ORDER BY results[2]*3 DESC, team_id),
-                      results[1], results[2], results[3], results[4], results[5], results[6], results[2]*3, results, '2026-04-02T00:00Z'
-               FROM core.table_results(8603)"""
-        )
+        self._official(8603, "2026-04-02T00:00Z")
         # Transient round_id IS NULL match in Round 2 (calendar-before-summary): must fall back to Agonetic!
         self.db.execute(
             """INSERT INTO core.matches(id, season_id, competition_season_id, round_id, home_team_id, away_team_id,
                  status, home_score, away_score, kickoff_at, match_date, first_finished_at, source)
                VALUES (900302, 2026, 8603, NULL, 830, 832, 'finished', 1, 0, '2026-04-08T20:00Z', '2026-04-08', '2026-04-08T22:00Z', 'pitchapi')"""
         )
-        self.db.execute(
-            """INSERT INTO agg.standings(competition_season_id, stage, group_name, team_id, position, played, won, drawn, lost, goals_for, goals_against, points, updated_at)
-               SELECT 8603, NULL, NULL, team_id, row_number() OVER (ORDER BY results[2]*3 DESC, team_id),
-                      results[1], results[2], results[3], results[4], results[5], results[6], results[2]*3, '2026-04-09T00:00Z'
-               FROM core.table_results(8603)"""
-        )
+        self._aggregate(8603, "2026-04-09T00:00Z")
         self.assertEqual([r[0] for r in self.db.execute("SELECT DISTINCT source FROM api.standings WHERE competition_season_id = 8603").fetchall()], ["vega"])
 
         # Now test a COMPLETED full named double round-robin (4 clubs, 6J = 2*(4-1)) followed by an unlabelled playoff:
@@ -282,12 +275,7 @@ class GH432StandingsDatabaseTests(unittest.TestCase):
                 )
                 mid += 1
                 day += 1
-        self.db.execute(
-            """INSERT INTO core.standings_official(competition_season_id, source, stage, group_name, team_id, position, played, won, drawn, lost, goals_for, goals_against, points, basis, as_of)
-               SELECT 8607, 'sportscore', NULL, NULL, team_id, row_number() OVER (ORDER BY results[2]*3 DESC, team_id),
-                      results[1], results[2], results[3], results[4], results[5], results[6], results[2]*3, results, '2026-10-20T00:00Z'
-               FROM core.table_results(8607)"""
-        )
+        self._official(8607, "2026-10-20T00:00Z")
         # Unlabelled playoff strictly after last regular match (0 upcoming regular fixtures): keeps SportScore!
         self.db.execute(
             """INSERT INTO core.matches(id, season_id, competition_season_id, round_id, home_team_id, away_team_id,
@@ -295,12 +283,7 @@ class GH432StandingsDatabaseTests(unittest.TestCase):
                VALUES (%s, 2026, 8607, NULL, 870, 871, 'finished', 2, 1, '2026-11-01T20:00Z', '2026-11-01', '2026-11-01T22:00Z', 'pitchapi')""",
             (mid,),
         )
-        self.db.execute(
-            """INSERT INTO agg.standings(competition_season_id, stage, group_name, team_id, position, played, won, drawn, lost, goals_for, goals_against, points, updated_at)
-               SELECT 8607, NULL, NULL, team_id, row_number() OVER (ORDER BY results[2]*3 DESC, team_id),
-                      results[1], results[2], results[3], results[4], results[5], results[6], results[2]*3, '2026-11-02T00:00Z'
-               FROM core.table_results(8607)"""
-        )
+        self._aggregate(8607, "2026-11-02T00:00Z")
         self.assertEqual([r[0] for r in self.db.execute("SELECT DISTINCT source FROM api.standings WHERE competition_season_id = 8607").fetchall()], ["sportscore"])
 
     def test_gh432_5_august_qualifying_playoff_does_not_freeze_uefa_league_phase(self):
@@ -321,24 +304,14 @@ class GH432StandingsDatabaseTests(unittest.TestCase):
                       (900801, 2026, 8608, 86081, 880, 881, 'finished', 2, 0, '2026-09-16T19:00Z', '2026-09-16', 'pitchapi'),
                       (900802, 2026, 8608, 86081, 882, 883, 'finished', 1, 1, '2026-09-16T19:00Z', '2026-09-16', 'pitchapi')"""
         )
-        self.db.execute(
-            """INSERT INTO core.standings_official(competition_season_id, source, stage, group_name, team_id, position, played, won, drawn, lost, goals_for, goals_against, points, basis, as_of)
-               SELECT 8608, 'sportscore', NULL, NULL, team_id, row_number() OVER (ORDER BY results[2]*3+results[3] DESC, team_id),
-                      results[1], results[2], results[3], results[4], results[5], results[6], results[2]*3+results[3], results, '2026-09-17T00:00Z'
-               FROM core.table_results(8608)"""
-        )
+        self._official(8608, "2026-09-17T00:00Z")
         # October League Phase Round 2 finishes -> MUST fall back to fresh Agonetic (not frozen by August qualifying play-off!)
         self.db.execute(
             """INSERT INTO core.matches(id, season_id, competition_season_id, round_id, home_team_id, away_team_id,
                  status, home_score, away_score, kickoff_at, match_date, first_finished_at, source)
                VALUES (900803, 2026, 8608, 86082, 880, 882, 'finished', 3, 1, '2026-10-01T19:00Z', '2026-10-01', '2026-10-01T21:00Z', 'pitchapi')"""
         )
-        self.db.execute(
-            """INSERT INTO agg.standings(competition_season_id, stage, group_name, team_id, position, played, won, drawn, lost, goals_for, goals_against, points, updated_at)
-               SELECT 8608, NULL, NULL, team_id, row_number() OVER (ORDER BY results[2]*3+results[3] DESC, team_id),
-                      results[1], results[2], results[3], results[4], results[5], results[6], results[2]*3+results[3], '2026-10-02T00:00Z'
-               FROM core.table_results(8608)"""
-        )
+        self._aggregate(8608, "2026-10-02T00:00Z")
         self.assertEqual([r[0] for r in self.db.execute("SELECT DISTINCT source FROM api.standings WHERE competition_season_id = 8608").fetchall()], ["vega"])
 
     def test_gh432_1_nulls_last_beats_historical_opta_edition(self):

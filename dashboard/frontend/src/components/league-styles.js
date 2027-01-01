@@ -14,15 +14,12 @@ export const leagueStyles = `
 .ls-head {
   background:var(--ls-art);border-radius:13px;
   box-shadow:inset 0 0 0 1px var(--veil-line);
-}
-.ls-head {
   display:grid;grid-template-areas:"name bar";gap:0 16px;
   grid-template-columns:minmax(0,1fr) auto;align-items:center;
   padding:0 24px;margin-bottom:12px;
 }
 .ls-title,.ls-heading,.ls-heading h2 {display:flex;align-items:center;gap:8px;min-width:0;}
-.ls-title {position:relative;isolation:isolate;overflow:hidden}
-.ls-title {grid-area:name;gap:14px;align-self:stretch;padding:16px 0}
+.ls-title {position:relative;isolation:isolate;overflow:hidden;grid-area:name;gap:14px;align-self:stretch;padding:16px 0}
 .ls-title h1 {margin:2px 0 5px;font-weight:600;letter-spacing:-.035em;font-size:26px;line-height:1.1}
 .ls-title span {color:color-mix(in srgb,var(--ink-strong) 78%,transparent)}
 .ls-title .ls-crest {width:52px;height:52px;flex:none;object-fit:contain}
@@ -51,7 +48,7 @@ export const leagueStyles = `
 :root .competitions-page .ls-section :is(.matchday-toolbar,.matchday-next-title,.league-race-view-head) {min-height:61px;padding:8px 0;margin:0;gap:8px;align-content:center;}
 :root .competitions-page .ls-section :is(.matchday-heading,.matchday-next-heading,.league-race-heading) {display:flex;align-items:center;gap:8px;font-size:15px;letter-spacing:-.018em;font-weight:550;line-height:1.2;}
 :root .competitions-page .ls-section :is(.matchday-summary,.league-race-title .card-note) {margin:0 0 0 14px;font-weight:400;font-size:11px}
-:root .competitions-page .ls-section .league-race-table :is(td,th) {height:39px;border-radius:0;border-bottom:1px solid var(--ls-line);font-size:12px;line-height:1.3;padding:0 7px;font-weight:400;}
+:root .competitions-page .ls-section .league-race-table :is(td,th) {height:39px;border-radius:0;border-bottom:1px solid var(--ls-line);font-size:12px;line-height:1.3;padding:0 7px;font-weight:400;width:auto;text-align:right}
 :root .competitions-page .ls-section .league-race-table thead th {height:30px;background:color-mix(in srgb,var(--ink) 5%,var(--bg));font-size:11px;color:var(--muted);}
 :root .competitions-page .ls-section .league-race-table tbody tr:hover :is(td,th) {background-color:color-mix(in srgb,var(--ink) 5%,var(--bg))}
 /* Two adjacent rounds, one row per fixture. */
@@ -81,7 +78,6 @@ export const leagueStyles = `
 }
 /* One round picker controls both the season race and the XI. */
 :root .competitions-page .ls-section .league-race-view {gap:0;align-self:start}
-:root .competitions-page .ls-section .league-race-table :is(td,th) {width:auto;text-align:right}
 :root .competitions-page .ls-section .league-race-table :is(td,th):first-child {width:32px;text-align:left;color:var(--muted)}
 :root .competitions-page .ls-section .league-race-table :is(td,th):is(:nth-child(2),:nth-child(3)) {text-align:left;max-width:none;white-space:normal}
 :root .competitions-page .ls-section .league-race-table .power-ranking-name {display:flex;gap:8px;font-size:12px}

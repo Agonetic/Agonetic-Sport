@@ -11,7 +11,7 @@ export const turnsStyles = `
 .mt-read i{width:8px;height:8px;border-radius:50%;background:var(--c,var(--muted))}
 .mt-plot{flex:1 0 auto;position:relative;min-width:0;cursor:crosshair;touch-action:pan-y;user-select:none;-webkit-user-select:none}
 .mt-plot svg{display:block;overflow:visible;position:absolute;inset:0}
-.mt-plot svg+svg{position:absolute;inset:0;pointer-events:none}
+.mt-plot svg+svg{pointer-events:none}
 .mt-plot text{font-size:11px;fill:var(--muted)}
 .mt-plot text[data-strong]{font-size:11.5px;font-weight:600;fill:var(--ink-strong)}
 .mt-plot .gl{stroke:color-mix(in srgb,var(--ink) 9%,transparent)}

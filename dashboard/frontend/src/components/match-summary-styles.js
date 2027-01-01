@@ -46,12 +46,11 @@ export const summaryStyles = /* css */ `
 .ms-ht { white-space: nowrap; }
 .ms-ht::before { content: " · "; }
 .ms-score span { font-size: 12px; color: var(--muted); }
-.ms-summary { display: grid; gap: 12px; color: var(--ink-strong); font-size: 13px; font-variant-numeric: tabular-nums; }
+.ms-summary { container-type:inline-size; --ms-surface:color-mix(in srgb,var(--ink-strong) 3%,var(--bg)); display: grid; gap: 12px; color: var(--ink-strong); font-size: 13px; font-variant-numeric: tabular-nums; }
 .ms-summary > *, .ms-stage > *, .ms-reading > * { min-width: 0; }
 .ms-summary section > header {
- display: flex; justify-content: space-between; align-items: center; gap: 10px;
+ display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 48px;
 }
-.ms-summary section > header { min-height: 48px; }
 .ms-summary section > header h2 {
   display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 540;
   color: inherit; letter-spacing: -.022em; margin: 0; line-height: 1.2;
@@ -61,9 +60,8 @@ export const summaryStyles = /* css */ `
 .ms-summary :is(button,select):focus-visible { outline: 2px solid var(--ms-blue); outline-offset: -2px; }
 .ms-pills {
  background: var(--ms-fill); border: 1px solid var(--ms-line); border-radius: 99px; display: inline-flex;
- padding: 2px; align-items: center; white-space: nowrap; gap: 1px; font-size: 12px;
+ padding: 2px; align-items: center; white-space: nowrap; gap: 1px; font-size: 12px; overflow: auto; scrollbar-width: none;
 }
-.ms-pills { overflow: auto; scrollbar-width: none; }
 .ms-pills button { color: var(--muted); padding: 0 11px; border-radius: 99px; min-height: 25px; }
 .ms-pills button:hover { color: inherit; }
 .ms-pills button[aria-pressed=true] { color: var(--bg); background: var(--ink-strong); font-weight: 540; }
@@ -137,7 +135,6 @@ export const summaryStyles = /* css */ `
  .ms-team-name small {display:none;}
 }
 
-.ms-summary { container-type:inline-size; --ms-surface:color-mix(in srgb,var(--ink-strong) 3%,var(--bg)); }
 .ms-summary [data-side="draw"] { --side: var(--muted); }
 .ms-summary [data-shot],.ms-summary [data-cell] { -webkit-tap-highlight-color:transparent; }
 .ms-stage,.ms-reading { display:grid; grid-template-columns:minmax(0,1.9fr) minmax(382px,1fr); align-items:stretch; }
@@ -207,7 +204,7 @@ export const summaryStyles = /* css */ `
 .ms-clubs,.ms-odds-table { display:grid; }
 .ms-clubs > div,.ms-odds-table > div { display:grid; align-items:center; column-gap:7px; min-height:39px; font-size:13px; }
 .ms-clubs > div { grid-template-columns:minmax(105px,1.48fr) repeat(var(--columns), minmax(0,1fr)); }
-.ms-clubs > div:first-child,.ms-odds-table > div:first-child { color:var(--muted);font-size:11.5px; min-height:27px; align-items:end; padding-bottom:7px; }
+.ms-clubs > div:first-child,.ms-odds-table > div:first-child { color:var(--muted);font-size:11.5px; min-height:36px; align-items:end; padding-bottom:7px; }
 .ms-clubs > div:not(:first-child), .ms-odds-table > div:not(:first-child) { border-top:1px solid var(--ms-line); }
 .ms-clubs > div > *:not(:first-child) { text-align:right; }
 .ms-clubs b { font-weight:490; }
@@ -230,8 +227,7 @@ export const summaryStyles = /* css */ `
 .ms-control .ms-zones-key span { color:var(--side); }
 
 @container(max-width:1120px) {
- .ms-stage { grid-template-columns:minmax(0,1.6fr) minmax(340px,1fr); }
- .ms-reading { grid-template-columns:minmax(0,1.6fr) minmax(340px,1fr); }
+ .ms-stage,.ms-reading { grid-template-columns:minmax(0,1.6fr) minmax(340px,1fr); }
  .ms-summary .ms-story .ms-period span:first-child { display:none; }
  .ms-summary .ms-story .ms-period span+span { display:inline; }
  .ms-summary .ms-story .ms-period button { padding-inline:10px; }
@@ -303,7 +299,6 @@ export const summaryStyles = /* css */ `
 .ms-odds-table [data-scenario=without] b i i {background:var(--side);}
 .ms-clubs>div.ms-metrics>span {text-wrap:balance;}
 .ms-clubs>div.ms-metrics>span:nth-child(3) {line-height:1.15;}
-.ms-clubs>div:first-child,.ms-odds-table>div:first-child {min-height:36px;}
 .ms-summary .ms-open-areas {margin-top:5px;}
 .ms-when, .ms-focus .ms-finish strong {color:var(--ink-strong);}
 @container(max-width:365px) {

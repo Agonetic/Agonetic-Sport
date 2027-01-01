@@ -2,6 +2,7 @@
  * An archived World Cup match's details (GET /api/worldcup/matches…, the Fjelstul World Cup Database; mock-up
  * validated 18 Nov 2026): the reads, a tie's link to its page, and what the page derives from the events.
  */
+import { optionalData } from "./resource-cache.js";
 import { useResource, json } from "./resources.js";
 import { attachNativeMatches } from "./knockout-bracket.js";
 import { sameNationalTeam } from "./national-flags.js";
@@ -28,7 +29,7 @@ export function useWorldCupIndex(edition, enabled = true) {
         signal,
       })
         .then((body) => body?.data?.matches ?? [])
-        .catch(() => []),
+        .catch((error) => optionalData(error, [])),
     enabled && /^\d{4}$/.test(String(edition || "")),
   );
 }

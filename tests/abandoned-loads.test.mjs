@@ -201,3 +201,71 @@ test("absent answers keep each endpoint's contract", async () => {
   assert.equal(await preview.loader(), null);
   assert.deepEqual(await index.loader(), []);
 });
+
+test("failed connection probes leave optional match and cup reads eligible for reconnect", async () => {
+  const local = createResourceCache();
+  const domestic = capture(
+    "cup-projection",
+    "useCupProjectionState",
+    { source: "open-matchday", folder: "cup-x" },
+    season,
+  );
+  const nations = capture(
+    "nations-projection",
+    "useNationsProjection",
+    "A",
+    season,
+  );
+  const targets = [
+    ...reads.filter((row) => row.key.startsWith("preview-insights:")),
+    index,
+    domestic,
+    nations,
+  ];
+  assert.equal(targets.length, 5);
+  const transport = createPublicApiTransport({
+    patient: true,
+    sleep: async () => {},
+  });
+  const calls = [];
+  let online = false;
+  network = (url, options) =>
+    transport.read(url, options, async (path, { method = "GET" }) => {
+      calls.push([path, method]);
+      if (!online) throw new TypeError("disconnected");
+      return Response.json({
+        cups: [
+          { key: "cup-x", format: "table-v1", id: "domestic" },
+          { key: "nations-league", format: "rounds-v1", id: "nations" },
+        ],
+        data: { id: match, matches: [match] },
+      });
+    });
+  const load = (row, extra) =>
+    local.load(row.key, row.loader, { keepError: 300000, ...extra });
+  const lost = await Promise.allSettled(targets.map((row) => load(row)));
+  assert.deepEqual(
+    lost.map((entry) => entry.reason?.final),
+    Array(5).fill(true),
+  );
+  assert.ok(calls.some(([, method]) => method === "HEAD"));
+  const count = calls.length;
+  online = true;
+  await Promise.allSettled(targets.map((row) => load(row)));
+  assert.equal(calls.length, count);
+  const values = await Promise.all(
+    targets.map((row) => load(row, { reconnect: local.peek(row.key) })),
+  );
+  assert.deepEqual(values, [
+    { id: match, matches: [match] },
+    { id: match, matches: [match] },
+    [match],
+    "domestic",
+    "nations",
+  ]);
+  assert.equal(
+    calls.slice(count).filter(([url]) => url.endsWith("/api/cups/index"))
+      .length,
+    1,
+  );
+});

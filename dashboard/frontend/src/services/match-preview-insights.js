@@ -5,6 +5,7 @@
  * when unavailable) and exposes pure computation helpers shared by MatchPreview, MatchupTactique,
  * MatchKeyPlayers, and MatchStyleSection.
  */
+import { optionalData } from "./resource-cache.js";
 import { json } from "./resources.js";
 import { useHalves } from "../hooks/useHalves.js";
 import { publicInsights } from "./public-half.js";
@@ -44,7 +45,7 @@ export function useMatchPreviewInsights(matchId, enabled = true) {
           { signal },
         )
           .then((body) => body?.data ?? null)
-          .catch(() => null),
+          .catch(optionalData),
     ],
     publicInsights,
     on,

@@ -1148,10 +1148,14 @@ _OTHER_ACTIONS = """SELECT match_id, event_id FROM core.match_actions
                     WHERE season_id = %s AND match_id = ANY(%s) AND event_id = ANY(%s::bigint[])
                       AND (type_code IS NULL OR type_code <> ALL(%s))"""
 
-_EXTRA_PLAY = """SELECT mid FROM unnest(%s::integer[]) m(mid)
+# Opta keeps the original period on deleted events (43) and events removed
+# after review (84). Neither those nor an untyped row can establish play.
+EXTRA_ACTION = "a.period_code IN (3, 4) AND a.type_code NOT IN (43, 84)"
+
+_EXTRA_PLAY = f"""SELECT mid FROM unnest(%s::integer[]) m(mid)
                  CROSS JOIN LATERAL (
                      SELECT 1 FROM core.match_actions a
-                     WHERE a.season_id = %s AND a.match_id = m.mid AND a.period_code IN (3,4) LIMIT 1
+                     WHERE a.season_id = %s AND a.match_id = m.mid AND {EXTRA_ACTION} LIMIT 1
                  ) played"""
 
 

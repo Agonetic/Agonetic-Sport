@@ -7,7 +7,7 @@ score, the others come after it. A match they do not prove keeps the file's scor
 from collections import Counter
 from typing import NamedTuple
 
-from .halves import (Row, _by_season, _events, _last_shots, _own_goal_evidence, _without_raw, credit_own_goals, event_rank, facts_of,
+from .halves import (EXTRA_ACTION, Row, _by_season, _events, _last_shots, _own_goal_evidence, _without_raw, credit_own_goals, event_rank, facts_of,
                      seat_events, went_to_extra_time)
 from .own_goals import _by_figures, _named
 from .shoot_outs import kicks_by_match, played_extra_time, score_from_kicks
@@ -126,7 +126,7 @@ _TO_READ = f"""SELECT m.id, m.home_score, m.away_score, m.home_score_90, m.away_
    JOIN ops.family_provenance p ON p.match_id = m.id AND p.family = 'events' AND p.provider = 'opta'
    LEFT JOIN LATERAL (
      SELECT true AS extra FROM core.match_actions a
-     WHERE m.home_score = m.away_score AND a.season_id = %(sid)s AND a.match_id = m.id AND a.period_code IN (3, 4)
+     WHERE m.home_score = m.away_score AND a.season_id = %(sid)s AND a.match_id = m.id AND {EXTRA_ACTION}
      LIMIT 1
    ) raw ON true
    WHERE m.id = ANY(%(mids)s) AND m.season_id = %(sid)s AND m.status = 'finished' AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL

@@ -1,21 +1,19 @@
-"""The Ballon d'Or race on the Score Agonetic v9.1 with the three criteria, stage 1 (issue #105, FAILURE_MODES §60,
-60a, 60c, 60f–60n, 60u, 60v, 60ac, 60af; stage 1.1, §60.3: 60ag–60aj, 60al, 60am, 60an–60at): the formulas, without a database. The database pass over the synthetic season
-is in test_models.py (60b, 60d–60k, 60o, 60p, 60s, 60t, 60v, 60y–60aa, 60ac–60af), the worker's in
-test_collection_wakeups.py (60p) and test_worker.py (60x), the partial year in test_award_year_2020_order.py (60r), the
-migration in test_deploy_migrations.py (60u), the reads in backend/api/test/rankings.test.mjs (60q, 60s, 60ab)."""
+"""Ballon d'Or formulas and ranking rules without a database (FAILURE_MODES §60).
+The synthetic season and database publication are exercised in test_models.py."""
 
-import importlib
+from datetime import date, timedelta
 import json
 import math
 from pathlib import Path
 import random
 import sys
 import unittest
+from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-from vega import level, power  # noqa: E402
+from vega import award as a, level, power  # noqa: E402
 from test_level import cell, person, references  # noqa: E402
 
 CB, CM, CF, FB, GK = level.CENTRE_BACK, level.CENTRAL_MIDFIELDER, level.CENTRE_FORWARD, level.FULL_BACK, level.GOALKEEPER
@@ -27,11 +25,6 @@ CLUBS = (1, 2, 3, 4)
 NATIONS = (900, 901)
 CENTRE = 1500.0
 BACK = 133  # club 1's centre-back (slot 33): his position is not recentred
-
-
-def award():
-    """vega.award, imported per test: until it exists each case fails on its own."""
-    return importlib.import_module("vega.award")
 
 
 def stats(rng, slot, minutes):
@@ -118,7 +111,7 @@ class StakesTest(unittest.TestCase):
     def test_a_friendly_changes_neither_the_minutes_nor_the_value_of_the_race(self):
         # 02-ballon-dor.md § 1: friendlies are out of the race. The two nations meet three times, the last in a friendly;
         # rows are read in the matches' order, so that the friendly's are the last of the race's.
-        a, friendlies, qualifiers = award(), 74, 75
+        friendlies, qualifiers = 74, 75
         rows = [{**r, "competition_id": friendlies if r["match_id"] == 1003 else qualifiers if r["national"] else 1}
                 for r in season_rows(national=True)]
         counted, reading = read(rows, {}), read(rows, {}, friendlies={friendlies})
@@ -142,7 +135,6 @@ class HonoursTest(unittest.TestCase):
     """60f, 60g, 60u: rounds, winners, values and shares."""
 
     def test_60f_the_winner_of_a_final(self):
-        a = award()
         self.assertEqual(a.final_winner((2, 1), None, None), "home")
         self.assertEqual(a.final_winner((0, 3), None, None), "away")
         self.assertEqual(a.final_winner((1, 1), (2, 1), None), "home")  # extra time
@@ -152,7 +144,6 @@ class HonoursTest(unittest.TestCase):
         self.assertIsNone(a.final_winner(None, None, None))  # not played
 
     def test_60g_the_round_a_team_reached(self):
-        a = award()
         for stage, name, reached in (("knockout", "1/8", "round_of_16"), ("knockout", "1/4", "quarter_final"), ("knockout", "1/2", "semi_final"),
                                      ("final", "final", "final"), (None, "Round of 16", "round_of_16"), (None, "Quarter-finals", "quarter_final"),
                                      (None, "Semi-finals", "semi_final"), (None, "Final", "final"), (None, "Achtelfinale", "round_of_16"),
@@ -162,7 +153,6 @@ class HonoursTest(unittest.TestCase):
             self.assertEqual(a.reached_round(stage, name), reached, (stage, name))
 
     def test_60u_the_value_tables(self):
-        a = award()
         # Canonical family values on 0..1 (award v3) plus legacy numeric prestige scaling.
         self.assertAlmostEqual(a.competition_value("world_cup"), 1.0)
         self.assertAlmostEqual(a.competition_value("champions_league"), 0.78)
@@ -197,7 +187,6 @@ class FairPlayTest(unittest.TestCase):
     """60i, 60j: the FIFA team conduct points and the rate pulled to the position's mean."""
 
     def test_60i_card_points_of_a_player_match(self):
-        a = award()
         self.assertEqual(a._points(set()), 0)
         self.assertEqual(a._points({"yellow_card"}), 1)
         self.assertEqual(a._points({"yellow_card", "second_yellow", "red_card"}), 3)  # its red not again
@@ -206,17 +195,20 @@ class FairPlayTest(unittest.TestCase):
         self.assertEqual(a._points({"yellow_card", "red_card"}), 5)
 
     def test_60j_the_rate_is_pulled_to_the_position_s_mean(self):
-        a = award()
         self.assertAlmostEqual(a.pulled_rate(3, 900, 0.2), 0.25)
         self.assertAlmostEqual(a.pulled_rate(0, 0, 0.2), 0.2)  # no covered minute: the mean
         self.assertAlmostEqual(a.pulled_rate(0, 9000, 0.2), 90 * 2 / 9900)
         self.assertAlmostEqual(a.pulled_rate(5, 90, 0.0, 900), 90 * 5 / 990)
 
 
+def ranked(individual, collective, **flags):
+    return {"individual": individual, "collective": collective, "fair_play": 0.0, "position": CB, "universe": "men", "reference": True,
+            "eligible": True, "linked": True, "top_division": True, "measured": True, **flags}
+
+
 def people_of(levels_out, collective, fair_play):
     """combine()'s input from a levels() result: every player a men's reference, eligible, of a measured top division."""
-    return {p: {"individual": r["level"], "collective": collective(p), "fair_play": fair_play(p, r["position"]), "position": r["position"],
-                "universe": "men", "reference": True, "eligible": True, "linked": True, "top_division": True, "measured": True}
+    return {p: ranked(r["level"], collective(p), fair_play=fair_play(p, r["position"]), position=r["position"])
             for p, r in levels_out.items()}
 
 
@@ -224,7 +216,6 @@ class RaceTest(unittest.TestCase):
     """60k–60n: the scale, the reasons and the race."""
 
     def test_60k_60l_the_first_reason_that_holds(self):
-        a = award()
         ok = {"eligible": True, "linked": True, "top_division": True, "measured": True}
         self.assertIsNone(a.race_reason(ok))
         self.assertEqual(a.race_reason({**ok, "measured": False}), "keeper_data")
@@ -233,9 +224,7 @@ class RaceTest(unittest.TestCase):
         self.assertEqual(a.race_reason({**ok, "eligible": False, "linked": False}), "minutes")
 
     def test_60k_a_keeper_not_measured_has_his_parts_and_his_score_and_no_rank(self):
-        a = award()
-        people = {p: {"individual": float(p), "collective": 0.1 * (p % 3), "fair_play": -0.02 * (p % 4), "position": CB, "universe": "men",
-                      "reference": True, "eligible": True, "linked": True, "top_division": True, "measured": True} for p in range(1, 31)}
+        people = {p: ranked(float(p), 0.1 * (p % 3), fair_play=-0.02 * (p % 4)) for p in range(1, 31)}
         people[99] = {**people[1], "individual": 50.0, "position": GK, "measured": False}
         rows, _ = a.combine(people)
         keeper = rows[99]
@@ -246,20 +235,16 @@ class RaceTest(unittest.TestCase):
         self.assertEqual(sorted(r["rank"] for p, r in rows.items() if p != 99), list(range(1, 31)))
 
     def test_60l_out_of_the_race_by_minutes_league_or_division(self):
-        a = award()
-        base = {"collective": 0.0, "fair_play": 0.0, "position": CB, "universe": "men", "reference": True, "eligible": True, "linked": True,
-                "top_division": True, "measured": True}
-        people = {p: {**base, "individual": float(p)} for p in range(1, 31)}
-        people[91] = {**base, "individual": 90.0, "eligible": False, "reference": False}
-        people[92] = {**base, "individual": 90.0, "linked": False, "reference": False}
-        people[93] = {**base, "individual": 90.0, "top_division": False, "reference": False}
+        people = {p: ranked(float(p), 0.0) for p in range(1, 31)}
+        people[91] = ranked(90.0, 0.0, eligible=False, reference=False)
+        people[92] = ranked(90.0, 0.0, linked=False, reference=False)
+        people[93] = ranked(90.0, 0.0, top_division=False, reference=False)
         rows, _ = a.combine(people)
         self.assertEqual([(rows[p]["rank"], rows[p]["reason"]) for p in (91, 92, 93)], [(None, "minutes"), (None, "league"), (None, "not_top_division")])
         self.assertEqual(rows[30]["rank"], 1)  # the best player in the race
         self.assertTrue(all(rows[p]["score"] > rows[30]["score"] for p in (91, 92, 93)))  # scored, not ranked
 
     def test_60m_a_player_at_the_mean_on_c_and_f_keeps_his_year_only_score(self):
-        a = award()
         refs = references()
         rng = random.Random(4)
         now = {(p, (CB, CM, CF)[p % 3], 1 + p % 4): cell(1800.0, [rng.gauss(0, 25) for _ in range(NB)]) for p in range(1, 61)}
@@ -274,14 +259,12 @@ class RaceTest(unittest.TestCase):
         self.assertEqual(json.loads(json.dumps(spreads)), spreads)  # kept with the run (agg.award_runs.spreads)
 
     def test_60m_the_weights_and_the_scale(self):
-        a = award()
         self.assertAlmostEqual(a.combined(0.8, 0.5, 0.5), 0.6 * 0.8 + 0.3 * 0.5 + 0.1 * 0.5)
         self.assertAlmostEqual(a.collective_score(0.0), 0.0)
         self.assertAlmostEqual(a.collective_score(a.COLLECTIVE_SCALE_C), 1.0 - 2.718281828459045 ** -1.0, places=9)
         self.assertAlmostEqual(a.fair_play_score(0.0), 0.5)
         # Given the reference year's spreads, the year in progress uses them with fixed concave collective scale.
-        people = {p: {"individual": float(p), "collective": 0.1 * p, "fair_play": -0.01 * p, "position": CB, "universe": "men", "reference": True,
-                      "eligible": True, "linked": True, "top_division": True, "measured": True} for p in range(1, 31)}
+        people = {p: ranked(float(p), 0.1 * p, fair_play=-0.01 * p) for p in range(1, 31)}
         spreads = {"individual": [10.0, 5.0], "collective": [1.0, 0.5], "fair_play": {CB: [-0.2, 0.1]},
                    "collective_scale": {"mode": "concave_bounded", "c": a.COLLECTIVE_SCALE_C, "source": "fixed"}}
         rows, kept = a.combine(people, spreads)
@@ -294,13 +277,11 @@ class RaceTest(unittest.TestCase):
 
     def test_60n_z_f_is_bounded_at_4_and_z_c_is_not(self):
         # v2: Z_CAP bounds z_F at 4; collective_score is concave and strictly bounded in [0, 1).
-        a = award()
         self.assertEqual(a.zscore(7.0, 0.0, 1.0, cap=4.0), 4.0)
         self.assertEqual(a.zscore(-7.0, 0.0, 1.0, cap=4.0), -4.0)
         self.assertAlmostEqual(a.zscore(7.0, 0.0, 1.0), 7.0)  # z_I is not bounded
         self.assertEqual(a.zscore(3.0, 3.0, 0.0, cap=4.0), 0.0)  # no spread: no deviation
-        people = {p: {"individual": float(p % 7), "collective": 0.0, "fair_play": 0.0, "position": CB, "universe": "men", "reference": True,
-                      "eligible": True, "linked": True, "top_division": True, "measured": True} for p in range(1, 101)}
+        people = {p: ranked(float(p % 7), 0.0) for p in range(1, 101)}
         people[1]["collective"] = 50.0
         people[2]["fair_play"] = -50.0
         rows, spreads = a.combine(people)
@@ -318,7 +299,6 @@ class EdgesTest(unittest.TestCase):
         return {"position": position, "universe": universe, "team": team, "level": level_, "measured": True}
 
     def test_60ac_whose_row(self):
-        a = award()
         flags = {"eligible": True, "linked": True, "top_division": True}
         # 1: a level row and its award cells; 2: national matches alone (award cells, no level row); 3: a level row and
         # no award cell; 4: a women's player with national matches; 5: a ranking row without a role.
@@ -336,9 +316,6 @@ class EdgesTest(unittest.TestCase):
         self.assertEqual(a.compute({}, inputs, None), ({}, [], {}))
 
     def test_60af_a_final_of_two_legs(self):
-        from datetime import date
-
-        a = award()
         editions = {e: (a.NATIONAL_CUP, None, None, f"open-cups:c{e}:2025/2026") for e in range(1, 7)}
         first, second = date(2026, 5, 1), date(2026, 5, 8)
 
@@ -365,9 +342,7 @@ class EdgesTest(unittest.TestCase):
 class ShootoutTest(unittest.TestCase):
     """60ag, 60ai, 60aj (§60.3): a final's shoot-out taken from its copy, the copy test of rule 43.2."""
 
-    from datetime import date as _date
-
-    DAY = _date(2022, 12, 18)
+    DAY = date(2022, 12, 18)
     # Edition 1: PitchAPI's World Cup (l_1XLtP0); 2: OpenFootball's (SAME_COMPETITION); 3: another competition.
     COMPETITIONS = {1: ("l_1XLtP0", 0), 2: ("l_1XLtP0", 2), 3: ("open-cups:euro", 2)}
     # (match, edition, home, away, day, score, score after extra time): PitchAPI's score of a final that went to
@@ -383,12 +358,9 @@ class ShootoutTest(unittest.TestCase):
         return (10, edition, key, provider, day or cls.DAY, home, away, *score, *extra, *shootout)
 
     def lent(self, copies=(), finals=None):
-        return award().lent_shootouts(finals or [self.FINAL], list(copies), self.COMPETITIONS)
+        return a.lent_shootouts(finals or [self.FINAL], list(copies), self.COMPETITIONS)
 
     def test_60ag_the_copy_of_the_same_match_lends_its_shoot_out(self):
-        from datetime import timedelta
-
-        a = award()
         self.assertEqual(self.lent([self.copy()]), {10: (4, 2)})  # the same day, the same sides
         self.assertEqual(self.lent([self.copy(day=self.DAY - timedelta(days=1))]), {10: (4, 2)})  # one day apart
         self.assertEqual(self.lent([self.copy(day=self.DAY + timedelta(days=1))]), {10: (4, 2)})
@@ -400,8 +372,6 @@ class ShootoutTest(unittest.TestCase):
         self.assertEqual(a._reached({1: (a.INTERNATIONAL, None, 1.3, None)}, [row]), {(1, 85): ("winner", None), (1, 86): ("final", None)})
 
     def test_60ai_nothing_is_lent_otherwise(self):
-        from datetime import timedelta
-
         for name, copies in (
                 ("no copy", []),
                 ("another score", [self.copy(score=(2, 1), extra=(2, 1))]),
@@ -416,14 +386,10 @@ class ShootoutTest(unittest.TestCase):
             self.assertEqual(self.lent(copies), {}, name)
         # The final read without a lent shoot-out: both `final`, `no_winner` (60.1), as the Champions League 2026 and
         # the Europa League 2022 and 2023 finals stay (no copy, no shoot-out anywhere in the base).
-        a = award()
         row = (1, self.DAY, 85, 86, True, 3, 3, None, None, None, None, "final", "final")
         self.assertEqual(a._reached({1: (a.INTERNATIONAL, None, 1.3, None)}, [row]), {(1, 85): ("final", "no_winner"), (1, 86): ("final", "no_winner")})
 
     def test_60aj_the_second_leg_of_a_final_of_two_legs(self):
-        from datetime import date
-
-        a = award()
         first, second = date(2026, 5, 1), date(2026, 5, 8)
         finals = [(20, 5, 3, 4, first, 1, 0, None, None), (21, 5, 4, 3, second, 1, 0, None, None)]  # 1–1 on aggregate
         copies = [(21, 6, "open-matchday:POR_CUP_taca-de-portugal:2025/2026", None, second, 4, 3, 1, 0, None, None, 2, 4)]
@@ -437,13 +403,29 @@ class ShootoutTest(unittest.TestCase):
         self.assertEqual(a._reached(editions, legs), {(5, 3): ("winner", None), (5, 4): ("final", None)})
 
 
+class ShootoutReader:
+    """Record the fallback order and fail only the selected source queries."""
+
+    def __init__(self, copies=(), listed=(), events=(), failed=()):
+        self.answers = {a.EVENT_SHOOTOUTS: ("events", events), a.COPIES: ("copies", copies), a.LISTED: ("listed", listed)}
+        self.failed = failed
+        self.asked = []
+
+    def execute(self, sql, params):
+        source, rows = self.answers[sql]
+        self.asked.append(source)
+        if sql in self.failed:
+            raise RuntimeError("interrupted query")
+        result = Mock()
+        result.fetchall.return_value = list(rows)
+        return result
+
+
 class ListedShootoutTest(unittest.TestCase):
     """60at (§60.3): the reviewed list of three finals' shoot-outs (hugo, 24 Nov 2026, 21:05 Paris): used only for its
     match, when the row holds no shoot-out and no copy lends one, and its score after extra time is the row's."""
 
-    from datetime import date as _date
-
-    DAY = _date(2022, 5, 18)
+    DAY = date(2022, 5, 18)
     ENTRY = {"m_test": {"competition": "l_38d9HA", "date": "2022-05-18", "team1": "Eintracht Frankfurt", "team2": "Rangers FC", "score": [1, 1],
                         "kicks": [5, 4], "source": "https://example.invalid/el.txt", "line": "Eintracht Frankfurt v Rangers FC 5-4 pen. 1-1 a.e.t."}}
     COMPETITIONS = {1: ("l_38d9HA", 0), 2: ("l_0bfbkO", 0)}
@@ -451,10 +433,9 @@ class ListedShootoutTest(unittest.TestCase):
     def listed(self, final=None, keys=None):
         final = final or (10, 1, 31, 32, self.DAY, 1, 1, None, None)
         keys = {10: ("m_test", "Eintracht Frankfurt", "Rangers")} if keys is None else keys
-        return award().listed_shootouts([final], keys, self.COMPETITIONS, self.ENTRY)
+        return a.listed_shootouts([final], keys, self.COMPETITIONS, self.ENTRY)
 
     def test_60at_a_listed_final_gives_its_winner(self):
-        a = award()
         self.assertEqual(self.listed(), {10: (5, 4)})
         # The base puts Rangers at home: the entry is read by team.
         self.assertEqual(self.listed(keys={10: ("m_test", "Rangers", "Eintracht Frankfurt")}), {10: (4, 5)})
@@ -464,7 +445,7 @@ class ListedShootoutTest(unittest.TestCase):
                 ("another score", (10, 1, 31, 32, self.DAY, 2, 1, None, None), None),
                 ("another score after extra time", (10, 1, 31, 32, self.DAY, 1, 1, 2, 1), None),
                 ("another competition", (10, 2, 31, 32, self.DAY, 1, 1, None, None), None),
-                ("another day", (10, 1, 31, 32, self._date(2022, 5, 19), 1, 1, None, None), None),
+                ("another day", (10, 1, 31, 32, date(2022, 5, 19), 1, 1, None, None), None),
                 ("another match's key", None, {10: ("m_other", "Eintracht Frankfurt", "Rangers")}),
                 ("not its teams", None, {10: ("m_test", "Eintracht Frankfurt", "Celtic")}),
                 ("no key", None, {})):
@@ -474,60 +455,40 @@ class ListedShootoutTest(unittest.TestCase):
         self.assertFalse(a.same_team("Sevilla FC", "Real Betis"))
 
     def test_60at_the_row_and_a_copy_come_before_the_list(self):
-        a = award()
-
-        class Conn:
-            """Answers EVENT_SHOOTOUTS, COPIES and LISTED with the given rows; records what was asked."""
-
-            def __init__(self, copies, listed, events=()):
-                self.copies, self.listed, self.events, self.asked = copies, listed, list(events), []
-
-            def execute(self, sql, params=None):
-                tag = "events" if sql is a.EVENT_SHOOTOUTS else "copies" if sql is a.COPIES else "listed" if sql is a.LISTED else sql
-                self.asked.append(tag)
-                rows = self.events if sql is a.EVENT_SHOOTOUTS else self.copies if sql is a.COPIES else self.listed
-                return type("R", (), {"fetchall": lambda _self: rows})()
 
         editions, competitions = {1: (a.INTERNATIONAL, None, 1.15, None)}, {1: ("l_38d9HA", 0), 2: ("l_38d9HA", 3)}
         real = a.REVIEWED_SHOOTOUTS["m_0mZCDy"]
         final = lambda pens: (1, self.DAY, 31, 32, True, 1, 1, None, None, *pens, "final", "final", 10)
         listed = [(10, "m_0mZCDy", "Eintracht Frankfurt", "Rangers")]
         # Listed: the list gives it when neither event shots nor copy holds one.
-        conn = Conn([], listed)
+        conn = ShootoutReader([], listed)
         self.assertEqual(a.with_shootouts(conn, editions, competitions, [final((None, None))])[0][9:11], tuple(real["kicks"]))
         # The row has its own shoot-out: the row wins, nothing is asked.
-        conn = Conn([], listed)
+        conn = ShootoutReader([], listed)
         self.assertEqual(a.with_shootouts(conn, editions, competitions, [final((3, 4))])[0][9:11], (3, 4))
         self.assertEqual(conn.asked, [])
         # Event-level penalty shots come before copies and listed.
-        conn = Conn([], listed, events=[(10, 5, 3)])
+        conn = ShootoutReader([], listed, events=[(10, 5, 3)])
         self.assertEqual(a.with_shootouts(conn, editions, competitions, [final((None, None))])[0][9:11], (5, 3))
         self.assertEqual(conn.asked, ["events"])
         # A copy lends one: the copy's, and the list is not consulted.
-        conn = Conn([(10, 2, "open-matchday:UEFA_1_europa-league:2021/2022", None, self.DAY, 31, 32, 1, 1, None, None, 2, 3)], listed)
+        conn = ShootoutReader([(10, 2, "open-matchday:UEFA_1_europa-league:2021/2022", None, self.DAY, 31, 32, 1, 1, None, None, 2, 3)], listed)
         self.assertEqual(a.with_shootouts(conn, editions, competitions, [final((None, None))])[0][9:11], (2, 3))
         self.assertEqual(conn.asked, ["events", "copies"])
         # Neither: the row as it is, 13 columns.
-        conn = Conn([], [])
+        conn = ShootoutReader([], [])
         self.assertEqual(a.with_shootouts(conn, editions, competitions, [final((None, None))]), [final((None, None))[:13]])
 
     def test_failed_shootout_lookup_requires_all_unresolved_winners_to_have_a_fallback(self):
-        from unittest.mock import Mock
-        a = award()
         editions = {1: (a.INTERNATIONAL, None, 1.15, None)}
         competitions = {1: ("l_38d9HA", 0), 2: ("l_38d9HA", 3)}
         tied = (1, self.DAY, 31, 32, True, 1, 1, None, None, None, None, "final", "final", 10)
         decisive = (*tied[:5], 2, 1, *tied[7:])
         copy = (10, 2, "open-matchday:UEFA_1_europa-league:2021/2022", None, self.DAY, 31, 32, 1, 1, None, None, 2, 3)
         listed = (10, "m_0mZCDy", "Eintracht Frankfurt", "Rangers")
+
         def read(rows, copies=(), keys=(), failed=(a.EVENT_SHOOTOUTS,)):
-            def execute(sql, params):
-                if sql in failed:
-                    raise RuntimeError("interrupted query")
-                result = Mock()
-                result.fetchall.return_value = {a.COPIES: copies, a.LISTED: keys, a.EVENT_SHOOTOUTS: []}[sql]
-                return result
-            return a.with_shootouts(type("Reader", (), {"execute": staticmethod(execute)})(), editions, competitions, rows)
+            return a.with_shootouts(ShootoutReader(copies, keys, failed=failed), editions, competitions, rows)
 
         self.assertEqual(read([decisive]), [decisive[:13]])
         self.assertEqual(read([tied], failed=()), [tied[:13]])
@@ -539,12 +500,11 @@ class ListedShootoutTest(unittest.TestCase):
         with self.subTest("partial"), self.assertRaisesRegex(RuntimeError, "shootout"):
             read([tied, other], [copy])
         with self.subTest("aggregate tie"), self.assertRaisesRegex(RuntimeError, "shootout"):
-            read([decisive, (1, self._date(2022, 5, 25), 32, 31, True, 1, 0, *decisive[7:13], 11)])
+            read([decisive, (1, date(2022, 5, 25), 32, 31, True, 1, 0, *decisive[7:13], 11)])
         with self.subTest("reviewed after copy failure"):
             self.assertEqual(read([tied], keys=[listed], failed=(a.COPIES,))[0][9:11], (5, 4))
 
     def test_60at_the_three_reviewed_entries(self):
-        a = award()
         self.assertEqual(sorted(a.REVIEWED_SHOOTOUTS), ["m_0DIsqq", "m_0mZCDy", "m_2JTU0J"])  # these three, no other (the owner's approval)
         expected = {"m_0mZCDy": ("l_38d9HA", "2022-05-18", "Eintracht Frankfurt", "Rangers FC", [5, 4], "2021-22/el.txt"),
                     "m_2JTU0J": ("l_38d9HA", "2023-05-31", "Sevilla FC", "AS Roma", [4, 1], "2022-23/el.txt"),
@@ -563,7 +523,6 @@ class RoundNameTest(unittest.TestCase):
     """60ah (§60.3): OpenFootball's « Finals, Final » (the Copa Libertadores of 2023 to 2025) is a final."""
 
     def test_60ah_finals_final_is_a_final(self):
-        a = award()
         self.assertEqual(a.reached_round(None, "Finals, Final"), "final")
         self.assertEqual(a.reached_round("knockout", "Finals, Final"), "final")
         # « Finals, Final » exactly: another name ending « , final » is not a final, nor a regular-season match.
@@ -594,7 +553,6 @@ class NationalCupTest(unittest.TestCase):
     def test_60am_one_cup_two_sources_one_competition(self):
         from vega.sources.curated import CUP_LOGO_ALSO
 
-        a = award()
         fa = a._competition(5, None, "open-cups:fa-cup-archive:2024/2025")
         copy = a._competition(6, None, "open-matchday:ENG_CUP_fa-cup:2024/2025")
         self.assertEqual(fa[0], copy[0])
@@ -615,8 +573,7 @@ class NationalCupTest(unittest.TestCase):
         # Two editions of one source stay two competitions.
         self.assertNotEqual(a._competition(1, None, "open-cups:fa-cup-archive:2024/2025")[0], a._competition(2, None, "open-cups:efl-cup-archive:2024/2025")[0])
 
-    def test_60as_the_national_cups_are_counted_only_with_the_five_countries(self):
-        a = award()
+    def test_60as_national_cups_are_counted_from_one_country(self):
         # Award v2 counts domestic cups automatically weighted by league_factor (no 5-country all-or-nothing freeze).
         self.assertEqual(a.national_cups(set()), {"counted": False, "held": [], "mode": "auto_league_factor"})
         self.assertEqual(a.national_cups({"GER"}), {"counted": True, "held": ["GER"], "mode": "auto_league_factor"})
@@ -625,19 +582,13 @@ class NationalCupTest(unittest.TestCase):
         self.assertEqual(a.national_cups({None, "ENG", "ESP", "GER", "ITA", "FRA"})["counted"], True)
 
 
-def ranked(p, individual, collective, **flags):
-    return {"individual": individual, "collective": collective, "fair_play": 0.0, "position": CB, "universe": "men", "reference": True,
-            "eligible": True, "linked": True, "top_division": True, "measured": True, **flags}
-
-
 class ScaleTest(unittest.TestCase):
     """Award v2 concave bounded collective scale: C* = 1 - exp(-H / c) in [0, 1), fixed across seasons."""
 
     def test_60an_a_larger_c_ranks_above_where_v1_tied_them_at_the_cap(self):
-        a = award()
-        people = {p: ranked(p, float(p % 7), 0.0) for p in range(1, 201)}
-        people[1] = ranked(1, 10.0, 0.37)
-        people[2] = ranked(2, 10.0, 0.73)
+        people = {p: ranked(float(p % 7), 0.0) for p in range(1, 201)}
+        people[1] = ranked(10.0, 0.37)
+        people[2] = ranked(10.0, 0.73)
         rows, spreads = a.combine(people)
         self.assertAlmostEqual(rows[1]["z_collective"], a.collective_score(0.37))
         self.assertAlmostEqual(rows[2]["z_collective"], a.collective_score(0.73))
@@ -648,8 +599,7 @@ class ScaleTest(unittest.TestCase):
         self.assertEqual(json.loads(json.dumps(spreads)), spreads)
 
     def test_60ao_no_honour_no_collective_part(self):
-        a = award()
-        people = {p: ranked(p, float(p), 0.1 * (p % 3)) for p in range(1, 41)}
+        people = {p: ranked(float(p), 0.1 * (p % 3)) for p in range(1, 41)}
         rows, spreads = a.combine(people)
         self.assertEqual(spreads["collective_scale"]["source"], "fixed")
         for p in people:
@@ -659,29 +609,26 @@ class ScaleTest(unittest.TestCase):
                 self.assertAlmostEqual(rows[p]["z_collective"], a.collective_score(people[p]["collective"]))
 
     def test_60ap_fewer_than_30_ranked_players_and_those_out_of_the_race(self):
-        a = award()
-        people = {p: ranked(p, float(p), 0.05 * p) for p in range(1, 13)}
+        people = {p: ranked(float(p), 0.05 * p) for p in range(1, 13)}
         for p in range(90, 96):  # out of the race (minutes), the highest I and C
-            people[p] = ranked(p, 100.0 + p, 5.0, eligible=False, reference=False)
+            people[p] = ranked(100.0 + p, 5.0, eligible=False, reference=False)
         rows, spreads = a.combine(people)
         self.assertEqual(spreads["collective_scale"], {"mode": "concave_bounded", "c": a.COLLECTIVE_SCALE_C, "source": "fixed"})
         self.assertAlmostEqual(rows[95]["z_collective"], a.collective_score(5.0))  # out of the race: the same fixed concave curve
         self.assertIsNone(rows[95]["rank"])
 
-    def test_60aq_k_is_zero_when_a_mean_is_not_positive(self):
-        a = award()
-        for name, people in (("every C at zero", {p: ranked(p, float(p), 0.0) for p in range(1, 41)}),
-                             ("every z_I zero", {p: ranked(p, 5.0, 0.1 * p) for p in range(1, 41)}),
-                             ("no ranked player", {p: ranked(p, float(p), 0.1, eligible=False, reference=False) for p in range(1, 6)})):
+    def test_60aq_fixed_scale_handles_zero_values_and_no_ranked_player(self):
+        for name, people in (("every C at zero", {p: ranked(float(p), 0.0) for p in range(1, 41)}),
+                             ("every z_I zero", {p: ranked(5.0, 0.1 * p) for p in range(1, 41)}),
+                             ("no ranked player", {p: ranked(float(p), 0.1, eligible=False, reference=False) for p in range(1, 6)})):
             rows, spreads = a.combine(people)
             self.assertEqual(spreads["collective_scale"]["source"], "fixed", name)
             self.assertTrue(all(0.0 <= r["z_collective"] < 1.0 for r in rows.values()), name)
             ranks = sorted(r["rank"] for r in rows.values() if r["rank"] is not None)
             self.assertEqual(ranks, list(range(1, len(ranks) + 1)), name)
 
-    def test_60ar_a_year_in_progress_takes_its_reference_year_s_k(self):
-        a = award()
-        people = {p: ranked(p, float(p), 0.01 * p) for p in range(1, 41)}  # early in a season: a small C
+    def test_60ar_reference_spreads_preserve_the_fixed_collective_scale(self):
+        people = {p: ranked(float(p), 0.01 * p) for p in range(1, 41)}  # early in a season: a small C
         _, own = a.combine(people)
         reference = {**own, "individual": [15.0, 10.0], "collective_scale": {"mode": "concave_bounded", "c": a.COLLECTIVE_SCALE_C, "source": "fixed"}}
         rows, used = a.combine(people, reference)
@@ -704,7 +651,6 @@ class SettingsTest(unittest.TestCase):
     """60p, 60u: the version and the settings a run keeps and stale() compares."""
 
     def test_60p_60u_the_version_and_the_settings(self):
-        a = award()
         self.assertEqual(a.AWARD_VERSION, "vega-award-v3.1")
         self.assertNotIn("vega-award-v3", a.COMPATIBLE_INDIVIDUAL_VERSIONS)  # its individual parts hold the friendlies
         self.assertEqual(a.SETTINGS["weights"], {"individual": 0.6, "collective": 0.3, "fair_play": 0.1})
@@ -724,7 +670,7 @@ class SettingsTest(unittest.TestCase):
         same version: v3.1 took that choice away without an error (30 December 2026). A new version either leaves the saved
         rows true, and the file takes its number, or needs another saved race."""
         saved = json.loads((ROOT.parent / "dashboard/frontend/src/services/award-2026-12-14.json").read_text(encoding="utf-8"))
-        self.assertEqual(saved["method"]["version"], award().AWARD_VERSION)
+        self.assertEqual(saved["method"]["version"], a.AWARD_VERSION)
 
 
 if __name__ == "__main__":

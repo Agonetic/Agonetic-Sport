@@ -32,16 +32,11 @@ DAY = date(2025, 10, 2)
 
 
 @unittest.skipUnless(psycopg and DSN and is_disposable_local_dsn(DSN), "requires a disposable local PostgreSQL 18 (VEGA_V2_PANNADATA_E2E_DSN)")
-class Base(unittest.TestCase):
+class DoublesDatabase(unittest.TestCase):
     def setUp(self):
         self.db = fresh(DSN)
         self.db.autocommit = True
         self.addCleanup(self.db.close)
-        for code in ("IRL", "TUR"):
-            self.x("INSERT INTO core.countries(code) VALUES (%s) ON CONFLICT DO NOTHING", code)
-        for season in (2021, 2025, 2026):
-            self.x("INSERT INTO core.seasons(id, label) VALUES (%s, %s) ON CONFLICT DO NOTHING", season, f"{season}/{season + 1}")
-            self.x("SELECT core.ensure_season_partitions(%s)", season)
         self.keys = 0
 
     def x(self, query, *values):
@@ -56,6 +51,26 @@ class Base(unittest.TestCase):
         name = name or (f"{kind[0]}_{self.keys:06d}" if provider == "pitchapi" else f"o{self.keys}")
         self.x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES (%s, %s, %s, %s, %s)", kind, provider, name, entity, current)
         return name
+
+    @contextlib.contextmanager
+    def roles(self):
+        with psycopg.connect(DSN, autocommit=True) as calc, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            calc.execute("SET ROLE vega_calc")
+            self.x("SET ROLE vega_collect")
+            try:
+                yield calc
+            finally:
+                self.x("RESET ROLE")
+
+
+class Base(DoublesDatabase):
+    def setUp(self):
+        super().setUp()
+        for code in ("IRL", "TUR"):
+            self.x("INSERT INTO core.countries(code) VALUES (%s) ON CONFLICT DO NOTHING", code)
+        for season in (2021, 2025, 2026):
+            self.x("INSERT INTO core.seasons(id, label) VALUES (%s, %s) ON CONFLICT DO NOTHING", season, f"{season}/{season + 1}")
+            self.x("SELECT core.ensure_season_partitions(%s)", season)
 
     def league(self, name, season):
         comp = self.one("INSERT INTO core.competitions(name) VALUES (%s) RETURNING id", name)
@@ -108,16 +123,6 @@ class Base(unittest.TestCase):
                        season, match, team, i, f"{match}-{i}", minute + i, player)
         for team, side in ((home, "home"), (away, "away")):
             self.x("INSERT INTO core.team_match_stats(season_id, match_id, team_id, period, total_shots) VALUES (%s, %s, %s, 'all', %s)", season, match, team, minute)
-
-    @contextlib.contextmanager
-    def roles(self):
-        with psycopg.connect(DSN, autocommit=True) as calc, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            calc.execute("SET ROLE vega_calc")
-            self.x("SET ROLE vega_collect")
-            try:
-                yield calc
-            finally:
-                self.x("RESET ROLE")
 
     def settle(self, dry_run=False):
         from vega.panna.club_doubles import settle_club_doubles

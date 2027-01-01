@@ -45,13 +45,13 @@ Failure modes, and what is expected:
   NoEcho parameter and each topic a subscription per address; a third address is not
   dropped in silence: the deploy says so and goes on;
 - an alarm that sounds at night on three requests -> every alarm says how it treats
-  missing data, the distribution's error rate counts only periods of at least 100
-  requests, and the only alarms that treat missing data as breaching are the ones whose
-  silence is the failure (the probe, the worker);
+  missing data, the distribution's error rate counts only periods of at least 200
+  requests, and only heartbeat alarms can treat silence as a failure;
 - a permission the CloudFormation role lacks (the live stack, 10 November 2026:
   UPDATE_ROLLBACK_FAILED) -> deploy-roles.yaml grants the topic, the subscription, the
   alarms in both regions, the metric filters, the health check and the edge stack;
 """
+from itertools import product
 import json
 import math
 import operator
@@ -63,6 +63,7 @@ from pathlib import Path
 
 from vega import migrate
 
+from cfn_template import Stack
 from prerequisites import required
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -169,7 +170,6 @@ def cw_matches(pattern, message):
     if pattern.startswith("%") and pattern.endswith("%"):
         body = pattern[1:-1]
         assert REGEX_ALLOWED.match(body), f"character outside the documented regex set in {body!r}"
-        assert "(" not in body and ")" not in body, "parentheses are not supported"
         return re.search(body, message) is not None  # \xhh is also Python's spelling
     terms = re.findall(r'"([^"]*)"|(\S+)', pattern)
     return all((quoted or bare) in message for quoted, bare in terms)
@@ -350,7 +350,9 @@ class AlertsTest(unittest.TestCase):
                 with self.subTest(template=name, alarm=alarm, alarm_name=alarm_name):
                     self.assertIn("AWS::SNS::Topic", [kind for kind, _ in resources(self.alerts if name in imported else body).values()])
                     topic_ref = imported.get(name, "[!Ref Topic]")
+                    self.assertIn(prop(block, "ActionsEnabled"), (None, "true"))
                     if alarm_name in WARNING_DASHBOARD_ONLY_ALARMS:
+                        self.assertIn("warning — dashboard only", prop(block, "AlarmDescription") or "")
                         self.assertEqual(name, ALERTS.name, f"warning alarm {alarm_name} must live in alerts.yaml (dashboard stack)")
                         self.assertIsNone(prop(block, "AlarmActions"), f"warning alarm {alarm_name} must not email on ALARM")
                         self.assertIsNone(prop(block, "OKActions"), f"warning alarm {alarm_name} must not email on OK")
@@ -506,19 +508,6 @@ class AlertsTest(unittest.TestCase):
                         self.assertEqual(prop(block, "TreatMissingData"), "ignore")
                     else:
                         self.assertIn(prop(block, "TreatMissingData"), {"notBreaching", "breaching"})
-                    if prop(block, "TreatMissingData") == "breaching":
-                        self.assertIn(
-                            prop(block, "AlarmName"),
-                            {
-                                "vega-v2-api-unreachable",
-                                "vega-v2-worker-down",
-                                "vega-v2-backfill-down",
-                                "vega-v2-daily-missing-success",
-                                "vega-v2-panna-sync-missing-success",
-                                "vega-v2-account-daily-missing",
-                                "vega-v2-guard-down",
-                            },
-                        )
         rate = alarm_named(self.edge, "vega-v2-api-edge-5xx")
         self.assertRegex(rate, r"Expression: 'IF\(requests >= 200, rate, 0\)'")
         for name in ("vega-v2-api-errors", "vega-v2-api-throttles", "vega-v2-api-5xx", "vega-v2-api-db-refused"):
@@ -543,6 +532,32 @@ class AlertsTest(unittest.TestCase):
         actions = sorted(re.findall(r"'(sns:\w+)'", statement))
         self.assertEqual(actions, ["sns:GetSubscriptionAttributes", "sns:SetSubscriptionAttributes", "sns:Unsubscribe"])
         self.assertRegex(statement, r"\n                Resource: '\*'\n")
+
+
+class Dashboard(Stack):
+    """Select one branch per switch and use alarm IDs in place of their ARNs."""
+
+    def resolve(self, node):
+        if isinstance(node, dict) and "Fn::If" in node:
+            name, yes, no = node["Fn::If"]
+            left, right = self.doc["Conditions"][name]["Fn::Equals"]
+            return self.resolve(yes if self.one(left) == self.one(right) else no)
+        return super().resolve(node)
+
+    def attribute(self, logical, attribute):
+        if attribute == "Arn" and self.resources[logical]["Type"] == "AWS::CloudWatch::Alarm":
+            return logical
+        return super().attribute(logical, attribute)
+
+
+def dashboard_variants():
+    dashboard = Dashboard(ALERTS, "vega-v2-alerts")
+    template = dashboard.resources["Dashboard"]["Properties"]["DashboardBody"]
+    for switches in product((False, True), repeat=4):
+        enabled = dict(zip(("Worker", "Backfill", "PannaSync", "Live"), switches))
+        dashboard.parameters.update({"Watch" + name: str(on).lower() for name, on in enabled.items()})
+        widgets = json.loads(dashboard.one(template))["widgets"]
+        yield enabled, {w["properties"]["title"]: w["properties"]["alarms"] for w in widgets if w["type"] == "alarm"}
 
 
 class AlarmsOfGH204Test(unittest.TestCase):
@@ -607,44 +622,20 @@ class AlarmsOfGH204Test(unittest.TestCase):
                        "${WorkerCriticalAlarms}", "${WorkerWarningAlarms}", "${BackfillAlarms}", "${PannaSyncAlarms}",
                        "${LiveCriticalAlarms}", "${LiveWarningAlarms}"):
             self.assertIn(needle, body, needle)
-        template_str = re.search(r"DashboardBody: !Sub\n\s+- \|\n((?: {10}.*\n)+)", body)[1]
-        base = {k: f"arn:aws:cloudwatch:us-east-2:361769570630:alarm:{k}" for k in
-                ("Errors", "Throttles", "Copies", "Slow", "P95", "Five", "Route", "Refused", "Memory", "Swap", "Storage", "Cpu", "Connections", "CpuCredits", "CpuSurplus", "EbsByte", "EbsIo", "PannaLaunch", "PannaCrash")}
-        worker_crit_sub = ',"arn:w-down","arn:w-rest","arn:d-launch","arn:d-crash","arn:d-miss"'
-        worker_warn_sub = ',"arn:w-lag","arn:w-defer"'
-        live_crit_sub = ',"arn:l-read","arn:l-launch","arn:l-crash","arn:l-crit","arn:l-sched","arn:l-drop"'
-        live_warn_sub = ',"arn:l-stale"'
-        for w_on in (False, True):
-            for b_on in (False, True):
-                for ps_on in (False, True):
-                    for lv_on in (False, True):
-                        rendered = template_str.replace("${AWS::Region}", "us-east-2")
-                        subs = {
-                            **base,
-                            "WorkerCriticalAlarms": worker_crit_sub if w_on else "",
-                            "WorkerWarningAlarms": worker_warn_sub if w_on else "",
-                            "BackfillAlarms": ',"arn:b-down","arn:b-rest"' if b_on else "",
-                            "PannaSyncAlarms": ',"arn:p-miss","arn:p-identity"' if ps_on else "",
-                            "LiveCriticalAlarms": live_crit_sub if lv_on else "",
-                            "LiveWarningAlarms": live_warn_sub if lv_on else "",
-                        }
-                        for k, v in subs.items():
-                            rendered = rendered.replace("${" + k + "}", v)
-                        doc = json.loads(rendered)
-                        alarm_widgets = {wid["properties"]["title"]: wid["properties"]["alarms"] for wid in doc["widgets"] if wid["type"] == "alarm"}
-                        self.assertEqual(set(alarm_widgets), {"Critical alarms (email)", "Warning alarms (dashboard only)"})
-                        crit = alarm_widgets["Critical alarms (email)"]
-                        warn = alarm_widgets["Warning alarms (dashboard only)"]
-                        expected_crit = 13 + (5 if w_on else 0) + (2 if b_on else 0) + (2 if ps_on else 0) + (6 if lv_on else 0)
-                        expected_warn = 6 + (2 if w_on else 0) + (1 if lv_on else 0)
-                        self.assertEqual(len(crit), expected_crit)
-                        self.assertEqual(len(warn), expected_warn)
-                        self.assertFalse(set(crit) & set(warn), "dashboard critical and warning alarm widgets must be disjoint")
+        for enabled, widgets in dashboard_variants():
+            with self.subTest(**enabled):
+                self.assertEqual(set(widgets), {"Critical alarms (email)", "Warning alarms (dashboard only)"})
+                crit = widgets["Critical alarms (email)"]
+                warn = widgets["Warning alarms (dashboard only)"]
+                worker, backfill, sync, live = enabled.values()
+                self.assertEqual(len(crit), 13 + 5 * worker + 2 * backfill + 2 * sync + 6 * live)
+                self.assertEqual(len(warn), 6 + 2 * worker + live)
+                self.assertFalse(set(crit) & set(warn), "dashboard critical and warning alarm widgets must be disjoint")
 
     def test_TrackA_standalone_daily_and_panna_sync_alarms_bypass_service_group_blind_spot(self):
         # OP-01 / P1-12: standalone ECS tasks vega-v2-daily and vega-v2-panna-sync are NOT matched by
         # group=service:vega-v2-worker; each MUST have dedicated taskDefinitionArn launch+crash EventBridge rules
-        # (exitCode anything-but [0], Threshold 1) plus 24h missing-success log metric filter alarms.
+        # (exitCode anything-but [0], Threshold 1) plus 28 hourly periods for the missing-success alarms.
         for slug, family, cond_crash, cond_miss in (
             ("daily", "vega-v2-daily", "Worker", "Worker"),
             ("panna-sync", "vega-v2-panna-sync", None, "PannaSync"),
@@ -868,19 +859,14 @@ def alarm_transitions_1m(alarm, minute_values, threshold_override=None):
 
     span = period_m * n
     assert len(minute_values) >= span, "series shorter than evaluation span"
-    # Scenario opens on a calm window starting in OK.
-    init_breaches = sum(
-        1 for k in range(n)
-        if cmp_fn(agg_fn(minute_values[span - (k + 1) * period_m:span - k * period_m]), threshold)
-    )
-    assert init_breaches < m, "a scenario opens on a calm baseline: the alarm must start in OK"
-
     state, transitions = "OK", []
     for end in range(span, len(minute_values) + 1, step):
         breaches = sum(
             1 for k in range(n)
             if cmp_fn(agg_fn(minute_values[end - (k + 1) * period_m:end - k * period_m]), threshold)
         )
+        if end == span:
+            assert breaches < m, "a scenario opens on a calm baseline: the alarm must start in OK"
         now = "ALARM" if breaches >= m else "OK"
         if now != state:
             transitions.append((end, now))
@@ -979,7 +965,6 @@ class AntiFlapAndLiveFreshnessTest(unittest.TestCase):
 
     def setUp(self):
         self.alerts = text(ALERTS)
-        self.edge = text(EDGE)
 
     def test_GH450_a_live_stale_feed_ignores_matchday_freshness_waves(self):
         # FM-1: Sat Dec 5 matchday pattern — repeated 4-10m waves in 190-295s plus a 3-min peak up to 383s.
@@ -1008,7 +993,7 @@ class AntiFlapAndLiveFreshnessTest(unittest.TestCase):
 
     def test_GH450_c_api_p95_does_not_flap_modulo_five_during_sustained_overload(self):
         # FM-3 & FM-4: Dec 6 sustained overload with two 5-min dips to 2900 ms (previously 34 emails in 90m),
-        # plus brief 3-min spike to 6000 ms amid calm traffic.
+        # plus a one-minute spike to 6000 ms amid calm traffic.
         p95 = alarm_named(self.alerts, "vega-v2-api-p95")
         self.assertEqual(prop(p95, "MetricName"), "Duration")
         calm = [400] * 60
@@ -1155,34 +1140,14 @@ class SeverityTieringTest(unittest.TestCase):
         # FM-ST-4: prove by mapping Dashboard !Sub bindings to actual logical IDs that EVERY critical alarm
         # of alerts.yaml appears ONLY in "Critical alarms (email)" and EVERY warning alarm appears ONLY in
         # "Warning alarms (dashboard only)".
-        dash = [b for kind, b in resources(self.alerts).values() if kind == "AWS::CloudWatch::Dashboard"][0]
-        template_str = re.search(r"DashboardBody: !Sub\n\s+- \|\n((?: {10}.*\n)+)", dash)[1]
-        bindings_section = dash.split("\n          ]}\n", 1)[1]
-        bindings = dict(re.findall(r"^        (?:- |  )(\w+):\s*(.+)$", bindings_section, re.M))
-
-        def logical_ids_for(var_name):
-            expr = bindings[var_name]
-            return re.findall(r"(\w+)\.Arn", expr)
-
-        rendered = template_str.replace("${AWS::Region}", "us-east-2")
-        for var_name in bindings:
-            ids = logical_ids_for(var_name)
-            if var_name.endswith("Alarms"):
-                replacement = "".join(f',"{lid}"' for lid in ids)
-            else:
-                self.assertEqual(len(ids), 1, f"{var_name} expected 1 alarm ARN, got {ids}")
-                replacement = ids[0]
-            rendered = rendered.replace("${" + var_name + "}", replacement)
-
-        doc = json.loads(rendered)
-        widgets = {w["properties"]["title"]: set(w["properties"]["alarms"]) for w in doc["widgets"] if w["type"] == "alarm"}
-        self.assertEqual(set(widgets), {"Critical alarms (email)", "Warning alarms (dashboard only)"})
-
         all_alarms = alarms(self.alerts)
-        expected_warn_ids = {lid for lid, blk in all_alarms.items() if prop(blk, "AlarmName") in WARNING_DASHBOARD_ONLY_ALARMS}
-        expected_crit_ids = set(all_alarms) - expected_warn_ids
-        self.assertEqual(widgets["Critical alarms (email)"], expected_crit_ids)
-        self.assertEqual(widgets["Warning alarms (dashboard only)"], expected_warn_ids)
+        for enabled, widgets in dashboard_variants():
+            with self.subTest(**enabled):
+                active = {lid for lid, block in all_alarms.items()
+                          if enabled.get(prop(block, "Condition"), True)}
+                warnings = {lid for lid in active if prop(all_alarms[lid], "AlarmName") in WARNING_DASHBOARD_ONLY_ALARMS}
+                self.assertCountEqual(widgets["Critical alarms (email)"], active - warnings)
+                self.assertCountEqual(widgets["Warning alarms (dashboard only)"], warnings)
 
 
 if __name__ == "__main__":

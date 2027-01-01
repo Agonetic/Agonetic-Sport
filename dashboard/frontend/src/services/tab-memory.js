@@ -98,6 +98,12 @@ function write(tabs) {
   }
 }
 
+function rememberOwner(state, key) {
+  const others = state.owners.filter((entry) => entry[0] !== key);
+  others.push([key, state.active]);
+  state.owners = others.slice(-OWNERS_KEPT);
+}
+
 /**
  * Records the page now shown and returns the tab it belongs to.
  * `url` is the address as the browser shows it (path and query), `section` the phone tab its path
@@ -120,23 +126,17 @@ export function visit({
 }) {
   const tabs = read();
   const state = forLanguage(tabs, lang);
-  const ownerKey = entryKey || url;
-  const owned =
-    (entryKey && state.owners.find((entry) => entry[0] === entryKey)?.[1]) ||
-    (traversed
-      ? state.owners.find((entry) => entry[0] === url)?.[1]
-      : undefined);
   let active;
   if (root && section) active = section;
-  else if (traversed && owned) active = owned;
-  else if (external) active = section || "overview";
-  else if (state.active) active = state.active;
-  else active = section || "overview";
+  else if (traversed) {
+    active =
+      (entryKey && state.owners.find((entry) => entry[0] === entryKey)?.[1]) ||
+      state.owners.find((entry) => entry[0] === url)?.[1];
+  }
+  active ||= (!external && state.active) || section || "overview";
   state.active = active;
   if (kept) state.last[active] = url;
-  state.owners = state.owners.filter((entry) => entry[0] !== ownerKey);
-  state.owners.push([ownerKey, active]);
-  state.owners = state.owners.slice(-OWNERS_KEPT);
+  rememberOwner(state, entryKey || url);
   write(tabs);
   return active;
 }
@@ -146,11 +146,7 @@ export function chooseTab(lang, section, entryKey = "") {
   const tabs = read();
   const state = forLanguage(tabs, lang);
   state.active = section;
-  if (entryKey) {
-    state.owners = state.owners.filter((entry) => entry[0] !== entryKey);
-    state.owners.push([entryKey, section]);
-    state.owners = state.owners.slice(-OWNERS_KEPT);
-  }
+  if (entryKey) rememberOwner(state, entryKey);
   write(tabs);
   for (const listener of tabListeners) listener(lang, section);
 }

@@ -26,7 +26,6 @@ export class FootballDataClient {
     this.catalog = data.competitions;
     this.configured = false;
     this.fixtures = new Map();
-    this.fixtureIndex = new Map();
     this.payloads = new Map();
     this.payloadKeys = new Map();
     this.actionKeys = new Set();
@@ -145,7 +144,6 @@ export class FootballDataClient {
     }
     if (competitionId === SAUDI_PRO_LEAGUE)
       result.matches = reconcileSaudiFixtures(result.matches);
-    for (const match of result.matches) this.fixtureIndex.set(match.id, match);
     this.fixtures.set(key, result);
     this.redraw();
   }

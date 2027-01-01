@@ -335,6 +335,20 @@ test("Y6 no save before load; a failed load retried; null or invalid writes noth
   assert.equal(h.log.writes.length, 0); // v 9: refused, nothing written
 });
 
+test("replacing an adapter before its queued save starts only writes through its successor", async () => {
+  const h = harness();
+  const saves = [];
+  const adapter = (id) => ({ load: () => null, save: (c) => { saves.push([id, c.theme]); } });
+  h.sync.setAdapter(adapter(1));
+  await tick();
+  h.set({ theme: "dark" }), h.sync.changed(), h.fire();
+  h.sync.setAdapter(adapter(2));
+  await tick();
+  h.set({ theme: "light" }), h.sync.changed(), h.fire();
+  await tick();
+  assert.deepEqual(saves, [[2, "light"]]);
+});
+
 test("Y7 removing the adapter stops everything", async () => {
   const h = harness();
   let saves = 0;

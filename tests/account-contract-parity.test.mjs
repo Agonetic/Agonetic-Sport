@@ -5,6 +5,7 @@
 // malformed documents identically.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { parsePlayerRead } from "../backend/api/src/routes/players.mjs";
 import {
   CONTRACT_VERSION as SITE_CONTRACT_VERSION,
   LIMITS,
@@ -42,6 +43,24 @@ const entry = (kind, id, extra = {}) => ({
       }
     : {}),
   ...extra,
+});
+
+test("a saved player search retains filters when encoding the commas grows the URL", () => {
+  const ids = Array.from({ length: 200 }, (_, i) =>
+    i < 124 ? "l_v" + String(i + 1).padStart(7, "0") : "l_" + String(i + 1).padStart(6, "0"),
+  );
+  const query = "?season=2026/2027&leagues=" + ids.join(",") + "&q=" + encodeURIComponent("马".repeat(100))
+    + "&gmin=50." + "0".repeat(330) + "&smin=50." + "0".repeat(300) + "&minTotalMinutes=900";
+  const original = parsePlayerRead(new URLSearchParams(query));
+  assert.equal(original.scope.leagueIds.length, ids.length);
+  assert.equal(original.minTotalMinutes, 900);
+  const sent = validateContract({ v: 1, views: [{ id: "one", query }] });
+  assert.ok(query.length < 4000 && sent.views[0].query.length > 4000);
+  const restored = fromContract(JSON.parse(checkContract(sent)));
+  const saved = restored.research.views[0].query;
+  assert.equal(new URLSearchParams(saved).get("minTotalMinutes"), "900");
+  assert.deepEqual(parsePlayerRead(new URLSearchParams(saved)), original);
+  assert.equal(saved, sent.views[0].query);
 });
 
 test("MC-04b: default, populated, and 'system' theme contracts pass checkContract and round-trip losslessly", () => {

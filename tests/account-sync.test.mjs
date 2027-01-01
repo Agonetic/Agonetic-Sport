@@ -119,6 +119,19 @@ function adapterFor(server, { local = contract(), accountId = "acc-1", storage =
   return { adapter, statuses, reports, storage, setLocal: (c) => (current = c) };
 }
 
+test("a removed adapter cannot start its queued first sign-in on an empty account", async () => {
+  const server = fakeServer();
+  const local = withClubs("t_mine");
+  const { adapter } = adapterFor(server, { local });
+  const sync = createPreferencesSync({ read: () => local, write: () => {} });
+  sync.setAdapter(adapter);
+  sync.setAdapter(null);
+  // Let both the initial read and its possible first write settle.
+  for (let i = 0; i < 3; i++) await tick();
+  assert.deepEqual(server.calls, []);
+  assert.equal(server.document, null);
+});
+
 test("A1 first sign-in on an empty account: the browser's contract is written and returned", async () => {
   const server = fakeServer();
   const local = withClubs("t_b1");

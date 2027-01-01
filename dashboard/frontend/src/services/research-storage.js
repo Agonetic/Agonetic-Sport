@@ -255,14 +255,22 @@ export function cleanResearch(value) {
         "stats",
         "playersView",
       ]);
-      for (const [key, raw] of new URLSearchParams(text(view.query, 4000)))
-        if (allowed.has(key))
-          query.set(
-            key,
-            key === "leagues"
-              ? playerLeagueIds(raw).join(",")
-              : raw.slice(0, 400),
-          );
+      // Count decoded fields. Encoding commas and non-Latin text can expand
+      // each UTF-16 unit to as many as nine characters on the next read.
+      const limit = 4000;
+      let remaining = limit;
+      for (const [key, raw] of new URLSearchParams(
+        text(view.query, limit * 9),
+      )) {
+        if (!allowed.has(key)) continue;
+        const value =
+          key === "leagues"
+            ? playerLeagueIds(raw).join(",")
+            : raw.slice(0, 400);
+        remaining -= key.length + value.length + (query.size ? 2 : 1);
+        if (remaining < 0) break;
+        query.set(key, value);
+      }
       return [
         {
           id: text(view.id, 80),

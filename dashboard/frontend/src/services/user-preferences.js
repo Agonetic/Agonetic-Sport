@@ -336,7 +336,7 @@ export function createPreferencesSync({
       current = adapter;
     phase = "loading";
     Promise.resolve()
-      .then(() => current.load())
+      .then(() => run === generation && current.load())
       .then(
         (value) => {
           if (run !== generation) return;
@@ -411,7 +411,7 @@ export function createPreferencesSync({
     saving = true;
     let applied = false;
     Promise.resolve()
-      .then(() => current.save(value))
+      .then(() => run === generation && current.save(value))
       .then(
         (answer) => {
           if (run !== generation) return;

@@ -141,7 +141,8 @@ def _events(body, sport, now):
         except SourceError:
             malformed = True
             continue
-        if kickoff > now:
+        # Only an explicit empty snapshot can withdraw the final bookmaker.
+        if kickoff > now and (books or event.get("bookmakers") == []):
             events.append((kickoff, home, away, books))
     if malformed and not events:
         raise SourceError("INVALID_RESPONSE")
@@ -266,8 +267,18 @@ def designated(names, clubs):
     for name, club in _closest(left, free, {club: _squad(next(iter(known))) for club, known in free.items()}).items():
         if any(_compatible(name, known) for known in free[club]):
             found[name] = club
+
+    def unambiguous(name, club):
+        if any(normalize(k) == normalize(name) for k in clubs[club]):
+            return True
+        # A partial alias such as Paris cannot settle Paris FC if another club
+        # shares every distinctive word, even if it is already paired elsewhere.
+        words, squad = _tokens(name), _squad(name)
+        return not any(words <= _tokens(k) and _squad(k) == squad and _gender(k) in (None, "men")
+                       for other, known in clubs.items() if other != club for k in known)
+
     twice = Counter(found.values())
-    return {name: club for name, club in found.items() if twice[club] == 1}
+    return {name: club for name, club in found.items() if twice[club] == 1 and unambiguous(name, club)}
 
 
 def match_of(matches, kickoff, home, away):
@@ -414,7 +425,7 @@ def run(conn, get, scope, now, prepared=None):
     candidates = defaultdict(list)
     for kickoff, home, away, sent in events:
         prices = middle_prices(sent, home, away)
-        if prices is None:
+        if prices is None and (sent or not shown()):
             continue
         sides = clubs.get(home), clubs.get(away)
         found = match_of(matches, kickoff, *sides) if None not in sides and sides[0] != sides[1] else None
@@ -432,7 +443,7 @@ def run(conn, get, scope, now, prepared=None):
         if not owner:
             unmatched += 1
             continue
-        if use == "market":
+        if use == "market" and prices is not None:
             written += write_market(conn, *found, kickoff, prices, received, owner, updated)
         if shown():
             written += write_shown(conn, *found, kickoff, books, received, owner)

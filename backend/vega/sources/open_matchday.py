@@ -33,6 +33,7 @@ from collections import Counter, defaultdict
 import csv
 from datetime import date, timedelta
 import io
+from itertools import count
 import re
 
 from . import MAX_SILENT, SILENT, SourceError, failure, failure_once, fixture_identity, open_matchday_history, open_matchday_periods, opta_leagues, same_match, snapshot
@@ -629,13 +630,23 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
     # Of a copied league, the results that left the window go to the league: the place they had is free.
     reserved = {before[key]["archive_position"] for key in (preserved if league is None else kept)}
     reserved.update(before[key]["archive_position"] for key in pending)
-    position = 0
+    places = (n for n in count() if n not in reserved)
+
+    def fixture(day, home_name, away_name, status, home_score, away_score):
+        home = _team(conn, "open_matchday", f"name:{home_name}", home_name)
+        away = _team(conn, "open_matchday", f"name:{away_name}", away_name)
+        return {
+            "competition_season_id": edition, "season_id": season_id, "source": "open_matchday", "status": status,
+            "match_date": day, "home_team_id": home, "away_team_id": away, "home_team_name": home_name, "away_team_name": away_name,
+            "home_score": home_score, "away_score": away_score, "archive_position": next(places),
+        }
+
     for key, row in whole.items():
         if key in theirs:
+            position = next(places)  # the others keep their place in the copy
             if theirs[key] in opta:
                 changes += _show(conn, opta.pop(theirs[key]), row["home"], row["away"], row["round"] and _round(conn, edition, row["round"]), position,
                                  finals.get(theirs[key]))
-            position += 1  # the others keep their place in the copy
             continue
         found = before.get(key)
         in_league = league is not None and found is not None and found["competition_season_id"] == league
@@ -648,17 +659,8 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
                 # The organizer's final where the base holds the source's contradicting line (§41, 8625).
                 values.update(home_score=row["home_score"], away_score=row["away_score"])
         else:
-            while position in reserved:
-                position += 1
-            home = _team(conn, "open_matchday", f"name:{row['home']}", row["home"])
-            away = _team(conn, "open_matchday", f"name:{row['away']}", row["away"])
-            values = {
-                "competition_season_id": edition, "season_id": season_id, "source": "open_matchday", "status": row["status"],
-                "match_date": row["date"], "home_team_id": home, "away_team_id": away, "home_team_name": row["home"], "away_team_name": row["away"],
-                "home_score": row["home_score"], "away_score": row["away_score"],
-                "archive_position": position,
-            }
-            position += 1
+            values = fixture(row["date"], row["home"], row["away"], row["status"], row["home_score"], row["away_score"])
+            home, away = values["home_team_id"], values["away_team_id"]
         if in_league:
             values.pop("archive_position", None)  # the place in a copy, not in the league
             home, away = found["home_team_id"], found["away_team_id"]  # the league's identity of each club
@@ -685,16 +687,7 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
     for key in created:
         proof = attested[key]
         day, home_name, away_name = key.split(":", 2)[2].split("|")
-        while position in reserved:
-            position += 1
-        home = _team(conn, "open_matchday", f"name:{home_name}", home_name)
-        away = _team(conn, "open_matchday", f"name:{away_name}", away_name)
-        values = {
-            "competition_season_id": edition, "season_id": season_id, "source": "open_matchday", "status": "finished",
-            "match_date": day, "home_team_id": home, "away_team_id": away, "home_team_name": home_name, "away_team_name": away_name,
-            "home_score": proof["score"][0], "away_score": proof["score"][1], "archive_position": position,
-        }
-        position += 1
+        values = fixture(day, home_name, away_name, "finished", *proof["score"])
         if proof.get("round"):
             values["round_id"] = _round(conn, edition, proof["round"])
         snapshot.write(conn, "open_matchday", key, values, None)

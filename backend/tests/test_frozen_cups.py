@@ -534,6 +534,20 @@ class Opta(Base):
         self.assertEqual([self.row(i) for i in (first, second, moved)], rows)
         self.again(games, differ)
 
+    def test_an_opta_match_keeps_the_place_of_an_earlier_result_free(self):
+        self.link(FIRST[1])
+        self.seal()
+        # The file no longer starts with Bristol Rovers, but that result still holds place zero.
+        games = FIRST[1:] + PLAYED
+        self.assertEqual(self.read(games), [])
+        rows = self.db.execute(
+            "SELECT position, home FROM api.cup_table_rows WHERE competition=%s ORDER BY position",
+            (self.FOLDER,),
+        ).fetchall()
+        self.assertEqual(rows, [(i, g[1]) for i, g in enumerate(FIRST + PLAYED)])
+        self.assertEqual(self.shown(), sorted(FIRST + PLAYED))
+        self.again(games)
+
     def test_06_a_match_opta_added_is_the_file_s_row(self):
         tie = ("2026-12-12", "Bristol Rovers", "Arsenal", (1, 2), "3")
         other = ("2027-01-09", "Leeds", "Everton", None, "3")

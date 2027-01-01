@@ -4,11 +4,9 @@
  * /live/match/{id}. It reads the live tables only (DynamoDB, infra/aws/live.yaml),
  * never the database, so it runs in its own function outside the private network.
  *
- * Read at one revision, never assembled from pieces of two: the ingestor writes a
- * revision's events and statistics together with its state in one atomic transaction.
- * We check `item.revision > state.revision` BEFORE filtering by `expires_at > now`, so
- * soft-removed items (`expires_at = 0` at `revision = R+1`) are never misread as absent
- * at `revision = R`. If concurrent writes race all 4 attempts (or the match is staging),
+ * A large update can stage several writes. Check generation and revision before
+ * filtering removed or expired rows, then confirm the parent state. Even a removal
+ * at the next revision must trigger a retry. If all 4 attempts race or find staging,
  * we fail closed with HTTP 503 (`Cache-Control: no-store`, `Retry-After: 1`) so
  * CloudFront never caches a torn revision.
  *
@@ -105,10 +103,10 @@ function redsOf(state, events = null) {
   return { home: 0, away: 0 };
 }
 
-export function liveBody(state, events, stats) {
+function scoreFields(state, match, events) {
   const core = new Set(state.core_families || []);
   return {
-    match: state.match,
+    match,
     revision: state.revision ?? 0,
     generation: state.generation ?? 0,
     status: state.status,
@@ -121,13 +119,18 @@ export function liveBody(state, events, stats) {
     score: { home: state.home_score ?? null, away: state.away_score ?? null },
     penalties: penaltiesOf(state, events),
     reds: redsOf(state, events),
-    kickoffAt: state.kickoff_at,
-    homeTeam: state.home_team ?? null,
-    awayTeam: state.away_team ?? null,
+    kickoffAt: events ? state.kickoff_at : (state.kickoff_at ?? null),
+    ...(events && { homeTeam: state.home_team ?? null, awayTeam: state.away_team ?? null }),
     finishedAt: state.finished_at ?? null,
     updatedAt: state.updated_at ?? null,
     freshAt: state.last_fresh_at ?? state.updated_at ?? null,
     families: Object.fromEntries(FAMILIES.map((f) => [f, core.has(f) ? "core" : "live"])),
+  };
+}
+
+export function liveBody(state, events, stats) {
+  return {
+    ...scoreFields(state, state.match, events),
     events: events.map((e) => ({
       seq: e.seq, revision: e.revision, type: e.event_type, minute: e.minute ?? null, minuteAdded: e.minute_added ?? null,
       period: e.period ?? null, teamId: e.team_id ?? null, player: e.player_id ?? null, relatedPlayer: e.related_player_id ?? null,
@@ -220,26 +223,8 @@ function isExposed(config = {}) {
 
 /** Compact public score state for GET /live/scores (PL-71; zero provider fields). */
 export function scoreItem(state, matchId = state.match) {
-  const core = new Set(state.core_families || []);
   return {
-    match: matchId,
-    revision: state.revision ?? 0,
-    generation: state.generation ?? 0,
-    status: state.status,
-    suspended: Boolean(state.suspended),
-    statusReason: state.status === "abandoned" ? (state.status_reason ?? null) : null,
-    provisional: state.status === "finished" && !core.has("score"),
-    minute: state.minute ?? null,
-    minuteAdded: state.minute_added ?? null,
-    period: state.period ?? null,
-    score: { home: state.home_score ?? null, away: state.away_score ?? null },
-    penalties: penaltiesOf(state),
-    reds: redsOf(state),
-    kickoffAt: state.kickoff_at ?? null,
-    finishedAt: state.finished_at ?? null,
-    updatedAt: state.updated_at ?? null,
-    freshAt: state.last_fresh_at ?? state.updated_at ?? null,
-    families: Object.fromEntries(FAMILIES.map((f) => [f, core.has(f) ? "core" : "live"])),
+    ...scoreFields(state, matchId),
     expiresAt: new Date(state.expires_at * 1000).toISOString(),
   };
 }
@@ -267,15 +252,7 @@ export async function liveScores(read, nowSec) {
       target = byId.get(target.replaced_by) || null;
       hops += 1;
     }
-    if (
-      !target ||
-      target.staging === true ||
-      target.key_retired === true ||
-      target.out_of_scope === true ||
-      !(target.expires_at > nowSec)
-    ) {
-      continue;
-    }
+    if (!target || target.staging === true || target.key_retired === true || target.out_of_scope === true) continue;
     matches[id] = scoreItem(target, id);
   }
   return { updatedAt: new Date(nowSec * 1000).toISOString(), matches };
@@ -289,14 +266,11 @@ export function createLiveHandler(
 ) {
   const lastTouch = new Map();
   const maybeTouch = async (targetId, nowMs) => {
-    if (typeof read.touchDetailView !== "function" || !targetId) return;
+    if (typeof read.touchDetailView !== "function") return;
     const prev = lastTouch.get(targetId);
     if (prev != null && nowMs - prev < DETAIL_TOUCH_INTERVAL_MS) return;
     lastTouch.set(targetId, nowMs);
-    if (lastTouch.size > MAX_TOUCH_ENTRIES) {
-      const oldestKey = lastTouch.keys().next().value;
-      if (oldestKey !== undefined) lastTouch.delete(oldestKey);
-    }
+    if (lastTouch.size > MAX_TOUCH_ENTRIES) lastTouch.delete(lastTouch.keys().next().value);
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     let timer = null;
     try {
@@ -310,7 +284,6 @@ export function createLiveHandler(
             resolve();
           }, touchTimeoutMs);
         });
-        writePromise.catch(() => {});
         await Promise.race([writePromise, timeoutPromise]);
       } else {
         await writePromise;
@@ -336,7 +309,7 @@ export function createLiveHandler(
       if (scores) return send(req, await liveScores(read, nowMs / 1000), 200, { ttl: 2 });
       const snap = await snapshot(read, found[1], nowMs / 1000, { retryDelayMs });
       if (!snap) reject(404, "Pas de direct pour ce match.", undefined, { ttl: 30 });
-      if (req.method === "GET") await maybeTouch(snap.targetId || found[1], nowMs);
+      if (req.method === "GET") await maybeTouch(snap.targetId, nowMs);
       return send(req, liveBody(snap.state, snap.events, snap.stats), 200, { ttl: 2 });
     } catch (error) {
       const response = errorResponse(req, error);

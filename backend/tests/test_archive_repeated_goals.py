@@ -174,6 +174,7 @@ class ArchiveRepeatedGoals(unittest.TestCase):
             "UPDATE ops.identity_baseline_keys SET withheld=true WHERE entity_id=12929",
             "UPDATE core.provider_ids SET is_current=false WHERE provider='fbref' AND entity_id=12850",
             "UPDATE core.provider_ids SET provider_key='different' WHERE provider='fbref' AND entity_type='match'",
+            "UPDATE core.provider_ids SET is_current=false WHERE provider='opta'",
             """INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
                VALUES ('match','opta','unverified',734496,false)""",
             "UPDATE core.matches SET home_team_id=away_team_id,away_team_id=home_team_id",
@@ -198,6 +199,30 @@ class ArchiveRepeatedGoals(unittest.TestCase):
         self.x("UPDATE core.provider_ids SET is_current=is_current WHERE provider='fbref' AND entity_type='match'")
         self.cli("--at-most", "1", "--plan-sha256", preview["plan_sha256"], status="plan_changed")
         self.assertEqual(self.x("SELECT count(*) FROM ops.archive_plans").fetchone()[0], 0)
+
+    def test_a_linked_sheet_and_its_displaced_copy_cannot_be_rebuilt_by_ordinal(self):
+        self.cassel()
+        edition = dict(id="g:fra-coupe-de-france", name="Coupe de France", country="France")
+        raw = dict(key=CASSEL, team1="Pays de Cassel", team2="CS Chaumontois", date="2022-10-29",
+                   country="France", competitionId=edition["id"], competition=edition["name"],
+                   dateNote=False, score=[2, 1], source=None, round="Unverified", goals=[])
+        for i, (clock, name) in enumerate((("75", "Alexis Zmijak"), ("90", "Nicolas Bruneel"))):
+            raw["goals"].append(dict(date=raw["date"], player=name, minute=clock,
+                                     team=raw["team1"], score=[i+1, 0], scoreDisagreement=True, side="home",
+                                     match="Pays de Cassel vs. CS Chaumontois 2:1", sourceSeason="2022-2023",
+                                     sourceFile="fra-coupe-de-france.csv.gz", sourceRow=5445+i))
+        moved = raw | dict(key=CASSEL+"1", team1="US Pays de Cassel")
+        initial = self.images()
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_collect")
+            data = dict(competitions=[edition], matches=[raw, moved])
+            report = archives._season(self.db, "2022/2023", data, archives.provider_of, {}, {}, write=True)
+            self.assertIsNone(report["refused"])
+            self.assertEqual([m["class"] for m in report["matches"]], ["held", "held"])
+        self.assertIn(CASSEL, archives.twin_keep())
+        self.assertEqual(self.x("SELECT count(*) FROM core.rounds").fetchone()[0], 0)
+        self.assertEqual(self.x("SELECT count(*) FROM core.teams").fetchone()[0], 2)
+        self.assertEqual(self.images(), initial)
 
     def test_direct_shootout_keeps_both_clocks_and_all_source_values(self):
         self.venissieux()

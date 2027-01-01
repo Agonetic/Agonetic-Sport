@@ -2537,6 +2537,7 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     )
     by_role_rank = role_ranks(scored, level_rows)
     level_reference = reference_season if not partial and (finished or level_inputs["kept"] is not None) else None
+    prev_digest = "" if partial else level_inputs["prev_digest"]
     level_cells = reading["cells"] if reading else {}
     level_components = reading.get("components") if reading else {}
     # The race: the individual part is cumulative VOR of the year's measured award matches alone (no predictive shrinkage).
@@ -2598,7 +2599,8 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
         )
         write_grade_exclusions(conn, season, excluded, run)
         _publish(conn, run, "players", season, count, len(scored))
-        level_run = levels.write(conn, season, started, level_rows, level_cells, level_refs, level_reference, components=level_components)
+        level_run = levels.write(conn, season, started, level_rows, level_cells, level_refs, level_reference,
+                                 prev_digest=prev_digest, components=level_components)
         if award_failed is None:
             try:
                 with conn.transaction():
@@ -2892,7 +2894,7 @@ def stale_rankings(conn, *, include_award=True):
     FAILURE_MODES §48), most recent first. The partial run publishes players = 0 and
     deletes those references itself, so it is listed once. After them, oldest first, the
     years whose level (Score Agonetic) is missing, of another version or other settings, or
-    older than the year before's (§49, §54), the years whose Ballon d'Or race on the level is
+    read different previous-year inputs (§49, §54), the years whose Ballon d'Or race on the level is
     missing or out of date (award.stale, §60, when include_award is true), and the years whose
     ranking read another national Elo than the published run's: other national teams, or
     another national method (NATION_STALE, §56). Ranked again, a year started after that run:
@@ -2900,7 +2902,8 @@ def stale_rankings(conn, *, include_award=True):
     stale = {s for (s,) in conn.execute(
         "SELECT season_id FROM agg.power_runs WHERE kind = 'players' AND status = 'published' AND method_version <> %s", (METHOD_VERSION,)
     ).fetchall()}
-    for season in partial_years(conn):
+    partials = partial_years(conn)
+    for season in partials:
         own, ranked, following, references = conn.execute(
             """WITH own AS (SELECT started_at, players FROM agg.power_runs
                             WHERE kind = 'players' AND season_id = %(season)s AND status = 'published' AND method_version = %(method)s
@@ -2918,5 +2921,5 @@ def stale_rankings(conn, *, include_award=True):
 
     from . import award
 
-    later = set(level.stale(conn)) | (set(award.stale(conn)) if include_award else set()) | {s for (s,) in conn.execute(NATION_STALE).fetchall()}
+    later = set(level.stale(conn, partials=partials)) | (set(award.stale(conn)) if include_award else set()) | {s for (s,) in conn.execute(NATION_STALE).fetchall()}
     return sorted(stale, reverse=True) + sorted(later - stale)

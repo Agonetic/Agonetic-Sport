@@ -1893,27 +1893,41 @@ def read_inputs(conn, season_id, reference_season):
            WHERE coalesce(ls.level, l.level) IS NOT NULL""",
         (season_id,),
     ).fetchall()}
+    # Every correction updates the run (267). Hold it through this short read so its digest
+    # and both sets of rows agree, even if a repair commits while we compute the ranking.
+    year = season_id - 1
+    previous = conn.execute(
+        """SELECT id, digest FROM agg.level_runs
+           WHERE season_id = %s AND status = 'published' AND version = %s FOR SHARE""",
+        (year, LEVEL_VERSION),
+    ).fetchone()
+    # An earlier rule ranked partial award years (§47). That ranking is awaiting
+    # removal and must never feed the next year's level, in either publication order.
+    if previous and power.partial_year(conn, year):
+        previous = None
+    run, prev_digest = previous or (None, "")
+    if prev_digest is None:
+        prev_digest = conn.execute("SELECT agg.level_cells_digest(%s::smallint, %s)", (year, LEVEL_VERSION)).fetchone()[0]
     before_league_elo = {
         player: (R_REF + 400.0 * float(lg_lvl), float(mins))
         for player, lg_lvl, mins in conn.execute(
             """SELECT p.player_id, p.league_level, p.minutes
                FROM agg.player_level p
-               JOIN agg.level_runs r ON r.id = p.run_id AND r.status = 'published' AND r.version = %s
-               WHERE p.season_id = %s AND (p.linked OR p.universe = 'women') AND p.league_level IS NOT NULL AND p.minutes > 0""",
-            (LEVEL_VERSION, season_id - 1),
+               WHERE p.season_id = %s AND p.run_id = %s AND (p.linked OR p.universe = 'women') AND p.league_level IS NOT NULL AND p.minutes > 0""",
+            (year, run),
         ).fetchall()
     }
     before, before_components = {}, {}
     for player, position, team, *rest in conn.execute(
             f"""SELECT c.player_id, c.position, c.team_id, {', '.join('c.' + name for name in _CELL_COLUMNS)}, c.components FROM agg.player_level_cells c
-                JOIN agg.level_runs r ON r.id = c.run_id AND r.status = 'published' AND r.version = %s WHERE c.season_id = %s""",
-            (LEVEL_VERSION, season_id - 1)).fetchall():
+                WHERE c.season_id = %s AND c.run_id = %s""",
+            (year, run)).fetchall():
         cell, comp = rest[:-1], rest[-1]
         before[(player, position, team)] = [float(v) for v in cell]
         if isinstance(comp, dict) and comp:
             before_components[(player, position, team)] = comp
     kept = None
-    if reference_season is not None and reference_season != season_id:
+    if reference_season not in (None, season_id) and (reference_season != year or previous):
         row = conn.execute(
             """SELECT measured FROM agg.level_runs WHERE season_id = %s AND status = 'published' AND version = %s
                  AND reference_season = season_id AND players > 0""", (reference_season, LEVEL_VERSION)).fetchone()
@@ -1925,19 +1939,17 @@ def read_inputs(conn, season_id, reference_season):
         "before_league_elo": before_league_elo,
         "before": before,
         "before_components": before_components,
+        "prev_digest": prev_digest,
         "kept": kept,
     }
 
 
-def write(conn, season_id, started, out, cells, refs, reference_season, components=None):
+def write(conn, season_id, started, out, cells, refs, reference_season, *, prev_digest, components=None):
     """Replace the season's levels, inside the ranking's write transaction."""
     import json
     from psycopg.types.json import Jsonb
 
     components = components or {}
-    prev_digest = conn.execute(
-        f"SELECT {_DIGEST.format(year='%(year)s')}", {"year": season_id - 1, "version": LEVEL_VERSION}
-    ).fetchone()[0]
     run = conn.execute(
         """INSERT INTO agg.level_runs(season_id, version, started_at, players, reference_season, settings, measured, prev_digest)
            VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
@@ -1972,12 +1984,6 @@ def write(conn, season_id, started, out, cells, refs, reference_season, componen
     return run
 
 
-# The digest of a year's published level: the one kept beside its run, or hashed from its cells. The tables empty the kept one
-# whenever a row of the run changes, whoever writes (267).
-_DIGEST = """coalesce((SELECT d.digest FROM agg.level_runs d WHERE d.season_id = {year} AND d.status = 'published' AND d.version = %(version)s),
-                          agg.level_cells_digest(({year})::smallint, %(version)s))"""
-
-
 def keep_digest(conn, run):
     """Hash a published run once and keep the result beside it. The run's row is locked first and the cells are read by the next
     statement: a writer of these cells holds that lock until it commits (it is then left to the next look), and one that comes
@@ -1988,31 +1994,30 @@ def keep_digest(conn, run):
             conn.execute("UPDATE agg.level_runs SET digest = agg.level_cells_digest(season_id, version) WHERE id = %s", (run,))
 
 
-def stale(conn):
-    """The award years whose published ranking has players and whose level is missing, of
-    another version, computed with other settings than SETTINGS, or older than the level of
-    the year before (it reads half of that year's sums, and its references while it is in
-    progress), oldest first: a year's level is computed after the year before's."""
+def stale(conn, *, partials=None):
+    """Ranked years missing the current level or computed with different settings or
+    previous-year inputs, oldest first. Repairs can change those inputs without a new run."""
     from psycopg.types.json import Jsonb
 
+    # A partial year follows the next full year's grades. The reverse dependency
+    # would send that year back to the stale step whenever a partial is cleared (§49s).
+    if partials is None:
+        partials = power.partial_years(conn)
     for (run,) in conn.execute(
         """SELECT prev.id FROM agg.level_runs own
            JOIN agg.level_runs prev ON prev.season_id = own.season_id - 1 AND prev.status = 'published' AND prev.version = own.version
-           WHERE own.status = 'published' AND own.version = %s AND own.prev_digest IS NOT NULL
-             AND own.started_at < prev.started_at AND prev.players > 0 AND prev.digest IS NULL
-           ORDER BY 1""", (LEVEL_VERSION,)).fetchall():
+           WHERE own.status = 'published' AND own.version = %s AND prev.digest IS NULL AND prev.season_id <> ALL(%s)
+           ORDER BY 1""", (LEVEL_VERSION, partials)).fetchall():
         keep_digest(conn, run)
     return [s for (s,) in conn.execute(
-        f"""SELECT p.season_id FROM agg.power_runs p
+        """SELECT p.season_id FROM agg.power_runs p
            LEFT JOIN agg.level_runs own ON own.season_id = p.season_id AND own.status = 'published' AND own.version = %(version)s
-           LEFT JOIN agg.level_runs prev ON prev.season_id = p.season_id - 1 AND prev.status = 'published' AND prev.players > 0
+           LEFT JOIN agg.level_runs prev ON prev.season_id = p.season_id - 1 AND prev.status = 'published' AND prev.version = %(version)s
            WHERE p.kind = 'players' AND p.status = 'published' AND p.players > 0
              AND (
                own.id IS NULL
                OR own.settings IS DISTINCT FROM %(settings)s
-               OR (
-                 own.started_at < prev.started_at
-                 AND (own.prev_digest IS NULL OR own.prev_digest IS DISTINCT FROM {_DIGEST.format(year="p.season_id - 1")})
-               )
+               OR (p.season_id - 1 <> ALL(%(partials)s) AND coalesce(own.prev_digest, '') IS DISTINCT FROM
+                   CASE WHEN prev.id IS NULL THEN '' ELSE coalesce(prev.digest, agg.level_cells_digest(prev.season_id, prev.version)) END)
              )
-           ORDER BY 1""", {"version": LEVEL_VERSION, "settings": Jsonb(SETTINGS)}).fetchall()]
+           ORDER BY 1""", {"version": LEVEL_VERSION, "settings": Jsonb(SETTINGS), "partials": partials}).fetchall()]

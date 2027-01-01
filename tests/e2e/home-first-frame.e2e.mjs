@@ -1,0 +1,76 @@
+// PLAYWRIGHT_CORE=... node tests/e2e/home-first-frame.e2e.mjs HOME_URL
+// Use a production build serving a week with a featured match and player.
+// Deliver the real server stream before hydration. Exercise the two orders a
+// browser can choose when a timer and a paint are both due, and a hidden tab.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import test, { after } from "node:test";
+
+const { chromium } = createRequire(import.meta.url)(
+  process.env.PLAYWRIGHT_CORE || "playwright-core",
+);
+const home = process.argv[2] || "http://localhost:3000/";
+const browser = await chromium.launch({
+  executablePath: process.env.CHROME_PATH,
+});
+after(() => browser.close());
+
+for (const mode of ["first frame", "late content", "hidden tab"]) {
+  test(`server home is ready without an extra paint or grace period — ${mode}`, async (t) => {
+    const page = await browser.newPage({
+      viewport: { width: 1350, height: 940 },
+    });
+    t.after(() => page.close());
+    await page.route("**/*", (route) =>
+      route.request().resourceType() === "script"
+        ? route.abort()
+        : route.continue(),
+    );
+    await page.addInitScript((mode) => {
+      // Hold the first frame and timers separately. Never advance time by the
+      // usual fallback grace period. A hidden tab has timers but no frame.
+      const frames = [];
+      const timers = [];
+      const frame = () => {
+        for (const fn of frames.splice(0)) fn(performance.now());
+      };
+      if (mode === "hidden tab")
+        Object.defineProperty(document, "visibilityState", { value: "hidden" });
+      window.requestAnimationFrame = (fn) => {
+        frames.push(fn);
+        if (
+          mode === "late content" &&
+          document.querySelector(".home-skeleton") &&
+          !document.querySelector("[data-server-home]")
+        )
+          frame();
+        return frames.length;
+      };
+      window.setTimeout = (fn, delay, ...args) => {
+        if (delay <= 0) timers.push(() => fn(...args));
+        return timers.length;
+      };
+      window.advanceHome = () => {
+        if (mode === "first frame") frame();
+        else for (const tick of timers.splice(0)) tick();
+      };
+    }, mode);
+    const response = await page.goto(home, { waitUntil: "domcontentloaded" });
+    assert.equal(response.status(), 200);
+    const result = await page.evaluate(() => {
+      const match = document.querySelector("[data-server-home] .home-motw");
+      const player = document.querySelector("[data-server-home] .home-potw-id");
+      if (!match || !player)
+        throw new Error("Missing server-rendered match or player");
+      window.advanceHome();
+      return [match, player].map(
+        (node) => node.isConnected && node.getClientRects().length > 0,
+      );
+    });
+    assert.deepEqual(
+      result,
+      [true, true],
+      "the match and player should already be on screen",
+    );
+  });
+}

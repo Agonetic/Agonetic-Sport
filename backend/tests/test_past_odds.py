@@ -22,6 +22,7 @@ if READY:
     import numpy
     import psycopg
     from vega import forecast, past_odds, worker
+    from vega.sources import odds
     from template_base import fresh
 
 DSN = os.environ.get("VEGA_V2_SOURCES_TEST_DSN")
@@ -237,6 +238,11 @@ class ReportTest(unittest.TestCase):
         # Match 702 kicks off exactly 14 days after this receipt. An older
         # provider timestamp is not when the collector first had the price.
         with self.db.transaction(force_rollback=True):
+            self.db.execute("""UPDATE core.market_odds SET fetched_at=kickoff_at-interval '4 days'+interval '1 second',
+                                updated_at=kickoff_at-interval '30 days' WHERE match_id=700""")
+            self.db.execute("DELETE FROM agg.match_forecast_log WHERE match_id=700")
+            self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=4 with_goals=4 scored=2")
+        with self.db.transaction(force_rollback=True):
             self.db.execute("""UPDATE core.market_odds SET fetched_at=kickoff_at-interval '4 days',
                                 updated_at=kickoff_at-interval '30 days' WHERE match_id=700""")
             self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=5 with_goals=5 scored=3")
@@ -244,8 +250,17 @@ class ReportTest(unittest.TestCase):
                 self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=5 with_goals=5 scored=3")
             self.db.execute("DELETE FROM agg.match_forecast_log WHERE match_id=700")
             self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=4 with_goals=4 scored=3")
-            self.db.execute("UPDATE core.market_odds SET fetched_at=fetched_at+interval '1 second' WHERE match_id=700")
-            self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=4 with_goals=4 scored=2")
+
+    def test_a_fresher_quote_does_not_restart_the_two_weeks(self):
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("UPDATE core.market_odds SET fetched_at=kickoff_at-interval '4 days' WHERE match_id=700")
+            self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=5 with_goals=5 scored=3")
+            latest = FIRST - timedelta(hours=12)
+            with self.db.transaction():
+                self.db.execute("SET LOCAL ROLE vega_collect")
+                self.assertEqual(odds.write_market(self.db, 700, 2026, FIRST, (2, 3, 4, 5, None, None, None, 0),
+                                                   latest, (30, 1, 2, FIRST), latest - timedelta(hours=1)), 1)
+            self.assertEqual(self.report(past_odds.END)[0], "past odds: priced=5 with_goals=4 scored=3")
 
     def test_a_canceled_match_cannot_change_the_private_verdict_or_admit_a_league(self):
         with self.db.transaction(force_rollback=True):

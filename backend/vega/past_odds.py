@@ -35,11 +35,12 @@ END = datetime(2027, 7, 1, tzinfo=timezone.utc)
 OWNED = """m.status = 'finished' AND o.match_id = m.id AND o.season_id = m.season_id AND o.fetched_at < m.kickoff_at
   AND o.quoted_edition_id = m.competition_season_id AND o.quoted_home_id = m.home_team_id
   AND o.quoted_away_id = m.away_team_id AND o.quoted_kickoff_at = m.kickoff_at"""
-# The collector replaces quotes. The earliest receipt we still hold starts the
-# trial, independent of forecast availability and whether that price fits.
+# Before 362, only the last receipt survived. Keep using that evidence for
+# untouched rows, independent of forecast availability and whether a price fits.
 READ = f"""
 WITH priced AS (
-  SELECT m.season_id, m.competition_season_id, min(min(o.fetched_at)) OVER () AS first_receipt
+  SELECT m.season_id, m.competition_season_id,
+         min(min(coalesce(o.earliest_retained_at, o.fetched_at))) OVER () AS first_receipt
   FROM core.market_odds o JOIN core.matches m ON {OWNED}
   GROUP BY m.season_id, m.competition_season_id
 )

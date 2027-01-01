@@ -25,7 +25,7 @@ const appearances = (id) =>
   MATCHES[id].flatMap((m) => SQUADS[id].map((p, i) => ({ playerId: p.id, matchId: m.id, teamId: id, name: p.name, date: m.date, league: LIGUE.name, minutes: 90, starter: true, goals: i === 0 ? 1 : 0, assists: i === 1 ? 1 : 0, grade: 50 + i, gradeZ: i / 10 })));
 
 const shot = (team, name, over = {}) => ({ team_id: team, x: 95, y: 34, expected_goals: 0.25, event_type: "AttemptSaved", situation: "RegularPlay", is_own_goal: false, player: { id: "p_x", name }, ...over });
-/** Each match: four shots of the club, one of them a goal from afar, two conceded, and a shootout that counts for nothing. */
+/** Each match: four shots of the club, two of them goals and one of these from afar, two conceded, and a shootout that counts for nothing. */
 function shots(id) {
   const club = Object.keys(MATCHES).find((team) => MATCHES[team].some((m) => m.id === id));
   if (!club) return null;
@@ -33,7 +33,7 @@ function shots(id) {
   return {
     periods: [
       { period: "FirstHalf", shots: [shot(club, striker.name), shot(club, striker.name, { x: 75, event_type: "Goal", expected_goals: 0.05 }), shot(OTHER.id, "Autre")] },
-      { period: "SecondHalf", shots: [shot(club, striker.name), shot(club, striker.name), shot(OTHER.id, "Autre", { event_type: "Goal" })] },
+      { period: "SecondHalf", shots: [shot(club, striker.name), shot(club, striker.name, { event_type: "Goal" }), shot(OTHER.id, "Autre", { event_type: "Goal" })] },
       { period: "Penalties", shots: Array.from({ length: 5 }, () => shot(club, "Tireur au but", { event_type: "Goal", situation: "Penalty", expected_goals: 0.79 })) },
     ],
   };

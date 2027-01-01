@@ -1,3 +1,13 @@
+# A crowd on the players' and the clubs' pages (1 January 2027, `claude/kept-pages-in-a-crowd`)
+
+- Question (owner): every page in 2 to 3 s whatever the crowd. 4,100 visitors in ten seconds were sent to the public API on 1 January: the live match held, 40 % of the players' pages and 27 % of the clubs' had a hole.
+- Why: the base was asked for 28 to 32 things at once on two processors for sixteen seconds. Its average over the minute said 39 %. A player's page kept ready still cost it up to 25 ms, to check at each visit that nothing had moved.
+- Done: the calculator does that check in turns, and a visit reads one row. The clubs' seasons and the lists of the players of one position are kept ready too (`agg.kept_reads`, migration 372), at their usual addresses: nothing changes in the site.
+- The price: after a goal, a club's season may be a minute late (ten at most) and a player's page some minutes (thirty at most).
+- On paper, the same crowd then opens every page whole, and twice that crowd too. To be sent again once online.
+- Trap: a club's page does not name the first page in its HTML and names it in the browser. Keyed on the address as it is, the reads of the HTML would never have found theirs, without any error; the test that has the site itself write the addresses saw it.
+- To put online: a full Deploy, for the worker and the API. No change of the site.
+
 # A comparison in Claude says what its figures are counted by (1 January 2027, `claude/mcp-comparaison-par-90`)
 
 - Seen on the owner's capture of Claude: « Buts » 1.09 and 0.96 on our chart, 25 and 22 in Claude's own table, and nothing that said « par 90 minutes ».

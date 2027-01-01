@@ -47,7 +47,9 @@ print(json.dumps(out))
 }
 /** What the worker does of the API's answer: the player's marks first, then the row. */
 const keep = (ident, answer) => worker(`out = pages.write(db, ${YEAR}, given[0], pages.mark(db, ${YEAR}, given[0]), given[1])`, [ident, answer]);
-const clear = () => sql("TRUNCATE agg.player_pages");
+const clear = () => sql("TRUNCATE agg.player_pages, agg.player_pages_moved, agg.kept_turns");
+/** What the worker does in turns: whose page moved, and that all were compared. */
+const compared = (ids) => worker(`pages.turned(db, pages.compare(db, ${YEAR}, given)); out = None`, ids);
 
 function counted({ now = () => context.now, refuse = () => null } = {}) {
   const statements = [],
@@ -118,7 +120,7 @@ test("PK-2 no part is one that a plan reserves", () => {
   for (const address of [...parts, ...more]) assert.equal(levelOfRead(address), 0, address);
 });
 
-test("PK-3 a kept page holds what each address answers, in one statement, without its body on a 304", { skip }, async () => {
+test("PK-3 a kept page holds what each address answers, in one statement when the worker compared it, without its body on a 304", { skip }, async () => {
   await clear();
   const ask = counted();
   let clubs = 0;
@@ -134,7 +136,13 @@ test("PK-3 a kept page holds what each address answers, in one statement, withou
     assert.match(none.cache, /s-maxage=30\b/);
     assert.equal(keep(player.ident, await toKeep(player)), true);
     await sql("UPDATE ops.publication SET generation=generation+1, published_at=now()");
+    await sql("TRUNCATE agg.kept_turns");
+    const alone = await ask(pageOf(player));
+    assert.deepEqual([alone.statements.length, alone.line.kept], [2, "kept"], "nobody compared it: this read does");
+    compared([player.ident]);
     const kept = await ask(pageOf(player));
+    assert.deepEqual([kept.text, kept.etag], [alone.text, alone.etag]);
+    assert.ok(!kept.statements[0].includes("api.player_pages "), "nothing is compared here");
     assert.deepEqual([kept.status, kept.statements.length, kept.line.kept], [200, 1, "kept"]);
     assert.match(kept.cache, /max-age=0, s-maxage=30\b/);
     const { parts } = JSON.parse(kept.text).data;
@@ -156,7 +164,7 @@ test("PK-3 a kept page holds what each address answers, in one statement, withou
   assert.ok(clubs > 0, "a player of the seeds has a club");
 });
 
-test("PK-4 whatever the page is made from moves: it is served to nobody until it is made again", { skip }, async () => {
+test("PK-4 whatever the page is made from moves: it is made again, and given in the meantime only if the worker knows, half an hour at most", { skip }, async () => {
   const [{ ident, id }] = await sql(`SELECT p.id AS ident, api.public_id('player', p.id) AS id FROM core.players p
     WHERE EXISTS (SELECT 1 FROM agg.player_level l WHERE l.player_id=p.id AND l.season_id=${YEAR})
       AND EXISTS (SELECT 1 FROM agg.player_match_grades g WHERE g.player_id=p.id AND g.season_id=${YEAR}) ORDER BY p.id LIMIT 1`);
@@ -207,7 +215,47 @@ test("PK-4 whatever the page is made from moves: it is served to nobody until it
     const [{ n }] = await sql(`WITH u AS (${change} RETURNING 1) SELECT count(*)::int AS n FROM u`, values);
     assert.ok(n > 0, `nothing changed: ${change}`);
     assert.equal(await kept(), false, change);
+    // The worker compares: the page is due, and still given while it is made again.
+    compared([ident]);
     assert.deepEqual(worker(`out = pages.due(db, ${YEAR}, "${PLAYER_PAGE_FORM}", given)`, [ident]), [ident], `due: ${change}`);
+    const form = change.includes("form='1'");
+    assert.equal(await kept(), !form, `given while it is made again: ${change}`);
+    if (form) continue;
+    await sql("UPDATE agg.player_pages_moved SET moved_at=moved_at-interval '29 minutes'");
+    assert.equal(await kept(), true, `half an hour: ${change}`);
+    await sql("UPDATE agg.player_pages_moved SET moved_at=moved_at-interval '2 minutes'");
+    assert.equal(await kept(), false, `no longer: ${change}`);
+  }
+});
+
+test("PK-8 a page is given without being compared only while the worker compares them all, and for who he still is", { skip }, async () => {
+  const [player, other] = await players();
+  const ask = async () => { const answer = await counted()(pageOf(player)); return [answer.line.kept, answer.statements.length]; };
+  await clear();
+  keep(player.ident, await toKeep(player));
+  compared([player.ident]);
+  assert.deepEqual(await ask(), ["kept", 1]);
+  await sql("UPDATE agg.kept_turns SET began_at=now()-interval '16 minutes'");
+  assert.deepEqual(await ask(), ["kept", 2], "the worker stopped comparing: the read does");
+  await sql("UPDATE core.players SET shirt_number=coalesce(shirt_number,0)+1 WHERE id=$1", [player.ident]);
+  assert.deepEqual(await ask(), [undefined, 2], "and sees that he moved");
+  // Made again, he is no longer one that moved.
+  compared([player.ident]);
+  assert.equal(keep(player.ident, { ...(await toKeep(player)), at: new Date(Date.now() + 1000).toISOString() }), true);
+  assert.deepEqual(await sql("SELECT moved_at FROM agg.player_pages_moved"), []);
+  compared([player.ident]);
+  assert.deepEqual(await sql("SELECT moved_at FROM agg.player_pages_moved"), []);
+  // A turn that began before the last one says nothing.
+  const [{ began_at: last }] = await sql("SELECT began_at FROM agg.kept_turns WHERE kind='player'");
+  worker("pages.turned(db, given); out = None", "2020-01-01T00:00:00Z");
+  assert.deepEqual((await sql("SELECT began_at FROM agg.kept_turns WHERE kind='player'"))[0].began_at, last);
+  // Merged into another: his page moved too.
+  await sql("UPDATE core.players SET merged_into=$2 WHERE id=$1", [player.ident, other.ident]);
+  try {
+    compared([player.ident]);
+    assert.equal((await sql("SELECT moved_at FROM agg.player_pages_moved")).length, 1);
+  } finally {
+    await sql("UPDATE core.players SET merged_into=NULL WHERE id=$1", [player.ident]);
   }
 });
 
@@ -300,7 +348,7 @@ test("PK-6 a page of another shape has another form", { skip }, async () => {
 test("PK-7 who is kept, in which order; whose page is due; a row never goes back in time", { skip }, async () => {
   await clear();
   const all = (await players()).map(({ ident }) => ident);
-  const due = (ids) => worker(`out = pages.due(db, ${YEAR}, "${PLAYER_PAGE_FORM}", given)`, ids);
+  const due = (ids) => worker(`pages.compare(db, ${YEAR}, given); out = pages.due(db, ${YEAR}, "${PLAYER_PAGE_FORM}", given)`, ids);
   assert.deepEqual(due([...all].reverse()), [...all].reverse(), "in the order given");
   const order = worker(`out = pages.players(db, ${YEAR})`);
   const scores = Object.fromEntries((await sql(`SELECT player_id, score FROM agg.player_level WHERE season_id=${YEAR}`)).map((r) => [r.player_id, Number(r.score)]));
@@ -323,8 +371,11 @@ test("PK-7 who is kept, in which order; whose page is due; a row never goes back
   await sql("UPDATE agg.player_pages SET read_at=now()-interval '25 hours'");
   assert.deepEqual(due([player.ident]), [player.ident], "a day old");
   // Those no longer kept go, and those of another season.
+  await sql("INSERT INTO agg.player_pages_moved SELECT season_id, player_id, now() FROM agg.player_pages");
   assert.equal(worker(`out = pages.prune(db, ${YEAR}, given)`, [player.ident]), 0);
+  assert.equal((await sql("SELECT FROM agg.player_pages_moved")).length, 1);
   assert.equal(worker(`out = pages.prune(db, ${YEAR}, given)`, []), 1);
+  assert.equal((await sql("SELECT FROM agg.player_pages_moved")).length, 0);
   keep(player.ident, late);
   assert.equal(worker(`out = pages.prune(db, ${YEAR + 1}, given)`, [player.ident]), 1);
 });

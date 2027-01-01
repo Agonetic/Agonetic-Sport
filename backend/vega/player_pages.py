@@ -5,8 +5,9 @@ behind the status page's key) and writes the answer beside its marks: what the p
 (agg.player_page_marks). A visitor then costs one light statement. As for the matches (match_pages.py), the API reads and this
 only writes, so a kept page is the live answer.
 
-The API gives a page only while its player's marks are those it was made with, to the row: a page that is due is never an old one,
-it is one read live again. The night's levels move the marks of everyone, a match those of who played it.
+The marks are compared here, in turns of all the players, and the pages that moved are written down (agg.player_pages_moved): a visitor's read
+compares nothing, and is given the page until it is made again, half an hour at most (player-page.mjs;
+docs/audits/2027-01-01/FAILURE_MODES_KEPT_READS.md). The night's levels move the marks of everyone, a match those of who played it.
 
 Kept: the best ranked players of the ten main competitions. Off without V2_READ_API_ORIGIN and V2_OPS_KEY (worker.yaml).
 A failure leaves the rows as they are.
@@ -27,16 +28,18 @@ from .sources.http import json_getter
 NEXT_SECONDS = 2
 # How many: each one costs the read API some 0.8 s a night, visited or not (3,000: forty minutes). The others' pages are read as before.
 KEPT = 3000
-# The marks compared in one statement (half a millisecond each). While pages are made, the best ranked are compared again each time:
-# the night's levels move everyone's in the middle of a turn.
-CHUNK = FIRST = 300
-# Between two turns of all the players where nothing was due: a match's players are ready again within some minutes.
-TURN_SECONDS = 300
-# How many wait their turn at most: the best ranked are looked at again after two minutes, while a match day moves many pages.
-QUEUE = 60
+# The marks compared in one statement (half a millisecond each), and how long after the one before: a turn of them all takes some three
+# minutes, whatever there is to make. The API waits for a whole one this long (COMPARED_MINUTES of kept.mjs).
+CHUNK, COMPARE_SECONDS = 300, 20
+# How many wait their turn at most: the best ranked are looked at again after one minute, while a match day moves many pages.
+QUEUE = 30
+# With nothing due, who is due is looked up again this long after.
+LOOK_SECONDS = 20
 # The players are listed again this often, by rank, and the first one is asked whatever his marks say: only an answer tells that the
 # API's shape is another (a Deploy).
 LIST_SECONDS = 3600
+# A base that refuses the list is asked again this long after.
+RETRY_SECONDS = 60
 # A page is made again within a day whatever its marks say: a club's name or crest in his matches is in none of them. The API gives
 # none older than two days (KEPT_MAX_HOURS of player-page.mjs).
 RENEW = "24 hours"
@@ -59,17 +62,42 @@ WHERE r.season_id = %(season)s AND r.competition_season_id = ANY(ARRAY(
   WHERE cs.season_id = %(season)s AND k.provider_key = ANY(%(main)s)))
 GROUP BY r.player_id ORDER BY max(l.score) DESC NULLS LAST, r.player_id LIMIT {KEPT}"""
 
+# Writes down which of `ids` have a page made from what has moved since, his merger included; and says when it looked.
+COMPARE = """
+WITH now_marks AS MATERIALIZED (
+  SELECT x.id AS player_id, k.id, k.marks FROM unnest(%(ids)s::integer[]) x(id)
+  LEFT JOIN LATERAL (SELECT m.id, m.marks FROM agg.player_page_marks m WHERE m.player_id = x.id AND m.season_id = %(season)s OFFSET 0) k ON true),
+moved AS (
+  INSERT INTO agg.player_pages_moved (season_id, player_id, moved_at)
+  SELECT p.season_id, p.player_id, now() FROM now_marks n JOIN agg.player_pages p ON p.season_id = %(season)s AND p.player_id = n.player_id
+  WHERE (p.id, p.marks) IS DISTINCT FROM (n.id, n.marks)
+  ON CONFLICT DO NOTHING RETURNING player_id)
+SELECT now(), count(*) FROM moved"""
+
+# Every kept page was compared since `began`.
+TURNED = """INSERT INTO agg.kept_turns AS t (kind, began_at) VALUES ('player', %s)
+ON CONFLICT (kind) DO UPDATE SET began_at = EXCLUDED.began_at WHERE t.began_at < EXCLUDED.began_at AND t.began_at IS DISTINCT FROM EXCLUDED.began_at"""
+
 # Those of `ids` whose page is missing, of another shape, too old, or made from what has moved since; in the order given.
 DUE = f"""
 SELECT x.id FROM unnest(%(ids)s::integer[]) WITH ORDINALITY x(id, n)
-JOIN agg.player_page_marks k ON k.player_id = x.id AND k.season_id = %(season)s
 LEFT JOIN agg.player_pages p ON p.season_id = %(season)s AND p.player_id = x.id
-WHERE p.player_id IS NULL OR p.form <> %(form)s OR p.read_at < now() - interval '{RENEW}' OR p.id <> k.id OR p.marks <> k.marks
+LEFT JOIN agg.player_pages_moved m ON m.season_id = %(season)s AND m.player_id = x.id
+WHERE p.player_id IS NULL OR p.form <> %(form)s OR p.read_at < now() - interval '{RENEW}' OR m.player_id IS NOT NULL
 ORDER BY x.n"""
 
 
 def players(conn, season):
     return [row[0] for row in conn.execute(KEPT_PLAYERS, {"season": season, "main": MAIN}).fetchall()]
+
+
+def compare(conn, season, ids):
+    """When it looked, by the base's clock."""
+    return conn.execute(COMPARE, {"season": season, "ids": list(ids)}).fetchone()[0]
+
+
+def turned(conn, began):
+    conn.execute(TURNED, (began,))
 
 
 def due(conn, season, form, ids):
@@ -83,7 +111,8 @@ def mark(conn, season, ident):
 
 def prune(conn, season, ids):
     """The pages of the other seasons, and of the players no longer kept."""
-    return conn.execute("DELETE FROM agg.player_pages WHERE season_id <> %s OR NOT player_id = ANY(%s)", (season, list(ids))).rowcount
+    gone = [conn.execute(f"DELETE FROM agg.{table} WHERE season_id <> %s OR NOT player_id = ANY(%s)", (season, list(ids))).rowcount for table in ("player_pages_moved", "player_pages")]
+    return gone[-1]
 
 
 def write(conn, season, ident, marked, answer):
@@ -97,7 +126,7 @@ def write(conn, season, ident, marked, answer):
     with conn.transaction():
         # A public id that names another player since.
         conn.execute("DELETE FROM agg.player_pages WHERE id = %(key)s AND season_id = %(season)s AND player_id <> %(ident)s", row)
-        return conn.execute(
+        written = conn.execute(
             """INSERT INTO agg.player_pages AS h (player_id, season_id, id, form, marks, digest, read_at, body)
                VALUES (%(ident)s, %(season)s, %(key)s, %(form)s, %(marks)s, %(digest)s, %(at)s, %(body)s)
                ON CONFLICT (season_id, player_id) DO UPDATE
@@ -106,13 +135,16 @@ def write(conn, season, ident, marked, answer):
                  WHERE h.read_at < EXCLUDED.read_at AND (h.digest, h.read_at) IS DISTINCT FROM (EXCLUDED.digest, EXCLUDED.read_at)""",
             row,
         ).rowcount > 0
+        if written:
+            conn.execute("DELETE FROM agg.player_pages_moved WHERE season_id = %(season)s AND player_id = %(ident)s", row)
+        return written
 
 
 def keeper():
     """What the calculator holds: off, a keeper that nothing is ever due for."""
     known = settings()
     held = Keeper(json_getter(interval=0, retries=0, timeout=TIMEOUT_SECONDS), *(known or (None, None)))
-    held.next = held.next if known else float("inf")
+    held.off = not known
     return held
 
 
@@ -121,11 +153,12 @@ class Keeper:
 
     def __init__(self, get, origin, key, *, clock=time.monotonic, today=lambda: datetime.now(timezone.utc)):
         self.get, self.origin, self.key, self.clock, self.today = get, origin, key, clock, today
-        self.next = float("-inf")
+        self.off = False
+        self.next = self.look = self.compared = float("-inf")
         self.season = None
         self.order, self.listed = [], float("-inf")  # the players, and when they were listed
-        self.at = 0  # how far the turn is
-        self.queue, self.asked = [], False  # who is next, and whether anyone was since the last look
+        self.at, self.began = 0, None  # how far the turn of comparisons is, and when it began, by the base's clock
+        self.queue = []  # who is next
         self.aside = {}  # player: until when
         self.failures = 0
         self.form = None  # the API's shape, as its last answer said it
@@ -135,14 +168,20 @@ class Keeper:
         """The next page when one is due: "written", "aside" (it cannot be kept now), or None when nothing was. An error is raised
         once the next pass is planned."""
         now = self.clock()
+        if self.off:
+            return None
+        if now - self.listed >= LIST_SECONDS:
+            self._list(conn, now)
+        if now - self.compared >= COMPARE_SECONDS:
+            self._compare(conn, now)
         if now < self.next:
             return None
         self.next = now + NEXT_SECONDS
-        if not self.queue:
+        if not self.queue and now >= self.look:
             self._look(conn, now)
         if not self.queue:
             return None
-        ident, self.asked = self.queue.pop(0), True
+        ident = self.queue.pop(0)
         marked = mark(conn, self.season, ident)
         if marked is None:
             return None
@@ -161,7 +200,7 @@ class Keeper:
         self.failures, self.answered = 0, True
         if self.form != answer["form"]:
             # The pages of another shape are due, from the first.
-            self.form, self.queue, self.at = answer["form"], [], 0
+            self.form, self.queue, self.look = answer["form"], [], float("-inf")
         if answer.get("body") is None:
             self.aside[ident] = now + ASIDE_SECONDS
             return "aside"
@@ -172,34 +211,41 @@ class Keeper:
             raise
         return "written"
 
-    def _look(self, conn, now):
-        """The next players whose page is due: among the best ranked, then in the turn of all of them."""
+    def _list(self, conn, now):
+        """The players kept, by rank. In July, the site stays on the season before until a competition of the new one has started
+        (defaultSeason)."""
+        self.listed = now - LIST_SECONDS + RETRY_SECONDS
         season = current_season(self.today())
-        if now - self.listed >= LIST_SECONDS:
-            # In July, the site stays on the season before until a competition of the new one has started (defaultSeason).
-            order = players(conn, season)
-            if not order:
-                season, order = season - 1, players(conn, season - 1)
-            if season != self.season:
-                self.season, self.at = season, 0
-            self.order, self.listed, self.form = order, now, None
+        order = players(conn, season)
+        if not order:
+            season, order = season - 1, players(conn, season - 1)
+        self.season, self.order, self.listed, self.form = season, order, now, None
+        self.queue, self.look = [], float("-inf")
+        # Another order: the turn starts again, so that nobody is passed over.
+        self.at, self.began = 0, None
+        if order:
+            prune(conn, season, order)
+
+    def _compare(self, conn, now):
+        """The next players' marks. Once all were compared, the API may give their pages without doing it."""
+        self.compared = now
+        if not self.order:
+            return
+        looked = compare(conn, self.season, self.order[self.at:self.at + CHUNK])
+        self.began, self.at = self.began or looked, self.at + CHUNK
+        if self.at >= len(self.order):
+            turned(conn, self.began)
+            self.at, self.began = 0, None
+
+    def _look(self, conn, now):
+        """Whose page is due, the best ranked first."""
         self.aside = {ident: until for ident, until in self.aside.items() if until > now}
         if self.form is None:
-            self.queue = [ident for ident in self.order[:FIRST] if ident not in self.aside][:1]
-            return
-        turn = self.order[self.at:self.at + CHUNK]
-        ids = [ident for ident in dict.fromkeys((self.order[:FIRST] if self.asked else []) + turn) if ident not in self.aside]
-        found = due(conn, self.season, self.form, ids)
-        self.asked, self.queue = False, found[:QUEUE]
-        if len(found) > QUEUE:
-            return
-        self.at += CHUNK
-        if self.at >= len(self.order):
-            self.at = 0
-            if self.order:
-                prune(conn, self.season, self.order)
-            if not self.queue:
-                self.next = now + TURN_SECONDS
+            self.queue = [ident for ident in self.order if ident not in self.aside][:1]
+        else:
+            self.queue = [ident for ident in due(conn, self.season, self.form, self.order) if ident not in self.aside][:QUEUE]
+        if not self.queue:
+            self.look = now + LOOK_SECONDS
 
 
 def label(season):

@@ -224,7 +224,7 @@ Resources:
         Name: vega-v2-api-ops
         HeadersConfig: {HeaderBehavior: whitelist, Headers: [X-Vega-Ops-Key]}
         CookiesConfig: {CookieBehavior: none}
-        # `season`: the players' pages that the worker asks for (backend/vega/player_pages.py).
+        # `season`: the players' pages and the reads that the worker asks for (backend/vega/player_pages.py, kept_reads.py).
         QueryStringsConfig: {QueryStringBehavior: whitelist, QueryStrings: [season]}
   ViewerHeaders:
     Type: AWS::CloudFront::ResponseHeadersPolicy
@@ -281,14 +281,14 @@ Resources:
         Runtime: cloudfront-js-2.0
       FunctionCode: |
         import cf from 'cloudfront';
-        const ID = /^[mptl]_(?:[A-Za-z0-9]{6}|v[0-9]{7,10})$/;
+        const ID = /^(?:[mptl]_(?:[A-Za-z0-9]{6}|v[0-9]{7,10})|[a-f0-9]{64})$/;
         const KEY = /^[A-Za-z0-9_-]{1,64}$/;
         const FAMILIES = {};
         (
           'archives.index assets club-facts clubs.europe clubs.europe.matches clubs.europe.summary ' +
           'coach-portrait competitions cup-index cup-snapshot cup-table cups.edition cups.index ' +
           'dashboard.manifest fixtures fixtures.season forecasts.live forecasts.match forecasts.odds forecasts.season ' +
-          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 ops.match-pages.id ops.player-pages.id player-form player-honours ' +
+          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 ops.match-pages.id ops.player-pages.id ops.kept-reads ops.kept-reads.id player-form player-honours ' +
           'player-market-values rankings.associations rankings.award ' +
           'rankings.award.player rankings.breakouts rankings.club rankings.fates ' +
           'rankings.leagues rankings.level rankings.level.history rankings.level.player rankings.match ' +
@@ -369,14 +369,14 @@ Resources:
       FunctionCode: !Sub |
         import cf from 'cloudfront';
         import crypto from 'crypto';
-        const ID = /^[mptl]_(?:[A-Za-z0-9]{6}|v[0-9]{7,10})$/;
+        const ID = /^(?:[mptl]_(?:[A-Za-z0-9]{6}|v[0-9]{7,10})|[a-f0-9]{64})$/;
         const KEY = /^[A-Za-z0-9_-]{1,64}$/;
         const FAMILIES = {};
         (
           'archives.index assets club-facts clubs.europe clubs.europe.matches clubs.europe.summary ' +
           'coach-portrait competitions cup-index cup-snapshot cup-table cups.edition cups.index ' +
           'dashboard.manifest fixtures fixtures.season forecasts.live forecasts.match forecasts.odds forecasts.season ' +
-          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 ops.match-pages.id ops.player-pages.id player-form player-honours ' +
+          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 ops.match-pages.id ops.player-pages.id ops.kept-reads ops.kept-reads.id player-form player-honours ' +
           'player-market-values rankings.associations rankings.award ' +
           'rankings.award.player rankings.breakouts rankings.club rankings.fates ' +
           'rankings.leagues rankings.level rankings.level.history rankings.level.player rankings.match ' +

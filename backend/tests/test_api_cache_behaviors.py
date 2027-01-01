@@ -121,7 +121,7 @@ class OriginDecidesTest(unittest.TestCase):
         """The distribution hands on the parameters it names, no other: an address with one more would answer 400 for ever."""
         named = re.search(r"QueryStringBehavior: whitelist, QueryStrings: \[([^\]]*)\]", block("OpsHeaders"))[1].split(", ")
         asked = set()
-        for module in ("home_snapshots", "match_pages", "player_pages"):
+        for module in ("home_snapshots", "match_pages", "player_pages", "kept_reads"):
             source = (Path(__file__).resolve().parents[1] / f"vega/{module}.py").read_text()
             addresses = re.findall(r'f"\{[a-z_.]+\}(/api/ops/[^"]*)"', source)
             self.assertTrue(addresses, module)

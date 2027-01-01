@@ -9,8 +9,11 @@ the calendar of his club, 0.35 s; and each season before in which he played for 
 a simulation of 4,100 visitors in ten seconds, a third of them on 400 players, more than one player's page in two kept a hole.
 
 **The rule.** One address gives all these answers (A). The page takes each of its reads from it, and so does the site's server (B). The calculator has
-the answer made once and keeps it with its marks, what it was made from (C, D). It is given only while the marks are the same, else the page asks
-each address, as before: a player's page is never older than it was, only faster.
+the answer made once and keeps it with its marks, what it was made from (C, D).
+
+**Since 1 January 2027** (`../2027-01-01/FAILURE_MODES_KEPT_READS.md`): a visitor's read no longer compares the marks, which cost the base more than the page under a crowd.
+The calculator compares them in turns, and a page whose player's data moved is given until it is made again, thirty minutes at most. Before, it was given to
+nobody from the first second.
 
 ## A. One answer (`/api/players/{id}/page?season=`)
 
@@ -47,9 +50,9 @@ each address, as before: a player's page is never older than it was, only faster
 
 ## C. When a kept page is served
 
-- **C1.** Data that moved under a kept page. The view gives the row only while the marks are the same: his record, honours, values, injuries, level and
+- **C1.** Data that moved under a kept page. The marks tell it, compared by the calculator in turns of three and a half minutes, or at the read when it no longer does: his record, honours, values, injuries, level and
   breakout are the rows themselves; for his season's matches, their revisions, versions, blanks that are zeros and his grades; for his clubs' matches, played or to come, their
-  revisions and versions. Twenty-three kinds of change are made one by one, and none leaves the page served (PK-4).
+  revisions and versions. Twenty-three kinds of change are made one by one: each makes the page due, and none leaves it served once its thirty minutes are over (PK-4).
 - **C2. What no mark tells:** a club's or a competition's name, a crest; the forecasts of his club's next matches, which a player's page does not show; and
   a match of a season before corrected later (his caps). A season before is in the answer only once ten days have passed since its last match (PK-5c). Made again
   within a day, whatever the marks say. **Until then the page shows the former value.** Adding a source to one of the addresses asks for its mark in
@@ -63,18 +66,18 @@ each address, as before: a player's page is never older than it was, only faster
 ## D. What makes a page due, and what it costs
 
 - **D1.** Every night the levels move everyone's marks. All the pages are made again, one every two seconds, the best ranked first: the first 400 in a
-  quarter of an hour, all of them in under two hours, 40 % of one of the base's two processors at most. **Until his turn, a player's page is read as before.**
+  quarter of an hour, all of them in under two hours, 40 % of one of the base's two processors at most. **Until his turn, a player's page is the one of the day before for thirty
+  minutes, then read as before.**
   Kept for the 3,000 best ranked of the ten main competitions' 7,000 or so: the pages nobody opens would cost as much as the others.
-- **D2.** The best ranked are compared again while the others are made: a night that ends in the middle of a turn sends them first again (PK-E2).
-- **D3.** A match's players are ready again within some minutes of what it changes (PK-E3). On a day of many matches the turn is longer: the 300 best ranked
-  are looked at again every two minutes, before the others (PK-E15).
-- **D4.** Nothing due: some 20 marks compared a second, half a millisecond each, and one question an hour to learn the API's shape (PK-E4).
+- **D2.** Who is due is looked up again every minute while pages are made, by rank: a night that ends in the middle of a turn sends the best ranked first again (PK-E2).
+- **D3.** A match's players are ready again within some minutes of what it changes (PK-E3). On a day of many matches the best ranked go before the others (PK-E15).
+- **D4.** Whatever there is to make: some 15 marks compared a second, half a millisecond to a millisecond and a half each, and one question an hour to learn the API's shape (PK-E4).
 - **D5.** The API fails: two minutes without a question, then four, up to thirty; four refusals in fifteen minutes at most, of the 25 that raise the alarm
   (PK-E5). One player who always fails, or whom the API does not know, is set aside alone (PK-E6, PK-E7).
 - **D6.** July: as on the site, the season before is kept until a main competition of the new one has players; then the former one's pages go (PK-E8).
 - **D7.** The room: some 25 KB a player, about 75 MB. Off without the worker's two settings, which it already has (PK-E11). To stop it: `TRUNCATE agg.player_pages`
   after the worker is off.
-- **D8.** A match of his club under way: its row moves at the kick-off, at each goal and at each whistle, and the page is read as before until it is made again,
+- **D8.** A match of his club under way: its row moves at the kick-off, at each goal and at each whistle, and the page is the former one until it is made again,
   within some minutes (D3).
 - **D9.** The worker is put online some minutes before the API, which knows no such address yet: a pause, and nobody is set aside for an hour (PK-E14).
 - **D10.** What the worker asks must reach the API. The distribution hands on to `/api/ops/*` the parameters it names and no other: without `season` among
@@ -83,6 +86,6 @@ each address, as before: a player's page is never older than it was, only faster
 
 ## What is not covered
 
-- The list of the players of his position, by which his ranks are worked out: 0.1 to 0.2 s of the read API, the same for the players of clubs of one level.
+- The list of the players of his position, by which his ranks are worked out: kept since 1 January 2027, on its own (`../2027-01-01/FAILURE_MODES_KEPT_READS.md`).
 - Players outside the ten main competitions or below the 3,000th rank, and past seasons: read as before.
-- The load itself: a simulation with measured costs, no crowd was sent to this version.
+- The load: 4,100 visitors in ten seconds were sent on 1 January 2027. 40 % of the players' pages had a hole; what was done of it is in the same file.

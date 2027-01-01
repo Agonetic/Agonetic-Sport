@@ -47,6 +47,8 @@ from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome
 from .reconcile import (
     FixtureCoverage,
     _in_transaction,
+    _is_recognized_unplayed_raw,
+    _map_status,
     _name_keys,
     _names_compatible,
     _player_names_compatible,
@@ -728,6 +730,21 @@ def load_fixtures(
                 "attendance": safe_int(cols["attendance"][i], lo=0) if "attendance" in cols else None,
             })
 
+    # Compare reports before splitting editions. A repeated key can straddle two chunks.
+    first, conflicts = {}, set()
+    for fx in eligible:
+        key = fx["match_id"]
+        other = first.setdefault(key, fx)
+        if other is not fx and (
+            _map_status(fx["match_status"]) != _map_status(other["match_status"])
+            or _is_recognized_unplayed_raw(fx["match_status"]) != _is_recognized_unplayed_raw(other["match_status"])
+            or any(fx[field] != other[field] for field in (
+                "competition", "season_id", "match_date", "home_team_id", "away_team_id",
+                "home_score", "away_score", "home_score_ht", "away_score_ht"))
+        ):
+            conflicts.add(key)
+    if conflicts:
+        eligible = [fx for fx in eligible if fx["match_id"] not in conflicts]
     comp_codes = {fx["competition"] for fx in eligible if fx["competition"]}
     if identity_only:
         # A deferred checkpoint already owns the complete fixture import.
@@ -746,6 +763,9 @@ def load_fixtures(
     # complete-edition chunks (<= 25 editions per transaction) so advisory locks stay tiny and Tier 5
     # always sees complete editions without exhausting max_locks_per_transaction.
     with conn.transaction():
+        for key in sorted(conflicts):
+            record_review(conn, "match", "opta", key, key, [], "MATCH_LINK_CONFLICT",
+                          context="Conflicting fixture reports in one import")
         comp_map = reconcile_competitions(conn, comp_codes, country_cache)
         team_map, team_stats = reconcile_teams(conn, eligible, country_cache, dry_run=False, reep_index=reep_index)
 
@@ -754,7 +774,7 @@ def load_fixtures(
         by_edition[(fx["competition"], fx["season_id"])].append(fx)
     ed_keys = sorted(by_edition.keys(), key=lambda k: (k[0] or "", k[1]))
 
-    match_stats = {"matched_existing": 0, "created": 0, "skipped_quarantined_team": 0, "quarantined_match": 0, "updated": 0}
+    match_stats = {"matched_existing": 0, "created": 0, "skipped_quarantined_team": 0, "quarantined_match": len(conflicts), "updated": 0}
     coverage = FixtureCoverage()
     ed_chunk_size = 25
     for start in range(0, len(ed_keys), ed_chunk_size):
@@ -780,9 +800,10 @@ def load_fixtures(
     written = match_stats["created"] + match_stats["updated"] + match_stats["matched_existing"]
     # A full calendar cannot have fewer distinct fixtures than the matches
     # currently linked to this provider. Do not let a fragment authorize retirements.
-    unique = len({fx["match_id"] for fx in eligible})
+    covered = (not conflicts and not coverage.unresolved_draw and len(first) >= coverage.current_matches
+               and bool(written or coverage.confirmed_unchanged))
     return total_rows, written, {"eligible_fixtures": len(eligible), "teams": team_stats, "matches": match_stats,
-                                 "calendar_covered": unique >= coverage.current_matches and bool(written or coverage.confirmed_unchanged)}
+                                 "calendar_covered": covered}
 
 
 def read_players_bio_map(path: Path, *, native_identity: bool = False) -> tuple[int, list[dict], dict[str, dict]]:

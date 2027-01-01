@@ -204,6 +204,25 @@ def baseline_digest(body):
     return hashlib.sha256(json.dumps([body["name"], matches], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+@contextmanager
+def serve_editions(folder, editions):
+    """Serve the specified cup files through the real Node bridge."""
+    path = folder / f"editions-{len(list(folder.iterdir()))}.json"
+    path.write_text(json.dumps({"editions": editions}))
+    with patch.dict(os.environ, {"NODE_OPTIONS": f"--import={PRELOAD.as_uri()}", "VEGA_TEST_OPENFOOTBALL": str(path)}):
+        yield
+
+
+def blocked(observer, waiter, timeout=5):
+    """Observe a lock wait on the other connection within the caller's deadline."""
+    limit = monotonic() + timeout
+    while monotonic() < limit:
+        if observer.execute("SELECT cardinality(pg_blocking_pids(%s)) > 0", (waiter.info.backend_pid,)).fetchone()[0]:
+            return True
+        sleep(0.02)
+    return False
+
+
 @unittest.skipUnless(DSN and psycopg and NODE, "requires a disposable local snapshots DB (VEGA_V2_SNAPSHOTS_TEST_DSN), psycopg and node")
 class SnapshotDatabase(unittest.TestCase):
     @classmethod
@@ -235,17 +254,10 @@ const res=await h(new Request('https://local'+path));console.log(JSON.stringify(
         return json.loads(done.stdout.strip().splitlines()[-1])
 
     # -- cups: the real bridge and projection, run_due's own transaction and status --
-    @contextmanager
-    def serving(self, editions):
-        path = self.tmp / f"editions-{len(list(self.tmp.iterdir()))}.json"
-        path.write_text(json.dumps({"editions": editions}))
-        with patch.dict(os.environ, {"NODE_OPTIONS": f"--import={PRELOAD.as_uri()}", "VEGA_TEST_OPENFOOTBALL": str(path)}):
-            yield
-
     def read_cup(self, key, body, at):
         """One due read of the edition `key` ("world-cup-history:1962") answering `body`: its outcome."""
         scope = f"open-cups:{key}"
-        with self.serving({key: body}), patch.object(cups, "scopes", lambda now: {scope: timedelta(seconds=1)}):
+        with serve_editions(self.tmp, {key: body}), patch.object(cups, "scopes", lambda now: {scope: timedelta(seconds=1)}):
             return sources.run_due(self.db, None, at, names={"openfootball"})[("openfootball", scope)]
 
     def edition(self, key):
@@ -385,8 +397,6 @@ class CupGuardTest(SnapshotDatabase):
         self.assertEqual(self.run_record("openfootball", f"open-cups:{self.KEY}")[:3], ("ok", None, 3))
 
     def test_19o_a_reviewed_retraction_alone_may_go(self):
-        from vega.sources import snapshot
-
         france = next(k for k in self.before if "|France|Belgium|" in k)
         without = dict(self.body, matches=[m for m in self.body["matches"] if not pair(m, "France", "Belgium") and not pair(m, "Sweden", "Cuba")])
         with patch.dict(snapshot.RETRACTIONS, {("openfootball", france): "test: reviewed retraction"}):
@@ -395,7 +405,6 @@ class CupGuardTest(SnapshotDatabase):
             alone = dict(self.body, matches=[m for m in self.body["matches"] if not pair(m, "France", "Belgium")])
             self.assertEqual(self.read_cup(self.KEY, alone, NOW + timedelta(days=16)), "ok")
         after = self.matches(self.KEY)
-        self.assertNotIn(france, after)
         self.assertEqual(set(after), set(self.before) - {france})
 
 
@@ -412,17 +421,22 @@ def league(folder=FOLDER, **over):
     return {"league": "National League", "folder": "data/" + folder, "results": 1, "fixtures": 1, "errors": [], **over}
 
 
+def matchday_source(leagues, files):
+    def get(url, *, as_text=False):
+        if url.endswith("build_summary.json"):
+            return {"season": "2627", "generated_utc": "2026-11-17T07:19:26Z", "leagues": leagues}
+        name = url.removeprefix(open_matchday.RAW + "data/")
+        if name not in files:
+            raise SourceError("HTTP_404")
+        return files[name]
+
+    return get
+
+
 class OpenMatchdayGuardTest(SnapshotDatabase):
     def read(self, leagues, files, at, db=None):
         """One due read of the europe scope: its outcome, rows written and unmatched."""
-        def get(url, *, as_text=False):
-            if url.endswith("build_summary.json"):
-                return {"season": "2627", "generated_utc": "2026-11-17T07:19:26Z", "leagues": leagues}
-            name = url.removeprefix(open_matchday.RAW + "data/")
-            if name not in files:
-                raise SourceError("HTTP_404")
-            return files[name]
-
+        get = matchday_source(leagues, files)
         outcome = sources.run_due(db or self.db, get, at, names={"open_matchday"})[("open_matchday", "europe")]
         return (outcome, *self.run_record("open_matchday", "europe")[2:])
 
@@ -458,9 +472,7 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
         # These cases name real folders with built rows: the attested results of the 35-result ledger only, not the
         # ones the source published then dropped (FAILURE_MODES.md §41, created in any read of their edition).
         ledger = {k: r for k, r in open_matchday_history.RESULTS.items() if r.get("id_at_incident")}
-        patcher = patch.object(open_matchday_history, "RESULTS", ledger)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(patch.object(open_matchday_history, "RESULTS", ledger))
         self.assertEqual(self.read([league()], self.files(), NOW), ("ok", 2, 0))
         self.before = self.state()
         self.assertEqual([r[2:7] for r in self.before], [
@@ -616,7 +628,7 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
                                 [league(results=2, fixtures=0)], self.files(results=finish, fixtures=None), NOW + timedelta(days=1, minutes=1), importer)))
                             worker.start()
                             workers.append(worker)
-                            waited.append(self.blocked(self.db, importer))
+                            waited.append(blocked(self.db, importer))
                             with writer.transaction():
                                 rounds = {name: writer.execute(
                                     """INSERT INTO core.rounds(competition_season_id, name) SELECT competition_season_id, %s FROM core.matches WHERE id=%s
@@ -675,15 +687,6 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
             self.assertEqual(self.state(), [r for r in before if r[1] == initial[0][0]])
             self.assertIsNone(self.x("SELECT entity_id FROM core.provider_ids WHERE provider='open_matchday' AND provider_key=%s",
                                      (retired[1],)).fetchone())
-
-    @staticmethod
-    def blocked(observer, waiter, timeout=5):
-        limit = monotonic() + timeout
-        while monotonic() < limit:
-            if observer.execute("SELECT cardinality(pg_blocking_pids(%s)) > 0", (waiter.info.backend_pid,)).fetchone()[0]:
-                return True
-            sleep(.02)
-        return False
 
     def fixture_dependents(self):
         match = self.public_matches()[1][0]
@@ -785,7 +788,7 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
                                    (match, rotates))
                     worker = Thread(target=lambda: outcomes.append(self.read([league(fixtures=fixtures)], files, NOW+timedelta(days=1))))
                     worker.start()
-                    waiting = self.blocked(writer, self.db)
+                    waiting = blocked(writer, self.db)
                 worker.join(10)
                 self.assertFalse(worker.is_alive())
                 self.assertTrue(waiting)
@@ -821,7 +824,7 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
                 count = remove(conn, *args)
                 worker.start()
                 self.assertTrue(ready.wait(5))
-                waited.append(self.blocked(conn, writer, timeout=1))
+                waited.append(blocked(conn, writer, timeout=1))
                 return count
 
             with patch.object(snapshot, "remove", pause):
@@ -1223,7 +1226,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
         edition = self.edition(key)[0]
         self.x("""UPDATE core.matches SET home_score_90=home_score_et,away_score_90=away_score_et,
                   home_score_ht=NULL,away_score_ht=NULL WHERE competition_season_id=%s""", (edition,))
-        with self.serving({key: text}):
+        with serve_editions(self.tmp, {key: text}):
             body = cups.bridge("projection", "open-cups", "competition=club-world-cup&season=2021")["body"]
         for game in body["matches"]:
             game["score"].pop("ht")
@@ -1348,7 +1351,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
     def euro(self, year):
         raw = (FIXTURE.parent / "euro-history.txt").read_text()
         text = raw.split(f"= {year}\n")[1].split("\n= ")[0]
-        with self.serving({f"euro:{year}": text}):
+        with serve_editions(self.tmp, {f"euro:{year}": text}):
             body = cups.bridge("projection", "open-cups", f"competition=euro&season={year}")["body"]
         return text, body
 

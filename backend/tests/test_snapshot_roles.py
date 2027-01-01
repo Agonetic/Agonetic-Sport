@@ -17,7 +17,6 @@ the original and new dates appear together, a final result loses its forecast or
 a withdrawn fixture stays on the site, or a concurrent writer claims the proposed date first.
 """
 
-from contextlib import contextmanager
 import copy
 from datetime import timedelta
 import json
@@ -28,7 +27,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 from urllib.parse import quote, urlparse
@@ -38,7 +36,9 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from vega import sources  # noqa: E402
 from vega.sources import cups, open_matchday, snapshot  # noqa: E402
-from test_source_snapshots import EDITIONS, FIXTURES, FOLDER, NOW, PRELOAD, ROUND_RESULTS, league  # noqa: E402
+from test_source_snapshots import (  # noqa: E402
+    EDITIONS, FIXTURES, FOLDER, NOW, ROUND_RESULTS, blocked, league, matchday_source, serve_editions,
+)
 from prerequisites import required  # noqa: E402
 from template_base import fresh  # noqa: E402
 
@@ -51,16 +51,6 @@ NODE = shutil.which("node")
 HTTP_READY = bool(NODE) and (ROOT / "api" / "node_modules" / "pg").is_dir()
 EURO = "open-cups:euro:2024"
 OM_EDITION = f"open-matchday:{FOLDER}:2026/2027"
-
-
-def blocked(observer, waiter_pid, timeout=5.0):
-    """Whether the backend `waiter_pid` waits on a lock within `timeout` seconds."""
-    limit = monotonic() + timeout
-    while monotonic() < limit:
-        if observer.execute("SELECT cardinality(pg_blocking_pids(%s)) > 0", (waiter_pid,)).fetchone()[0]:
-            return True
-        sleep(0.02)
-    return False
 
 
 @required(DSN and psycopg and NODE and HTTP_READY,
@@ -162,7 +152,7 @@ class CupEditionLockTest(RolesBase):
                 if conn is self.collect and not outcomes:
                     worker = threading.Thread(target=lambda: outcomes.append(self.cup(self.other, 2, older)))
                     worker.start()
-                    waited.append(blocked(self.db, self.other.info.backend_pid, timeout=2))
+                    waited.append(blocked(self.db, self.other, timeout=2))
                     worker.join(0 if waited[-1] else 10)
                     self.worker = worker
                 return found
@@ -192,15 +182,8 @@ class CupEditionLockTest(RolesBase):
 class CupPeriodsTest(RolesBase):
     """35n, 35o: the frozen Euro 2024 file through the real bridge, a period omitted, then stated."""
 
-    @contextmanager
-    def serving(self, body):
-        path = self.tmp / f"editions-{len(list(self.tmp.iterdir()))}.json"
-        path.write_text(json.dumps({"editions": {"euro:2024": body}}))
-        with patch.dict(os.environ, {"NODE_OPTIONS": f"--import={PRELOAD.as_uri()}", "VEGA_TEST_OPENFOOTBALL": str(path)}):
-            yield
-
     def euro(self, body, day):
-        with self.serving(body), patch.object(cups, "scopes", lambda now: {EURO: timedelta(seconds=1)}):
+        with serve_editions(self.tmp, {"euro:2024": body}), patch.object(cups, "scopes", lambda now: {EURO: timedelta(seconds=1)}):
             return sources.run_due(self.collect, None, NOW + timedelta(days=day), names={"openfootball"})[("openfootball", EURO)]
 
     def match(self, body, home, away):
@@ -346,20 +329,11 @@ class OpenMatchdayRolesTest(RolesBase):
 
     CORRECTED = ROUND_RESULTS.replace(",2,1,1,0,", ",3,1,1,0,")
 
-    def om(self, day, *, results=ROUND_RESULTS, fixtures=FIXTURES, conn=None):
+    def om(self, day, *, results=ROUND_RESULTS, fixtures=FIXTURES):
         files = {f"{FOLDER}/results_2627.csv": results, f"{FOLDER}/fixtures_2627.csv": fixtures}
         counts = {part: len(text.strip().splitlines()) - 1 for part, text in (("results", results), ("fixtures", fixtures))}
-
-        def get(url, *, as_text=False):
-            if url.endswith("build_summary.json"):
-                return {"season": "2627", "generated_utc": "2026-11-17T07:19:26Z", "leagues": [league(**counts)]}
-            name = url.removeprefix(open_matchday.RAW + "data/")
-            if name not in files:
-                raise sources.SourceError("HTTP_404")
-            return files[name]
-
-        conn = conn or self.collect
-        outcome = sources.run_due(conn, get, NOW + timedelta(days=day), names={"open_matchday"})[("open_matchday", "europe")]
+        get = matchday_source([league(**counts)], files)
+        outcome = sources.run_due(self.collect, get, NOW + timedelta(days=day), names={"open_matchday"})[("open_matchday", "europe")]
         return (outcome, *self.x("SELECT rows_written, unmatched FROM ops.source_runs WHERE source = 'open_matchday'").fetchone())
 
     def matches(self):
@@ -424,6 +398,7 @@ class OpenMatchdayRolesTest(RolesBase):
                          [(self.key("2026-11-29"), True)] + [(self.key(d), False) for d in observations])
         self.assertEqual([row[:4] for row in links],
                          [(self.key(d), self.fixture, "fixture_reschedule", None) for d in observations])
+        return parents, keys, links
 
     def test_sealed_fixture_replay_multiple_moves_return_and_result(self):
         self.seal()
@@ -433,15 +408,13 @@ class OpenMatchdayRolesTest(RolesBase):
             with self.subTest(day=day, pass_number=i):
                 moved = FIXTURES.replace("2026-11-29", day)
                 self.assertEqual(self.om(2*i, fixtures=moved), ("ok", 2, 0))
-                self.assert_sealed_fixture(day, [first] if i == 1 else [first, second])
-                state = self.sealed_state()
+                state = self.assert_sealed_fixture(day, [first] if i == 1 else [first, second])
                 self.assertEqual(self.om(2*i + 1, fixtures=moved), ("ok", 2, 0))
                 self.assertEqual(self.sealed_state(), state)
                 self.assertEqual(self.kept(), [self.fixture])
         final = ROUND_RESULTS + f"{second},South FC,North FC,2,1,1,1,10,9,3,4,16\n"
         self.assertEqual(self.om(21, results=final, fixtures="date,home,away,gw\n"), ("ok", 2, 0))
-        self.assert_sealed_fixture(second, [first, second], "finished")
-        state = self.sealed_state()
+        state = self.assert_sealed_fixture(second, [first, second], "finished")
         self.assertEqual(self.om(22, results=final, fixtures="date,home,away,gw\n"), ("ok", 2, 0))
         self.assertEqual(self.sealed_state(), state)
         [answer] = self.read({"path": self.edition_path("open-matchday", "2026")})
@@ -595,8 +568,7 @@ class OpenMatchdayRolesTest(RolesBase):
 
         with patch.object(open_matchday, "reschedules", claim_after_read):
             self.assertEqual(self.om(1, fixtures=FIXTURES.replace("2026-11-29", "2026-11-30")), ("ok", 0, 1))
-        self.assert_sealed_fixture("2026-11-29", [])
-        parents, keys, links = self.sealed_state()
+        parents, keys, links = self.assert_sealed_fixture("2026-11-29", [])
         self.assertEqual((parents, links), (before[0], before[2]))
         self.assertEqual([row for row in keys if row[0] != proposed], before[1])
         self.assertEqual([row[:3] for row in keys if row[0] == proposed], [(proposed, self.result, False)])
@@ -624,8 +596,8 @@ class OpenMatchdayRolesTest(RolesBase):
         # One fixture leaves, two of the same pair arrive.
         two = FIXTURES.replace("2026-11-29", "2026-11-30") + "2026-12-06,South FC,North FC,17\n"
         self.assertEqual(self.om(2, fixtures=two)[0], "ok")
-        self.assertIn("AMBIGUOUS_RESCHEDULE", {code for code, _ in self.failures()})
-        self.assertTrue(any(self.key("2026-11-29") in message for code, message in self.failures() if code == "AMBIGUOUS_RESCHEDULE"))
+        failures = self.failures()
+        self.assertTrue(any(self.key("2026-11-29") in message for code, message in failures if code == "AMBIGUOUS_RESCHEDULE"), failures)
         found = self.matches()
         self.assertTrue({self.key("2026-11-30"), self.key("2026-12-06")} <= set(found))
         self.assertNotIn(self.fixture, [v[0] for v in found.values()])  # nothing held it: withdrawn
@@ -680,8 +652,8 @@ class OpenMatchdayRolesTest(RolesBase):
                     self.assertEqual(outcome[0], "ok")
                     self.assertGreaterEqual(outcome[2], 1)
                     self.assertEqual(found[self.key("2026-11-29")][0], self.fixture)
-                    self.assertIn(code, {c for c, _ in self.failures()})
-                    self.assertTrue(any(self.key("2026-11-29") in m or str(self.fixture) in m for c, m in self.failures() if c == code))
+                    failures = self.failures()
+                    self.assertTrue(any(self.key("2026-11-29") in m or str(self.fixture) in m for c, m in failures if c == code), failures)
 
     def test_37n_a_held_withdrawal_is_traced_once_while_nothing_changes(self):
         # FAILURE_MODES.md §37 (§36 m3), written before the code: the same hold read again adds no row.
@@ -711,7 +683,7 @@ class OpenMatchdayRolesTest(RolesBase):
                         late.append("written")
                 worker = threading.Thread(target=write)
                 worker.start()
-                late.append(blocked(self.db, self.other.info.backend_pid, timeout=1))
+                late.append(blocked(self.db, self.other, timeout=1))
                 worker.join(0 if late[-1] else 10)
                 self.worker = worker
             return out

@@ -46,9 +46,9 @@ class GuardTest(unittest.TestCase):
     def setUp(self):
         self.x = self.db.execute
         self.x("RESET ROLE")
-        extra = ", ops.archive_removals" if self.x("SELECT to_regclass('ops.archive_removals')").fetchone()[0] else ""
-        self.x(f"""TRUNCATE core.matches, core.rounds, core.competition_seasons, core.competitions, core.provider_ids, core.teams,
-                   core.source_revisions, ops.resource_versions, ops.archive_plans, ops.archive_plan_seasons{extra} RESTART IDENTITY CASCADE""")
+        self.x("""TRUNCATE core.matches, core.rounds, core.competition_seasons, core.competitions, core.provider_ids, core.teams,
+                  core.source_revisions, ops.resource_versions, ops.archive_plans,
+                  ops.archive_plan_seasons, ops.archive_removals RESTART IDENTITY CASCADE""")
         with self.db.transaction():
             self.assertIsNone(archives._season(self.db, L, season(), PROVIDER, (), {}, write=True)["refused"])
         self.ids = dict(self.x("SELECT archive_key, id FROM core.matches").fetchall())

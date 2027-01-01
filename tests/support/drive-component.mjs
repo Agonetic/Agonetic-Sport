@@ -1,37 +1,17 @@
 // Runs one component on a real React root and keeps what it returns instead of drawing it: its state, effects and
 // handlers are the real ones. A test finds an element in what the component returned and calls its handler.
+import { createDomHost } from "./dom-host.mjs";
 import { requireLocal as local } from "./compile.mjs";
 import { React, renderToStaticMarkup } from "./render-component.mjs";
 
-function events() {
-  const listeners = new Map();
-  return {
-    addEventListener(name, listener) {
-      if (!listeners.has(name)) listeners.set(name, new Set());
-      listeners.get(name).add(listener);
-    },
-    removeEventListener: (name, listener) => listeners.get(name)?.delete(listener),
-    emit: (name, event) => [...(listeners.get(name) || [])].forEach((listener) => listener(event)),
-  };
-}
-
-/** Only what React asks of the page for an output that is empty. */
 function host() {
-  const document = { ...events(), nodeType: 9, activeElement: null, visibilityState: "visible" };
-  const element = (name) => ({
-    ...events(), nodeType: 1, nodeName: name, tagName: name, ownerDocument: document,
-    namespaceURI: "http://www.w3.org/1999/xhtml", style: {}, textContent: "",
-    setAttribute() {}, removeAttribute() {}, getRootNode: () => document,
-  });
-  Object.assign(document, { createElement: element, documentElement: element("HTML"), body: element("BODY") });
-  const window = {
-    ...events(), document, HTMLIFrameElement: class {}, HTMLElement: class {},
+  const { doc: document, view: window } = createDomHost();
+  Object.assign(window, {
     setTimeout: (...args) => setTimeout(...args), clearTimeout: (id) => clearTimeout(id),
     setInterval: () => 0, clearInterval() {},
     location: new URL("https://site.example/"), history: { replaceState() {} },
-  };
-  document.defaultView = window;
-  return { document, window, container: () => element("DIV") };
+  });
+  return { document, window, container: () => document.createElement("div") };
 }
 
 const walk = function* (node) {

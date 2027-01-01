@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { evaluateSource, requireLocal as local, root } from "./support/compile.mjs";
+import { createDomHost } from "./support/dom-host.mjs";
 import { pathToFileURL } from "node:url";
 import { resolveI18nStub, resolvePlanStub } from "./support/render-component.mjs";
 
@@ -17,24 +18,6 @@ const preferenceKey = "orion.preferences.v1";
 const pageKey = "statarena:page-seasons:v1";
 const researchKey = "statarena.research.v1";
 
-function events() {
-  const listeners = new Map();
-  return {
-    addEventListener(name, listener) {
-      if (!listeners.has(name)) listeners.set(name, new Set());
-      listeners.get(name).add(listener);
-    },
-    removeEventListener(name, listener) {
-      listeners.get(name)?.delete(listener);
-    },
-    emit(name, event) {
-      for (const listener of [...(listeners.get(name) || [])]) listener(event);
-    },
-    listenerCount(name) {
-      return listeners.get(name)?.size || 0;
-    },
-  };
-}
 function storage() {
   const values = new Map();
   return {
@@ -68,35 +51,8 @@ async function withBrowser(run) {
     document: globalThis.document,
     act: globalThis.IS_REACT_ACT_ENVIRONMENT,
   };
-  const doc = {
-    ...events(),
-    nodeType: 9,
-    activeElement: null,
-    visibilityState: "visible",
-  };
-  const element = (name) => ({
-    ...events(),
-    nodeType: 1,
-    nodeName: name.toUpperCase(),
-    tagName: name.toUpperCase(),
-    ownerDocument: doc,
-    namespaceURI: "http://www.w3.org/1999/xhtml",
-    style: {},
-    dataset: {},
-    textContent: "",
-    firstChild: null,
-    setAttribute() {},
-    removeAttribute() {},
-    getRootNode: () => doc,
-  });
-  doc.createElement = element;
-  doc.documentElement = element("html");
-  doc.body = element("body");
-  const view = {
-    ...events(),
-    document: doc,
-    HTMLIFrameElement: class {},
-    HTMLElement: class {},
+  const { doc, view } = createDomHost();
+  Object.assign(view, {
     localStorage: storage(),
     sessionStorage: storage(),
     location: new URL("https://statarena.invalid/?season=" + season),
@@ -105,13 +61,12 @@ async function withBrowser(run) {
         view.location = new URL(href, view.location);
       },
     },
-  };
-  doc.defaultView = view;
+  });
   globalThis.window = view;
   globalThis.document = doc;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const { createRoot, hydrateRoot } = local("react-dom/client");
-  const container = element("div");
+  const container = doc.createElement("div");
   let renderer;
   const act = (operation) =>
     React.act(async () => {

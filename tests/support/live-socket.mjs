@@ -19,20 +19,3 @@ export function recordingSockets(readyState = 1) {
   }
   return { sockets, Socket };
 }
-
-export function eventTarget() {
-  const listeners = new Map();
-  return {
-    listeners,
-    addEventListener(name, fn) {
-      if (!listeners.has(name)) listeners.set(name, new Set());
-      listeners.get(name).add(fn);
-    },
-    removeEventListener(name, fn) {
-      listeners.get(name)?.delete(fn);
-    },
-    emit(name) {
-      for (const fn of [...(listeners.get(name) || [])]) fn();
-    },
-  };
-}

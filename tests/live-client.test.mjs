@@ -27,7 +27,8 @@
 //     all callbacks on non-current sockets are silently ignored without throwing.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { eventTarget, recordingSockets } from "./support/live-socket.mjs";
+import { eventTarget } from "./support/dom-host.mjs";
+import { recordingSockets } from "./support/live-socket.mjs";
 import {
   applyLive,
   forgetLiveConfig,
@@ -348,7 +349,7 @@ test("L5 browser online event cancels backoff, resets schedule, reconnects immed
     ...options,
     onReconnect: () => (reconnects += 1),
   });
-  assert.equal(onlineTarget.listeners.get("online")?.size, 1);
+  assert.equal(onlineTarget.listenerCount("online"), 1);
 
   // P2-4a: firing "online" BEFORE the very first connection_ack replaces socket #0,
   // and socket #1's first connection_ack must NOT trigger onReconnect!
@@ -391,7 +392,7 @@ test("L5 browser online event cancels backoff, resets schedule, reconnects immed
 
   // Unsubscribe removes online listener and prevents any further reconnects.
   stop();
-  assert.equal(onlineTarget.listeners.get("online")?.size || 0, 0);
+  assert.equal(onlineTarget.listenerCount("online"), 0);
   onlineTarget.emit("online");
   assert.equal(sockets.length, 6);
 });
@@ -411,7 +412,7 @@ test("L6/L7 refusal and unsubscribe never reconnect, and stale socket callbacks 
     sock.onmessage({ data: JSON.stringify({ type: errorType }) });
     assert.equal(refused, 1, errorType);
     assert.equal(sock.closed, true, errorType);
-    assert.equal(onlineTarget.listeners.get("online")?.size || 0, 0, errorType);
+    assert.equal(onlineTarget.listenerCount("online"), 0, errorType);
     // AppSync closing the socket right after refusal must NOT schedule a reconnect.
     sock.onclose();
     sock.onerror(new Error("after-refused"));
@@ -556,7 +557,7 @@ test("L8: subscribeLive multiplexes concurrent matches over ONE shared WebSocket
   // A second reader of the same match shares its AppSync subscription (RD-4): no second socket, no second copy of each message.
   const stop1Dup = subscribeLive("m_live01", (c) => got1Dup.push(c), options);
   assert.equal(sockets.length, 1, "Multiple live cards MUST multiplex over 1 shared WebSocket");
-  assert.equal(onlineTarget.listeners.get("online")?.size, 1, "Shared connection registers 1 online listener");
+  assert.equal(onlineTarget.listenerCount("online"), 1, "Shared connection registers 1 online listener");
 
   const s0 = sockets[0];
   s0.onopen();
@@ -636,7 +637,7 @@ test("L8: subscribeLive multiplexes concurrent matches over ONE shared WebSocket
   assert.equal(ref1, 1);
   assert.equal(ref2, 1);
   assert.equal(s1.closed, true);
-  assert.equal(onlineTarget.listeners.get("online")?.size || 0, 0);
+  assert.equal(onlineTarget.listenerCount("online"), 0);
   // Both refused cards call forgetLiveConfig(initialCfg) + loadLiveConfig(...) -> ONLY ONE new /live/config request!
   forgetLiveConfig(initialCfg);
   const pA = loadLiveConfig({ origin, fetcher, now: 200 });

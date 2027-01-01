@@ -31,7 +31,8 @@
 //  F4 A scores answer that comes after the page is ready is taken when it comes.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { eventTarget, recordingSockets } from "./support/live-socket.mjs";
+import { createDomHost } from "./support/dom-host.mjs";
+import { recordingSockets } from "./support/live-socket.mjs";
 import { requireLocal as local } from "./support/compile.mjs";
 import { compile } from "./support/render-component.mjs";
 import * as realLiveClient from "../dashboard/frontend/src/services/live-client.js";
@@ -72,29 +73,6 @@ const delta = (match, revision, { minute = 10, home = 0, away = 0, events = [] }
 
 const err503 = (retryAfterMs) =>
   Object.assign(new Error("Direct indisponible."), { status: 503, retryable: true, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) });
-
-function createDomHost() {
-  const doc = { ...eventTarget(), nodeType: 9, activeElement: null, visibilityState: "visible" };
-  const element = (name) => ({
-    ...eventTarget(),
-    nodeType: 1,
-    nodeName: name.toUpperCase(),
-    tagName: name.toUpperCase(),
-    ownerDocument: doc,
-    namespaceURI: "http://www.w3.org/1999/xhtml",
-    style: {},
-    textContent: "",
-    setAttribute() {},
-    removeAttribute() {},
-    getRootNode: () => doc,
-  });
-  doc.createElement = element;
-  doc.documentElement = element("html");
-  doc.body = element("body");
-  const view = { ...eventTarget(), document: doc, HTMLIFrameElement: class {}, HTMLElement: class {} };
-  doc.defaultView = view;
-  return { doc, view, container: element("div") };
-}
 
 function createFakeClock() {
   let nextId = 1;
@@ -164,7 +142,8 @@ async function mountHook(liveClientStub, fn, file = "hooks/useLiveMatch.js") {
     setInterval: globalThis.setInterval,
     clearInterval: globalThis.clearInterval,
   };
-  const { doc, view, container } = createDomHost();
+  const { doc, view } = createDomHost();
+  const container = doc.createElement("div");
   const clock = createFakeClock();
   globalThis.window = view;
   globalThis.document = doc;

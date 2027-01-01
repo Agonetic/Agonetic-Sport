@@ -225,3 +225,52 @@ test("a short phone only lays out the distant title race as it approaches", asyn
   await tab.click();
   await race.locator(`[data-league="${league}"][aria-pressed=true]`).waitFor();
 });
+
+test("a missing photo copy falls back once without taking priority on a phone", async (t) => {
+  const page = await browser.newPage({
+    viewport: { width: 412, height: 823 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  t.after(() => page.close());
+  const picture = page.locator(".home-potw-id .home-avatar-xl img");
+  await page.goto(home, { waitUntil: "networkidle" });
+  const source = await picture.evaluate((img) => img.src);
+  const id = new URL(source).pathname.split("/").pop().split(".")[0];
+  let attempts = 0;
+  let release;
+  const delayed = new Promise((resolve) => {
+    release = resolve;
+  });
+  await page.route(source, (route) => route.abort());
+  await page.route("**/api/assets?*", async (route) => {
+    if (!decodeURIComponent(route.request().url()).includes(id))
+      return route.continue();
+    attempts++;
+    await delayed;
+    await route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15"/></svg>',
+    });
+  });
+  const fallback = page.waitForRequest(
+    (r) =>
+      r.url().includes("/api/assets?") &&
+      decodeURIComponent(r.url()).includes(id),
+  );
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await picture.scrollIntoViewIfNeeded();
+  await fallback;
+  await page.setViewportSize({ width: 390, height: 823 });
+  release();
+  await page
+    .locator(".home-potw-id [data-media-state=ready] img")
+    .first()
+    .waitFor();
+  const result = await picture.evaluate((img) => [
+    img.naturalWidth,
+    img.fetchPriority,
+  ]);
+  assert.deepEqual(result, [32, "auto"]);
+  assert.equal(attempts, 1);
+});

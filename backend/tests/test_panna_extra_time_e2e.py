@@ -39,6 +39,14 @@ class CupFilesCase(OptaFilesCase):
     def file_row(self, key, score, days=10, ht=(None, None)):
         return (key, TODAY - timedelta(days=days), H, A, score, ht, "Coupe_de_France")
 
+    def command(self, mode, *argv):
+        from vega.panna.__main__ import main
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["--mode", mode, "--database-url", DSN, *argv]), 0)
+        return json.loads(out.getvalue())
+
     def scores(self, mid):
         """(final, after 90 minutes, after extra time)."""
         row = self.db.execute("SELECT home_score, away_score, home_score_90, away_score_90, home_score_et, away_score_et FROM core.matches WHERE id = %s", (mid,)).fetchone()
@@ -705,27 +713,19 @@ class ExtraTimeTest(CupFilesCase):
 
     def test_the_repair_corrects_a_score_deduced_without_proof(self):
         """PN-157, PN-158: what production holds since 24 December 2026, once the figures of old matches are loaded."""
-        from vega.panna.__main__ import main
-
         mid = self.match("om", score=(1, 1), days=400)
         self.sync(events=self.EVENTS)
         self.db.execute("""UPDATE core.matches SET home_score = 2, away_score = 1, home_score_90 = 1, away_score_90 = 1, home_score_et = 2, away_score_et = 1""")
         path = figures_file(self.dir / "opta_player_stats.parquet", [("om", H, "h1", 1.0, None, False), ("om", H, "h2", None, 1.0, False)])
 
-        def run(*argv):
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.assertEqual(main(["--database-url", DSN, *argv]), 0)
-            return json.loads(out.getvalue())
-
-        load = ("--mode", "load-opta-goal-figures", "--opta-player-stats", str(path))
-        plan = run(*load, "--dry-run")
+        load = ("load-opta-goal-figures", "--opta-player-stats", str(path))
+        plan = self.command(*load, "--dry-run")
         self.assertEqual((plan["written"], plan["removed"], self.db.execute("SELECT count(*) FROM ops.opta_goal_figures").fetchone()[0]), (2, 0, 0), plan)
-        self.assertEqual({**run(*load), "dry_run": True}, plan)
+        self.assertEqual({**self.command(*load), "dry_run": True}, plan)
         self.assertEqual(self.scores(mid), self.WON)  # loading alone settles no old match
-        self.assertEqual(run("--mode", "repair-opta-extra-time")["matches"], 1)
+        self.assertEqual(self.command("repair-opta-extra-time")["matches"], 1)
         self.assertEqual(self.scores(mid), ((1, 2), (1, 1), (1, 2)))
-        self.assertEqual((run(*load)["written"], run("--mode", "repair-opta-extra-time")["matches"]), (0, 0))
+        self.assertEqual((self.command(*load)["written"], self.command("repair-opta-extra-time")["matches"]), (0, 0))
 
     def test_the_figures_follow_the_file(self):
         """PN-158: a corrected figure, one that vanished, another match left alone; a second night writes nothing."""
@@ -790,8 +790,6 @@ class ExtraTimeTest(CupFilesCase):
 
     def test_the_repair_counts_then_corrects_then_writes_nothing(self):
         """PN-156, by the documented command."""
-        from vega.panna.__main__ import main
-
         mids = {k: self.match(k, score=s, days=d) for k, s, d in (("om", (1, 1), 400), ("clean", (1, 0), 401), ("sides", (1, 1), 402))}
         self.sync(events=[*self.EVENTS, goal("clean", 20, H, "h1"), goal("sides", 20, H, "h1"), goal("sides", 30, H, "h2"), goal("sides", 104, A, "a1"), card("sides", 118)], figures=self.FIGURES)
         self.db.execute("""UPDATE core.matches SET home_score = coalesce(home_score_90, home_score), away_score = coalesce(away_score_90, away_score),
@@ -799,19 +797,13 @@ class ExtraTimeTest(CupFilesCase):
         self.db.execute("DELETE FROM ops.dirty_scopes")
         everything = list(mids.values())
 
-        def run(*argv):
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.assertEqual(main(["--mode", "repair-opta-extra-time", "--database-url", DSN, *argv]), 0)
-            return json.loads(out.getvalue())
-
         before = self.state(*everything)
-        plan = run("--dry-run")
+        plan = self.command("repair-opta-extra-time", "--dry-run")
         self.assertEqual((self.state(*everything), self.scores(mids["om"])), (before, self.as_filed(1, 1)))
         self.assertEqual({k: plan[k] for k in ("matches_read", "matches", "goals", "unproven")}, {"matches_read": 3, "matches": 1, "goals": 1, "unproven": 1}, plan)
-        self.assertEqual({**run(), "dry_run": True}, plan)
+        self.assertEqual({**self.command("repair-opta-extra-time"), "dry_run": True}, plan)
         self.assertEqual([self.scores(m) for m in everything], [self.WON, self.as_filed(1, 0), self.as_filed(1, 1)])
         self.assertEqual(self.db.execute("SELECT count(*) FROM ops.dirty_scopes WHERE scope_kind = 'team_season'").fetchone()[0], 2)
         after = self.state(*everything)
-        self.assertEqual((run()["matches"], self.state(*everything)), (0, after))
+        self.assertEqual((self.command("repair-opta-extra-time")["matches"], self.state(*everything)), (0, after))
         self.assertEqual(self.settled(), 2)

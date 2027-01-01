@@ -7,18 +7,11 @@ from ..shot_labels import shot_label
 from .catalog import normalize_opta_shot_coords
 
 PERIODS = {1: "first_half", 2: "second_half", 3: "extra_time", 4: "extra_time", 5: "penalties"}
+_OUTCOMES = {13: "miss", 14: "post", 15: "saved", 16: "goal"}
 
 
 def shot_outcome(is_goal: bool, type_id: int | None) -> str | None:
-    if is_goal or type_id == 16:
-        return "goal"
-    if type_id == 14:
-        return "post"
-    if type_id == 15:
-        return "saved"
-    if type_id == 13:
-        return "miss"
-    return None
+    return "goal" if is_goal else _OUTCOMES.get(type_id)
 
 
 def prior_credits(conn, sid, mids):
@@ -58,7 +51,7 @@ def has_review(owner, key):
 def reviewed_period(fixture, key, team, player, minute, outcome, x, y, second=None):
     owner, home, away, day, h, a = fixture
     review = _reviews().get((owner, key))
-    if review is None or None in (player, day, h, a, x, y):
+    if review is None or None in (team, player, day, h, a, x, y):
         return None
     date, score, shot = review
     if (day.isoformat() == date and (h, a) == score and team == (home if shot["side"] == "home" else away)

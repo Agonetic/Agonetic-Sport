@@ -5,13 +5,10 @@ section 25). Written before the implementation.
     PYTHONPATH=backend:backend/tests python3 -m unittest -v test_panna_shoot_outs_e2e
 """
 
-import contextlib
 from datetime import timedelta
-import io
-import json
 
 from test_panna_extra_time_e2e import CupFilesCase, card, goal, shot
-from test_panna_halves_e2e import A, CARD, DSN, GOAL, H, MISS, TODAY
+from test_panna_halves_e2e import A, CARD, GOAL, H, MISS, TODAY
 
 
 def kicks(match, order, minute=120, first=50, per_minute=1):
@@ -26,6 +23,8 @@ class ShootOutTest(CupFilesCase):
     LEVEL = ((1, 1), (1, 1), (1, 1))  # extra time was played, without a goal
     AT_ONCE = ((1, 1), (1, 1), (None, None))  # the kicks followed the 90 minutes
     OTHER = [goal("other", 20, H, "h1")]  # a file for a night that says nothing of the match
+    DECISION = "H+ A- H+ A- H+ A-"
+    FOUR_GOALS = [(20, H, "first_half"), (80, A, "second_half"), (95, H, "extra_time"), (119, A, "extra_time")]
 
     def shoot_out(self, mid):
         return self.db.execute("SELECT home_penalty_score, away_penalty_score FROM core.matches WHERE id = %s", (mid,)).fetchone()
@@ -48,14 +47,6 @@ class ShootOutTest(CupFilesCase):
             self.db.execute("INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, period) VALUES (2026, %s, %s, %s, 'goal', %s, %s)",
                             (mid, self.team[side], i + 1, at, period))
         return mid
-
-    def command(self, mode, *argv):
-        from vega.panna.__main__ import main
-
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.assertEqual(main(["--mode", mode, "--database-url", DSN, *argv]), 0)
-        return json.loads(out.getvalue())
 
     def test_a_goalless_extra_time_and_its_shoot_out(self):
         """PN-190, PN-193, PN-194, PN-196: 1-1 after 120 minutes, 3-0 on kicks; a second night writes nothing."""
@@ -329,6 +320,86 @@ class ShootOutTest(CupFilesCase):
         self.assertEqual({k: self.command("repair-shoot-outs", "--dry-run")[k] for k in ("matches", "unproven")}, {"matches": 1, "unproven": 0})
         self.assertEqual((self.command("repair-shoot-outs")["matches"], self.shoot_out(old)), (1, (3, 0)))
         self.assertEqual(self.command("repair-shoot-outs")["matches"], 0)
+
+    def test_an_unattributed_goal_prevents_inference_of_the_regulation_score(self):
+        mid = self.first_source("unknown", (2, 2), self.DECISION, goals=self.FOUR_GOALS)
+        self.db.execute("""INSERT INTO core.match_events(season_id, match_id, seq, event_type, minute, period)
+                           VALUES (2026, %s, 5, 'goal', 99, 'extra_time')""", (mid,))
+        self.sync()
+        self.assertEqual(self.shoot_out(mid), (3, 0))
+        self.assertEqual(self.scores(mid), self.as_filed(2, 2))
+
+    def test_known_first_kick_does_not_need_every_later_minute(self):
+        from vega.panna.extra_time import _shoot_outs
+        from vega.panna.halves import facts_of
+
+        early = self.first_source("early", (1, 1), self.DECISION, minute=96)
+        late = self.first_source("late", (2, 2), self.DECISION, days=11, goals=self.FOUR_GOALS)
+        missing = self.first_source("missing", (2, 2), self.DECISION, days=12, goals=self.FOUR_GOALS)
+        self.db.execute("UPDATE core.shots SET minute=NULL WHERE shot_no=35 AND match_id=ANY(%s)", ([early, late],))
+        self.db.execute("UPDATE core.shots SET minute=NULL WHERE shot_no=30 AND match_id=%s", (missing,))
+        mids = [early, late, missing]
+        facts = facts_of(self.db, mids)
+        kicks = _shoot_outs(self.db, 2026, mids, facts)
+        self.assertEqual([facts[m].first_kick for m in mids], [96, 120, None])
+        self.assertEqual([kicks[m].first for m in mids], [96, 120, None])
+        self.sync()
+        self.assertEqual([self.shoot_out(m) for m in (early, late, missing)], [(3, 0)] * 3)
+        self.assertEqual(self.scores(early), self.AT_ONCE)
+        self.assertEqual(self.scores(late), ((2, 2), (1, 1), (2, 2)))
+        self.assertEqual(self.scores(missing), self.as_filed(2, 2))
+
+    def test_a_late_goal_list_or_kick_times_complete_a_decided_match_once(self):
+        goals = self.first_source("goals", (2, 2), self.DECISION)
+        times = self.first_source("times", (2, 2), self.DECISION, minute=None, days=11, goals=self.FOUR_GOALS)
+        given = self.first_source("given", (2, 2), self.DECISION, days=12, goals=self.FOUR_GOALS,
+                                  home_penalty_score=5, away_penalty_score=4)
+        self.sync()
+        for mid in (goals, times):
+            self.assertEqual((self.shoot_out(mid), self.scores(mid)), ((3, 0), self.as_filed(2, 2)))
+        for seq, (minute, team, period) in enumerate(self.FOUR_GOALS, 1):
+            self.db.execute("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, period)
+                               VALUES (2026, %s, %s, %s, 'goal', %s, %s)""", (goals, self.team[team], seq, minute, period))
+        self.db.execute("UPDATE core.shots SET minute=90+shot_no WHERE match_id=%s", (times,))
+        before = self.score_state(goals, times, given)
+        self.assertEqual(self.command("repair-shoot-outs", "--dry-run")["matches"], 2)
+        self.assertEqual(self.score_state(goals, times, given), before)
+        self.sync()
+        for mid in (goals, times):
+            self.assertEqual((self.shoot_out(mid), self.scores(mid)), ((3, 0), ((2, 2), (1, 1), (2, 2))))
+        self.assertEqual((self.shoot_out(given), self.scores(given)), ((5, 4), self.as_filed(2, 2)))
+        done = self.score_state(goals, times, given)
+        self.assertEqual(self.command("repair-shoot-outs")["matches"], 0)
+        self.assertEqual(self.score_state(goals, times, given), done)
+
+    def test_a_goalless_opta_shoot_out_needs_no_placeholder_event(self):
+        from vega.panna.extra_time import settle_extra_time
+
+        mid = self.match("empty", score=(0, 0))
+        self.sync(shots=kicks("empty", self.DECISION, minute=96))
+        expected = ((3, 0), ((0, 0), (0, 0), (None, None)))
+        self.assertEqual((self.shoot_out(mid), self.scores(mid)), expected)
+        self.assertEqual(self.events(mid), [])
+        self.db.execute("""UPDATE core.matches SET home_penalty_score=NULL, away_penalty_score=NULL,
+                           home_score_90=NULL, away_score_90=NULL, computed_shootout=NULL WHERE id=%s""", (mid,))
+        for family in ("summary", "events", "shots"):
+            with self.subTest(family=family), self.db.transaction(force_rollback=True):
+                self.db.execute("""INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,%s,'pitchapi')
+                                   ON CONFLICT (match_id,family) DO UPDATE SET provider='pitchapi'""", (mid, family))
+                self.assertEqual(settle_extra_time(self.db, [(2026, mid)])["matches"], 0)
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""INSERT INTO core.match_events(season_id, match_id, seq, event_type, minute)
+                               VALUES (2026, %s, 1, 'goal', 55)""", (mid,))
+            self.assertEqual(settle_extra_time(self.db, [(2026, mid)])["matches"], 0)
+        self.assertEqual(self.command("repair-opta-extra-time", "--dry-run")["matches"], 1)
+        self.assertEqual(self.command("repair-opta-extra-time")["matches"], 1)
+        self.assertEqual((self.shoot_out(mid), self.scores(mid)), expected)
+        done = self.score_state(mid)
+        self.assertEqual(self.command("repair-opta-extra-time")["matches"], 0)
+        self.assertEqual(self.score_state(mid), done)
+        self.db.execute("DELETE FROM core.shots WHERE season_id=2026 AND match_id=%s", (mid,))
+        self.assertEqual(self.command("repair-opta-extra-time")["matches"], 1)
+        self.assertEqual((self.shoot_out(mid), self.scores(mid)), ((None, None), self.as_filed(0, 0)))
 
     def test_an_empty_score_of_the_first_source_erases_nothing(self):
         """PN-192: a match read again after its shoot-out was deduced."""

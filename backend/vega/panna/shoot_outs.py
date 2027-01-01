@@ -325,6 +325,13 @@ def confirmed_conversions(rows, facts, events, keys, raw, *, by_clock=False, clo
     return phases
 
 
+def first_kick_minute(minutes) -> int | None:
+    """Ordered attempts can omit a later clock. Never infer the start from a later kick alone."""
+    if not minutes or minutes[0] is None:
+        return None
+    return min(m for m in minutes if m is not None)
+
+
 def played_extra_time(first_kick: int | None) -> bool | None:
     """Whether the kicks came after extra time (PN-193)."""
     if first_kick is None or AT_ONCE <= first_kick < AFTER_EXTRA_TIME:
@@ -332,12 +339,14 @@ def played_extra_time(first_kick: int | None) -> bool | None:
     return first_kick >= AFTER_EXTRA_TIME
 
 
-# The matches with kicks and no shoot-out score that Opta does not cover alone: extra_time.py settles the others.
-_TO_READ = """SELECT m.id, m.home_team_id, m.away_team_id, m.home_score, m.away_score,
-     num_nulls(m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et) = 4
+# Revisit a decision when the times or goals needed for the score after 90 can still arrive.
+_BARE = "num_nulls(m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et) = 4"
+_TO_READ = f"""SELECT m.id, m.home_team_id, m.away_team_id, m.home_score, m.away_score,
+     m.home_penalty_score, m.away_penalty_score, {_BARE}
    FROM core.matches m
    WHERE m.season_id = %(sid)s AND (%(mids)s::integer[] IS NULL OR m.id = ANY(%(mids)s)) AND m.status = 'finished' AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
-     AND m.home_penalty_score IS NULL AND m.away_penalty_score IS NULL
+     AND ((m.home_penalty_score IS NULL AND m.away_penalty_score IS NULL)
+          OR (m.home_penalty_score IS NOT NULL AND m.away_penalty_score IS NOT NULL AND {_BARE}))
      AND (%(days)s::integer IS NULL OR m.match_date >= current_date - %(days)s::integer)
      AND (m.source IS DISTINCT FROM 'opta' OR EXISTS (
        SELECT 1 FROM core.provider_ids o WHERE o.entity_type = 'match' AND o.provider = 'pitchapi' AND o.entity_id = m.id))
@@ -354,7 +363,8 @@ def _after_90(final, home, away, played, goals):
     if not played:
         return final, (None, None)
     sides = [[period for team, _minute, period in goals if team == side] for side in (home, away)]
-    if tuple(map(len, sides)) != final or any(period is None and (minute is None or minute > 90) for _team, minute, period in goals):
+    if len(goals) != sum(final) or tuple(map(len, sides)) != final or any(
+            period is None and (minute is None or minute > 90) for _team, minute, period in goals):
         return unknown
     return tuple(sum(period != "extra_time" for period in side) for side in sides), final
 
@@ -370,33 +380,38 @@ def _settle(conn, sid: int, rows, dry_run: bool) -> Counter:
            WHERE season_id = %s AND match_id = ANY(%s) AND event_type = 'goal' AND period IS DISTINCT FROM 'penalties'""", (sid, ids)).fetchall():
         goals.setdefault(mid, []).append(goal)
     writes = []
-    for mid, home, away, *final, bare in rows:
+    for mid, home, away, h, a, hp, ap, bare in rows:
         taken = kicks.get(mid, [])
         score = score_from_kicks(taken, home, away)
+        if hp is not None and score != (hp, ap):
+            continue
         if score is None:
             found["unproven"] += 1
             continue
-        minutes = [kick.minute for kick in taken]
-        played = played_extra_time(None if None in minutes else min(minutes))
-        at_90, after = _after_90(tuple(final), home, away, played, goals.get(mid, [])) if bare else ((None, None), (None, None))
+        played = played_extra_time(first_kick_minute([kick.minute for kick in taken]))
+        at_90, after = _after_90((h, a), home, away, played, goals.get(mid, [])) if bare else ((None, None), (None, None))
+        if hp is not None and at_90[0] is None:
+            continue
         writes.append((mid, *score, *at_90, *after))
     found["matches"] = len(writes)
     if writes and not dry_run:
         changed = {mid for mid, in conn.execute(
-            """UPDATE core.matches m
+            f"""UPDATE core.matches m
                SET home_penalty_score = n.hp, away_penalty_score = n.ap,
                    home_score_90 = coalesce(m.home_score_90, n.h90), away_score_90 = coalesce(m.away_score_90, n.a90),
                    home_score_et = coalesce(m.home_score_et, n.het), away_score_et = coalesce(m.away_score_et, n.aet)
                FROM unnest(%s::integer[], %s::smallint[], %s::smallint[], %s::smallint[], %s::smallint[], %s::smallint[], %s::smallint[])
                  AS n(id, hp, ap, h90, a90, het, aet)
-               WHERE m.id = n.id AND m.season_id = %s AND m.home_penalty_score IS NULL AND m.away_penalty_score IS NULL
+               WHERE m.id = n.id AND m.season_id = %s
+                 AND ((m.home_penalty_score IS NULL AND m.away_penalty_score IS NULL)
+                      OR (m.home_penalty_score = n.hp AND m.away_penalty_score = n.ap AND n.h90 IS NOT NULL AND {_BARE}))
                RETURNING m.id""", (*map(list, zip(*writes)), sid)).fetchall()}
         _bump_matches_tx(conn, changed, calculate=changed)
     return found
 
 
 def settle_shoot_outs(conn, *, recent_days: int | None = None, dry_run: bool = False, chunk_size: int = 500) -> dict[str, int]:
-    """Deduce the shoot-out scores the first source leaves out. `recent_days`: leave the older matches to the repair."""
+    """Deduce missing shoot-out and regulation scores. `recent_days` leaves older matches to the repair."""
     from .reconcile import _run_tx_with_retry
 
     total: Counter = Counter(matches=0, unproven=0)

@@ -99,11 +99,6 @@ html[data-theme="light"] {
   width: 212px;
   color: var(--ink);
 }
-/* Distant scores keep their width in the strip. The cards around the
-   starting match still size the row before the browser positions it. */
-.home-tick[data-later] {
-  content-visibility: auto;
-}
 .home-tick[data-tick] .home-tick-top::after {
   content: "";
   position: absolute;
@@ -863,10 +858,10 @@ a.home-tick-team:hover span:not(.crest),
   }
 }
 
-/* Only the stacked layout puts the third card far below the first screen.
-   In the wide grid the browser immediately sizes the next rows again. */
+/* Keep the stacked layout's existing off-screen deferral. In the wide grid
+   the next rows are close enough for the browser to size them twice. */
 @media (max-width: 979px) {
-  .home-bento > :nth-child(n + 3) {
+  .home-bento > :nth-child(n + 4) {
     content-visibility: auto;
     contain-intrinsic-size: auto 340px;
   }

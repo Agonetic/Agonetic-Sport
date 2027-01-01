@@ -1,6 +1,11 @@
 /** The bench is listed too. Load enough games with minutes, in pages of twelve. */
 export const RECENT_READ = 12;
 
+export const playedGames = (appearances, matchId) =>
+  appearances.filter(
+    (a) => a.matchId !== matchId && Number.isFinite(a.minutes) && a.minutes > 0,
+  );
+
 /** Pin subsequent pages to the first response. A new publication moves page boundaries, so restart the whole read once. */
 export async function readPlayerPages(read, params, options) {
   try {
@@ -31,10 +36,7 @@ async function readPages(
   for (
     let page = 2;
     page <= Math.min(pages, pageLimit) &&
-    appearances.filter(
-      (a) =>
-        a.matchId !== matchId && Number.isFinite(a.minutes) && a.minutes > 0,
-    ).length < count;
+    playedGames(appearances, matchId).length < count;
     page += 1
   ) {
     signal?.throwIfAborted?.();

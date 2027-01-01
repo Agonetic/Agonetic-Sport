@@ -1,16 +1,14 @@
 /* A player's last matches for the bubble of « Compositions » before the kick-off (FAILURE_MODES § 71): his season
  * read over every club competition, the matches he played, and four figures chosen by his line. */
 import { compactGeneration } from "./compact-reads.js";
-import { weightedMeanGrade } from "./grades.js";
+import { GRADE_SEASON_MINUTES, weightedMeanGrade } from "./grades.js";
 import { shortCompetition } from "./season-scope.js";
 import { activeLocale } from "../i18n/engine.js";
-
-import { RECENT_READ, readPlayerPages } from "./player-pages.js";
+import { RECENT_READ, playedGames, readPlayerPages } from "./player-pages.js";
+import { positionOf } from "../../../shared/player-profile.js";
 
 export { RECENT_READ };
 export const RECENT_MATCHES = 5;
-// A grade is shown from 20 minutes, as on the rest of the site.
-const GRADE_MINUTES = 20;
 // A clean sheet counts from 60 minutes on the pitch.
 const CLEAN_SHEET_MINUTES = 60;
 
@@ -24,11 +22,8 @@ export const LINE_LABEL = {
 /** The line of a PitchAPI position id (the API's positionLineSql), the attacking midfielder as a forward. */
 export function positionLine(id) {
   if (!Number.isInteger(id)) return null;
-  if (id === 0 || id === 11) return "G";
-  if (id === 1 || (id >= 30 && id < 40) || id === 51 || id === 59) return "D";
-  if (id === 2 || (id >= 50 && id < 80)) return "M";
-  if (id === 3 || (id >= 80 && id < 120)) return "A";
-  return null;
+  const group = positionOf({ positionId: id })?.group;
+  return group === "O" ? "A" : (group ?? null);
 }
 
 /** The season read of one player over every competition, newest first. */
@@ -63,19 +58,12 @@ const fr = (value, digits = 0) =>
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   });
-const has = (value) => typeof value === "number" && Number.isFinite(value);
+const has = Number.isFinite;
 
 /** The sum of a figure over the matches, or null when no match carries it. */
-function total(matches, ...keys) {
-  let seen = false,
-    sum = 0;
-  for (const m of matches)
-    for (const key of keys)
-      if (has(m[key])) {
-        seen = true;
-        sum += m[key];
-      }
-  return seen ? sum : null;
+function total(matches, key) {
+  const values = matches.map((m) => m[key]).filter(has);
+  return values.length ? values.reduce((sum, n) => sum + n) : null;
 }
 
 /** Sum two paired figures over matches carrying both, or null when no match does. */
@@ -125,6 +113,7 @@ function tilesOf(line, matches) {
   }
   if (line === "D") {
     const duels = paired(matches, "duelsWon", "duelsLost");
+    const actions = paired(matches, "tackles", "interceptions");
     return [
       // A share needs both parts: an unknown half is never read as zero.
       {
@@ -133,7 +122,7 @@ function tilesOf(line, matches) {
       },
       {
         label: "Tacles + interc.",
-        value: count(total(matches, "tackles", "interceptions")),
+        value: count(actions && actions[0] + actions[1]),
       },
       { label: "Dégagements", value: count(total(matches, "clearances")) },
       { label: "Passes réussies", value: passes },
@@ -191,8 +180,7 @@ export function recentForm(body, { playerId, matchId, positionId } = {}) {
     (a) => !playerId || !a.playerId || a.playerId === playerId,
   );
   const line = positionLine(positionId) || usualLine(own);
-  const played = own
-    .filter((a) => a.matchId !== matchId && has(a.minutes) && a.minutes > 0)
+  const played = playedGames(own, matchId)
     .sort(
       (a, b) =>
         String(b.date || "").localeCompare(String(a.date || "")) ||
@@ -202,17 +190,14 @@ export function recentForm(body, { playerId, matchId, positionId } = {}) {
   const matches = played.map((a) => ({
     ...a,
     competition: shortCompetition(a.leagueId, names.get(a.leagueId) || ""),
-    grade: has(a.grade) && a.minutes >= GRADE_MINUTES ? a.grade : null,
+    grade: has(a.grade) && a.minutes >= GRADE_SEASON_MINUTES ? a.grade : null,
   }));
   const graded = matches.filter((m) => m.grade != null);
   return {
     line,
     matches,
     minutes: matches.reduce((sum, m) => sum + m.minutes, 0),
-    grade: weightedMeanGrade(graded, {
-      minMinutes: GRADE_MINUTES,
-      weighted: true,
-    }),
+    grade: weightedMeanGrade(graded),
     tiles: matches.length ? tilesOf(line, matches) : [],
   };
 }

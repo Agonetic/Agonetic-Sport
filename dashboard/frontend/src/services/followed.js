@@ -6,7 +6,7 @@ import { cleanEntry } from "./research-storage.js";
 const KINDS = ["clubs", "players", "nations"];
 const FORM = 5;
 export const FOLLOWED_MATCHES = 6;
-/** Under these minutes a match has no grade, as on the rest of the site. */
+/** Follow shows no grade below this many minutes (F6). */
 const GRADE_MINUTES = 20;
 /** A chance is worth telling from here. */
 const TOLD = 0.01;

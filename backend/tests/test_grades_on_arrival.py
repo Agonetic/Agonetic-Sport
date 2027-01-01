@@ -802,6 +802,45 @@ class GradesOnArrivalTest(unittest.TestCase):
             with self.db.cursor() as cur:
                 cur.executemany("INSERT INTO agg.player_grade_editions VALUES (%s,%s,%s,%s,%s,%s)", editions)
 
+    def test_reference_ties_survive_a_round_trip(self):
+        # Ties need the same quantile midpoint after the references leave memory.
+        contributions = [0.0] * 45 + [1.0] * 10 + [2.0] * 15
+        original = self.power.grade_references([("winger", 1, 90, c) for c in contributions])
+        with self.calc.transaction(force_rollback=True):
+            self.power.write_grade_references(self.calc, 2025, original)
+            saved = self.power.read_grade_references(self.calc, 2025)
+        for c in sorted(set(contributions)):
+            with self.subTest(contribution=c):
+                self.assertEqual(self.power.match_index("winger", 1, c, saved),
+                                 self.power.match_index("winger", 1, c, original))
+        self.assertEqual(saved["roles"], original["roles"])
+        self.assertEqual(saved["spreads"], original["spreads"])
+        self.assertEqual(saved["quantiles"], original["quantiles"])
+
+    def test_arrival_after_the_year_closes_keeps_the_published_grades(self):
+        # Exercise every role and every match of the reference year in one pass.
+        now = datetime(2026, 8, 1, 16, tzinfo=timezone.utc)
+        x = self.db.execute
+        grades = """SELECT match_id, player_id, z, first_z, xmin FROM agg.player_match_grades
+                    WHERE season_id=2025 ORDER BY match_id, player_id"""
+        with self.db.transaction(force_rollback=True):
+            x("""UPDATE agg.power_runs SET started_at=%s, finished_at=%s
+                 WHERE kind='players' AND status='published' AND season_id=2025""",
+              (now - timedelta(hours=12), now - timedelta(hours=11)))
+            x("UPDATE core.player_match_stats SET updated_at=%s WHERE season_id=2025", (now - timedelta(minutes=20),))
+            x("SET LOCAL ROLE vega_calc")
+            before = x(grades).fetchall()
+            self.assertEqual(len(before), len(pairs()) * 2 * len(SQUAD))
+            done = self.step.refresh(self.db, now, window=timedelta(days=365), limit=len(pairs()))
+            self.assertEqual(done, {"matches": len(pairs()), "players": len(before)})
+            after = x(grades).fetchall()
+            self.assertEqual(len(after), len(before))
+            changed = [(a, b) for a, b in zip(before, after) if a != b]
+            self.assertEqual(len(changed), 0, changed[:3])
+            # The upsert ignores tiny movements. Check the actual candidates too.
+            staged = x("SELECT match_id, player_id, z FROM arrival_grades_now ORDER BY match_id, player_id").fetchall()
+            self.assertEqual(staged, [g[:3] for g in before])
+
     def test_69l_the_run_keeps_its_contribution_references(self):
         refs, rows = self.captured["refs"], self.captured["rows"]
         kept = self.power.read_contribution_refs(self.calc, 2026, self.year_run[0])

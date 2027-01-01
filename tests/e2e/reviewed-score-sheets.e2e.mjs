@@ -104,6 +104,21 @@ try {
   assert.doesNotMatch(await open("m_v0817161"), /Seul le résultat/);
   assert.match((await stats()).join(" "), /Cartons jaunes/i);
 
+  // The recorded injury interval overlaps a confirmed start. The
+  // opponent and the other Slovan absences still belong on this match.
+  await open("m_v0818673");
+  await tab("Compositions");
+  await xi.getByText("Blackman", { exact: true }).waitFor();
+  const absent = page.locator("li[data-kind] strong");
+  await absent.filter({ hasText: "V. Weiss" }).first().waitFor();
+  const names = await absent.allInnerTexts();
+  assert.ok(names.includes("Péter Varga"));
+  assert.ok(!names.includes("César Blackman"), "a starter cannot be absent");
+  // A scorer and an absent teammate sharing a surname are distinct people.
+  await open("m_v0817952");
+  await tab("Compositions");
+  await absent.filter({ hasText: "J. Šutalo" }).first().waitFor();
+
   // A real match ID alone cannot authorize an attachment.
   const path = "/api/matches/m_v0817768";
   // Use the browser summary for this control, so the server does not prefill the original teams.

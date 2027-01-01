@@ -311,6 +311,76 @@ class Database(unittest.TestCase):
                         if (a["window"], a["player"], a["club"]) == (day, player, club))
             self.assertEqual((last["fee"], last["loan"]), (None, False))
 
+    def test_disputed_fees_and_loans_leave_the_arrival_but_no_price_or_loan(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            day = date(2026, 1, 1)
+            arrivals = [a for a in signing.read_arrivals(self.db, TODAY) if a["five"] and a["window"] == day and a["fee"]]
+            loan, price = arrivals[:2]
+            x("""UPDATE core.player_transfers SET kind='loan', fee_eur=NULL
+                 WHERE player_id=%s AND to_team_id=%s AND transfer_date='2026-01-11'""", (loan["player"], loan["club"]))
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                 VALUES ('player','transfermarkt','new-key',%s)""", (price["player"],))
+            signing.daily(self.db, TODAY)
+            ids = [loan["player"], price["player"]]
+            query = """SELECT player_key,fee,loan FROM api.signing_arrivals
+                       WHERE opened_on='2026-01-01' AND player_key=ANY(%s)"""
+            expected = {ids[0]: (0.0, True), ids[1]: (price["fee"], False)}
+            def seen():
+                # The published values are real numbers in millions. Compare to the nearest euro.
+                return {p: (None if fee is None else round(fee, 6), is_loan) for p, fee, is_loan in x(query, (ids,))}
+            self.assertEqual(seen(), expected)
+            x("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at)
+                 VALUES ('player','transfermarkt','new-key',%s,'test',now())""", (arrivals[2]["player"],))
+            x("""INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                    release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+                 VALUES ('player','transfermarkt','retired',%s,'r','s',repeat('0',64),'forward','tier0a','opta','o','quarantined')""",
+              (loan["player"],))
+            for held in (True, False):
+                if not held:
+                    x("UPDATE ops.reep_links SET status='superseded' WHERE target_key='retired'")
+                    x("UPDATE ops.provider_links SET quarantined_at=NULL WHERE provider_key='new-key'")
+                wanted = dict.fromkeys(ids, (None, False)) if held else expected
+                with self.subTest(held=held, stage="before refit"):
+                    self.assertEqual(seen(), wanted)
+                with self.subTest(held=held, stage="calculation"):
+                    x("SET LOCAL ROLE vega_calc")
+                    recalculated = signing.read_arrivals(self.db, TODAY)
+                    x("RESET ROLE")
+                    self.assertEqual({a["player"]: (a["fee"], a["loan"]) for a in recalculated
+                                      if a["window"] == day and a["player"] in ids}, wanted)
+
+    def test_a_reevaluated_market_link_expires_the_shortlist_in_the_same_transaction(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            signing.daily(self.db, TODAY)
+            player, = self.one("""SELECT player_id FROM agg.signing_players WHERE data->>'league'='3'
+                                  AND NOT player_id=ANY(%s) ORDER BY 1 LIMIT 1""", self.ideas())
+            x("""INSERT INTO core.player_market_values(player_id,valued_at,value_eur,source,as_of)
+                 VALUES (%s,'2026-09-02',90000000,'transfermarkt','2026-09-02')""", (player,))
+            signing.refresh_ideas(self.db)
+            self.assertIn(player, self.ideas())
+            x("""INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                   release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+                 VALUES ('player','transfermarkt','old',%s,'r','s',repeat('0',64),'forward','tier0a','opta','o','active')""",
+              (player,))
+            self.assertIn(player, self.ideas())
+            for action, update, eligible in (
+                ("quarantine", "UPDATE ops.reep_links SET status='quarantined' WHERE target_key='old'", False),
+                ("release", "UPDATE ops.reep_links SET status='superseded' WHERE target_key='old'", True),
+                ("restored dispute", "UPDATE ops.reep_links SET status='quarantined' WHERE target_key='old'", False),
+                ("removed dispute", "DELETE FROM ops.reep_links WHERE target_key='old'", True),
+            ):
+                with self.subTest(action=action):
+                    x(update)
+                    self.assertEqual(self.ideas(), [])
+                    signing.refresh_ideas(self.db)
+                    self.assertEqual(self.ideas(), self.dearest())
+                    self.assertEqual(player in self.ideas(), eligible)
+                    written = self.one("SELECT xmin,ctid FROM agg.signing_models")
+                    signing.refresh_ideas(self.db)
+                    self.assertEqual(self.one("SELECT xmin,ctid FROM agg.signing_models"), written)
+
     def test_the_whole_calculation_and_its_rhythm(self):
         fitted, players, clubs = signing.daily(self.db, TODAY)
         self.assertGreaterEqual(fitted, SMALL["MIN_FIT"])

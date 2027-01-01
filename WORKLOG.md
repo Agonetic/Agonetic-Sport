@@ -589,3 +589,11 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - Two halves. The site's address is a DNS record (`beta` → `76.76.21.21`, that name alone). The API's reads and image copies come through the site for a visitor of `RELAY_COUNTRIES`, by a cookie and a script of the head; nothing changes for the others.
 - Vercel keeps what it relays, by default for a project of this age: a paid answer would have been served to everyone. `/relay/api` and `/relay/live` are never kept there; the distribution still checks each pass.
 - Not covered: the live score's socket (AppSync). The score is read again every 30 s. Other Russian providers and 4G are not measured, and some are said to cut `76.76.21.21` too.
+
+# Every chart follows the one art direction (1 January 2027, `claude/graphiques-une-regle`, on the beta first)
+
+- hugo chose, on an image of five real screens: « La couleur du club, le reste en gris ». `docs/DESIGN.md` holds the rule; this branch applies it to the home page, the page of a match before and after it, the pages of a player and a club, the competitions, the calendar, the rankings and the comparison of two players.
+- Shared now instead of redrawn per page: `--club` (ink when no club is set), `--chart-other`, `--chart-rest`, `--win` beside `--danger`, `--pitch` and `--pitch-line`. Some ten greens and reds written by hand are gone.
+- `useCrestColours(club)` with one argument gives `--club`; with two it still gives both sides, so a second club not loaded yet must be passed as `null`.
+- A yellow crest gives its next colour (`clubColour`): yellow cannot be read on paper and looks like a card.
+- Left for later, named in `docs/DESIGN.md`: the thin bars of a match's statistics, some tracks, the nations.

@@ -2,13 +2,13 @@
 export const leagueStyles = `
 .ls-head,
 .ls-section {
-  --ls-blue:light-dark(#2262aa,#8bbdff);
-  --ls-gold:light-dark(#975906,#edbf80);
-  --ls-green:light-dark(#096c50,#70dbad);
-  --ls-red:light-dark(#aa342d,#ff8980);
+  --ls-blue:var(--club);
+  --ls-gold:var(--chart-other);
+  --ls-green:var(--win);
+  --ls-red:var(--danger);
   --ls-line:color-mix(in srgb,var(--ink) 13%,transparent);
   --ls-tint:color-mix(in srgb,var(--ink) 5%,transparent);
-  --ls-art:linear-gradient(112deg,light-dark(#cee0f4,#223c59),light-dark(#f9fafc,#18191c) 70%);
+  --ls-art:linear-gradient(110deg,color-mix(in srgb,var(--ink) 10%,transparent),color-mix(in srgb,var(--ink) 4%,transparent));
   color:var(--ink-strong);font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;
 }
 .ls-head {
@@ -31,7 +31,6 @@ export const leagueStyles = `
 .ls-players {display:grid;grid-template-columns:minmax(0,1.42fr) minmax(0,1fr);gap:clamp(16px,2vw,30px)}
 .ls-heading {min-height:53px;justify-content:space-between;color:var(--muted)}
 .ls-section .ls-heading h2 {margin:0;color:var(--ink-strong);font-size:15px;letter-spacing:-.018em;font-weight:550;line-height:1.2}
-.ls-heading h2:before {content:"";width:6px;height:6px;border-radius:50%;background:var(--ls-green);flex:none}
 @media(max-width:1040px) {
   .ls-head {padding-inline:16px}
 }
@@ -51,8 +50,6 @@ export const leagueStyles = `
 :root .competitions-page .ls-section :is(.matchday-current,.matchday-next,.league-race-view,.ls-week) {background:transparent;border:0;border-top:1px solid var(--ls-line);border-radius:0;padding:0;min-width:0;margin:0;}
 :root .competitions-page .ls-section :is(.matchday-toolbar,.matchday-next-title,.league-race-view-head) {min-height:61px;padding:8px 0;margin:0;gap:8px;align-content:center;}
 :root .competitions-page .ls-section :is(.matchday-heading,.matchday-next-heading,.league-race-heading) {display:flex;align-items:center;gap:8px;font-size:15px;letter-spacing:-.018em;font-weight:550;line-height:1.2;}
-.ls-section :is(.matchday-heading,.matchday-next-heading,.league-race-heading):before {content:"";width:6px;height:6px;flex:none;border-radius:50%;background:var(--ls-blue);}
-.ls-section .matchday-next-heading:before {background:var(--ls-green)}
 :root .competitions-page .ls-section :is(.matchday-summary,.league-race-title .card-note) {margin:0 0 0 14px;font-weight:400;font-size:11px}
 :root .competitions-page .ls-section .league-race-table :is(td,th) {height:39px;border-radius:0;border-bottom:1px solid var(--ls-line);font-size:12px;line-height:1.3;padding:0 7px;font-weight:400;}
 :root .competitions-page .ls-section .league-race-table thead th {height:30px;background:color-mix(in srgb,var(--ink) 5%,var(--bg));font-size:11px;color:var(--muted);}
@@ -102,13 +99,12 @@ export const leagueStyles = `
 :root .competitions-page .ls-week .team-pitch {
   border-radius:9px;min-height:416px;flex:1;align-content:space-around;gap:16px;
   padding:26px 12px 22px;
-  background-color:light-dark(#e2ebe6,#101d1c);
-  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 150' preserveAspectRatio='none' fill='none' stroke='%237b9991' stroke-opacity='.44' stroke-width='.22'%3E%3Cpath d='M3 3h94v144H3zM3 75h94M22 3v23h56V3M37 3v8h26V3M22 147v-23h56v23M37 147v-8h26v8M40 26q10 9 20 0M40 124q10 -9 20 0'/%3E%3Ccircle cx='50' cy='75' r='12'/%3E%3C/svg%3E"),repeating-linear-gradient(0deg,#789e880a 0 8.33%,transparent 8.33% 16.66%);
+  background:var(--pitch) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 150' preserveAspectRatio='none' fill='none' stroke='%23808080' stroke-opacity='.5' stroke-width='.22'%3E%3Cpath d='M3 3h94v144H3zM3 75h94M22 3v23h56V3M37 3v8h26V3M22 147v-23h56v23M37 147v-8h26v8M40 26q10 9 20 0M40 124q10 -9 20 0'/%3E%3Ccircle cx='50' cy='75' r='12'/%3E%3C/svg%3E");
 }
 .ls-week .team-pitch-player {flex:1;max-width:118px}
 .ls-week .team-pitch-name {overflow-wrap:anywhere;white-space:normal;max-width:100%;font-size:12px}
 .ls-week .team-pitch-line {align-items:flex-start}
-.ls-week .team-pitch-avatar .rating-pill {right:-12px;bottom:-2px;font-size:10px;min-width:30px;height:18px;padding:0 4px;box-shadow:0 0 0 2px light-dark(#e2ebe6,#101d1c)}
+.ls-week .team-pitch-avatar .rating-pill {right:-12px;bottom:-2px;font-size:10px;min-width:30px;height:18px;padding:0 4px;box-shadow:0 0 0 2px var(--pitch)}
 @media(max-width:1040px) {
   .ls-players {grid-template-columns:1fr}
   :root .competitions-page .ls-week .team-pitch {min-height:465px}

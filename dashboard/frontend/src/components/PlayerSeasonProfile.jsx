@@ -69,6 +69,7 @@ import PlayerFaced from "./PlayerFaced.jsx";
 import { ACTION_MIN_MINUTES } from "../services/player-actions.js";
 import { MIN_HALF_MINUTES } from "../services/player-halves.js";
 import { chartTokens } from "./PlayerScoutCharts.jsx";
+import useCrestColours from "../hooks/useCrestColours.js";
 import scout from "./PlayerScout.module.css";
 import { profilesOfLevel, profileTeam } from "../services/player-cohort.js";
 import MessiGoats from "./MessiGoats.jsx";
@@ -180,6 +181,7 @@ function ProfileLayout({
 }) {
   const { t } = useI18n();
   const railRef = useRef(null);
+  const colour = useCrestColours(team);
   const fallbackUrl = id === MESSI_ID ? MESSI_PORTRAIT : undefined;
   const showIdentity = Boolean(identity.name);
   const data = usePlayerScoutData({
@@ -219,7 +221,7 @@ function ProfileLayout({
           actions={stripActions}
         />
       )}
-      <div className="player-page-stack ps-page">
+      <div className="player-page-stack ps-page" style={colour}>
         <style href="vega-player-report" precedence="profile">
           {playerStudyStyles}
         </style>

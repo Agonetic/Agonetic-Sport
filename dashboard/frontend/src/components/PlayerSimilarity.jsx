@@ -109,13 +109,13 @@ export default function PlayerSimilarity({ profile, cohorts }) {
  .ps-peer-scroll th:first-child{width:44%}
  .ps-peers .ps-peer-scroll button span{max-width:100%;min-width:0;display:block}
  .ps-peer-scroll small{display:block;color:var(--muted);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
- .ps-peers .ps-table tr[data-active=true] td{color:var(--ps-blue)}
+ .ps-peers .ps-table tr[data-active=true] td{color:var(--ink-strong)}
  .ps-peers [data-both] th{box-shadow:inset 2px 0 var(--ps-blue)}
  .ps-peers .ps-peer-focus{padding:10px 0;display:grid;gap:14px}
  .ps-peers .ps-peer-focus .ps-table{table-layout:fixed;overflow-wrap:anywhere}
  .ps-peers .ps-peer-focus .ps-table th:first-child{width:46%}
- .ps-peers .ps-peer-focus td:nth-child(2){color:var(--ps-blue)}
- .ps-peers .ps-peer-focus td:last-child{color:var(--ps-gold)}
+ .ps-peers .ps-peer-focus td:nth-child(2){color:var(--ink-strong)}
+ .ps-peers .ps-peer-focus td:last-child{color:var(--muted)}
  @media(max-width:640px){.ps-peers .ps-peer-scroll{max-height:256px}.ps-peers .ps-peer-scroll table{font-size:12px}.ps-peers .ps-peer-scroll th:first-child{width:40%}}
  `}</style>
       <section>

@@ -49,10 +49,11 @@ const styles = `
 .ps-context .psc-table :is(td,th):last-child{width:16%;padding-right:0}
 .ps-context .psc-table thead th{color:var(--muted);font-size:12px}
 .ps-context .psc-table small{display:block;color:var(--muted);font-size:11px;font-weight:400;margin-top:3px}
-.ps-context .psc-table tr>:nth-child(2){color:var(--ps-blue)}
-.ps-context .psc-table tr>:nth-child(3){color:var(--ps-gold)}
+.ps-context .psc-table tr>:nth-child(2){color:var(--ink-strong)}
+.ps-context .psc-table tr>:nth-child(3){color:var(--muted)}
 .ps-context .psc-table i{display:block;position:relative;margin:4px 0 1px;height:3px;background:var(--ps-tint)}
-.ps-context .psc-table i::before{content:"";position:absolute;inset-block:0;left:var(--start);width:var(--length);background:currentColor}
+.ps-context .psc-table i::before{content:"";position:absolute;inset-block:0;left:var(--start);width:var(--length);background:var(--chart-other)}
+.ps-context .psc-table tr>:nth-child(2) i::before{background:var(--club)}
 .ps-context .psc-note{color:var(--muted);display:block;font-size:11.5px;margin:9px 0 0}
 @container(max-width:520px){
  .ps-context .psc-table{font-size:12px}

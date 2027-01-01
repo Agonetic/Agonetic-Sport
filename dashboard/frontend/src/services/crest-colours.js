@@ -101,6 +101,15 @@ function themed({ h, s, l }) {
   return `light-dark(${shade(LIGHT)}, ${shade(DARK)})`;
 }
 
+// A yellow cannot be read on paper once it is dark enough: it turns to mud.
+const YELLOW = [38, 72];
+
+/** One club's colour on its charts: its crest's first that reads on the page, null without one (docs/DESIGN.md). */
+export function clubColour(colours) {
+  const colour = colours?.find(({ h }) => h < YELLOW[0] || h > YELLOW[1]);
+  return colour ? themed(colour) : null;
+}
+
 /**
  * The match page's `--home` and `--away` from the two crests' colours. A side left out keeps the
  * theme's colour. The away side never clashes with the home one: its first colour, its second,

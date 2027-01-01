@@ -5,22 +5,27 @@ import Icon from "./Icon.jsx";
 import { Media } from "./UI.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useBoxWidth from "../hooks/useBoxWidth.js";
+import useCrestColours from "../hooks/useCrestColours.js";
 import { officialRace } from "../services/home-race.js";
 import { usePointsTaken } from "../hooks/usePointsTaken.js";
 
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { ChartTip, clubLabel, FormDots, Kicker } from "./HomeCommon.jsx";
 import { shortCompetition } from "../services/home-insights.js";
-const RACE_COLORS = [
-  "var(--home-c1)",
-  "var(--home-c2)",
-  "var(--home-c3)",
-  "var(--home-c4)",
-  "var(--home-c5)",
-  "var(--home-c6)",
-];
 const RACE_SIZE = 6;
 const P = { l: 26, r: 30, t: 12, b: 22 };
+/** The crests at the lines' ends, moved apart so that two clubs on the same points are both read. */
+function crestHeights(ends, room, low) {
+  const order = ends.map((y, i) => ({ y, i })).sort((a, b) => a.y - b.y);
+  order.forEach((end, k) => {
+    if (k) end.y = Math.max(end.y, order[k - 1].y + room);
+  });
+  for (let k = order.length - 1, most = low; k >= 0; k--, most -= room)
+    order[k].y = Math.min(order[k].y, most);
+  const out = [];
+  for (const { y, i } of order) out[i] = y;
+  return out;
+}
 const playedOf = (team) =>
   Number.isFinite(team?.played) ? team.played : (team?.cumulative?.length ?? 0);
 
@@ -29,6 +34,11 @@ function RaceChart({ teams, played, focus, onFocus }) {
   const { t } = useI18n();
   const [day, setDay] = useState(null);
   const [container, width] = useBoxWidth(520);
+  // The club being read has its colour, the leader first; the others are the crowd behind it.
+  const lit = focus || teams[0]?.id;
+  const colour = useCrestColours(teams.find((team) => team.id === lit));
+  const inkOf = (team) =>
+    team.id === lit ? "var(--club)" : "var(--chart-rest)";
   const W = Math.max(280, width),
     H = Math.round(Math.max(198, Math.min(254, W * 0.56)));
   if (!teams.length)
@@ -63,6 +73,11 @@ function RaceChart({ teams, played, focus, onFocus }) {
   );
   const points = (t, j) =>
     t.cumulative[Math.min(j, t.cumulative.length) - 1] ?? 0;
+  const ends = crestHeights(
+    teams.map((team) => Y(team.points)),
+    17,
+    H - P.b - 2,
+  );
   function move(event) {
     const rect = event.currentTarget.getBoundingClientRect(),
       vx = ((event.clientX - rect.left) / rect.width) * W;
@@ -73,16 +88,15 @@ function RaceChart({ teams, played, focus, onFocus }) {
   const standings =
     day &&
     teams
-      .map((t, i) => ({
+      .map((t) => ({
         t,
-        i,
         played: t.cumulative.length,
         pending: day > t.cumulative.length,
         points: points(t, day),
       }))
       .sort((a, b) => b.points - a.points || b.played - a.played);
   return (
-    <div className="home-viz" ref={container}>
+    <div className="home-viz" ref={container} style={colour}>
       <svg
         className="home-race-chart"
         viewBox={`0 0 ${W} ${H}`}
@@ -136,10 +150,10 @@ function RaceChart({ teams, played, focus, onFocus }) {
             className="home-guide"
           />
         )}
-        {teams.map((t, i) => {
-          const dim = focus && focus !== t.id;
-          return (
-            <g key={t.id} className={dim ? "is-dim" : ""}>
+        {[...teams]
+          .sort((a, b) => (a.id === lit) - (b.id === lit))
+          .map((t) => (
+            <g key={t.id}>
               <path
                 d={[0, ...t.cumulative]
                   .map(
@@ -148,39 +162,42 @@ function RaceChart({ teams, played, focus, onFocus }) {
                   )
                   .join("")}
                 fill="none"
-                stroke={RACE_COLORS[i]}
-                strokeWidth={focus === t.id || (!focus && i === 0) ? 2.8 : 1.8}
+                stroke={inkOf(t)}
+                strokeWidth="2"
                 strokeLinejoin="round"
                 onPointerEnter={() => onFocus(t.id)}
                 onPointerLeave={() => onFocus(null)}
-              />
-              <circle
-                cx={X(t.cumulative.length)}
-                cy={Y(t.points)}
-                r="3.5"
-                fill={RACE_COLORS[i]}
               />
               {day && day <= t.cumulative.length && (
                 <circle
                   cx={X(day)}
                   cy={Y(points(t, day))}
                   r="3"
-                  fill={RACE_COLORS[i]}
+                  fill={inkOf(t)}
                 />
               )}
             </g>
-          );
-        })}
+          ))}
       </svg>
+      {teams.map((team, i) => (
+        <span
+          key={team.id}
+          className="home-race-end"
+          style={{ top: `${(ends[i] / H) * 100}%` }}
+          aria-hidden="true"
+        >
+          <Media defer name={team.name} url={team.imageUrl} className="crest" />
+        </span>
+      ))}
       {standings && (
         <ChartTip x={(X(day) / W) * 100} y={(Y(standings[0].points) / H) * 100}>
           <b>{t("common.matchday", { day })}</b>
-          {standings.map(({ t: team, i, played, pending, points: pts }) => (
+          {standings.map(({ t: team, played, pending, points: pts }) => (
             <span
               className={`home-tip-row${pending ? " is-pending" : ""}`}
               key={team.id}
             >
-              <i style={{ background: RACE_COLORS[i] }} />
+              <i style={{ background: inkOf(team) }} />
               {clubLabel(team.name)}
               <b>
                 {pts} {t("common.pts")}
@@ -326,7 +343,7 @@ export default function TitleRace({ tables, competitions, initial }) {
               return (
                 <Link
                   key={team.id}
-                  className={`home-race-row${focus && focus !== team.id ? " is-dim" : ""}`}
+                  className="home-race-row"
                   href={f.href("/clubs/", { id: team.id })}
                   prefetch={false}
                   onPointerEnter={() => setFocus(team.id)}
@@ -334,7 +351,6 @@ export default function TitleRace({ tables, competitions, initial }) {
                   onFocus={() => setFocus(team.id)}
                   onBlur={() => setFocus(null)}
                 >
-                  <i style={{ background: RACE_COLORS[i] }} />
                   <Media
                     defer
                     name={team.name}
@@ -443,9 +459,16 @@ const styles = /* CSS */ `
   color: var(--muted);
   font-size: var(--text-xs);
 }
-.home-race g.is-dim,
-.home-race-row.is-dim > i {
-  opacity: 0.3;
+.home-race-end {
+  position: absolute;
+  right: 4px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.home-race-end .crest {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 :root .home-page .home-tabs {
@@ -550,7 +573,7 @@ const styles = /* CSS */ `
     text-align: center;
   }
   .home-race-row {
-    grid-template-columns: 4px 24px minmax(0, 1fr) var(--form-width) var(
+    grid-template-columns: 24px minmax(0, 1fr) var(--form-width) var(
         --points-width
       );
     min-height: 43px;
@@ -559,17 +582,12 @@ const styles = /* CSS */ `
     border-top: 1px solid var(--border);
     border-bottom: 0;
   }
-  .home-race-row > i {
-    height: 20px;
-    width: 3px;
-    border-radius: 0;
-  }
   .home-race-row .crest {
     width: 24px;
     height: 24px;
   }
   .home-race-pts {
-    grid-column: 5;
+    grid-column: 4;
     display: grid;
     text-align: right;
   }

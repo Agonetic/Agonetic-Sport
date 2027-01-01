@@ -163,7 +163,7 @@
 
 .status {
   margin: 8px 0 0;
-  color: light-dark(#13804f, #5cc28f);
+  color: var(--win);
   font-size: var(--text-xs);
   font-weight: 550;
 }

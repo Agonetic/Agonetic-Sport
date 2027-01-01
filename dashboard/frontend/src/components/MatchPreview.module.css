@@ -40,11 +40,11 @@
 }
 .pill[data-result="V"] {
   background: color-mix(in srgb, #5cc28f 20%, transparent);
-  color: light-dark(#13804f, #5cc28f) !important;
+  color: var(--win) !important;
 }
 .pill[data-result="D"] {
   background: color-mix(in srgb, #ff8a80 18%, transparent);
-  color: light-dark(#c2382d, #ff8a80) !important;
+  color: var(--danger) !important;
 }
 
 /* ------------------------------------------------------------------ pairs */
@@ -121,14 +121,14 @@
 }
 
 .confBadge[data-level="low"] .confBars b:nth-child(1) {
-  background: light-dark(#b47000, #e5b857);
+  background: var(--ink-strong);
 }
 .confBadge[data-level="medium"] .confBars b:nth-child(1),
 .confBadge[data-level="medium"] .confBars b:nth-child(2) {
-  background: light-dark(#13804f, #5cc28f);
+  background: var(--ink-strong);
 }
 .confBadge[data-level="high"] .confBars b {
-  background: light-dark(#13804f, #5cc28f);
+  background: var(--ink-strong);
 }
 
 .verdictHeadline {
@@ -195,7 +195,7 @@
 }
 .chip[data-ok]::before {
   content: "✓ ";
-  color: light-dark(#13804f, #5cc28f);
+  color: var(--win);
 }
 .chip:not([data-ok])::before {
   content: "– ";
@@ -257,7 +257,7 @@
 }
 
 .thanks {
-  color: light-dark(#13804f, #5cc28f);
+  color: var(--win);
   font-style: normal;
   font-weight: 600;
 }
@@ -539,15 +539,11 @@
   border-radius: 3px;
   background: var(--muted);
 }
-.form {
-  --form-for: light-dark(#2262aa, #8bbdff);
-  --form-against: light-dark(#975906, #edbf80);
-}
 .legend i[data-up] {
-  background: var(--form-for);
+  background: linear-gradient(90deg, var(--home) 50%, var(--away) 50%);
 }
 .legend i[data-down] {
-  background: var(--form-against);
+  background: var(--chart-other);
 }
 .formPair {
   display: grid;
@@ -594,7 +590,7 @@
   white-space: nowrap;
 }
 .clinicalBadge[data-tone="good"] b {
-  color: light-dark(#13804f, #5cc28f);
+  color: var(--win);
 }
 .clinicalBadge[data-tone="bad"] b {
   color: var(--danger);
@@ -632,7 +628,6 @@
 .formTargets button[aria-pressed="true"] {
   color: var(--ink-strong);
   border-color: var(--c);
-  background: var(--surface-subtle);
 }
 .formRead {
   color: var(--muted);
@@ -643,10 +638,10 @@
   font-size: 13px;
 }
 .formRead:last-child span:first-child b {
-  color: var(--form-for);
+  color: var(--c);
 }
 .formRead:last-child span:nth-child(2) b {
-  color: var(--form-against);
+  color: var(--muted);
 }
 .none {
   margin: 0;
@@ -687,8 +682,8 @@
   white-space: nowrap;
   padding: 1px 7px;
   border-radius: 999px;
-  background: color-mix(in srgb, light-dark(#b47000, #e5b857) 18%, transparent);
-  color: light-dark(#9a5d00, #e5b857);
+  background: color-mix(in srgb, var(--warning-ink) 18%, transparent);
+  color: var(--warning-ink);
   font-style: normal;
   font-weight: 650;
 }
@@ -848,7 +843,7 @@
   text-align: center !important;
 }
 .xposCell {
-  color: light-dark(#0d8f7e, #2dd4bf);
+  color: var(--ink-strong);
   font-weight: 650;
 }
 
@@ -907,7 +902,7 @@
 }
 
 .dumbConn[data-tone="over"] {
-  background: color-mix(in srgb, light-dark(#0d8f7e, #2dd4bf) 60%, transparent);
+  background: color-mix(in srgb, var(--win) 55%, transparent);
 }
 
 .dumbDot {
@@ -924,7 +919,8 @@
 }
 
 .dumbXpos {
-  background: light-dark(#0d8f7e, #2dd4bf);
+  border: 1.5px solid var(--ink-strong);
+  background: var(--bg);
 }
 
 .dumbLegend {
@@ -1161,9 +1157,6 @@
   .slice .club {
     white-space: normal;
     overflow-wrap: anywhere;
-  }
-  .formChart text {
-    font-size: 16px;
   }
   :global(:root .workspace .match-detail)
     .preview

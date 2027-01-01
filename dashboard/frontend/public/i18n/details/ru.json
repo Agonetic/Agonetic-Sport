@@ -400,7 +400,7 @@
   "club.kpi.forMinusAgainst": "за минус против",
   "club.kpi.goalsPerMatch": "{gf} – {ga} / матч",
   "club.lastMatches.allMatches": "Все матчи",
-  "club.lastMatches.text": "Все турниры · полосы: свой xG (синий) и соперника (оранжевый)",
+  "club.lastMatches.text": "Все турниры · полосы: свой xG (цвет клуба) и соперника (серый)",
   "club.lastMatches.title": "Последние матчи",
   "club.leagueMedian": "Медиана лиги",
   "club.leagueTable.actual": "Факт",

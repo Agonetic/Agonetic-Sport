@@ -223,8 +223,8 @@ html:has(.home-page) .modal-close:hover {
   line-height: 1;
 }
 :root .home-page .home-grade[data-high] {
-  background: light-dark(rgb(20 147 91 / 0.14), rgb(46 211 154 / 0.16));
-  color: var(--home-win);
+  background: var(--pill-fill);
+  color: var(--pill-ink);
 }
 :root .home-page .home-week-list > .phone-fold-toggle {
   width: 100%;

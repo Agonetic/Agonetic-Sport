@@ -5,7 +5,7 @@ import Icon from "./Icon.jsx";
 import { useFootball } from "../hooks/FootballContext.jsx";
 import { isNumber } from "../services/format.js";
 import { Modal, Media, Segments, Skeleton } from "./UI.jsx";
-import { GRADE_HIGH, GRADE_LOW, matchGrade10 } from "../services/grades.js";
+import { matchGrade10 } from "../services/grades.js";
 import PlayerData from "./PlayerData.jsx";
 import MessiGoats from "./MessiGoats.jsx";
 import {
@@ -237,10 +237,7 @@ export function PlayerDialog() {
               </p>
             </div>
             {isNumber(row.grade) && (
-              <div
-                className={`pc-rating${row.grade >= GRADE_HIGH ? " is-high" : row.grade < GRADE_LOW ? " is-low" : ""}`}
-                title={td("player.dialog.gradeTitle")}
-              >
+              <div className="pc-rating" title={td("player.dialog.gradeTitle")}>
                 <strong>
                   {formatLocalizedNumber(matchGrade10(row.grade), 1, locale)}
                 </strong>

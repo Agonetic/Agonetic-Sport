@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  clubColour,
   crestColours,
   matchColours,
 } from "../dashboard/frontend/src/services/crest-colours.js";
@@ -64,4 +65,12 @@ test("R24 two sides: clash, fallbacks and the lightness of each theme", () => {
   vars = matchColours([{ h: 235, s: 0.7, l: 0.4 }], [{ h: 235, s: 0.7, l: 0.4 }]);
   assert.match(vars["--away"], /^light-dark\(hsl\(55 /);
   assert.deepEqual(matchColours(null, undefined), {});
+});
+
+test("DC-4 one club's charts take its crest's first colour that reads on the page, and ink without one", () => {
+  const gold = { h: 50, s: 0.8, l: 0.5 }, blue = { h: 210, s: 0.8, l: 0.3 };
+  assert.equal(clubColour([gold, blue]), "light-dark(hsl(210 80% 34%), hsl(210 80% 62%))");
+  assert.equal(clubColour([gold]), null);
+  assert.equal(clubColour([]), null);
+  assert.equal(clubColour(undefined), null);
 });

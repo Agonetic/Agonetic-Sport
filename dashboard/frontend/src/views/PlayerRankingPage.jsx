@@ -635,7 +635,6 @@ function PlayerFocus({
               player
               key={row.playerId}
               entry={row}
-              medal={rival ? i + 1 : row.rank}
               href={f.href("/joueurs/", { id: row.playerId })}
               subtitle={
                 <>

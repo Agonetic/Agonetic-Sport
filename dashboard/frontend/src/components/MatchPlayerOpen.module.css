@@ -117,7 +117,7 @@
 .subMinute {
   min-width: 40px;
   white-space: nowrap;
-  color: light-dark(#0f8a5f, #86efac);
+  color: var(--win);
   font-size: var(--text-sm);
   font-weight: 650;
   font-variant-numeric: tabular-nums;

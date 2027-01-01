@@ -129,12 +129,12 @@
 }
 
 .good {
-  color: light-dark(#13804f, #5cc28f);
+  color: var(--win);
   font-weight: 600;
 }
 
 .mid {
-  color: light-dark(#b47000, #e5b857);
+  color: var(--warning-ink);
   font-weight: 600;
 }
 

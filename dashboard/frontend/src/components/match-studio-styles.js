@@ -32,18 +32,18 @@ export const studioStyles = /* css */ `
 .mx-key,.mx-teams,.mx-kind {justify-content:flex-start; flex-wrap:wrap; gap:6px 16px}
 .mx-key,.mx-caption,.mx-warning {color:var(--muted); font-size:12px}
 .mx-key span,.mx-leaders h3,.mx-teams button,.mx-kind button {display:inline-flex; align-items:center; gap:6px}
-.mx-key span:before,.mx-leaders h3:before,.mx-steps b:before {
+.mx-key span:before,.mx-steps b:before {
   content:"";width:8px;height:8px; display:inline-block;flex:none; background:var(--mx-team);border-radius:50%;
 }
 .mx-caption {flex-wrap:wrap;min-height:32px;margin-top:3px}
 .mx-caption b,.mx-row b {color:var(--ink-strong);font-weight:550}
-.mx-field {aspect-ratio:105/68; position:relative; background:var(--ms-pitch);isolation:isolate}
-.mx-lines,.mx-arrows {position:absolute; inset:0; width:100%;height:100%; pointer-events:none; color:var(--ms-pitch-line)}
-.mx-lines {border:1px solid var(--ms-pitch-line)}
+.mx-field {aspect-ratio:105/68; position:relative; background:var(--pitch);isolation:isolate}
+.mx-lines,.mx-arrows {position:absolute; inset:0; width:100%;height:100%; pointer-events:none; color:var(--pitch-line)}
+.mx-lines {border:1px solid var(--pitch-line)}
 .mx-cells {display:grid;grid-template-columns:repeat(8,1fr);grid-template-rows:repeat(6,1fr);gap:2px;background:var(--bg)}
 .mx-cells button {
   position:relative; min-width:0; padding:0;border:0;border-radius:2px; font-weight:550;
-  background:color-mix(in srgb,var(--mx-team) var(--shade),var(--ms-pitch));
+  background:color-mix(in srgb,var(--mx-team) var(--shade),var(--pitch));
   color:var(--ink-strong); font-size:clamp(11px,1vw,15px);
 }
 .mx-cells .mx-lines {opacity:.72}
@@ -92,7 +92,7 @@ export const studioStyles = /* css */ `
 .mx-teams button[aria-pressed=true],.mx-kind button[aria-pressed=true] {border-color:var(--ms-blue);color:var(--ink-strong)}
 .mx-press [data-kind=recovery] {--mark:var(--ms-blue);--radius:50%}
 .mx-press [data-kind=tackle] {--mark:var(--ms-gold)}
-.mx-press [data-kind=intercept] {--mark:var(--ms-green);--rotate:45deg}
+.mx-press [data-kind=intercept] {--mark:var(--ms-blue);--rotate:45deg}
 .mx-kind button:not([data-kind=all]):before,.mx-defence button i {
   content:""; display:block; background:var(--mark); height:9px; width:9px; border-radius:var(--radius,1px);
   transform:rotate(var(--rotate,0deg))
@@ -102,7 +102,7 @@ export const studioStyles = /* css */ `
   display:grid;place-items:center;position:absolute;transform:translate(-50%,-50%);border:0;
   background:none;width:20px;height:20px;padding:0;border-radius:50%
 }
-.mx-defence button i,.mx-route button i {box-shadow:0 0 0 1.5px var(--ms-pitch)}
+.mx-defence button i,.mx-route button i {box-shadow:0 0 0 1.5px var(--pitch)}
 .mx-field:not(.mx-cells) button:is([aria-pressed=true],:focus-visible,:hover) {
   box-shadow:0 0 0 1.5px var(--ink-strong); z-index:1
 }

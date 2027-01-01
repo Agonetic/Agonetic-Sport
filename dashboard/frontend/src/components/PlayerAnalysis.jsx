@@ -175,7 +175,7 @@ function Finishing({ spread, goals }) {
                 y={y(p)}
                 height={H - 20 - y(p)}
                 rx={Math.min(3, bw / 3)}
-                fill={k >= goals ? "var(--an-plus)" : "var(--an-soft)"}
+                fill={k >= goals ? "var(--an-a)" : "var(--an-soft)"}
                 data-tip={`${td("analysis.player.goalsCount", { goals: k })}\n${percent(p, 1)}`}
               />
             ))}

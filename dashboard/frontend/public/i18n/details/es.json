@@ -386,7 +386,7 @@
   "club.kpi.forMinusAgainst": "a favor menos en contra",
   "club.kpi.goalsPerMatch": "{gf} – {ga} / partido",
   "club.lastMatches.allMatches": "Todos los partidos",
-  "club.lastMatches.text": "Todas las competiciones · barras: xG a favor (azul) y en contra (naranja)",
+  "club.lastMatches.text": "Todas las competiciones · barras: xG a favor (color del club) y en contra (gris)",
   "club.lastMatches.title": "Últimos partidos",
   "club.leagueMedian": "Mediana de la liga",
   "club.leagueTable.actual": "Real",

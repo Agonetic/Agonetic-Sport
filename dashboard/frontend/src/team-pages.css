@@ -230,10 +230,10 @@ html[data-theme="light"] {
   font-size: 12px;
 }
 :root .team-page .team-fig small.team-fig-up {
-  color: light-dark(#13804c, #47c98a);
+  color: var(--win);
 }
 :root .team-page .team-fig small.team-fig-down {
-  color: light-dark(#c0272d, #f06a6e);
+  color: var(--danger);
 }
 
 /* ----------------------------------------------------------------- the tabs: the home's track, centred */

@@ -1,5 +1,5 @@
 import { matchTimeline } from "./match-gaps.js";
-import { periodKey, placeOf } from "./match-clock.js";
+import { periodKey, placeOf, restartChange } from "./match-clock.js";
 import { onPitch, shotBlocked } from "./match-shots.js";
 import { withoutCompanionReds } from "../../../shared/player-discipline.js";
 /**
@@ -22,7 +22,7 @@ export function boardClock(row, extra = false) {
     end = END[key] ?? (placeOf(row) === "first" ? 45 : undefined);
   const added =
     minuteAdded || minute_added || (minute > end ? minute - end : 0);
-  if (end === 90 && minute <= 45) return 45.95;
+  if (restartChange(row) || (end === 90 && minute <= 45)) return 45.95;
   if (key === "extrasecondhalf" && minute <= 105) return 105.95;
   if (end > 90 && minute <= 90) return 90.95;
   const followed = end === 45 || end === 105 || (end === 90 && extra);
@@ -164,7 +164,11 @@ export function boardMoments(
         : null,
     });
   });
-  return moments.sort((a, b) => a.at - b.at);
+  // At the first tick of the second half, put the new eleven on before any shot.
+  return moments.sort(
+    (a, b) =>
+      a.at - b.at || Number(restartChange(b)) - Number(restartChange(a)),
+  );
 }
 
 export const boardEnd = (moments, extra) => {

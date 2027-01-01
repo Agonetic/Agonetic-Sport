@@ -29,6 +29,23 @@ const match = { home: { id: "h" }, away: { id: "a" } };
 const shot = (id, over) => ({ id, side: "home", minute: 10, period: "FirstHalf", playerId: "p1", player: "One", shotXg: 0.2, onTarget: true, ...over });
 const review = (rows, spots = {}) => ({ rows, sources: new Map(rows.map((r) => [r.id, spots[r.id] || { x: 95, y: 34 }])) });
 
+test("SH-25: the restart substitute is on the pitch for his first shot, even when the second half starts at 45", () => {
+  const player = { id: "p1", name: "One", x: 0.1, y: 0.5 };
+  const lineup = { starters: [player] };
+  const change = { team_id: "h", event_type: "substitution", minute: 46, player, sub_in_player: { id: "p2", name: "Two" } };
+  const last = boardClock({ period: "FirstHalf", minute: 45, minuteAdded: 15 });
+  for (const minute of [45, 46]) {
+    const goal = shot("2", { minute, period: "SecondHalf", goal: true, playerId: "p2", score: "1–0" });
+    const moments = boardMoments(match, review([goal]), [change]);
+    const at = (time) => elevenAt(lineup, moments, "home", time).map(p => [p.player.id, p.goals]);
+    assert.deepEqual(at(last), [["p1", 0]]);
+    assert.deepEqual(at(boardClock(goal)), [["p2", 1]]);
+    assert.deepEqual(moments.map(m => m.kind), ["change", "goal"]);
+  }
+  assert.ok(boardClock({ ...change, period: "first_half" }) < last);
+  assert.ok(boardClock({ ...change, minute_added: 2 }) < last);
+});
+
 test("the board awards the earlier goal first across both added-time encodings", () => {
   const finished = { home: { id: "h", score: 1 }, away: { id: "a", score: 1 } };
   for (const [period, end] of [["first_half", 45], ["second_half", 90], ["extra_first_half", 105], ["extra_second_half", 120]]) {

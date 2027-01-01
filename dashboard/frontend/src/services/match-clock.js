@@ -18,12 +18,24 @@ const addedOf = (e) => e.minuteAdded ?? e.minute_added ?? 0;
 // Before 60, only the first half has added time.
 const isAdded = (e) => e.minute <= 60 && addedOf(e) > 0;
 
+// Minute-only feeds normally list changes at the break at 46 (PN-134).
+// Use this for display order only. It doesn't establish a half for totals.
+export const restartChange = (e) =>
+  e.minute === 46 &&
+  !e.period &&
+  !e.firstHalf &&
+  !isAdded(e) &&
+  (e.kind === "sub" ||
+    e.kind === "change" ||
+    (e.event_type ?? e.type) === "substitution");
+
 // Without a period, the likeliest half for the minute.
 export function periodRank(e) {
   const key = periodKey(e.period);
   if (key === "extratime" && e.minute >= 120) return 4;
   if (RANK[key]) return RANK[key];
   if (!Number.isFinite(e.minute)) return undefined;
+  if (restartChange(e)) return 2;
   if (e.minute <= 46 || isAdded(e)) return 1;
   return e.minute <= 90 ? 2 : 3;
 }
@@ -42,16 +54,20 @@ export function halfOf(e) {
   return place === "first" || place === "second" ? place : "other";
 }
 
-/** An event's minute on the clock of the whole match, where a half stops at its end: 45 for 45+7, 90 for 90+4. */
+/** A half stops at its end on the whole-match axis. The restart is the 45 mark even when labelled 46′. */
 export const clockOf = (e) =>
-  Math.min(
-    e.minute,
-    periodKey(e.period) === "extrafirsthalf"
-      ? 105
-      : ({ first: 45, second: 90, extra: 120 }[placeOf(e)] ?? Infinity),
-  );
+  restartChange(e)
+    ? 45
+    : Math.min(
+        e.minute,
+        periodKey(e.period) === "extrafirsthalf"
+          ? 105
+          : ({ first: 45, second: 90, extra: 120 }[placeOf(e)] ?? Infinity),
+      );
 
 function orderInPeriod(e) {
+  // The incoming player can already score at 45 or 46 on the new clock.
+  if (restartChange(e)) return [45, -1];
   // With no split between extra halves, 107 could mean 105+2 or
   // the second minute after the break. Preserve feed order in this range.
   if (periodKey(e.period) === "extratime" && e.minute >= 105 && e.minute < 120)

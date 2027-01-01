@@ -1,4 +1,4 @@
-// The half of an event on the site (docs/FAILURE_MODES_SITE_HALVES.md, SH-1 to SH-23). Written before the code.
+// The half of an event on the site (docs/FAILURE_MODES_SITE_HALVES.md, SH-1 to SH-25). Written before the code.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { gameStates } from "../dashboard/frontend/src/services/club-game-states.js";
@@ -373,4 +373,19 @@ test("SH-19, SH-21: the xG chart of a match without a review", async () => {
   assert.match(draw(shot(20, "first_half", H), shot(93, "extra_time", H)), /data-extra-time/);
   const one = (html) => html.split("<circle").length - 1;
   assert.equal(one(draw(...KICKS)), one(draw(...KICKS.slice(0, 2))));
+});
+
+test("SH-25 keeps the phase of a restart substitution unconfirmed", () => {
+  for (const shape of [{ type: "substitution" }, { event_type: "substitution" }, { kind: "sub" }]) {
+    const change = { ...shape, minute: 46, period: null };
+    assert.deepEqual([placeOf(change), halfOf(change), clockOf(change), minuteOf(change)], ["second", null, 45, 46]);
+    assert.equal(placeOf({ ...change, minuteAdded: 1 }), "first");
+    assert.equal(placeOf({ ...change, minute_added: 2 }), "first");
+    assert.equal(placeOf({ ...change, period: "FirstHalf" }), "first");
+    assert.equal(placeOf({ ...change, minute: 45 }), "first");
+  }
+  for (const type of ["goal", "yellow_card", "red_card"]) {
+    const event = { type, minute: 46 };
+    assert.deepEqual([placeOf(event), halfOf(event)], ["first", null]);
+  }
 });

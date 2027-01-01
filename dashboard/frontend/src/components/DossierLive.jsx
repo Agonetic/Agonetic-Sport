@@ -3,6 +3,7 @@
 // crests, the kick-off at the reader's hour, and the link to pass on. The rest is the server's (views/DossierPage.jsx).
 import { useState } from "react";
 import useCrestColours from "../hooks/useCrestColours.js";
+import { firstOfMonth } from "../i18n/french-usage.js";
 import {
   formatClock,
   formatLocalizedDate,
@@ -30,16 +31,15 @@ const LONG = {
 /** Without its hour, a match has its day alone, the same everywhere. */
 export function Kickoff({ date, kickoff, locale }) {
   const timeZone = useVisitorTimeZone();
-  if (!kickoff)
-    return (
-      <time dateTime={date}>
-        {formatLocalizedDate(date, locale, { ...LONG, timeZone: "UTC" })}
-      </time>
+  const dayOf = (value, zone) =>
+    firstOfMonth(
+      formatLocalizedDate(value, locale, { ...LONG, timeZone: zone }),
+      locale,
     );
+  if (!kickoff) return <time dateTime={date}>{dayOf(date, "UTC")}</time>;
   return (
     <time dateTime={kickoff}>
-      {formatLocalizedDate(kickoff, locale, { ...LONG, timeZone })},{" "}
-      {formatClock(kickoff, locale, timeZone)}
+      {dayOf(kickoff, timeZone)}, {formatClock(kickoff, locale, timeZone)}
     </time>
   );
 }

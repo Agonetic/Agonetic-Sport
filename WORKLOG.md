@@ -65,6 +65,14 @@
 - The list is `ASSISTANT_CLOSED` (`dashboard/shared/assistant-plans.js`), Russia alone. The plugins stay open: the model is the reader's own, and their requests come from its maker's servers, without the reader's country.
 - hugo is in Moscow: without a VPN he no longer sees Agon on the beta either.
 
+# A match dossier read again on real ones (1 January 2027, `claude/dossiers-match`)
+
+Two dossiers written by Agon on the beta (Brest – Marseille, Lens – PSG) were checked figure by figure: none was wrong. What was:
+
+- The shots came from other matches than the form beside them: an own goal, without xG, took its match out. Both now take the same six; a cup match without the clubs' xG takes that of its shots (`backend/assistant/FAILURE_MODES.md`, D14).
+- « Trophee Champions », « 1 janvier », « qu'1 but », « victoires de Auxerre », straight apostrophes: written as French does.
+- On a phone, a share of 20 % touched the next one; a first place hid the start of its axis.
+
 # Agon prepares a match: a page to share (31 December 2026, `claude/dossiers-match`)
 
 - Question (owner): five ideas to make Agon do more, « lance les 5 points ». This is the second: « Prépare-moi Brest – Marseille » gives a real page to share, with the form, the absent, the key players, the shots on the pitch and the forecast.

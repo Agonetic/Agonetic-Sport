@@ -81,6 +81,9 @@ function figureOf(given) {
   const range = minutesOf(given);
   const ranked = measures.filter((one) => one.isRanked);
   const isOneStat = measures.every((one) => one.key === measures[0].key);
+  // The site puts a comparison in a table (components/AssistantComparison.jsx); here, one criterion at a time.
+  const isCompared = isComparison(given);
+  const compared = given.kind === "club" ? copy.comparison.clubs : copy.comparison;
   const state = { measure: ranked[0], minutes: range?.min ?? 0, shown: FIRST };
 
   const whole = new Intl.NumberFormat(locale);
@@ -97,16 +100,22 @@ function figureOf(given) {
   const played = () => say(copy.minutes, { count: whole.format(state.minutes) });
   const matches = new Intl.PluralRules(locale);
   const figureOf = (one, row) => shiftOf(one, row, (value) => textOf(one, value));
+  /** Its place among the players of the position, or the clubs: null for a figure that has none. */
+  const placeOf = (row) => row.ranks?.[given.measures.findIndex(({ key }) => key === state.measure.key)];
   /** The figures of a line that its bar does not say. */
   const othersOf = (row) => [
+    placeOf(row) != null && say(compared.better, { share: new Intl.NumberFormat(locale, { style: "percent" }).format(placeOf(row) / 100) }),
     row.matches != null && say(copy.match[matches.select(row.matches)] ?? copy.match.other, { count: whole.format(row.matches) }),
     row.minutes != null && say(copy.played, { count: whole.format(row.minutes) }),
     ...measures.filter((one) => one !== state.measure && one.valueOf(row) != null).map((one) => `${isOneStat ? baseOf(one) : labelOf(one)} : ${figureOf(one, row)}`),
   ];
 
   const [first] = measures;
-  const title = isOneStat ? joined([labelOf(first), ranked.length < 2 && first.base && first.base !== "total" && baseOf(first)]) : scope[0];
-  const under = joined([...(isOneStat ? scope : scope.slice(1)), rows.some((row) => row.before) && copy.shift, given.round && copy.rounds[given.round], given.from && say(copy.since, { date: day(given.from) }), given.to && say(copy.until, { date: day(given.to) }), "Agonetic Sport"]);
+  /** A statistic and what it is counted by. */
+  const headOf = (one) => joined([labelOf(one), one.base && one.base !== "total" && baseOf(one)]);
+  const titleOf = () => (isCompared || (isOneStat && ranked.length < 2) ? headOf(state.measure) : isOneStat ? labelOf(first) : scope[0]);
+  const title = make("strong", {}, titleOf());
+  const under = joined([copy.roles[given.position], given.isEurope && copy.europe, ...(isOneStat || isCompared ? scope : scope.slice(1)), !range && given.minutes > 0 && say(copy.minutes, { count: whole.format(given.minutes) }), rows.some((row) => row.before) && copy.shift, given.round && copy.rounds[given.round], given.from && say(copy.since, { date: day(given.from) }), given.to && say(copy.until, { date: day(given.to) }), "Agonetic Sport"]);
 
   const list = make("ol");
   const more = make("button", { type: "button", onclick: () => ((state.shown += 10), draw()) }, copy.more);
@@ -119,6 +128,8 @@ function figureOf(given) {
     event.preventDefault();
     ask("ui/open-link", { url }).catch(() => {});
   };
+  const nameOf = (row) => (row.isAverage ? copy.comparison.clubs.average : row.name);
+  const aboutOf = (row) => joined([row.isReference && copy.comparison.reference, row.team]);
   const lineOf = ({ row, value, was }, highest) => {
     const others = othersOf(row).filter(Boolean);
     const line = make(
@@ -130,7 +141,7 @@ function figureOf(given) {
         onfocusin: (event) => event.target.matches(":focus-visible") && open(line),
         onfocusout: () => open(null),
       },
-      make("span", { class: "name" }, /^https:/.test(row.page ?? "") ? make("a", { href: row.page, onclick: (event) => visit(event, row.page) }, row.name) : row.name, row.team && make("small", {}, row.team)),
+      make("span", { class: "name" }, /^https:/.test(row.page ?? "") ? make("a", { href: row.page, onclick: (event) => visit(event, row.page) }, nameOf(row)) : nameOf(row), aboutOf(row) && make("small", {}, aboutOf(row))),
       make("span", { class: "bar", "data-was": Number.isFinite(was), style: `--share: ${value / highest}; --was: ${(was ?? 0) / highest}` }, make("b", {}, figureOf(state.measure, row))),
       others.length > 0 && make("span", { class: "more" }, others.join(" · ")),
     );
@@ -138,6 +149,7 @@ function figureOf(given) {
   };
   function draw() {
     const lines = linesOf(rows, state.measure, state.minutes);
+    title.textContent = titleOf();
     list.replaceChildren(...lines.slice(0, state.shown).map((line) => lineOf(line, highestOf(lines))));
     list.removeAttribute("data-open");
     more.hidden = lines.length <= state.shown;
@@ -157,7 +169,7 @@ function figureOf(given) {
     draw();
   } }), least);
   draw();
-  return make("figure", { "aria-label": joined([title, under]) }, make("figcaption", {}, make("strong", {}, title), under), (choices.length > 1 || slider) && make("div", { class: "controls" }, choices.length > 1 && make("div", { class: "measures" }, ...choices), slider), list, more);
+  return make("figure", { "aria-labelledby": "said" }, make("figcaption", { id: "said" }, title, under), (choices.length > 1 || slider) && make("div", { class: "controls" }, choices.length > 1 && make("div", { class: "measures" }, ...choices), slider), list, more);
 }
 
 show();

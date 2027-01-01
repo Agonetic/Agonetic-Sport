@@ -1,5 +1,5 @@
 // What the MCP server gives beside its tools: questions ready to pick, and a read's chart drawn in the conversation (MCP
-// Apps, the 2026-01-26 specification). Failure modes: FAILURE_MODES.md, section 5 (M25 to M34). The chart itself, in a
+// Apps, the 2026-01-26 specification). Failure modes: FAILURE_MODES.md, section 5 (M25 to M36). The chart itself, in a
 // browser and in the host's own bridge: tests/e2e/accounts/plugin.e2e.mjs.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,6 +11,7 @@ import { createApi } from "../src/tools/api.mjs";
 import { TOOLS } from "../src/tools/index.mjs";
 import { METRICS } from "../src/tools/players.mjs";
 import { CHART_VIEW } from "../src/mcp/chart-view.mjs";
+import { ROLE_LABEL } from "../../api/src/routes/rankings.mjs";
 import { CHART_MIME, CHART_URI } from "../src/mcp/charts.mjs";
 import { PROMPTS } from "../src/mcp/prompts.mjs";
 import { createMcp } from "../src/mcp/server.mjs";
@@ -146,4 +147,12 @@ test("M30 every statistic a chart can hold has its name in the 8 languages", () 
   assert.deepEqual(Object.keys(texts).sort(), ["de", "en", "es", "fr", "it", "nl", "pt", "ru"]);
   const keys = [...Object.values(METRICS).filter((key) => key !== "finishingDelta"), "champion", "podium", "projectedPoints", "win", "final", "sf"];
   for (const [lang, { measures }] of Object.entries(texts)) for (const key of keys) assert.ok(measures[key], `${lang} ${key}`);
+});
+
+test("M36 what a comparison is counted by, over what and among whom, in the 8 languages", () => {
+  for (const [lang, { bases, europe, roles, comparison }] of Object.entries(JSON.parse(/const TEXTS = (\{.*\});/.exec(CHART_VIEW)[1]))) {
+    for (const role of Object.keys(ROLE_LABEL)) assert.ok(roles[role], `${lang} ${role}`);
+    for (const said of [bases.per90, bases.perMatch, europe, comparison.reference, comparison.clubs.average]) assert.ok(said, lang);
+    for (const { better } of [comparison, comparison.clubs]) assert.ok(better.includes("{share}"), lang);
+  }
 });

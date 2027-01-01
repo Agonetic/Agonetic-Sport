@@ -258,6 +258,26 @@ class ArchiveRepeatedGoals(unittest.TestCase):
             self.assertEqual(counts, (len(scores), 1, 0))
         self.assertNotIn("g:esp-copa-del-rey:2021-12-01:1448", archives.twin_keep())
 
+    def test_the_berlin_replay_has_two_away_goals_not_the_draws_home_goal(self):
+        key = "g:dfb-pokal:1966-02-19:309"
+        self.seed(398637, 1, 1965, 2446, key, "g:dfb-pokal", "Allemagne", "1966-02-19",
+                  (6889, "Tasmania 1900 Berlin", "Tasmania 1900 Berlin", None),
+                  (545, "1. FC Köln", "1. FC Köln", None), (1, 2), 1464,
+                  [(29, "Hannes Löhr", 0, 1, 545), (78, "Hannes Löhr", 0, 2, 545)], disagreement=True)
+        self.mode = HEADERS
+        self.assertEqual(self.public(1965)[2], (2, 1, 2))
+        self.assertEqual(self.cli("--dry-run")["matches"], 1)
+        self.x("UPDATE core.matches SET match_date='1966-01-22' WHERE id=398637")
+        self.assertEqual(self.cli("--dry-run")["matches"], 0)
+        self.x("UPDATE core.matches SET match_date='1966-02-19' WHERE id=398637")
+        self.apply(1)
+        self.assertEqual(self.public(1965), (
+            (0, 2, None, None, None, None, None, None, 2),
+            [("29", "Hannes Löhr", "1. FC Köln", 0, 1, None),
+             ("78", "Hannes Löhr", "1. FC Köln", 0, 2, None)],
+            (2, 1, 0)))
+        self.assertIn(key, archives.twin_keep())
+
     def test_german_headers_preserve_all_fourteen_distinct_goals(self):
         self.seed(450086, 1, 1976, 2618, "g:dfb-pokal:1976-08-08:340", "g:dfb-pokal", "Allemagne", "1976-08-08",
                   (7589, "TV Unterboihingen", "TV Unterboihingen", None), (7625, "SG Dielheim", "SG Dielheim", None),

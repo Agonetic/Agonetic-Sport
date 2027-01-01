@@ -16,6 +16,7 @@ def grade(case, trial):
 class Trial:
     git = Run.git
     archive = Run.archive
+    route = Run.route
     locale = staticmethod(Run.locale)
     log = Run.log
     final = "waiting"

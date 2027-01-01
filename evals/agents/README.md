@@ -35,7 +35,8 @@ python3 run.py --cases <id> --simulate 'sim_*.json'               # test a check
 A run spoiled by a lost connection to Claude gets the status `offline`: it is never graded or reused. The runner waits for the network and tries it again, three times at most.
 
 The page graders render the submitted components with the dashboard's installed React and Next.js packages.
-Run `python3 -m unittest test_evidence test_github test_graders test_runner test_submissions` here to check the graders offline.
+The report and attendance graders use the backend Python dependencies and the CI suite runner's disposable PostgreSQL 18 servers.
+Run `python3 -m unittest test_evidence test_github test_graders test_runner test_submissions test_outcomes` here to check the graders offline.
 New runs save completed simulated GitHub actions by turn in `state/actions.log`. A regrade of an older run may lack the
 evidence needed to award credit for observing CI or completing a pull request action at a specific time.
 

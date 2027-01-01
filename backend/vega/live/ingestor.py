@@ -3615,9 +3615,6 @@ def main(
     confirmed_claimant = None
     rollover_guard_stop = None
     last_lease_err = None
-    start_now = _now()
-    acquired_now = start_now
-    granted_lease_until = None
     leased = False
 
     def _maybe_extend_for_claim():
@@ -3661,30 +3658,33 @@ def main(
                 return True
         return False
 
-    def _release_post_lease_abort():
-        nonlocal leased, last_lease_err
-        leased = False
-        rel_err = None
+    def _wait_for_lease():
+        if time.monotonic() >= lease_deadline and not _maybe_extend_for_claim():
+            return False
+        time.sleep(min(rollover_poll_s, max(0.0, lease_deadline - time.monotonic())))
+        return True
+
+    def _owns_lease(row):
+        return (
+            isinstance(row, dict)
+            and row.get("lease_owner") == owner
+            and float(row.get("lease_until") or 0) > _now().timestamp()
+        )
+
+    def _release_owner(*, confirm=True):
+        """Return the release error unless we can confirm this task no longer holds the lease."""
         try:
             _release_ingestor(store, owner)
         except Exception as err:
-            rel_err = err
-        if rel_err is not None:
-            confirmed_free = False
-            if hasattr(store, "get_state"):
+            if confirm and hasattr(store, "get_state"):
                 try:
-                    cur_lease = store.get_state(INGESTOR)
+                    current = store.get_state(INGESTOR)
                 except Exception:
-                    confirmed_free = False
-                else:
-                    confirmed_free = not (
-                        isinstance(cur_lease, dict)
-                        and cur_lease.get("lease_owner") == owner
-                        and float(cur_lease.get("lease_until") or 0) > _now().timestamp()
-                    )
-            if not confirmed_free:
-                last_lease_err = rel_err
-                safe_log(f"live owner={owner} outcome=rollover_lease_unresolved error={type(rel_err).__name__}")
+                    return err
+                if not _owns_lease(current):
+                    return None
+            return err
+        return None
 
     try:
         while not stop_requested[0]:
@@ -3706,12 +3706,8 @@ def main(
                     break
                 if guard_reason:
                     _reset_guard_transient(guard)
-                    if time.monotonic() >= lease_deadline:
-                        if _maybe_extend_for_claim():
-                            time.sleep(min(rollover_poll_s, max(0.0, lease_deadline - time.monotonic())))
-                            continue
+                    if not _wait_for_lease():
                         break
-                    time.sleep(min(rollover_poll_s, max(0.0, lease_deadline - time.monotonic())))
                     continue
                 if _guard_needs_td_confirm(guard):
                     obs_td = guard.last_observed_td_id
@@ -3722,12 +3718,8 @@ def main(
                     if not own_td or not obs_td:
                         if hasattr(guard, "_last_check"):
                             guard._last_check = None
-                        if time.monotonic() >= lease_deadline:
-                            if _maybe_extend_for_claim():
-                                time.sleep(min(rollover_poll_s, max(0.0, lease_deadline - time.monotonic())))
-                                continue
+                        if not _wait_for_lease():
                             break
-                        time.sleep(min(rollover_poll_s, max(0.0, lease_deadline - time.monotonic())))
                         continue
             # R5-P2-2 / R9-P1-3 / R10-P2-1 / R13-P2-2: cap logical valid_until to min(ROLLOVER_READY_TTL_SECONDS, rem_wait) in
             # BOTH initial and extended heartbeat phases (with integer TTL expires_at = ceil(valid_until)) and stamp ready_task_def!
@@ -3771,14 +3763,8 @@ def main(
                 ambiguous_claim = False
                 last_lease_err = None
                 break
-            if not wait_rollover:
+            if not wait_rollover or not _wait_for_lease():
                 break
-            if time.monotonic() >= lease_deadline:
-                if _maybe_extend_for_claim():
-                    time.sleep(min(rollover_poll_s, max(0.0, lease_deadline - time.monotonic())))
-                    continue
-                break
-            time.sleep(min(rollover_poll_s, max(0.0, lease_deadline - time.monotonic())))
         # R8-P1-6 / R9-P1-4: if rollover wait ended after a store.lease() error (e.g. lost ACK on final attempt),
         # confirm ownership via retry_conflict=True lease() AND consistent get_state(INGESTOR) on BOTH False and error
         # (so TransactionConflictException returning False never silently exits 0 while owning lease#ingestor!),
@@ -3789,7 +3775,6 @@ def main(
                 confirm_now = _now()
                 confirm_until = (confirm_now + LEASE).timestamp()
                 confirm_err = None
-                confirm_ok = False
                 try:
                     confirm_ok = bool(_lease(store, INGESTOR, owner, confirm_until, confirm_now.timestamp(), True))
                 except Exception as err:
@@ -3805,14 +3790,10 @@ def main(
                     if hasattr(store, "get_state"):
                         try:
                             cur_lease = store.get_state(INGESTOR)
-                        except Exception as err:
-                            confirm_err = confirm_err or err
+                        except Exception:
+                            pass  # The failed lease is still unresolved.
                         else:
-                            if (
-                                isinstance(cur_lease, dict)
-                                and cur_lease.get("lease_owner") == owner
-                                and float(cur_lease.get("lease_until") or 0) > _now().timestamp()
-                            ):
+                            if _owns_lease(cur_lease):
                                 acquired_now = _now()
                                 granted_lease_until = float(cur_lease.get("lease_until") or 0)
                                 leased = True
@@ -3823,28 +3804,11 @@ def main(
                     elif confirm_err is None:
                         last_lease_err = None
             if not leased and last_lease_err is not None:
-                released_cleanly = False
-                try:
-                    _release_ingestor(store, owner)
-                    released_cleanly = True
-                except Exception:
-                    released_cleanly = False
-                if abort_wait:
-                    if released_cleanly:
-                        last_lease_err = None
-                    elif hasattr(store, "get_state"):
-                        try:
-                            cur_lease = store.get_state(INGESTOR)
-                        except Exception:
-                            pass
-                        else:
-                            if not (
-                                isinstance(cur_lease, dict)
-                                and cur_lease.get("lease_owner") == owner
-                                and float(cur_lease.get("lease_until") or 0) > _now().timestamp()
-                            ):
-                                last_lease_err = None
-                if not leased and last_lease_err is not None:
+                # An unconfirmed timeout still reports the original lease error, even after release.
+                release_error = _release_owner(confirm=abort_wait)
+                if abort_wait and release_error is None:
+                    last_lease_err = None
+                if last_lease_err is not None:
                     safe_log(
                         f"live owner={owner} outcome=rollover_lease_unresolved error={type(last_lease_err).__name__}"
                     )
@@ -3854,19 +3818,16 @@ def main(
         if wait_rollover and leased and guard is not None and getattr(guard, "schedule_name", True):
             # PL-59: Compute post_lease_deadline fresh from the newly granted lease lifetime rather than clipping
             # against the already-elapsed pre-lease wait deadline (monotonically preserving a 5 s pre-expiry margin).
-            if granted_lease_until is not None:
-                rem_lease_s = max(0.0, granted_lease_until - _now().timestamp())
-                post_budget_s = min(LEASE_RENEW_INTERVAL, max(0.0, rem_lease_s - 5.0))
-            else:
-                post_budget_s = LEASE_RENEW_INTERVAL
-            post_lease_deadline = time.monotonic() + max(0.0, post_budget_s)
+            rem_lease_s = max(0.0, granted_lease_until - _now().timestamp())
+            post_budget_s = min(LEASE_RENEW_INTERVAL, max(0.0, rem_lease_s - 5.0))
+            post_lease_deadline = time.monotonic() + post_budget_s
             post_lease_confirmed = False
             try:
                 while True:
                     if stop_requested[0]:
                         rollover_guard_stop = "signal"
                         break
-                    if granted_lease_until is not None and _now().timestamp() >= granted_lease_until:
+                    if _now().timestamp() >= granted_lease_until:
                         rollover_guard_stop = "rollover_post_lease_expired"
                         safe_log(f"live owner={owner} outcome=rollover_aborted_post_lease reason={rollover_guard_stop}")
                         break
@@ -3876,7 +3837,7 @@ def main(
                     if stop_requested[0]:
                         rollover_guard_stop = "signal"
                         break
-                    if granted_lease_until is not None and _now().timestamp() >= granted_lease_until:
+                    if _now().timestamp() >= granted_lease_until:
                         rollover_guard_stop = "rollover_post_lease_expired"
                         safe_log(f"live owner={owner} outcome=rollover_aborted_post_lease reason={rollover_guard_stop}")
                         break
@@ -3908,8 +3869,11 @@ def main(
                         break
                     time.sleep(min(rollover_poll_s, max(0.0, post_lease_deadline - time.monotonic())))
             finally:
-                if leased and not post_lease_confirmed:
-                    _release_post_lease_abort()
+                if not post_lease_confirmed:
+                    leased = False
+                    last_lease_err = _release_owner()
+                    if last_lease_err is not None:
+                        safe_log(f"live owner={owner} outcome=rollover_lease_unresolved error={type(last_lease_err).__name__}")
     finally:
         # R7-P1-4(c) / R13-P2-2: only run force=True cleanup when leased, stop_requested, guard-aborted, or cleanly resolved!
         if wait_rollover and hasattr(store, "clear_rollover_ready") and (leased or stop_requested[0] or rollover_guard_stop or not ambiguous_claim):
@@ -3936,7 +3900,7 @@ def main(
             if isinstance(rel, (int, float)) and rel > 0:
                 prev_released_at = float(rel)
         if prev_released_at is not None and acquired_now.timestamp() >= prev_released_at:
-            gap_s = max(0.0, acquired_now.timestamp() - prev_released_at)
+            gap_s = acquired_now.timestamp() - prev_released_at
             safe_log(f"live owner={owner} outcome=rollover_acquired gap_s={gap_s:.2f}")
             _emit_live_emf(
                 {"RolloverGapSeconds": (round(gap_s, 3), "Seconds")},
@@ -3955,6 +3919,20 @@ def main(
     disconnect_since = None
     store_err_since = None
     lease_needs_reconfirm = False
+
+    def _stop_during_reconnect(now):
+        if ingestor is not None:
+            if not ingestor._should_stop(now):
+                return False
+            reason = ingestor.stop_reason
+        elif guard is not None and guard.check(now):
+            reason = "schedule_guard"
+        else:
+            return False
+        stop_requested[0] = True
+        safe_log(f"live owner={owner} outcome=stopped reason={reason}")
+        return True
+
     try:
         from botocore.exceptions import BotoCoreError, ClientError
 
@@ -4068,16 +4046,7 @@ def main(
                     safe_log(f"live owner={owner} outcome=ddb_unavailable_exhausted code={err_code} elapsed_s={int(elapsed)}")
                     exit_code = 1
                     break
-                rn_store = _now()
-                if ingestor is not None:
-                    if ingestor._should_stop(rn_store):
-                        stop_requested[0] = True
-                        safe_log(f"live owner={owner} outcome=stopped reason={ingestor.stop_reason}")
-                        exit_code = 0
-                        break
-                elif guard is not None and guard.check(rn_store):
-                    stop_requested[0] = True
-                    safe_log(f"live owner={owner} outcome=stopped reason=schedule_guard")
+                if _stop_during_reconnect(_now()):
                     exit_code = 0
                     break
                 time.sleep(min(5.0, max(1.0, args.interval)))
@@ -4134,15 +4103,7 @@ def main(
                         break
                     if ingestor is not None:
                         ingestor._last_lease_at = rn
-                if ingestor is not None:
-                    if ingestor._should_stop(rn):
-                        stop_requested[0] = True
-                        safe_log(f"live owner={owner} outcome=stopped reason={ingestor.stop_reason}")
-                        exit_code = 0
-                        break
-                elif guard is not None and guard.check(rn):
-                    stop_requested[0] = True
-                    safe_log(f"live owner={owner} outcome=stopped reason=schedule_guard")
+                if _stop_during_reconnect(rn):
                     exit_code = 0
                     break
                 time.sleep(min(10.0, max(2.0, elapsed / 4.0)))
@@ -4174,31 +4135,12 @@ def main(
         else:
             if ingestor is not None:
                 ingestor.release_match_leases()
-            release_err = None
-            try:
-                _release_ingestor(store, owner)
-            except Exception as err:
-                release_err = err
+            # R10-P1-6: a failed release requires confirmed non-ownership before a clean exit.
+            release_err = _release_owner()
             if release_err is not None:
-                # R10-P1-6: never silently exit 0 while still owning lease#ingestor if final release_lease() failed!
-                confirmed_free = False
-                if hasattr(store, "get_state"):
-                    try:
-                        cur_lease = store.get_state(INGESTOR)
-                    except Exception:
-                        confirmed_free = False
-                    else:
-                        confirmed_free = not (
-                            isinstance(cur_lease, dict)
-                            and cur_lease.get("lease_owner") == owner
-                            and float(cur_lease.get("lease_until") or 0) > _now().timestamp()
-                        )
-                if not confirmed_free:
-                    safe_log(
-                        f"live owner={owner} outcome=lease_release_unresolved error={type(release_err).__name__}"
-                    )
-                    if exit_code == 0:
-                        exit_code = 1
+                safe_log(f"live owner={owner} outcome=lease_release_unresolved error={type(release_err).__name__}")
+                if exit_code == 0:
+                    exit_code = 1
         try:
             if conn is not None:
                 conn.close()

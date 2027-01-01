@@ -1332,6 +1332,19 @@ class PitchApiLivePostgresE2ETest(unittest.TestCase):
                 "team_id": "t_lyon01", "player_id": "p_aaaaa1", "is_cancelled": False, "expires_at": expires_at, **version,
             }
 
+    def test_domestic_exclusion_applies_at_discovery_and_refresh(self):
+        from vega.live.pitchapi_adapter import PitchApiLiveAdapter
+        from vega.live.store import MemoryStore
+        self._insert_match(10, "m_live01", status="in_play")
+        adapter = PitchApiLiveAdapter(conn=self.db, client=object(), store=MemoryStore(), clock=lambda: KICKOFF)
+        self.db.execute("INSERT INTO core.countries(code) VALUES ('NZL') ON CONFLICT DO NOTHING")
+        self.db.execute("UPDATE core.competitions SET country_code='NZL' WHERE id=1")
+        for international in (False, True):
+            self.db.execute("UPDATE core.competitions SET is_international=%s WHERE id=1", (international,))
+            found = adapter.fixtures(KICKOFF - timedelta(hours=1), KICKOFF + timedelta(hours=1))
+            self.assertEqual([x.key for x in found], ["m_live01"] if international else [])
+            self.assertEqual(adapter.refresh_tracked(self.db, [10])[10]["eligible"], international)
+
     def test_track_limits_public_id_reads_to_two_queries_per_new_fixture(self):
         from vega.live.broadcast import MemoryPublisher
         from vega.live.ingestor import Ingestor

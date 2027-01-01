@@ -261,11 +261,14 @@ class PannaDownloadRecoveryTest(unittest.TestCase):
         import json
         from vega.panna.catalog import discover_github_assets
         country_file = json.dumps({"competitions": {
+            "Aotearoa_Cup": {"country": "New Zealand", "type": "domestic_cup"},
             "Future_Cup": {"country": "Sweden", "type": "domestic_cup"},
             "UCL": {"country": "Europe", "type": "cup"},
         }}).encode()
         release = json.dumps({"assets": [
             {"name": "opta-catalog.json", "size": len(country_file), "digest": "sha256:" + hashlib.sha256(country_file).hexdigest()},
+            {"name": "events_NZ_Chatham_Cup.parquet"},
+            {"name": "events_Aotearoa_Cup.parquet"}, {"name": "events_NZ_National_League.parquet"},
             {"name": "events_Future_Cup.parquet"}, {"name": "events_UCL.parquet"},
             {"name": "opta_fixtures.parquet"}, {"name": "squads.parquet"},
         ]}).encode()

@@ -210,7 +210,7 @@ export default function SeasonBoard({
                 { value: 0, label: t("home.seasonLabel") },
                 ...[10, 5].map((count) => ({
                   value: count,
-                  label: td("club.kpi.matchesCount", { count }),
+                  label: t(pluralKey("common.match", count), { count }),
                 })),
               ]}
               onChange={(value) => update({ last: value })}

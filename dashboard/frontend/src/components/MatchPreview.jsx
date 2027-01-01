@@ -73,8 +73,10 @@ import {
   localizeAbsenceDate,
   localizeAbsenceReason,
   localizeElevenWords,
+  localizeMatchDate,
   localizeResultLetter,
   localizeResultWord,
+  useVisitorTimeZone,
 } from "../i18n/details-client.js";
 import s from "./MatchPreview.module.css";
 import k from "./MatchTabs.module.css";
@@ -728,6 +730,7 @@ function GoalsView({ match, f, reading }) {
 
 function FormChart({ matches, max, locale }) {
   const { td, t } = useI18n();
+  const timeZone = useVisitorTimeZone();
   const [index, focus] = useState(null);
   const hasXg = matches.some((m) => isNumber(m.xgFor) || isNumber(m.xgAgainst));
   // The last match whose xG is known, so that the chart opens on values.
@@ -824,7 +827,7 @@ function FormChart({ matches, max, locale }) {
             onClick={() => focus(n)}
             onFocus={() => focus(n)}
             aria-label={
-              formatShortDate(m.match.date, locale) +
+              localizeMatchDate(m.match, locale, timeZone) +
               " · " +
               m.opponent.name +
               " · " +
@@ -842,7 +845,7 @@ function FormChart({ matches, max, locale }) {
       </div>
       <div className={s.formRead}>
         <span>
-          {formatShortDate(active.match.date, locale)} ·{" "}
+          {localizeMatchDate(active.match, locale, timeZone)} ·{" "}
           {shortTeamName(active.opponent.name)} (
           {td(active.side === "home" ? "match.homeShort" : "match.awayShort")})
         </span>
@@ -1351,6 +1354,7 @@ function previousMeetings(match, fixtures) {
 function MeetingsCard({ match, meetings }) {
   const f = useFootballData();
   const { t, td, locale } = useI18n();
+  const timeZone = useVisitorTimeZone();
   const winner = (m) =>
     m.home.score === m.away.score
       ? null
@@ -1421,7 +1425,7 @@ function MeetingsCard({ match, meetings }) {
                   })}
                   prefetch={false}
                 >
-                  <small>{formatShortDate(m.date, locale)}</small>
+                  <small>{localizeMatchDate(m, locale, timeZone)}</small>
                   <span className={s.tileScore}>
                     <ClubCrest club={m.home} size={20} label={m.home.name} />
                     <b>

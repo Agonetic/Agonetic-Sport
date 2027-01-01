@@ -101,7 +101,9 @@ export default function SeasonPanel({
               <p>
                 {[
                   formatOrdinal(club.rank, lang),
-                  td("club.kpi.matchesCount", { count: club.played }),
+                  t(pluralKey("common.match", club.played), {
+                    count: club.played,
+                  }),
                   `${club.wins}–${club.draws}–${club.losses}`,
                   signed(club.difference, 0),
                 ].join(" · ")}

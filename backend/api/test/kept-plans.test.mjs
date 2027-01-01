@@ -17,7 +17,6 @@ function connections(answer) {
     connect(callback) {
       const client = Object.assign(new EventEmitter(), {
         query(statement, values, done) {
-          if (typeof values === "function") [values, done] = [undefined, values];
           const asked = typeof statement === "string" ? { text: statement, ...(values && { values }) } : statement;
           seen.sent.push(asked);
           const outcome = answer(asked);

@@ -56,6 +56,12 @@ const useRecord = () =>
 
 function Curve({ bands, picked, onPick }) {
   const { tl } = useTools();
+  const shown = bands.filter((b) => b.count),
+    largest = Math.max(...shown.map((b) => b.count)),
+    scales = (w, h) => ({
+      x: scale(0, 1, 44, 44 + Math.max(Math.min(w - 44, 340), w - 60)),
+      y: scale(0, 1, h - 34, 14),
+    });
   return (
     <Chart
       height={330}
@@ -63,37 +69,31 @@ function Curve({ bands, picked, onPick }) {
       label={tl("record.curve")}
       className="an-points"
       over={(w, h) => {
-        const side = Math.min(w - 44, 340),
-          x = scale(0, 1, 44, 44 + Math.max(side, w - 60)),
-          y = scale(0, 1, h - 34, 14);
-        return bands
-          .filter((b) => b.count)
-          .map((b) => (
+        const { x, y } = scales(w, h);
+        return shown.map((b) => {
+          const label = tl("record.band", {
+            said: percent(b.said),
+            happened: percent(b.happened),
+            count: b.count,
+          });
+          return (
             <button
               type="button"
               key={b.from}
               className="tool-band"
               data-tone={b.from === picked ? "me" : undefined}
               aria-pressed={b.from === picked}
-              aria-label={tl("record.band", {
-                said: percent(b.said),
-                happened: percent(b.happened),
-                count: b.count,
-              })}
-              data-tip={tl("record.band", {
-                said: percent(b.said),
-                happened: percent(b.happened),
-                count: b.count,
-              })}
+              aria-label={label}
+              data-tip={label}
               style={{ left: x(b.said), top: y(b.happened) }}
               onClick={() => onPick(b.from)}
             />
-          ));
+          );
+        });
       }}
     >
       {(w, h) => {
-        const x = scale(0, 1, 44, 44 + Math.max(Math.min(w - 44, 340), w - 60)),
-          y = scale(0, 1, h - 34, 14);
+        const { x, y } = scales(w, h);
         return (
           <>
             {[0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => (
@@ -119,39 +119,31 @@ function Curve({ bands, picked, onPick }) {
               stroke="var(--muted)"
               strokeDasharray="4 4"
             />
-            {bands
-              .filter((b) => b.count)
-              .map((b) => {
-                const off = b.said < b.low || b.said > b.high;
-                return (
-                  <g key={b.from}>
-                    <line
-                      x1={x(b.said)}
-                      x2={x(b.said)}
-                      y1={y(b.low)}
-                      y2={y(b.high)}
-                      stroke={off ? "var(--danger)" : "var(--an-a)"}
-                      strokeWidth="3"
-                      strokeLinecap="round"
-                      opacity=".5"
-                    />
-                    <circle
-                      cx={x(b.said)}
-                      cy={y(b.happened)}
-                      r={
-                        4 +
-                        9 *
-                          Math.sqrt(
-                            b.count / Math.max(...bands.map((q) => q.count)),
-                          )
-                      }
-                      fill={off ? "var(--danger)" : "var(--an-a)"}
-                      stroke="var(--bg)"
-                      strokeWidth="2"
-                    />
-                  </g>
-                );
-              })}
+            {shown.map((b) => {
+              const off = b.said < b.low || b.said > b.high;
+              return (
+                <g key={b.from}>
+                  <line
+                    x1={x(b.said)}
+                    x2={x(b.said)}
+                    y1={y(b.low)}
+                    y2={y(b.high)}
+                    stroke={off ? "var(--danger)" : "var(--an-a)"}
+                    strokeWidth="3"
+                    strokeLinecap="round"
+                    opacity=".5"
+                  />
+                  <circle
+                    cx={x(b.said)}
+                    cy={y(b.happened)}
+                    r={4 + 9 * Math.sqrt(b.count / largest)}
+                    fill={off ? "var(--danger)" : "var(--an-a)"}
+                    stroke="var(--bg)"
+                    strokeWidth="2"
+                  />
+                </g>
+              );
+            })}
           </>
         );
       }}
@@ -395,11 +387,10 @@ function RecordTool() {
           tools={<span className="an-key">{tl("record.axes")}</span>}
         >
           <Curve bands={bands} picked={band.from} onPick={setPicked} />
-          {k === 1 && (
-            <p className="an-card">
-              {tl(view.doubt < 0.05 ? "record.off" : "record.true")}
-            </p>
-          )}
+          <p className="an-card">
+            {tl("record.intervals")}{" "}
+            {k === 1 && tl(view.doubt < 0.05 ? "record.off" : "record.true")}
+          </p>
           <p className="an-note">
             {tl("record.note", {
               date: formatDayMonthIso(read.value.builtAt, lang),

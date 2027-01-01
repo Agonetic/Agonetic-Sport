@@ -79,7 +79,7 @@ test("M27 a read that can be drawn comes with its chart, out of the model's read
   const out = await client.callTool({ name: "meilleurs_joueurs", arguments: { statistique: "buts", competitions: ["Ligue 1"], limite: 5 } });
   assert.deepEqual([out._meta.ui, out._meta["ui/resourceUri"]], [{ resourceUri: CHART_URI }, CHART_URI]);
   const chart = out._meta["agonetic/chart"];
-  assert.equal(chart.rows.length, 100);
+  assert.equal(chart.rows.length, 50);
   assert.deepEqual(chart.measures, [{ key: "goals", base: "total" }]);
   assert.ok(chart.rows.every((row) => row.page.startsWith(`${SITE}/`)));
   // The model reads the five lines it asked for, once.

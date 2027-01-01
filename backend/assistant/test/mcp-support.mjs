@@ -12,12 +12,15 @@ export const NOW = 1_798_100_000; // 2026-12-24
 /** The application the tokens are made for: a client names itself by the address of its own page. */
 export const APP = "https://app.test/client.json";
 
-/** A store that knows its keys, its accounts and the applications let in, and keeps what it was asked. */
+/** A store that knows its keys, its accounts and the applications let in, and keeps what it was asked: `calls`, who came in; `counted`, what they were given. */
 export function fakeStore({ keys = [], accounts = {}, apps = [APP], refusal = null } = {}) {
-  const calls = [];
+  const calls = [],
+    counted = [];
   return {
     calls,
+    counted,
     async call(command, fields) {
+      if (command === "countRecords") return void counted.push(fields);
       calls.push({ command, ...fields });
       if (refusal) throw refusal;
       const known = command === "useMcpKey" ? keys.find((k) => readKey(k.text).keyId === fields.keyId && readKey(k.text).secretHash === fields.secretHash)?.accountId : fields.accountId;

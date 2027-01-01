@@ -59,15 +59,12 @@ export function extractStadium(entity, id, now = new Date()) {
   if (capacities.some((entry) => entry.rank === "preferred"))
     capacities = capacities.filter((entry) => entry.rank === "preferred");
   capacities.sort((a, b) => (b.observed || "").localeCompare(a.observed || ""));
-  const first = capacities[0],
-    second = capacities[1];
-  const capacity =
-    first &&
-    (!second ||
-      first.amount === second.amount ||
-      (first.observed && first.observed > (second.observed || "")))
-      ? first
-      : null;
+  const first = capacities[0];
+  const capacity = capacities.some(
+    (c) => c.observed === first.observed && c.amount !== first.amount,
+  )
+    ? null
+    : first;
   const point = preferred(claims.P625)
     .map(value)
     .find(

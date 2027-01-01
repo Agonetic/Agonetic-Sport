@@ -661,7 +661,9 @@ test("I18N-16: the table of odds heads a draw « N » in French and « X » else
   assert.deepEqual(cells(await render("fr"), "td"), ["2,10", "3,46", "4,00"]);
   assert.deepEqual(cells(await render("en"), "td"), ["2.10", "3.46", "4.00"]);
   assert.match(await render("fr"), /<strong>Agonetic voit Verl plus fort que les bookmakers<\/strong>55 % de chances selon nous, 45 % selon leurs cotes/);
-  assert.match(await render("fr", { vega: three(0.46, 0.3, 0.24) }), /<strong>Agonetic et les bookmakers sont d’accord<\/strong>/);
+  for (const vega of [three(0.46, 0.3, 0.24), three(0.4, 0.325, 0.275)]) {
+    assert.match(await render("fr", { vega }), /<strong>Aucune issue nettement plus probable selon Agonetic<\/strong>Pour aucune issue, Agonetic ne dépasse les bookmakers de 3 points de pourcentage ou plus\. L’écart peut être plus grand dans l’autre sens\./);
+  }
   // Without a forecast of ours the prices stay, and nothing is compared.
   const alone = await render("fr", { vega: null });
   assert.match(alone, /pas encore de pronostic/);

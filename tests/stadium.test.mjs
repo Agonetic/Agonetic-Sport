@@ -72,6 +72,19 @@ test("ambiguous capacity and non-Earth coordinates are not invented", () => {
   assert.equal(data.opened, null);
 });
 
+test("duplicate capacities cannot conceal any tied conflict", () => {
+  for (const when of [undefined, { P585: qualifier(time("2024-01-01")) }]) {
+    const rows = [20000, 20000, 30000].map((n) =>
+      statement(quantity(n), "normal", when),
+    );
+    const capacity = (P1083) =>
+      extractStadium({ claims: { P1083 } }, "Q1").capacity;
+    assert.equal(capacity(rows.slice(0, 2)), 20000);
+    assert.equal(capacity(rows), null);
+    assert.equal(capacity(rows.reverse()), null);
+  }
+});
+
 test("expired preferred values do not mask an active capacity and year-only end is inclusive", () => {
   const entity = {
     claims: {

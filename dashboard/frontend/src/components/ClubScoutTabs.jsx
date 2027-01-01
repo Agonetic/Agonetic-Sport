@@ -163,7 +163,7 @@ export function ClubHeroWho({ club }) {
  * yet, keep their place in grey. `ranked`: the page brought the rank with it (clubFirst).
  */
 export function useHeroFigures(dossier, early = false, ranked = false) {
-  const { td, lang, locale } = useI18n();
+  const { t, td, lang, locale } = useI18n();
   const self = dossier.self,
     r = self.record;
   const powerClub = useClubPowerRow(dossier.season, dossier.id);
@@ -192,7 +192,9 @@ export function useHeroFigures(dossier, early = false, ranked = false) {
       note: [
         td("club.hero.ptsMatches", {
           pts: r.points,
-          matches: r.matches,
+          matches: t(pluralKey("common.match", r.matches), {
+            count: r.matches,
+          }),
         }),
         r.deducted &&
           td(pluralKey("comp.hist.pointsDeducted", r.deducted), {
@@ -1130,7 +1132,7 @@ function UpcomingChances({
 /* ------------------------------------------------------- statistics */
 
 export function Statistics({ dossier, base = dossier }) {
-  const { td, lang, locale } = useI18n();
+  const { t, td, lang, locale } = useI18n();
   const self = dossier.self,
     v = self.values,
     total = dossier.clubs.length;
@@ -1154,6 +1156,9 @@ export function Statistics({ dossier, base = dossier }) {
       : activeFamily === "expected"
         ? []
         : [activeFamily];
+  const cleanSheets = self.rows?.length
+    ? self.rows.filter((row) => row.ga === 0).length
+    : (self.cleanSheetsCount ?? 0);
   const kpis = [
     [
       td("club.metric.ppm"),
@@ -1200,11 +1205,7 @@ export function Statistics({ dossier, base = dossier }) {
     [
       td("club.kpi.cleanSheets"),
       `${fmtNum(v.cleanSheets, 0, false, locale)}${pctSep}`,
-      td("club.kpi.matchesCount", {
-        count: self.rows?.length
-          ? self.rows.filter((row) => row.ga === 0).length
-          : (self.cleanSheetsCount ?? 0),
-      }),
+      t(pluralKey("common.match", cleanSheets), { count: cleanSheets }),
       undefined,
       "Sans encaisser",
     ],

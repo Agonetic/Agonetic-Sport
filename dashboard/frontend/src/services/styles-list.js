@@ -13,25 +13,29 @@ export const STYLE_KEYS = [
 ];
 
 /** What the map is drawn from (style-atlas.js), out of the leagues' cohorts. */
-export const styleEntries = (cohorts) =>
-  cohorts.flatMap(({ league, clubs }) => {
+export function styleEntries(cohorts, leagues = []) {
+  if (
+    !leagues.every(
+      (l) => cohorts?.find((c) => c.league.id === l.id)?.clubs.length,
+    )
+  )
+    return [];
+  return cohorts.flatMap(({ league, clubs }) => {
     const { level } = leagueLevels(clubs);
     return clubs.map(({ id, name, imageUrl, values }) => ({
       club: { id, name, imageUrl, league: { id: league.id }, values },
       level: level.get(id),
     }));
   });
+}
 
 /** `leagues`: all of those the map compares; none may be missing. */
 export function packStyles(cohorts, leagues) {
-  if (
-    !leagues.every(
-      (l) => cohorts?.find((c) => c.league.id === l.id)?.clubs.length,
-    )
-  )
+  const entries = styleEntries(cohorts, leagues);
+  if (!entries.length)
     throw Object.assign(new Error("No clubs"), { absent: true });
   return {
-    clubs: styleEntries(cohorts).map(({ club, level }) => [
+    clubs: entries.map(({ club, level }) => [
       club.id,
       club.name,
       club.imageUrl,

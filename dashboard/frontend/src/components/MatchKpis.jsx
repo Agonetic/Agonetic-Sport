@@ -25,11 +25,6 @@ import {
 import s from "./MatchTabs.module.css";
 import tip from "./HoverCard.module.css";
 
-const HALVES = [
-  ["FirstHalf", "1re mi-temps"],
-  ["SecondHalf", "2e mi-temps"],
-];
-
 function Row({ label, home, away }) {
   return (
     <div className={tip.bubbleRow}>
@@ -46,7 +41,7 @@ const val = (value, digits = 0, unit = "") =>
 function ByHalf({ periods, statKey, digits = 0, unit = "" }) {
   const { t, td } = useI18n();
   if (!periods.FirstHalf?.[statKey]) return null;
-  return HALVES.map(([key]) => (
+  return ["FirstHalf", "SecondHalf"].map((key) => (
     <Row
       key={key}
       label={localizePeriodLabel(key, t, td)}
@@ -93,128 +88,85 @@ function Detail({ statKey, label, canonicalLabel, match, periods, cards }) {
   const { t, td, lang } = useI18n();
   const glossary = useGlossary(lang);
   const all = periods.All || {};
-  const pair = (key, digits = 0, unit = "") => [
-    val(all[key]?.home, digits, unit),
-    val(all[key]?.away, digits, unit),
-  ];
-  const blocks = {
-    expected_goals: (
-      <>
-        <ByHalf periods={periods} statKey="expected_goals" digits={2} />
-        <Shooters match={match} by="xg" />
-      </>
-    ),
-    total_shots: (
-      <>
-        {all.shots_inside_box && (
-          <Row
-            label={td("match.insideBox")}
-            home={pair("shots_inside_box")[0]}
-            away={pair("shots_inside_box")[1]}
-          />
-        )}
-        {all.shots_outside_box && (
-          <Row
-            label={td("match.outsideBox")}
-            home={pair("shots_outside_box")[0]}
-            away={pair("shots_outside_box")[1]}
-          />
-        )}
-        <ByHalf periods={periods} statKey="total_shots" />
-        <Shooters match={match} by="shots" />
-      </>
-    ),
-    ShotsOnTarget: (
-      <>
-        {[
-          [td("match.shotsOnShort"), "ShotsOnTarget"],
-          [td("match.shotsOffShort"), "ShotsOffTarget"],
-          [td("match.shotsBlockedShort"), "blocked_shots"],
-          [td("match.woodworkShort"), "shots_woodwork"],
-          [td("match.keeperSaves"), "keeper_saves"],
-        ]
-          .filter(([, key]) => all[key])
-          .map(([text, key]) => (
-            <Row
-              key={key}
-              label={text}
-              home={pair(key)[0]}
-              away={pair(key)[1]}
-            />
-          ))}
-      </>
-    ),
-    BallPossesion: (
-      <>
-        <ByHalf periods={periods} statKey="BallPossesion" unit=" %" />
-        {all.passes && (
-          <Row
-            label={td("match.passes")}
-            home={pair("passes")[0]}
-            away={pair("passes")[1]}
-          />
-        )}
-        {all.accurate_passes && (
-          <Row
-            label={t("metrics.passesAccurate")}
-            home={pair("accurate_passes")[0]}
-            away={pair("accurate_passes")[1]}
-          />
-        )}
-        {all.opposition_half_passes && (
-          <Row
-            label={td("match.oppositionHalf")}
-            home={pair("opposition_half_passes")[0]}
-            away={pair("opposition_half_passes")[1]}
-          />
-        )}
-      </>
-    ),
-    discipline: (
-      <>
-        {cards.length ? (
-          cards.map((card, i) => (
-            <div className={s.bubbleCard} key={i}>
-              <span>{card.minute}′</span>
-              <i
-                className={`${s.cardIcon} ${card.kind === "yellow" ? s.yellow : s.red}`}
-                aria-label={
-                  card.kind === "yellow"
-                    ? td("match.yellowCard")
-                    : card.kind === "second"
-                      ? td("match.secondYellow")
-                      : td("match.redCard")
-                }
-              />
-              <span>{card.player?.name || "—"}</span>
-              <small className={card.side === "home" ? s.homeText : s.awayText}>
-                {card.side === "home" ? match.home.name : match.away.name}
-              </small>
-            </div>
-          ))
-        ) : (
-          <p className={tip.bubbleNote}>{td("match.noCard")}</p>
-        )}
-        {all.fouls && (
-          <Row
-            label={t("metrics.fouls")}
-            home={pair("fouls")[0]}
-            away={pair("fouls")[1]}
-          />
-        )}
-        {all.Offsides && (
-          <Row
-            label={t("metrics.src.offsides")}
-            home={pair("Offsides")[0]}
-            away={pair("Offsides")[1]}
-          />
-        )}
-      </>
-    ),
-  };
-  const body = blocks[statKey] ?? (
-    <ByHalf periods={periods} statKey={statKey} />
-  );
+  function row(key, label) {
+    const pair = all[key];
+    return (
+      pair && <Row label={label} home={val(pair.home)} away={val(pair.away)} />
+    );
+  }
+  function body() {
+    switch (statKey) {
+      case "expected_goals":
+        return (
+          <>
+            <ByHalf periods={periods} statKey={statKey} digits={2} />
+            <Shooters match={match} by="xg" />
+          </>
+        );
+      case "total_shots":
+        return (
+          <>
+            {row("shots_inside_box", td("match.insideBox"))}
+            {row("shots_outside_box", td("match.outsideBox"))}
+            <ByHalf periods={periods} statKey={statKey} />
+            <Shooters match={match} by="shots" />
+          </>
+        );
+      case "ShotsOnTarget":
+        return (
+          <>
+            {row("ShotsOnTarget", td("match.shotsOnShort"))}
+            {row("ShotsOffTarget", td("match.shotsOffShort"))}
+            {row("blocked_shots", td("match.shotsBlockedShort"))}
+            {row("shots_woodwork", td("match.woodworkShort"))}
+            {row("keeper_saves", td("match.keeperSaves"))}
+          </>
+        );
+      case "BallPossesion":
+        return (
+          <>
+            <ByHalf periods={periods} statKey={statKey} unit=" %" />
+            {row("passes", td("match.passes"))}
+            {row("accurate_passes", t("metrics.passesAccurate"))}
+            {row("opposition_half_passes", td("match.oppositionHalf"))}
+          </>
+        );
+      case "discipline":
+        return (
+          <>
+            {cards.length ? (
+              cards.map((card, i) => (
+                <div className={s.bubbleCard} key={i}>
+                  <span>{card.minute}′</span>
+                  <i
+                    className={`${s.cardIcon} ${card.kind === "yellow" ? s.yellow : s.red}`}
+                    aria-label={
+                      card.kind === "yellow"
+                        ? td("match.yellowCard")
+                        : card.kind === "second"
+                          ? td("match.secondYellow")
+                          : td("match.redCard")
+                    }
+                  />
+                  <span>{card.player?.name || "—"}</span>
+                  <small
+                    className={card.side === "home" ? s.homeText : s.awayText}
+                  >
+                    {card.side === "home" ? match.home.name : match.away.name}
+                  </small>
+                </div>
+              ))
+            ) : (
+              <p className={tip.bubbleNote}>{td("match.noCard")}</p>
+            )}
+            {row("fouls", t("metrics.fouls"))}
+            {row("Offsides", t("metrics.src.offsides"))}
+          </>
+        );
+      default:
+        return <ByHalf periods={periods} statKey={statKey} />;
+    }
+  }
   const explained = explain(canonicalLabel || label, glossary);
   return (
     <>
@@ -224,7 +176,7 @@ function Detail({ statKey, label, canonicalLabel, match, periods, cards }) {
         <span className={s.homeText}>{match.home.name}</span>
         <span className={s.awayText}>{match.away.name}</span>
       </div>
-      {body}
+      {body()}
     </>
   );
 }

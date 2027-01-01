@@ -131,7 +131,6 @@ test("GET /api/matches/{id}/highlights returns empty list for upcoming match, 40
 test("GET /api/matches/{id}/highlights caches older finished matches for 3600s", async () => {
   const { handle } = makeHandler({
     fixture: { match_id: 55, id: "m_Old001", status: "finished", kickoff_at: "2026-11-01T20:00:00Z", day: "2026-11-01", revision: 3 },
-    rows: [],
   });
   const res = await handle(new Request("https://api.test/api/matches/m_Old001/highlights"));
   assert.equal(res.status, 200);

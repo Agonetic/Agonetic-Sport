@@ -7,6 +7,7 @@ import {
   europeFocusIds,
   EUROPE_FOCUS,
 } from "../../../shared/competition-scope.js";
+import { calendarDayText, weekRangeText } from "./calendar-format.js";
 import { sprintOf } from "../../../shared/sprint-seasons.js";
 import { readFixtureBody } from "./match-pages.js";
 import { notifyPublicationChanged } from "./publication-change.js";
@@ -315,19 +316,6 @@ const SHORT_MONTHS = [
 ];
 const noon = (day) => new Date(`${day}T12:00:00Z`);
 const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
-const normalizeSpace = (text) =>
-  String(text).replace(/[\u00a0\u2009\u202f]/g, " ");
-
-const CAL_LOCALES = {
-  fr: "fr-FR",
-  en: "en-GB",
-  es: "es-ES",
-  de: "de-DE",
-  it: "it-IT",
-  nl: "nl-NL",
-  pt: "pt-BR",
-  ru: "ru-RU",
-};
 const TODAY_LABELS = {
   fr: "Aujourd’hui",
   en: "Today",
@@ -338,39 +326,16 @@ const TODAY_LABELS = {
   pt: "Hoje",
   ru: "Сегодня",
 };
-const calFmtCache = new Map();
-function calFmt(lang, key, options) {
-  const locale = CAL_LOCALES[lang] || "fr-FR";
-  const cacheKey = `${locale}:${key}`;
-  let fmt = calFmtCache.get(cacheKey);
-  if (!fmt) {
-    fmt = new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" });
-    calFmtCache.set(cacheKey, fmt);
-  }
-  return fmt;
-}
-
 /** « Vendredi 27 novembre », « Aujourd’hui 27 novembre ». */
 export function dayTitle(day, today, lang = "fr", todayLabel) {
+  if (day !== today) return capital(dayInSentence(day, lang));
   const d = noon(day);
-  if (lang === "fr") {
-    return `${day === today ? todayLabel || "Aujourd’hui" : capital(WEEKDAYS[d.getUTCDay()])} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
-  }
-  if (day === today) {
-    const dm = normalizeSpace(
-      calFmt(lang, "dm", { day: "numeric", month: "long" }).format(d),
-    );
-    return `${todayLabel || TODAY_LABELS[lang] || "Today"} ${dm}`;
-  }
-  return capital(
-    normalizeSpace(
-      calFmt(lang, "wdm", {
-        weekday: "long",
-        day: "numeric",
-        month: "long",
-      }).format(d),
-    ),
-  );
+  const label = todayLabel || TODAY_LABELS[lang] || "Today";
+  const date =
+    lang === "fr"
+      ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`
+      : calendarDayText(d, lang, false);
+  return `${label} ${date}`;
 }
 /** « mercredi 2 décembre » (in a sentence). */
 export function dayInSentence(day, lang = "fr") {
@@ -378,13 +343,7 @@ export function dayInSentence(day, lang = "fr") {
   if (lang === "fr") {
     return `${WEEKDAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
   }
-  return normalizeSpace(
-    calFmt(lang, "wdm", {
-      weekday: "long",
-      day: "numeric",
-      month: "long",
-    }).format(d),
-  );
+  return calendarDayText(d, lang, true);
 }
 /** « 23 – 29 nov. 2026 », « 30 nov. – 6 déc. 2026 ». */
 export function weekTitle(week, lang = "fr") {
@@ -397,11 +356,5 @@ export function weekTitle(week, lang = "fr") {
         : `${a.getUTCDate()}`;
     return `${first} – ${b.getUTCDate()} ${SHORT_MONTHS[b.getUTCMonth()]} ${b.getUTCFullYear()}`;
   }
-  return normalizeSpace(
-    calFmt(lang, "range", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    }).formatRange(a, b),
-  );
+  return weekRangeText(a, b, lang);
 }

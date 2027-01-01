@@ -155,9 +155,6 @@ function playersHandler(id, match_id, revision, rows, lineup) {
 test("FM-1A: route /api/matches/{id}/players/display uses lineup position_id fallback when stats.position_id is null (both outfield sub and sub GK)", async () => {
   const rows = [
     basePlayer({
-      player_id: 100,
-      player_public_id: "p_000100",
-      player_name: "Pedri",
       position_id: null,
       goals_conceded: 1,
       xgot_faced: 0,

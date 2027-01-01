@@ -150,13 +150,15 @@ class Weekly(unittest.TestCase):
 
     def test_resumed_cycle_forgets_pending_fixtures_of_withdrawn_countries(self):
         self.run_batch(limit=1)
-        self.x("""INSERT INTO ops.weekly_editions(sunday,league,native_label,country)
-                  SELECT sunday,'l_newJPN','2029','JPN' FROM ops.weekly_cycles""")
+        for country in ("JPN", "NZL", "NZ", "SE", "CY", "KZ", "JP", "IN", "KR", "CN", "TH", "SI",
+                        "BO", "CL", "PY", "PE", "VE", "ZA", "EG", "LV"):
+            self.x("""INSERT INTO ops.weekly_editions(sunday,league,native_label,country)
+                      SELECT sunday,%s,'2029',%s FROM ops.weekly_cycles""", ("l_new" + country, country))
         self.x("""INSERT INTO ops.weekly_fixtures(sunday,league,native_label,match_key,remaining)
                   SELECT sunday,'l_newJPN','2029','m_jjjjjj',ARRAY['summary'] FROM ops.weekly_cycles""")
         self.run_batch()
-        self.assertFalse([p for p, q in self.api.reads if 'l_newJPN' in p or 'm_jjjjjj' in p])
-        self.assertFalse(self.x("SELECT league FROM ops.weekly_editions WHERE country='JPN'").fetchall())
+        self.assertFalse([p for p, q in self.api.reads if 'l_new' in p or 'm_jjjjjj' in p])
+        self.assertFalse(self.x("SELECT league FROM ops.weekly_editions WHERE league LIKE 'l_new%'").fetchall())
         self.assertEqual(self.x("SELECT finished_at IS NOT NULL,problem FROM ops.weekly_cycles").fetchone(), (True, None))
 
     def test_resumed_cycle_cannot_request_an_edition_outside_the_subscription(self):

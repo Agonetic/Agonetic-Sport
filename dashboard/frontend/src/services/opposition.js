@@ -30,6 +30,10 @@ const metrics = [
 const other = (side) => (side === "home" ? "away" : "home");
 const observed = (v) => (isNumber(v) && v >= 0 ? v : null);
 
+// Allow for rounding in the sum of up to ten matches and its division.
+export const strictlyAbove = (value, threshold) =>
+  value - threshold > 16 * Number.EPSILON * threshold;
+
 function sample(forms, metric, conceded) {
   const series = forms.map(({ match, side }) => {
     const source = conceded ? other(side) : side;
@@ -80,7 +84,7 @@ export function oppositionRows(
     const matchesAtLevel =
       attack.count >= 3 && defence.count >= 3 && attack.mean > 0
         ? defence.series.filter(
-            (p) => p.value !== null && p.value >= attack.mean,
+            (p) => p.value !== null && !strictlyAbove(attack.mean, p.value),
           ).length
         : null;
     return [{ ...metric, attack, defence, matchesAtLevel, current }];

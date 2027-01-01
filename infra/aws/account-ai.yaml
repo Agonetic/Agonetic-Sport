@@ -265,6 +265,33 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!ImportValue vega-v2-alerts-topic]
       OKActions: [!ImportValue vega-v2-alerts-topic]
+  # An account was given all the records of its plan (MCP_RECORDS, dashboard/shared/assistant-plans.js): somebody may be copying
+  # the data. The log never says which account; the store knows (backend/assistant/DEPLOYMENT.md, section 4).
+  McpCopyFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: HasMcp
+    Properties:
+      LogGroupName: !Ref McpLogs
+      FilterPattern: '%reason\W+RECORDS_REACHED%'
+      MetricTransformations:
+        - {MetricNamespace: Vega/Account, MetricName: McpCopies, MetricValue: '1', Unit: Count}
+  McpCopyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasMcp
+    Properties:
+      AlarmName: vega-v2-account-mcp-copy
+      AlarmDescription: The MCP server held back an account that read more different players, clubs and matches than its plan gives, over a trailing 24 hours (backend/assistant/DEPLOYMENT.md, section 4)
+      Namespace: Vega/Account
+      MetricName: McpCopies
+      Statistic: Sum
+      Period: 86400
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!ImportValue vega-v2-alerts-topic]
+      OKActions: [!ImportValue vega-v2-alerts-topic]
 Outputs:
   # https://<id>.lambda-url.us-east-2.on.aws/ : without the final slash, the site's ASSISTANT_API_ORIGIN and
   # VEGA_MCP_ORIGIN, server-side variables. A function turned off then on again has a new one.

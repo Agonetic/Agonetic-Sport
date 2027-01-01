@@ -482,6 +482,10 @@ week, counted in what the model costs). The quotas are `dashboard/shared/assista
 | P6 | The plan ends. | The keys stay, at the level and the limits the account has now. |
 | P7 | The account is deleted. | Counts and keys go with it. |
 | P8 | A malformed command. | Refused before any statement. |
+| P9 | The data is copied through the MCP server, within the calls allowed. | The day's different records are counted (`sql/017`), each once; at the plan's limit the next answer is refused, and so is the next call. |
+| P10 | Answers asked together all pass before any is counted. | Checked and counted under the account's lock: the limit, and the one answer that reaches it. |
+| P11 | A month's copy made of small days. | The month counts its days together, a record read on two days once. Earlier months are deleted at the next count. |
+| P12 | 4,096 places for up to 20,000 records: the count is wrong. | It allows for the places shared; within 5 % at every limit. A plan that opens the server without a line in `MCP_RECORDS` is given nothing, and a test says so. |
 
 A reservation and its daily counters commit together. The account's own receipt (`sql/008`) holds the day and the
 outcome, with no question or answer text. A lost settlement reply can be retried with that receipt without

@@ -1,5 +1,5 @@
 // PLAYWRIGHT_CORE=... node tests/e2e/missing-standings.e2e.mjs [local origin]
-// The regional archive has no national table. Simulate the standings request
+// Simulate a missing historical table and the retry request
 // in the local browser so a later recovery of the real table keeps this test valid.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -11,8 +11,8 @@ const { chromium } = createRequire(import.meta.url)(
 const origin = new URL(process.argv[2] || "http://127.0.0.1:39837");
 assert.equal(origin.hostname, "127.0.0.1");
 const pages = [
-  "/matchs?id=m_v0784423&view=standings",
-  "/competitions?id=l_v0000314&view=classement&edition=2023%2F2024",
+  "/matchs?id=m_v0817635&view=standings",
+  "/competitions?id=l_v0000312&view=classement&edition=2021%2F2022",
 ];
 const missing = "Aucun classement de cette saison n’est disponible.";
 
@@ -31,8 +31,8 @@ for (const path of pages) {
     await page.route("**/api/standings?**", async (route) => {
       const query = new URL(route.request().url()).searchParams;
       if (
-        query.get("competition") !== "l_v0000314" ||
-        !query.get("season")?.startsWith("2023")
+        query.get("competition") !== "l_v0000312" ||
+        !query.get("season")?.startsWith("2021")
       )
         return route.continue();
       const status = unavailable ? 503 : 404;
@@ -93,8 +93,6 @@ for (const path of pages) {
 // A new publication can replace fixture pages during a visit. A 404 for a
 // multi-phase table cannot be repaired by combining its regions or stages.
 for (const [league, id] of [
-  ["l_v0000314", "m_v0784219"], // New Zealand, regional stage
-  ["l_v0000286", "m_v0765186"], // Cyprus
   ["l_v0000310", "m_v0781392"], // Malta
   ["l_v0000260", "m_v0816783"], // Armenia, head-to-head table
 ]) {

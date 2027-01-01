@@ -917,7 +917,7 @@ test("H8: real useLiveMatch + real live-client.js end-to-end (503 Retry-After ->
         sockets[0].onmessage({
           data: JSON.stringify({
             type: "data",
-            id: "live-m_v12345678",
+            id: sockets[0].sent.find((m) => m.type === "subscribe").id,
             event: JSON.stringify(delta("m_v12345678", 5, { minute: 41, home: 2, away: 0 })),
           }),
         });

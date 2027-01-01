@@ -314,13 +314,12 @@ export function clearLiveScoresCache() {
   scoresCached = null;
   scoresCachedAt = 0;
   scoresCachedOrigin = null;
-  scoresCachedSeq = 0;
+  scoresCachedSeq = ++scoresSeq;
   scoresPending = null;
   scoresPendingOrigin = null;
   scoresForcePending = null;
   scoresForceOrigin = null;
   scoresFirst = null;
-  scoresSeq += 1;
   matchCache.clear();
 }
 
@@ -696,9 +695,16 @@ function _createSharedConnection({
     "aws-appsync-event-ws",
     "header-" + base64url(JSON.stringify(authorization)),
   ];
-  // One subscription per match (subId → { subId, channel, listeners }), whatever the number of its readers on the page
-  // (RD-4): AppSync bills and sends each subscription its own copy of every message.
+  // Share one subscription per match (RD-4), but never reuse its wire ID:
+  // a late frame for a closed subscription must not reach a reopened match.
   const subscribers = new Map();
+  const byMatch = new Map();
+  let serial = 0;
+  const remove = (sub) => {
+    if (!subscribers.delete(sub.subId)) return false;
+    byMatch.delete(sub.match);
+    return true;
+  };
   let currentSocket = null,
     acked = false,
     reconnectTimer = null,
@@ -736,20 +742,16 @@ function _createSharedConnection({
   const refuseAll = () => {
     const listeners = listening();
     subscribers.clear();
+    byMatch.clear();
     for (const listener of listeners) {
       if (listener.closed) continue;
       listener.closed = true;
       listener.onRefused();
     }
   };
-  const closeSocket = (sock, sendUnsubscribes = false) => {
+  const closeSocket = (sock) => {
     if (!sock) return;
     try {
-      if (sendUnsubscribes && sock.readyState === 1) {
-        for (const subId of subscribers.keys()) {
-          sock.send(JSON.stringify({ type: "unsubscribe", id: subId }));
-        }
-      }
       sock.close();
     } catch {
       /* already closed */
@@ -775,7 +777,7 @@ function _createSharedConnection({
     hadFailure = true;
     acked = false;
     currentSocket = null;
-    closeSocket(sock, false);
+    closeSocket(sock);
     scheduleReconnect();
   };
   const sendSub = (sock, sub) => {
@@ -835,20 +837,22 @@ function _createSharedConnection({
             if (!listener.closed) listener.onReconnect();
           }
         }
-      } else if (data.type === "subscribe_error") {
-        const errText = JSON.stringify(data.errors || data.error || "");
-        const isAuthError =
-          /Unauthorized|AccessDenied|NotAuthorized|ExpiredToken|InvalidApiKey/i.test(
-            errText,
-          );
-        // P2-12 / R2-P2-11: ignore late non-auth errors for unsubscribed IDs and isolate single-sub errors on shared sockets!
-        if (!isAuthError && data.id) {
-          const sub = subscribers.get(data.id);
-          if (!sub) return;
-          if (subscribers.size > 1) {
-            subscribers.delete(data.id);
-            for (const listener of sub.listeners) listener.closed = true;
-            return;
+      } else if (
+        ["subscribe_error", "connection_error", "error"].includes(data.type)
+      ) {
+        if (data.type === "subscribe_error" && data.id) {
+          const isAuthError =
+            /Unauthorized|AccessDenied|NotAuthorized|ExpiredToken|InvalidApiKey/i.test(
+              JSON.stringify(data.errors || data.error || ""),
+            );
+          if (!isAuthError) {
+            const sub = subscribers.get(data.id);
+            if (!sub) return;
+            if (subscribers.size > 1) {
+              remove(sub);
+              for (const listener of sub.listeners) listener.closed = true;
+              return;
+            }
           }
         }
         refused = true;
@@ -857,16 +861,7 @@ function _createSharedConnection({
         clearReconnectTimer();
         detachOnline();
         currentSocket = null;
-        closeSocket(sock, false);
-        refuseAll();
-      } else if (["connection_error", "error"].includes(data.type)) {
-        refused = true;
-        acked = false;
-        evict();
-        clearReconnectTimer();
-        detachOnline();
-        currentSocket = null;
-        closeSocket(sock, false);
+        closeSocket(sock);
         refuseAll();
       } else if (data.type === "data") {
         const sub = subscribers.get(data.id);
@@ -890,24 +885,26 @@ function _createSharedConnection({
     const prev = currentSocket;
     acked = false;
     currentSocket = null;
-    closeSocket(prev, false);
+    closeSocket(prev);
     attempt = 0;
     connect();
   }
 
   const conn = {
     add(id, onChange, { onRefused, onReconnect }) {
-      const subId = `live-${id}`;
       const listener = { onChange, onRefused, onReconnect, closed: false };
-      const known = subscribers.get(subId);
+      const known = byMatch.get(id);
       // AppSync channel segments take letters, digits and dashes only: m_2fkSwK -> m-2fkSwK.
       const sub = known || {
-        subId,
+        subId: `live-${++serial}`,
+        match: id,
         channel: `/live/match/${id.replace(/_/g, "-")}`,
         listeners: new Set(),
       };
+      const { subId } = sub;
       sub.listeners.add(listener);
       subscribers.set(subId, sub);
+      byMatch.set(id, sub);
       if (
         !onlineBound &&
         onlineTarget &&
@@ -937,7 +934,7 @@ function _createSharedConnection({
         sub.listeners.delete(listener);
         // The match keeps its subscription while another reader listens to it.
         if (sub.listeners.size > 0) return;
-        if (!subscribers.delete(subId)) return;
+        if (!remove(sub)) return;
         if (subscribers.size > 0) {
           if (currentSocket && acked && currentSocket.readyState === 1) {
             try {

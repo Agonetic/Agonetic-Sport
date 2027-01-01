@@ -1,7 +1,11 @@
 // Server-side ISR bootstrap for strategic directory & ranking pages (OPT-3A).
 // Seeds exact client `useResource` keys so cold SSR HTML paints real content without loading skeletons,
 // while failing gracefully to `null` during offline builds or transient API outages.
-import { awardRows } from "../services/award-rows.js";
+import {
+  awardRows,
+  breakoutEntries,
+  normalizeLevelBody,
+} from "../services/award-rows.js";
 import { PAGE_SIZE } from "../services/directory-report.js";
 import { API_ORIGIN } from "../api-origin.js";
 import { edgeKeyHeaders } from "./api-edge-key.js";
@@ -52,21 +56,6 @@ import { WORLD_CUP_ID } from "../services/cup-catalog.js";
 import { SPORTSCORE_LEAGUES } from "../services/sportscore-standings.js";
 import { leagueColumns, leagueColumnsKey } from "../services/season-board.js";
 import { shownUntil } from "./shown-until.js";
-
-const breakoutEntries = (body) =>
-  (body?.rows || []).map((row) => ({ ...row, score: row.percentile }));
-const normalizeLevelBody = (body) =>
-  body
-    ? {
-        ...body,
-        role: body.position ?? body.role ?? null,
-        rows: (body.rows || []).map((r) => ({
-          ...r,
-          role: r.positionKey ?? r.role ?? null,
-          roleRank: r.positionRank ?? r.roleRank ?? null,
-        })),
-      }
-    : null;
 
 const origin = process.env.NEXT_PUBLIC_API_ORIGIN || API_ORIGIN;
 const BOOTSTRAP_BUDGET_MS = 1600;

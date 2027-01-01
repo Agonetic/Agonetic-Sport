@@ -2,6 +2,7 @@
  * The Power Ranking page's reads (/api/rankings/level for players, /api/rankings/power for clubs):
  * every ranked player of a season, a page at a time (by universe and position), and the clubs' ranking by Elo.
  */
+import { normalizeLevelBody } from "./award-rows.js";
 import { again } from "./again.js";
 import { useMemo } from "react";
 import { cachedResource, useResource, json } from "./resources.js";
@@ -62,19 +63,6 @@ export const PROVISIONAL_SHORT = {
 
 const missing = (error) =>
   /\bHTTP 404\b/.test(error?.message || "") ? null : Promise.reject(error);
-
-const normalizeLevelBody = (body) =>
-  body
-    ? {
-        ...body,
-        role: body.position ?? body.role ?? null,
-        rows: (body.rows || []).map((r) => ({
-          ...r,
-          role: r.positionKey ?? r.role ?? null,
-          roleRank: r.positionRank ?? r.roleRank ?? null,
-        })),
-      }
-    : null;
 
 export function readRankingPage(
   season,

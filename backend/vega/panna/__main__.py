@@ -281,7 +281,7 @@ def main(argv=None) -> int:
             "repair-reviewed-results", "repair-cup-overlap", "restore-reviewed-goals", "restore-matchday-goals",
             "restore-goal-attributions",
             "settle-match-reports", "settle-namesakes", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
-            "repair-archive-repeated-goals", "repair-archive-goal-scores", "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries",
+            "repair-archive-repeated-goals", "repair-archive-goal-scores", "repair-archive-goal-gaps", "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries",
             "repair-archive-austria",
             "repair-archive-cup-legs", "repair-archive-goal-order",
             "repair-phase3-cleanup",
@@ -367,7 +367,7 @@ def main(argv=None) -> int:
         return 1
     if args.mode in ("repair-archive-austria", "repair-archive-cup-legs", "repair-archive-goal-order",
                      "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
-                     "repair-archive-repeated-goals", "repair-archive-goal-scores", "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries"):
+                     "repair-archive-repeated-goals", "repair-archive-goal-scores", "repair-archive-goal-gaps", "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries"):
         allowed = {"--mode", "--database-url", "--dry-run", "--at-most", "--plan-sha256"}
         options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
         if not set(options) <= allowed or len(set(options)) != len(options):
@@ -391,6 +391,8 @@ def main(argv=None) -> int:
             from .archive_beneficiaries import repair
         elif args.mode == "repair-archive-cup-ties":
             from .archive_cup_ties import repair
+        elif args.mode == "repair-archive-goal-gaps":
+            from .archive_goal_gaps import repair
         elif args.mode in ("repair-archive-repeated-goals", "repair-archive-goal-scores"):
             from functools import partial
             from . import archive_repeated_goals

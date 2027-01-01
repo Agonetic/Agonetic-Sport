@@ -39,7 +39,7 @@ import sys
 import tempfile
 
 from . import scope
-from .panna import archive_cup_legs, archive_initial_groups
+from .panna import archive_cup_legs, archive_goal_gaps, archive_initial_groups
 from .store import Store
 
 from . import archive_attestations, archive_regulation
@@ -114,6 +114,7 @@ def code_manifest():
                  HERE / "panna/archive_initial_groups.py",
                  HERE / "panna/archive_stages.py", archive_stages.BOOK, HERE / "panna/archive_stage_proof.py",
                  HERE / "panna/archive_goal_order.py", archive_goal_order.BOOK,
+                 HERE / "panna/archive_goal_gaps.py", archive_goal_gaps.BOOK,
                  HERE / "panna/archive_plans.py", HERE / "panna/archive_repeated_goals.py", archive_repeated_goals.BOOK,
                  HERE / "panna/archive_decision_proof.py", HERE / "panna/archive_decisions.py",
                  HERE / "panna/archive_regulation.py", archive_decision_proof.BOOK):
@@ -164,7 +165,7 @@ QUARANTINE = {
 
 
 def _protected_sequences():
-    return archive_repeated_goals.protected_keys() | archive_goal_order.decisions().keys()
+    return archive_repeated_goals.protected_keys() | archive_goal_order.decisions().keys() | archive_goal_gaps.book().keys()
 
 
 def twin_keep():
@@ -767,7 +768,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
     stored = goals_stored = events_stored = columns = None
     paired_goals = archive_goal_pairs.protected_keys()
     sequences = archive_repeated_goals.protected_keys()
-    displaced = archive_repeated_goals.displaced_keys(start, matches)
+    linked = archive_goal_gaps.book()
+    displaced = archive_repeated_goals.displaced_keys(start, matches, linked=linked)
     blocked_clubs = archive_repeated_goals.missing_club_claims(loader, matches)
     grouped, moved = {}, set()
     verified_orders = None
@@ -798,7 +800,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         stage = known and archive_stages.book()["sheets"].get(key)
         round_id = None
         if (match.get("round") and (key not in paired_goals or key in grouped)
-                and key not in sequences and key not in displaced and key not in moved and key not in blocked_clubs):
+                and key not in sequences and key not in displaced and key not in moved and key not in blocked_clubs
+                and not (key in linked and known)):
             round_id = rounds.get((edition_id, match["round"]))
             if round_id is None:
                 if write and not stage and not cup_final and not leg:
@@ -833,7 +836,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             reason = "reviewed_goal_pair"
         if not reason and key in moved:
             reason = "displaced_reviewed_group"
-        if not reason and key in displaced:
+        if not reason and (key in displaced or key in linked and known):
             reason = "reviewed_goal_sequence"
         if not reason and key in sequences:
             # A replay must never replace a reviewed sequence. On a first

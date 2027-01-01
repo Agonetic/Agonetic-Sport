@@ -1354,9 +1354,8 @@ def nations_groups(rows):
     A group plays home and away: a leg neither played nor given as a fixture (International Results gives
     none) is a match left."""
     out = defaultdict(lambda: defaultdict(lambda: {"members": set(), "results": [], "fixtures": []}))
-    for edition, _, group, home, away, status, hs, as_, *_ in sorted(rows, key=lambda r: (r[0], str(r[2]), r[8] or 0)):
-        if group is None:
-            continue  # a knockout tie (nations_draws)
+    group_rows = (r for r in rows if r[2] is not None)
+    for edition, _, group, home, away, status, hs, as_, *_ in sorted(group_rows, key=lambda r: (r[0], str(r[2]), r[8] is None, r[8])):
         g = out[edition][group]
         g["members"].update((home, away))
         if status == "finished" and hs is not None and as_ is not None:
@@ -1497,14 +1496,14 @@ def _nations_ties(draws, rng, tie, final):
     return legs_of, pair, last_eight
 
 
-def simulate_nations(groups, model, strengths, *, knockout, draws=None, simulations=SIMULATIONS, reach=0.0, seed=0):
+def simulate_nations(groups, model, strengths, *, knockout, draws=None, rank=None, simulations=SIMULATIONS, reach=0.0, seed=0):
     """Replay a Nations League's groups (their matches left), then, for League A (`knockout`), its quarter-finals
     and its Final Four (_nations_ties, with the ties drawn so far). Returns {team: {stage: share}}: first to fourth of
     its group, then qf, sf, final and win for League A."""
     rng = random.Random(seed)
     match, tie, final = _knockout_play(rng, model)
     _, _, last_eight = _nations_ties(draws or {}, rng, tie, final)
-    standings = _nations_standings(groups, match, rng, {})
+    standings = _nations_standings(groups, match, rng, rank or {})
     teams = sorted({t for g in groups.values() for t in g["members"]})
     keys = ["first", "second", "third", "fourth"] + (["qf", "sf", "final", "win"] if knockout else [])
     reached = {t: dict.fromkeys(keys, 0) for t in teams}
@@ -1699,7 +1698,7 @@ def nations_projections(rows, model, strengths, today, *, simulations=SIMULATION
                     table[team][2] += ga
                     table[team][3] += 1
         knockout = str(keys[edition]).startswith(NATIONS_LEAGUE_A) and _complete_nations_groups(groups)
-        odds = season or simulate_nations(groups, model, strengths, knockout=knockout,
+        odds = season or simulate_nations(groups, model, strengths, knockout=knockout, rank=rank,
                                           draws=leagues.get("A", {}).get("draws"), simulations=simulations, reach=reach, seed=edition)
         out[edition] = ({t: tuple(v) for t, v in table.items()},
                         {t: {"positions": [], "points": float(table[t][0]), "stages": odds[t]} for t in teams})

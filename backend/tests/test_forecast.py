@@ -449,6 +449,25 @@ class ForecastTest(unittest.TestCase):
         a = [u("1", 1, 2, 1, 0, key="openligadb:nations-league:2026/2027", edition=8), u("1", 2, 1, status="not_started", key="openligadb:nations-league:2026/2027", edition=8)]
         self.assertEqual(forecast.nations_groups(a)[8]["1"]["fixtures"], [(2, 1)])
 
+    def test_nations_groups_keep_undated_fixtures_after_dated_ones(self):
+        unknown = self.unl("B1", 1, 2, status="not_started")
+        rows = [(*unknown[:8], None, *unknown[9:]), self.unl("B1", 2, 1, status="not_started"),
+                self.unl(None, 3, 4, status="not_started")]
+        self.assertEqual(forecast.nations_groups(rows)[9]["B1"]["fixtures"], [(2, 1), (1, 2)])
+
+    def test_league_a_alone_breaks_ties_by_the_access_list(self):
+        from datetime import date
+
+        rows, teams = self.season()
+        names = dict(zip(teams["1"], ["Germany", "France", "Spain", "Portugal"]))
+        league = [(*r[:6], 0, 0, r[8], names.get(r[3]), names.get(r[4]), *r[11:]) for r in rows if r[0] == 8]
+        strengths = dict.fromkeys((r[3] for r in league), 1500)
+        _, odds = forecast.nations_projections(league, MODEL, strengths, date(2026, 11, 17), simulations=40)[8]
+        for team, place in zip(teams["1"], ("fourth", "third", "second", "first")):
+            self.assertEqual(odds[team]["stages"][place], 1)
+        self.assertIn("win", odds[teams["1"][3]]["stages"])
+        self.assertLess(odds[teams["2"][0]]["stages"]["first"], 1)
+
     def test_a_group_ranked_as_uefa_does(self):
         # Points, then the points, goal difference and goals of the matches between the teams level, again among those
         # still level, then overall goal difference, goals, away goals, wins, away wins (the site's own order,

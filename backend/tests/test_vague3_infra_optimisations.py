@@ -8,8 +8,10 @@ from unittest.mock import patch
 
 if __package__:
     from .cli_signals import run_cli
+    from .worker_samples import LockConnection
 else:
     from cli_signals import run_cli
+    from worker_samples import LockConnection
 
 try:
     import yaml
@@ -148,28 +150,9 @@ class Vague3InfraOptimisationsTest(unittest.TestCase):
         # Feed the exact CloudFormation-rendered argv directly into worker.main() to prove OP-01 cannot recur.
         from vega import worker as worker_mod
 
-        class _NoopConn:
-            closed = False
-
-            def execute(self, sql, params=None):
-                class _Cur:
-                    def fetchone(self):
-                        return (False,) if "pg_try_advisory_lock" in str(sql) else (None,)
-
-                    def fetchall(self):
-                        return []
-
-                    def __iter__(self):
-                        return iter(())
-
-                return _Cur()
-
-            def close(self):
-                self.closed = True
-
         daily_argv = [str(v).lower() if isinstance(v, bool) else str(v) for v in daily_cmd]
         with patch.dict(os.environ, {"V2_DATABASE_URL": "postgresql://u:p@127.0.0.1:5432/vega_v2"}, clear=True), \
-             patch.object(worker_mod, "connect", return_value=_NoopConn()):
+             patch.object(worker_mod, "connect", return_value=LockConnection()):
             rc_daily = run_cli(worker_mod.main, daily_argv)
         self.assertEqual(rc_daily, 0, f"DailyTask argv {daily_argv!r} failed worker.main()")
 
@@ -183,7 +166,7 @@ class Vague3InfraOptimisationsTest(unittest.TestCase):
                 "PITCHAPI_API_KEY": "pk_test_123456",
             },
             clear=True,
-        ), patch.object(worker_mod, "connect", side_effect=lambda d: (backfill_opened.append(d), _NoopConn())[1]), \
+        ), patch.object(worker_mod, "connect", side_effect=lambda d: (backfill_opened.append(d), LockConnection())[1]), \
              patch.object(worker_mod.Worker, "run", return_value=0):
             rc_backfill = run_cli(worker_mod.main, backfill_argv)
         self.assertEqual(rc_backfill, 0, f"BackfillTask argv {backfill_argv!r} failed worker.main()")

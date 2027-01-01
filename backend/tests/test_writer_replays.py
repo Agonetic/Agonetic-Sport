@@ -8,10 +8,7 @@ Each replay calls the real writer through its real entry point on a disposable l
 `sources.run_due` (run, record_run). Only the provider is replaced, by synthetic answers; nothing is downloaded. The
 state is compared by a fingerprint of the rows the writer writes (as JSON, sorted, without `updated_at`).
 
-A replay that fails on the code it runs on is a defect of that writer: it is kept, marked by `defect(...)` (an
-`unittest.expectedFailure` that names the defect and its owner), so that the suite stays green and the defect visible.
-WRITER_REPLAY_STRICT=1 runs them as ordinary tests, to see each failure for its reason. WRITER_REPLAY_EVIDENCE=<dir>
-writes each replay's observed states there as JSON.
+WRITER_REPLAY_EVIDENCE=<dir> writes each replay's observed states there as JSON.
 """
 
 from datetime import date, datetime, timedelta, timezone
@@ -38,19 +35,10 @@ if HAS_PSYCOPG:
     from vega.sources import SourceError, fifa, honours, uefa, wikidata
 
 DSN = os.environ.get("VEGA_V2_WRITER_REPLAYS_TEST_DSN")
-STRICT = os.environ.get("WRITER_REPLAY_STRICT", "").strip().lower() in ("1", "true")
 EVIDENCE = os.environ.get("WRITER_REPLAY_EVIDENCE")
 NODE = shutil.which("node")
 HTTP_READY = bool(NODE) and (ROOT / "api" / "node_modules" / "pg").is_dir()
 NOW = datetime(2026, 11, 19, 8, tzinfo=timezone.utc)
-
-
-def defect(description):
-    """A replay that fails on this code: the defect it shows, kept visible without turning the suite red."""
-    def decorate(test):
-        test.defect = description
-        return test if STRICT else unittest.expectedFailure(test)
-    return decorate
 
 
 def body(data):
@@ -162,15 +150,14 @@ class PlayerSnapshotReplayTest(WriterReplay):
         self.assertEqual(self.rows("core.player_market_values", "player_id=12"), [])
 
 
-class TransfermarktReplayTest(WriterReplay):
-    """40a–40l: the Transfermarkt reader's values, injuries, squads and clubs, by Reader.read under vega_collect."""
+class TransfermarktFixture(WriterReplay):
+    """Transfermarkt reader with synthetic provider responses for transaction and HTTP replays."""
 
-    def setUp(self):
-        super().setUp()
+    def prepare(self, *, extra_reads=()):
         x = self.x
         x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
              VALUES ('player', 'transfermarkt', '342229', 10), ('player', 'transfermarkt', '288230', 11), ('team', 'transfermarkt', '583', 1)""")
-        for kind, key in (("values", "342229"), ("injuries", "342229"), ("squad", "583:2026"), ("club", "583")):
+        for kind, key in (("values", "342229"), ("injuries", "342229"), *extra_reads):
             x("INSERT INTO ops.transfermarkt_reads(kind, provider_key, priority, next_due_at) VALUES (%s, %s, 1, now() - interval '1 minute')", (kind, key))
         self.answers = {}
         self.as_collector()
@@ -184,13 +171,6 @@ class TransfermarktReplayTest(WriterReplay):
         self.answers[path] = answer
         return self.reader.read(kind, [(key, 1)])
 
-    def unit(self, kind, key):
-        row = self.x("""SELECT error_code, last_http_status, next_due_at - now() <= interval '1 day', rows_written
-                        FROM ops.transfermarkt_reads WHERE kind = %s AND provider_key = %s""", (kind, key)).fetchone()
-        return {"error_code": row[0], "status": row[1], "due_within_a_day": row[2], "rows_written": row[3]}
-
-    # Values ---------------------------------------------------------------------------------------------------------
-
     VALUES_PATH = "/player/342229/market-value-history"
 
     def values(self):
@@ -201,6 +181,32 @@ class TransfermarktReplayTest(WriterReplay):
         accepted = self.values()
         self.assertEqual(len(accepted), 2)
         return accepted
+
+    INJURIES_PATH = "/player/342229/injury"
+
+    def injuries(self):
+        return self.rows("core.player_injuries", "player_id = 10", drop=("updated_at", "id"))
+
+    def accepted_injuries(self):
+        self.assertEqual(self.read("injuries", "342229", self.INJURIES_PATH, INJURIES), "ok")
+        accepted = self.injuries()
+        self.assertEqual(len(accepted), 2)
+        return accepted
+
+
+class TransfermarktReplayTest(TransfermarktFixture):
+    """40a–40l: the Transfermarkt reader's values, injuries, squads and clubs, by Reader.read under vega_collect."""
+
+    def setUp(self):
+        super().setUp()
+        self.prepare(extra_reads=(("squad", "583:2026"), ("club", "583")))
+
+    def unit(self, kind, key):
+        row = self.x("""SELECT error_code, last_http_status, next_due_at - now() <= interval '1 day', rows_written
+                        FROM ops.transfermarkt_reads WHERE kind = %s AND provider_key = %s""", (kind, key)).fetchone()
+        return {"error_code": row[0], "status": row[1], "due_within_a_day": row[2], "rows_written": row[3]}
+
+    # Values ---------------------------------------------------------------------------------------------------------
 
     def test_40b_an_empty_value_history_keeps_the_points(self):
         accepted = self.accepted_values()
@@ -244,17 +250,6 @@ class TransfermarktReplayTest(WriterReplay):
         self.assertEqual((unit["error_code"], unit["due_within_a_day"]), ("SCHEMA_CHANGED", True))
 
     # Injuries -------------------------------------------------------------------------------------------------------
-
-    INJURIES_PATH = "/player/342229/injury"
-
-    def injuries(self):
-        return self.rows("core.player_injuries", "player_id = 10", drop=("updated_at", "id"))
-
-    def accepted_injuries(self):
-        self.assertEqual(self.read("injuries", "342229", self.INJURIES_PATH, INJURIES), "ok")
-        accepted = self.injuries()
-        self.assertEqual(len(accepted), 2)
-        return accepted
 
     def ids(self):
         return [i for (i,) in self.x("SELECT id FROM core.player_injuries WHERE player_id = 10 ORDER BY start_date").fetchall()]
@@ -383,9 +378,10 @@ def uefa_club(ident, name, position, points):
 
 
 @required(HTTP_READY, "requires node and backend/api/node_modules (npm ci --prefix backend/api)")
-class ServedTransfermarktTest(TransfermarktReplayTest):
-    """44e, 44i: the real routes under vega_read (tests/read_http.mjs) after the reader's writes. The reader's writes are
-    committed here (the route reads on its own connection); tearDown removes them."""
+class ServedTransfermarktTest(TransfermarktFixture):
+    """44e, 44i, 46d–46f. Read values and injuries via vega_read after committing the reader's writes.
+    Each route uses its own connection. A registered cleanup removes the rows.
+    """
 
     def setUp(self):
         # No enclosing rolled-back transaction: the reader's own transactions commit, the route reads them.
@@ -394,15 +390,10 @@ class ServedTransfermarktTest(TransfermarktReplayTest):
         self.clean()
         self.prepare()
 
-    def prepare(self):
-        x = self.x
-        x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
-             VALUES ('player', 'transfermarkt', '342229', 10), ('player', 'transfermarkt', '288230', 11), ('team', 'transfermarkt', '583', 1)""")
-        for kind, key in (("values", "342229"), ("injuries", "342229")):
-            x("INSERT INTO ops.transfermarkt_reads(kind, provider_key, priority, next_due_at) VALUES (%s, %s, 1, now() - interval '1 minute')", (kind, key))
-        self.answers = {}
-        x("SET ROLE vega_collect")
-        self.reader = tm.Reader(self.db, self.fetch, interval=0, jitter=0, sleep=lambda s: None, log=lambda *a, **k: None)
+    def as_collector(self):
+        # The HTTP connection needs committed writes, so keep the role between transactions.
+        self.x("SET ROLE vega_collect")
+        self.assertEqual(self.x("SELECT current_user").fetchone(), ("vega_collect",))
 
     def clean(self):
         x = self.x
@@ -480,11 +471,6 @@ class ServedTransfermarktTest(TransfermarktReplayTest):
         self.assertEqual(self.injury_unit(), (*unit[:2], "NOT_FOUND", 404, True))
 
 
-# The inherited replays run in TransfermarktReplayTest only.
-for _name in [n for n in dir(TransfermarktReplayTest) if n.startswith("test_")]:
-    setattr(ServedTransfermarktTest, _name, None)
-
-
 class RankingReplayTest(WriterReplay):
     """40m–40o: the UEFA coefficients and the FIFA ranking, by sources.run_due under vega_collect."""
 
@@ -533,7 +519,6 @@ class RankingReplayTest(WriterReplay):
         self.note("40n", outcome=results[("uefa", "uefa_clubs:2027")], before=accepted["rows"], after=self.edition()["rows"],
                   run=self.scope_run("uefa", "uefa_clubs:2027"))
         self.assertEqual(self.edition()["rows"], accepted["rows"])
-        self.assertNotEqual(results[("uefa", "uefa_clubs:2027")], "ok")
         self.assertEqual((results[("uefa", "uefa_clubs:2027")], self.scope_run("uefa", "uefa_clubs:2027")[:2]), ("EMPTY_EDITION", ("error", "EMPTY_EDITION")))
 
     def test_44o_a_changed_uefa_edition_is_replaced_once(self):
@@ -619,11 +604,11 @@ class HonoursReplayTest(WriterReplay):
                 "links": self.rows("core.provider_ids", "entity_type = 'player' AND provider = 'wikidata'")}
 
     def run_with(self, answer, at):
-        original, honours.collect = honours.collect, lambda name, observations: answer if name == "Kylian Mbappé" else None
-        try:
+        def collect(name, observations):
+            return answer if name == "Kylian Mbappé" else None
+
+        with patch.object(honours, "collect", collect):
             return sources.run_due(self.db, None, at, names={"wikimedia"})
-        finally:
-            honours.collect = original
 
     def accepted(self):
         self.as_collector()
@@ -748,11 +733,8 @@ class WikidataReplayTest(WriterReplay):
         def get(url, headers=None):
             return {"results": {"bindings": players or []}}
 
-        original, wikidata.bridge = wikidata.bridge, bridge
-        try:
+        with patch.object(wikidata, "bridge", bridge):
             return sources.run_due(self.db, get, at, names={"wikidata"})
-        finally:
-            wikidata.bridge = original
 
     def club_state(self):
         return {"team": self.rows("core.teams", "id = 1", drop=("updated_at", "wikidata_fetched_at", "wikidata_players_at")),

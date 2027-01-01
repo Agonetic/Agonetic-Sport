@@ -69,6 +69,7 @@ import random
 import re
 
 
+from .league_rounds import BY_ROUND, weeks
 from .power import ELO_HOME, cup_competitions, fit_poisson
 
 MODEL_VERSION = "forecast-v4"
@@ -997,6 +998,18 @@ def knockout_stage(name):
     return None
 
 
+def _two_legs(legs):
+    """Supply a missing return. Duplicate home legs or a lone shoot-out leave the draw ambiguous."""
+    if not legs:
+        return legs
+    home, away, _, _, hp, ap = legs[0]
+    if hp is not None or ap is not None:
+        return None
+    if len(legs) == 1:
+        return [legs[0], (away, home, None, None, None, None)]
+    return legs if len(legs) == 2 and legs[1][:2] == (away, home) else None
+
+
 def _knockout_play(rng, model):
     """The three ways a knockout tie is played, on strengths `now` (indexable by club): a match
     (goals of each side; `share` of a match, a third for extra time), a tie of legs (the legs
@@ -1042,15 +1055,7 @@ def _knockout_play(rng, model):
         return pens if pens is not None else (a if rng.random() < 0.5 else b)
 
     def final(a, b, legs, now):
-        if legs:
-            return tie(a, b, legs[:1], now, neutral=True)
-        ga, gb = match(a, b, now, neutral=True)
-        if ga == gb:
-            ea, eb = match(a, b, now, neutral=True, share=EXTRA_TIME)
-            ga, gb = ga + ea, gb + eb
-        if ga != gb:
-            return a if ga > gb else b
-        return a if rng.random() < 0.5 else b
+        return tie(a, b, legs[:1] or [(a, b, None, None, None, None)], now, neutral=True)
 
     return match, tie, final
 
@@ -1131,8 +1136,12 @@ def simulate_cup(
         clubs = {team for tie in ties for team in tie["teams"]}
         if len(clubs) != 2 * len(ties) or not clubs <= index.keys():
             return {}
-        drawn[stage] = [(tuple(index[t] for t in tie["teams"]), [(index[l[0]], index[l[1]], *l[2:]) for l in tie["legs"]])
-                        for tie in ties]
+        drawn[stage] = []
+        for item in ties:
+            legs = item["legs"] if stage == "final" else _two_legs(item["legs"])
+            if legs is None:
+                return {}
+            drawn[stage].append((tuple(index[t] for t in item["teams"]), [(index[h], index[a], *score) for h, a, *score in legs]))
 
     pairs = [pair for pair, _ in drawn["playoff"]]
     held = {t for pair in pairs for t in pair}
@@ -1223,11 +1232,13 @@ ROUND_GAP = 7
 # The stage a round's size names, from the round of 64 to the winner.
 KNOCKOUT_SIZES = {64: "r64", 32: "r32", 16: "r16", 8: "qf", 4: "sf", 2: "final", 1: "win"}
 # The cups' matches of a season: (edition, cup key, home, away, status, home goals, away goals, home
-# penalties, away penalties, day).
+# penalties, away penalties, day, round name).
+SETTLED = ("finished", "awarded")  # a result, once the base holds its score
 CUP_MATCHES = """
 SELECT m.competition_season_id, cs.cup_key, m.home_team_id, m.away_team_id, m.status::text, m.home_score, m.away_score,
-  m.home_penalty_score, m.away_penalty_score, coalesce(m.match_date, m.kickoff_at::date)
+  m.home_penalty_score, m.away_penalty_score, coalesce(m.match_date, m.kickoff_at::date), r.name
 FROM core.matches m JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.cup_key IS NOT NULL
+LEFT JOIN core.rounds r ON r.id = m.round_id
 WHERE m.season_id = %s AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL
   AND (cs.cup_key LIKE 'open-matchday:%%' OR cs.cup_key LIKE 'openligadb:%%')"""
 
@@ -1246,7 +1257,10 @@ def knockout_round(rows):
     """{edition: ties} of the editions whose next round is drawn and not begun: the ties of the
     fixtures still to play (each club once, their number a power of two), with the legs already
     played of a two-legged tie. An edition with a tie of the round played (a finished match of
-    other clubs ROUND_GAP days or less before its first fixture) waits for the next draw."""
+    other clubs ROUND_GAP days or less before its first fixture) waits for the next draw.
+    A named round takes precedence over the date gap when its draw is incomplete."""
+    from .unified_engine import stake_round_key
+
     editions = defaultdict(list)
     for r in rows:
         editions[r[0]].append(r)
@@ -1256,18 +1270,21 @@ def knockout_round(rows):
         if not pending:
             continue
         pairs = {frozenset((r[2], r[3])) for r in pending}
+        sizes = {"round_of_32": 16, "round_of_16": 8, "quarter_final": 4, "semi_final": 2, "final": 1}
+        if any(sizes.get(stake_round_key(None, r[10]), len(pairs)) != len(pairs) for r in pending if len(r) > 10):
+            continue
         days = [r[9] for r in pending if r[9] is not None]
         first = min(days) if days else None
         ties = {}
         begun = False
         for r in sorted(items, key=lambda r: (r[9] is None, r[9] or 0)):
             pair = frozenset((r[2], r[3]))
-            played = r[4] == "finished" and r[5] is not None and r[6] is not None
+            played = r[4] in SETTLED and r[5] is not None and r[6] is not None
             if pair not in pairs:
                 if played and first is not None and r[9] is not None and (first - r[9]).days <= ROUND_GAP:
                     begun = True
                 continue
-            if r[4] not in ("finished", "not_started"):
+            if r[4] not in SETTLED and r[4] != "not_started":
                 continue
             tie = ties.setdefault(pair, {"teams": (r[2], r[3]), "legs": []})
             tie["legs"].append((r[2], r[3], r[5], r[6], r[7], r[8]) if played else (r[2], r[3], None, None, None, None))
@@ -1286,7 +1303,12 @@ def simulate_knockout(ties, model, strengths, *, simulations=SIMULATIONS, reach=
     strength moves by a normal draw of standard deviation `reach`. Returns {club: {stage: share}},
     from the round in play (KNOCKOUT_SIZES) to the winner."""
     rng = random.Random(seed)
-    match, tie, final = _knockout_play(rng, model)
+    _, tie, final = _knockout_play(rng, model)
+    drawn = [(item["teams"], item["legs"]) for item in ties]
+    if two_legged_semis and len(drawn) == 2:
+        drawn = [(pair, _two_legs(legs)) for pair, legs in drawn]
+        if any(legs is None for _, legs in drawn):
+            return {}
     clubs = [t for item in ties for t in item["teams"]]
     stages = [KNOCKOUT_SIZES[size] for size in sorted(KNOCKOUT_SIZES, reverse=True) if size <= len(clubs)]
     reached = {club: {stage: 0 for stage in stages} for club in clubs}
@@ -1294,7 +1316,7 @@ def simulate_knockout(ties, model, strengths, *, simulations=SIMULATIONS, reach=
         now = {club: strengths[club] + (rng.gauss(0.0, reach) if reach else 0.0) for club in clubs}
         for club in clubs:
             reached[club][stages[0]] += 1
-        current = [(item["teams"], item["legs"]) for item in ties]
+        current = drawn
         while current:
             if len(current) == 1:
                 (a, b), legs = current[0]
@@ -1331,7 +1353,9 @@ def knockout_projections(rows, model, strengths, today, *, simulations=SIMULATIO
         clubs = [t for tie in ties for t in tie["teams"]]
         if rule is None or len(clubs) > rule[1] or any(club not in strengths for club in clubs):
             continue
-        out[edition] = simulate_knockout(ties, model, strengths, simulations=simulations, reach=reach, seed=edition, two_legged_semis=rule[2])
+        odds = simulate_knockout(ties, model, strengths, simulations=simulations, reach=reach, seed=edition, two_legged_semis=rule[2])
+        if odds:
+            out[edition] = odds
     return out
 
 
@@ -1354,12 +1378,11 @@ def nations_groups(rows):
     A group plays home and away: a leg neither played nor given as a fixture (International Results gives
     none) is a match left."""
     out = defaultdict(lambda: defaultdict(lambda: {"members": set(), "results": [], "fixtures": []}))
-    for edition, _, group, home, away, status, hs, as_, *_ in sorted(rows, key=lambda r: (r[0], str(r[2]), r[8] or 0)):
-        if group is None:
-            continue  # a knockout tie (nations_draws)
+    group_rows = (r for r in rows if r[2] is not None)
+    for edition, _, group, home, away, status, hs, as_, *_ in sorted(group_rows, key=lambda r: (r[0], str(r[2]), r[8] is None, r[8])):
         g = out[edition][group]
         g["members"].update((home, away))
-        if status == "finished" and hs is not None and as_ is not None:
+        if status in SETTLED and hs is not None and as_ is not None:
             g["results"].append((home, away, hs, as_))
         elif status == "not_started":
             g["fixtures"].append((home, away))
@@ -1497,14 +1520,14 @@ def _nations_ties(draws, rng, tie, final):
     return legs_of, pair, last_eight
 
 
-def simulate_nations(groups, model, strengths, *, knockout, draws=None, simulations=SIMULATIONS, reach=0.0, seed=0):
+def simulate_nations(groups, model, strengths, *, knockout, draws=None, rank=None, simulations=SIMULATIONS, reach=0.0, seed=0):
     """Replay a Nations League's groups (their matches left), then, for League A (`knockout`), its quarter-finals
     and its Final Four (_nations_ties, with the ties drawn so far). Returns {team: {stage: share}}: first to fourth of
     its group, then qf, sf, final and win for League A."""
     rng = random.Random(seed)
     match, tie, final = _knockout_play(rng, model)
     _, _, last_eight = _nations_ties(draws or {}, rng, tie, final)
-    standings = _nations_standings(groups, match, rng, {})
+    standings = _nations_standings(groups, match, rng, rank or {})
     teams = sorted({t for g in groups.values() for t in g["members"]})
     keys = ["first", "second", "third", "fourth"] + (["qf", "sf", "final", "win"] if knockout else [])
     reached = {t: dict.fromkeys(keys, 0) for t in teams}
@@ -1570,7 +1593,7 @@ def nations_leagues(rows):
     draws = defaultdict(list)
     for r in sorted((r for r in rows if r[2] is None), key=lambda r: (r[8] is None, r[8] or 0)):
         _, _, _, home, away, status, hs, as_ = r[:8]
-        played = status == "finished" and hs is not None and as_ is not None
+        played = status in SETTLED and hs is not None and as_ is not None
         if played or status == "not_started":
             draws[frozenset((home, away))].append((home, away, hs, as_, r[11], r[12]) if played else (home, away, None, None, None, None))
     if "A" in out:
@@ -1699,7 +1722,7 @@ def nations_projections(rows, model, strengths, today, *, simulations=SIMULATION
                     table[team][2] += ga
                     table[team][3] += 1
         knockout = str(keys[edition]).startswith(NATIONS_LEAGUE_A) and _complete_nations_groups(groups)
-        odds = season or simulate_nations(groups, model, strengths, knockout=knockout,
+        odds = season or simulate_nations(groups, model, strengths, knockout=knockout, rank=rank,
                                           draws=leagues.get("A", {}).get("draws"), simulations=simulations, reach=reach, seed=edition)
         out[edition] = ({t: tuple(v) for t, v in table.items()},
                         {t: {"positions": [], "points": float(table[t][0]), "stages": odds[t]} for t in teams})
@@ -1734,20 +1757,24 @@ JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archi
 JOIN core.teams th ON th.id = m.home_team_id AND th.is_national IS TRUE
 WHERE m.status = 'finished' AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL AND m.match_date IS NOT NULL
 ORDER BY coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC') NULLS FIRST, m.id"""
-SEASON = """
+# The domestic table follows known rounds and knockout-only weeks. UEFA phases accept group
+# labels as well. Keep the competition flag separate: individual forecasts use it for cup weights.
+SEASON = f"""
+WITH season AS (SELECT %s::smallint AS id),
+{weeks("IN (SELECT id FROM core.competition_seasons WHERE season_id = (SELECT id FROM season) AND archive_key IS NULL)")}
 SELECT m.id, m.competition_season_id, m.home_team_id, m.away_team_id, coalesce(m.is_neutral, false), m.status::text,
-  m.home_score, m.away_score, coalesce(r.stage::text, 'regular') = 'regular',
+  m.home_score, m.away_score, coalesce(r.stage, 'regular') = 'regular' AND ({BY_ROUND}),
   CASE WHEN cs.cup_key IS NULL THEN c.country_code IS NOT NULL AND left(c.country_code, 3) <> 'INT'
          AND c.kind IS DISTINCT FROM 'cup' AND c.kind IS DISTINCT FROM 'international'
        ELSE cs.cup_key LIKE 'open-matchday:%%' AND split_part(cs.cup_key, ':', 2) NOT LIKE '%%\\_CUP\\_%%' END,
   coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC'), cs.cup_key IS NOT NULL,
-  cs.competition_id, coalesce(th.is_national, false)
+  cs.competition_id, coalesce(th.is_national, false), r.stage IN ('regular', 'group')
 FROM core.matches m
 JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL
 JOIN core.competitions c ON c.id = cs.competition_id
 LEFT JOIN core.teams th ON th.id = m.home_team_id
 LEFT JOIN core.rounds r ON r.id = m.round_id
-WHERE m.season_id = %s AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL"""
+WHERE m.season_id = (SELECT id FROM season) AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL"""
 # A cup source's match still « to play » this long after its day: the source stopped updating (OpenFootball's
 # Libertadores 2026 at its August play-offs), no match to forecast.
 STALE_AFTER = timedelta(days=3)
@@ -1765,10 +1792,10 @@ WHERE cs.season_id = %s AND cs.season_id >= %s AND cs.cup_key IS NULL AND cs.arc
 # The knockout matches of those editions, in order: (edition, round, home, away, finished?, home
 # goals, away goals, home penalties, away penalties).
 KNOCKOUT = """
-SELECT m.competition_season_id, r.name, m.home_team_id, m.away_team_id, m.status = 'finished',
+SELECT m.competition_season_id, r.name, m.home_team_id, m.away_team_id, m.status IN ('finished', 'awarded'),
   m.home_score, m.away_score, m.home_penalty_score, m.away_penalty_score
 FROM core.matches m JOIN core.rounds r ON r.id = m.round_id
-WHERE m.competition_season_id = ANY(%s) AND r.stage NOT IN ('regular', 'qualifying')
+WHERE m.competition_season_id = ANY(%s) AND r.stage NOT IN ('regular', 'qualifying', 'group') AND m.status <> 'canceled'
   AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL
 ORDER BY coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC') NULLS LAST, m.id"""
 
@@ -1811,12 +1838,11 @@ def league_ledger(rows, held=frozenset(), phases=frozenset()):
 
 
 LEDGER = ("played", "to_play", "superseded", "canceled", "outside")
-SETTLED = ("finished", "awarded")  # a result, once the base holds its score
 
 
 def _league_matches(rows, held, phases):
     """Each regular match of a domestic league or of a league phase, once, in the rows' order: [[edition, how it
-    counts, home, away, home goals, away goals, kick-off, its place in the rows]].
+    counts, home, away, home goals, away goals, kick-off, match id, neutral, phase priority]].
     - "played": finished or awarded with its score, outside an open round (`held`);
     - "to_play": not started, or a result of an open round;
     - "canceled": never a result, never to play;
@@ -1825,12 +1851,19 @@ def _league_matches(rows, held, phases):
       a match it wrote again ("superseded"). Where two clubs meet twice on the same ground, a postponed meeting is
       so left out as soon as the other is listed: no rule tells them apart without the edition's format."""
     out, unsettled, listed = [], [], defaultdict(set)
-    for order, (match, edition, home, away, neutral, status, hs, as_, regular, domestic, *rest) in enumerate(rows):
-        if not (regular and (domestic or edition in phases)):
+    for match, edition, home, away, neutral, status, hs, as_, regular, domestic, *rest in rows:
+        phase = rest[4] if len(rest) > 4 else None
+        if edition in phases:
+            if len(rest) > 4:
+                regular = phase is not False  # an unknown round remains eligible
+        elif not domestic:
+            continue
+        if not regular:
             continue
         result = status in SETTLED and hs is not None and as_ is not None
         how = "canceled" if status == "canceled" else "played" if result and match not in held else "to_play" if result or status == "not_started" else None
-        item = [edition, how, home, away, hs, as_, rest[0] if rest else None, order, bool(neutral)]
+        priority = (phase is not True, not result)
+        item = [edition, how, home, away, hs, as_, rest[0] if rest else None, match, bool(neutral), priority]
         if how is None:
             unsettled.append(item)
         elif how != "canceled":
@@ -1846,36 +1879,36 @@ def _league_matches(rows, held, phases):
 def _leagues(rows, held=frozenset(), phases=frozenset()):
     """{edition: (table, fixtures, ledger)}: league_state and league_ledger together."""
     tables, fixtures = defaultdict(lambda: defaultdict(lambda: [0, 0, 0, 0])), defaultdict(list)
-    coming = defaultdict(list)
     ledgers = defaultdict(lambda: dict.fromkeys(LEDGER, 0))
-    for edition, how, home, away, hs, as_, kickoff, order, neutral in _league_matches(rows, held, phases):
-        if how == "played":
-            for team, gf, ga in ((home, hs, as_), (away, as_, hs)):
-                entry = tables[edition][team]
-                entry[0] += 3 if gf > ga else 1 if gf == ga else 0
-                entry[1] += gf
-                entry[2] += ga
-                entry[3] += 1
-        elif how == "to_play":
-            coming[edition].append((kickoff is None, kickoff or 0, order, home, away, neutral))
-            continue
-        ledgers[edition][how] += 1
+    by_edition = defaultdict(list)
+    for edition, *item in _league_matches(rows, held, phases):
+        by_edition[edition].append(item)
     phase_caps = phases if isinstance(phases, dict) else {ed: LEAGUE_PHASE_MATCHES for ed in phases}
-    for edition, games in coming.items():
-        # A league phase holds LEAGUE_PHASE_MATCHES (8 for UCL/UEL, 6 for UECL) matches a club:
-        # a knockout match listed before its round is set reads as regular, and is not replayed as one of the phase.
-        count = {team: entry[3] for team, entry in tables[edition].items()}
-        cap = phase_caps.get(edition, LEAGUE_PHASE_MATCHES)
-        for *_, home, away, neutral in sorted(games) if edition in phase_caps else games:
-            if edition in phase_caps:
-                if max(count.get(home, 0), count.get(away, 0)) >= cap:
+    for edition, games in by_edition.items():
+        cap = phase_caps.get(edition)
+        if cap is not None:
+            # Prefer named phase matches, then confirmed scores (even when held).
+            # An undated result must not yield its place to a pending knockout leg.
+            games.sort(key=lambda g: (g[8], g[5] is None, g[5], g[6]))
+            count = Counter()
+        for how, home, away, hs, as_, _, _, neutral, _ in games:
+            if cap is not None and how in ("played", "to_play"):
+                if count[home] >= cap or count[away] >= cap:
                     ledgers[edition]["outside"] += 1
                     continue
-                count[home] = count.get(home, 0) + 1
-                count[away] = count.get(away, 0) + 1
-            fixtures[edition].append((home, away, True) if neutral else (home, away))
-            ledgers[edition]["to_play"] += 1
-            tables[edition][home], tables[edition][away]  # a club that has not played yet is in the table
+                count[home] += 1
+                count[away] += 1
+            ledgers[edition][how] += 1
+            if how == "played":
+                for team, gf, ga in ((home, hs, as_), (away, as_, hs)):
+                    entry = tables[edition][team]
+                    entry[0] += 3 if gf > ga else 1 if gf == ga else 0
+                    entry[1] += gf
+                    entry[2] += ga
+                    entry[3] += 1
+            elif how == "to_play":
+                fixtures[edition].append((home, away, True) if neutral else (home, away))
+                tables[edition][home], tables[edition][away]  # a club that has not played yet is in the table
     # A league phase stays after its last round: its bracket is still to play.
     editions = set(fixtures) | (set(phases) & set(tables))
     return {edition: ({team: tuple(v) for team, v in tables[edition].items()}, fixtures.get(edition, []), dict(ledgers[edition]))
@@ -1943,6 +1976,13 @@ ON CONFLICT (match_id) DO UPDATE SET season_id = EXCLUDED.season_id, home_win = 
 # written again with another model.
 TERMS_GONE = """DELETE FROM agg.match_forecast_terms t
 WHERE NOT EXISTS (SELECT 1 FROM agg.match_forecasts f WHERE f.match_id = t.match_id AND f.model_id = t.model_id)"""
+
+# A removed or merged fixture can leave a forecast behind in any season (PN-78).
+ORPHAN_FORECASTS = """DELETE FROM agg.match_forecasts mf
+WHERE NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.id = mf.match_id)"""
+UNUSED_MODELS = """DELETE FROM agg.forecast_models f
+WHERE NOT EXISTS (SELECT 1 FROM agg.match_forecasts m WHERE m.model_id = f.id)
+  AND NOT EXISTS (SELECT 1 FROM agg.season_projections s WHERE s.model_id = f.id)"""
 
 LOG_EDITIONS = LOG.replace(
     "WHERE f.season_id = %s AND k.at > clock.at AND k.at <= %s",
@@ -2184,12 +2224,7 @@ def refresh(conn, season, *, editions=None):
     with conn.transaction():
         if edition_list is None:
             conn.execute("DELETE FROM agg.match_forecasts WHERE season_id = %s", (season,))
-            # PN-78 / Residual #6: globally prune orphan agg.match_forecasts across all seasons so deleted/merged
-            # fixtures never leak through api.match_forecasts.
-            conn.execute(
-                """DELETE FROM agg.match_forecasts mf
-                   WHERE NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.id = mf.match_id)"""
-            )
+            conn.execute(ORPHAN_FORECASTS)
             conn.execute("DELETE FROM agg.season_projections WHERE season_id = %s", (season,))
         else:
             conn.execute(
@@ -2200,21 +2235,14 @@ def refresh(conn, season, *, editions=None):
                      AND m.competition_season_id = ANY(%s)""",
                 (season, edition_list),
             )
-            conn.execute(
-                """DELETE FROM agg.match_forecasts mf
-                   WHERE NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.id = mf.match_id)"""
-            )
+            conn.execute(ORPHAN_FORECASTS)
             conn.execute(
                 "DELETE FROM agg.season_projections WHERE season_id = %s AND competition_season_id = ANY(%s)",
                 (season, edition_list),
             )
         if not model:
             conn.execute(TERMS_GONE)
-            conn.execute(
-                """DELETE FROM agg.forecast_models f
-                   WHERE NOT EXISTS (SELECT 1 FROM agg.match_forecasts m WHERE m.model_id = f.id)
-                     AND NOT EXISTS (SELECT 1 FROM agg.season_projections s WHERE s.model_id = f.id)"""
-            )
+            conn.execute(UNUSED_MODELS)
             return 0, 0
         fit_dependents_again(conn, model)
         run = conn.execute(
@@ -2288,9 +2316,5 @@ def refresh(conn, season, *, editions=None):
         else:
             conn.execute(LOG_EDITIONS, (season, edition_list, now + FORM_HORIZON))
         _publish_projections(conn, season, run, leagues)
-        # The models no forecast names any more go with what they forecast.
-        conn.execute(
-            """DELETE FROM agg.forecast_models f WHERE NOT EXISTS (SELECT 1 FROM agg.match_forecasts m WHERE m.model_id = f.id)
-                 AND NOT EXISTS (SELECT 1 FROM agg.season_projections s WHERE s.model_id = f.id)"""
-        )
+        conn.execute(UNUSED_MODELS)
     return len(forecasts), len(leagues)

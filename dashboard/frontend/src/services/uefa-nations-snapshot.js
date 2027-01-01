@@ -40,10 +40,33 @@ const teamId = (id) => (id === "122" ? TEAM : `uefa:${id}`);
 export const uefaSnapshotSeasons = (id) =>
   id === PLAYER ? Object.keys(fixtures) : [];
 
-function isNations(name) {
+export function isNations(name) {
   return /\bnations\s+league\b|\bligue\s+des\s+nations\b/i.test(
     String(name || ""),
   );
+}
+
+function coverage({ competitions = [], appearances = [] }) {
+  const leagues = competitions.filter((item) => isNations(item.name));
+  const playerRows = appearances.filter(
+    (row) =>
+      row.playerId === PLAYER &&
+      row.teamId === TEAM &&
+      (isNations(row.league) ||
+        leagues.some((item) => item.id === row.leagueId)),
+  );
+  const named = playerRows.find((r) => r.leagueId && isNations(r.league));
+  const native =
+    leagues.find((item) =>
+      playerRows.some((row) => row.leagueId === item.id),
+    ) ||
+    (named && { id: named.leagueId, name: named.league });
+  return { playerRows, native };
+}
+
+// The filter keeps its public key even where the merged edition has a provider id.
+export function historyCompetition(data, id) {
+  return id === UEFA_NATIONS_ID && data ? coverage(data).native?.id || id : id;
 }
 
 /** Merge a dated, partial UEFA supplement; provider observations win per match date. */
@@ -58,19 +81,7 @@ export function addUefaNationsSnapshot(data, playerId, season) {
   };
   const appearances = value.appearances || [];
   const competitions = value.competitions || [];
-  const nationsCompetitions = competitions.filter((item) =>
-    isNations(item.name),
-  );
-  const competitionIds = new Set(nationsCompetitions.map((item) => item.id));
-  const playerRows = appearances.filter(
-    (row) =>
-      row.playerId === PLAYER &&
-      row.teamId === TEAM &&
-      (competitionIds.has(row.leagueId) || isNations(row.league)),
-  );
-  const native = nationsCompetitions.find((item) =>
-    playerRows.some((row) => row.leagueId === item.id),
-  );
+  const { playerRows, native } = coverage(value);
   const selectedId = native?.id || UEFA_NATIONS_ID;
   const observedDates = new Set(
     playerRows

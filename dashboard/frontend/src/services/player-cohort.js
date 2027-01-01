@@ -71,7 +71,7 @@ export function playerCohort(f, filters, { id, subject, overview, hints }) {
     eligible: Boolean(Object.keys(group).length && leagues?.length),
     // The player, the scope and the group, whatever the minutes and the clubs: toggling « niveau comparable » or
     // lowering the minutes reads again at once.
-    key: `${id || "directory"}:${f.season}:${params.leagues}:${params.group || params.pos || ""}`,
+    key: `${id || "directory"}:${f.season}:${params.leagues}:${params.group || params.pos || ""}:${params.match}:${params.from}:${params.to}`,
   };
 }
 

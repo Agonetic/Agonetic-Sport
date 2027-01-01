@@ -1,6 +1,6 @@
 "use client";
 // The Passing view of the Scouting tab (Pro): every pass of his season on the pitch, and what they were.
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { clubLabel } from "../services/club-names.js";
 import {
   COLUMNS,
@@ -44,17 +44,46 @@ function comet({ from, to, length }, wide) {
   const at = (v) => v.toFixed(1);
   return `M${at(from.x)} ${at(from.y)}L${(to.x + x).toFixed(2)} ${(to.y + y).toFixed(2)}L${(to.x - x).toFixed(2)} ${(to.y - y).toFixed(2)}Z`;
 }
-/** Drawn by the hundred: the lines of two groups add up where they cross. */
-function Comets({ passes, wide, ...rest }) {
+function Comets({ passes, wide }) {
   const groups = [];
   for (let i = 0; i < passes.length; i += 100)
     groups.push(passes.slice(i, i + 100));
   return groups.map((group, i) => (
-    <path key={i} d={group.map((p) => comet(p, wide)).join("")} {...rest} />
+    <path key={i} d={group.map((p) => comet(p, wide)).join("")} />
   ));
 }
 
-function PassMap({ passes, lit, onRead }) {
+// One tab stop, even for a season with thousands of passes.
+function mapControl(rows, lit, onRead, description) {
+  if (!rows.length) return { role: "img" };
+  const index = lit ? rows.indexOf(lit) : 0;
+  const last = rows.length - 1;
+  return {
+    role: "slider",
+    tabIndex: 0,
+    "aria-describedby": description,
+    "aria-valuemin": 1,
+    "aria-valuemax": rows.length,
+    "aria-valuenow": index + 1,
+    onFocus: () => onRead(rows[index]),
+    onBlur: () => onRead(null),
+    onKeyDown(event) {
+      const { key } = event;
+      let next;
+      if (key === "Home") next = 0;
+      else if (key === "End") next = last;
+      else if (key === "ArrowRight" || key === "ArrowUp")
+        next = Math.min(index + 1, last);
+      else if (key === "ArrowLeft" || key === "ArrowDown")
+        next = Math.max(index - 1, 0);
+      else return;
+      event.preventDefault();
+      onRead(rows[next]);
+    },
+  };
+}
+
+function PassMap({ passes, lit, onRead, control }) {
   const { w } = useScoutWords();
   const few = passes.length <= 160;
   const strength = Math.max(0.16, Math.min(0.85, 9 / Math.sqrt(passes.length)));
@@ -97,7 +126,7 @@ function PassMap({ passes, lit, onRead }) {
     <svg
       className={s.map}
       viewBox="0 0 105 68"
-      role="img"
+      {...control}
       aria-label={w("passMap")}
       onPointerMove={(event) => {
         const box = event.currentTarget.getBoundingClientRect();
@@ -122,14 +151,14 @@ function PassMap({ passes, lit, onRead }) {
   );
 }
 
-function RouteMap({ routes, lit, onRead }) {
+function RouteMap({ routes, lit, onRead, control }) {
   const { w } = useScoutWords();
   const most = routes[0]?.passes || 1;
   return (
     <svg
       className={s.map}
       viewBox="0 0 105 68"
-      role="img"
+      {...control}
       aria-label={w("routes")}
       onPointerLeave={() => onRead(null)}
     >
@@ -309,14 +338,19 @@ function PassFilters({ passes, filter, onFilter }) {
   );
 }
 
-export default function PlayerPassing({ games, scope, byMatch }) {
+export default function PlayerPassing({
+  games,
+  scope,
+  byMatch,
+  filter,
+  setFilter,
+}) {
   const { w, number, share } = useScoutWords();
-  const [filter, setFilter] = useState("all");
   const [view, setView] = useState(null);
   const [read, setRead] = useState(null);
-  const measured = scope.filter((game) => byMatch.has(game.id));
+  const description = useId();
   const mine = useMemo(
-    () => scope.flatMap((game) => byMatch.get(game.id) || []),
+    () => scope.flatMap((game) => byMatch.get(game.id)),
     [scope, byMatch],
   );
   const passes = useMemo(
@@ -328,7 +362,7 @@ export default function PlayerPassing({ games, scope, byMatch }) {
     ? view || (passes.length > MANY ? "routes" : "each")
     : "each";
   const totals = passTotals(passes);
-  const minutes = measured.reduce((sum, game) => sum + game.row.minutes, 0);
+  const minutes = scope.reduce((sum, game) => sum + game.row.minutes, 0);
   const count = (key) => passTotals(mine.filter(PASS_FILTERS[key])).done;
   const mean = passes.length
     ? passes.reduce((sum, p) => sum + p.length, 0) / passes.length
@@ -338,6 +372,12 @@ export default function PlayerPassing({ games, scope, byMatch }) {
     shown === "each"
       ? passes.includes(read) && read
       : routes.find((route) => route.id === read?.id);
+  const control = mapControl(
+    shown === "each" ? passes : routes,
+    lit,
+    setRead,
+    description,
+  );
   const game = lit?.matchId && games.find(({ id }) => id === lit.matchId);
   const kinds = lit?.matchId
     ? ["through", "cross", "long", "switched", "dead"].filter((k) => lit[k])
@@ -387,11 +427,26 @@ export default function PlayerPassing({ games, scope, byMatch }) {
           />
         </header>
         {shown === "each" ? (
-          <PassMap passes={passes} lit={lit || null} onRead={setRead} />
+          <PassMap
+            passes={passes}
+            lit={lit || null}
+            onRead={setRead}
+            control={control}
+          />
         ) : (
-          <RouteMap routes={routes} lit={lit} onRead={setRead} />
+          <RouteMap
+            routes={routes}
+            lit={lit}
+            onRead={setRead}
+            control={control}
+          />
         )}
-        <p className={s.reading}>
+        <p
+          className={s.reading}
+          id={description}
+          aria-live="polite"
+          aria-atomic="true"
+        >
           {!lit ? (
             shown === "each" ? (
               <span className={s.key}>

@@ -504,5 +504,6 @@
   "lock.bench": "A melhor escolha a cada minuto, conforme o placar",
   "lock.matchModels": "Nossos prognósticos antes do jogo diante do que aconteceu",
   "lock.free": "{count} abas gratuitas",
-  "lock.preStyle": "Antes da partida: onde cada equipe ataca, e o que a outra concede"
+  "lock.preStyle": "Antes da partida: onde cada equipe ataca, e o que a outra concede",
+  "scout.passesUnknown": "Os mapas de passes requerem o plano Pro. Não sabemos se foram registados passes deste jogador."
 }

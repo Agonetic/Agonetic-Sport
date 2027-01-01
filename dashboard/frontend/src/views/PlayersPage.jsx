@@ -133,7 +133,7 @@ function squadRead(params, manifest, fantasy) {
 export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
   const { t } = useI18n();
   const params = useStaticQuery(useSearchParams());
-  const profileView = params.get("playerView") || "overview";
+  const requested = params.get("playerView") || "overview";
   const f = useFootball(),
     fData = useFootballData(),
     fFilters = useFootballFilters(),
@@ -219,7 +219,6 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
     [id, deferredFilters],
   );
 
-  const overview = Boolean(id && !OTHER_PROFILE_VIEWS.includes(profileView));
   // « Remplaçant » reads the directory's first page in Performances' order (its default
   // reference is the first player there).
   const ranking = playerDirectoryRanking(
@@ -376,6 +375,10 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
   const supportsCohortFilters =
     Boolean(id) && f.manifest?.capabilities?.playerCohortFilters === true;
   const subjectGroup = subject?.role?.group;
+  // The profile omits Scouting for keepers, even on an old direct link.
+  const profileView =
+    requested === "scouting" && subjectGroup === "G" ? "overview" : requested;
+  const overview = Boolean(id && !OTHER_PROFILE_VIEWS.includes(profileView));
   const {
     params: cohortParams,
     eligible: radarEligible,

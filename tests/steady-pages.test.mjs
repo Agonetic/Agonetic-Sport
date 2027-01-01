@@ -82,13 +82,14 @@ test("P3 the player's page knows from its HTML whether a nation's pill is to com
 test("P3 the header holds the pill's place until the seasons are read, in their failure too", async () => {
   const state = {};
   const { usePlayerScoutData, default: Rail } = await page("components/PlayerScoutRail.jsx", {
+    "../services/scouting-history.js": await src("services/scouting-history.js"),
     "../services/resource-bootstrap.js": { useResourceBootstrap: () => state.page },
     "../services/resources.js": { useResource: () => state.history },
     "../services/player-bio.js": { playerFacts: () => ({ facts: [] }) },
     "../services/player-market-values.js": partly({ marketValueRows: () => [] }),
     "../services/player-availability.js": partly({ injuryRows: () => [], usePlayerInjuries: () => ({}) }),
     "../services/player-team-seasons.js": { playerTeamSeasons: () => [] },
-    "../hooks/FootballContext.jsx": { useFootball: () => ({ href: () => "#", manifest: null, data: {}, filters: {} }) },
+    "../hooks/FootballContext.jsx": { useFootball: () => ({ href: () => "#", manifest: {}, data: {}, filters: {} }) },
     "./PhoneFold.jsx": partly({ usePhoneFold: () => ({ fold: {}, open: true }) }),
     "../hooks/useActorRead.js": { default: () => ({ value: { data: { matches: [] } } }), __esModule: true },
   });

@@ -2,11 +2,11 @@
 import { currentPlayerSeason } from "../services/actor-reads.js";
 import React, { useMemo, useState } from "react";
 import { useFootballData } from "../hooks/FootballContext.jsx";
-import { compactGeneration } from "../services/compact-reads.js";
 import { useResource } from "../services/resources.js";
 import { hasBoundedSearch } from "../services/global-search-client.js";
 import {
   loadPlayerHistory,
+  historyRead,
   playerHistoryKey,
 } from "../services/scouting-history.js";
 import { playerTeamSeasons } from "../services/player-team-seasons.js";
@@ -334,10 +334,7 @@ export default function PlayerScoutCareer({
         cachedSeason: (value) => currentPlayerSeason(f, id, value),
       }),
     true,
-    {
-      publication: compactGeneration(f.manifest),
-      subject: ["player-history", id],
-    },
+    historyRead(f.manifest, id),
   );
   const seasons = useMemo(
     () =>

@@ -50,7 +50,7 @@ export const shortSeason = (year) =>
 export function injuryRows(injuries, today = new Date(), labelOf) {
   const now = today.toISOString().slice(0, 10);
   return (injuries || [])
-    .filter((i) => i.start)
+    .filter((i) => i.start && i.start <= now)
     .map((i) => {
       const end = i.end && i.end <= now ? i.end : now;
       const year = Number.isInteger(i.season)

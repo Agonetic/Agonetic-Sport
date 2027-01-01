@@ -24,10 +24,10 @@ import {
 } from "../services/player-season-history.js";
 import { isNationalTeamCompetition } from "../services/player-team-seasons.js";
 import { useResourceBootstrap } from "../services/resource-bootstrap.js";
-import { compactGeneration } from "../services/compact-reads.js";
 import { cachedResource, useResource } from "../services/resources.js";
 import {
   loadPlayerHistory,
+  historyRead,
   playerHistoryKey,
 } from "../services/scouting-history.js";
 import {
@@ -232,17 +232,16 @@ export default function PlayerMatchesPage({ currentRows } = {}) {
             {
               manifest: f.manifest,
               season,
-              data: cachedResource(playerMatchesKey(id, season)),
+              data:
+                !f.manifest?.depth &&
+                cachedResource(playerMatchesKey(id, season)),
             },
             id,
             value,
           ),
       }),
     valid && currentRows === undefined && (!career || validCareer),
-    {
-      publication: compactGeneration(f.manifest),
-      subject: ["player-history", id, career ? undefined : season],
-    },
+    historyRead(f.manifest, id, career ? undefined : season),
   );
   const history =
     !career && !read.value && sent

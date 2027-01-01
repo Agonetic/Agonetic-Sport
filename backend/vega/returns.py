@@ -10,6 +10,8 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
 from datetime import timedelta
 
+from .transfermarkt_disputes import DISPUTED
+
 MODEL_VERSION = "returns-v3"
 MIN_DAYS = 30
 MIN_MISSED = 4  # club matches between the two appearances
@@ -199,15 +201,14 @@ SELECT season_id, id, home_team_id, away_team_id, coalesce((kickoff_at AT TIME Z
 FROM core.matches
 WHERE status = 'finished' AND coalesce((kickoff_at AT TIME ZONE 'UTC')::date, match_date) BETWEEN %(since)s AND %(today)s
 ORDER BY day, kickoff_at NULLS LAST, id"""
-ABSENCES = """
+ABSENCES = DISPUTED + """
 SELECT player_id, kind, start_date, end_date FROM (
   SELECT player_id, 'injury' AS kind, start_date, end_date FROM core.player_injuries WHERE source = 'transfermarkt'
   UNION ALL
   SELECT player_id, 'suspension', start_date, end_date FROM core.player_suspensions WHERE source = 'transfermarkt'
 ) a
 WHERE start_date <= %(today)s AND (end_date IS NULL OR end_date >= %(since)s)
-  AND NOT EXISTS (SELECT 1 FROM ops.provider_links l WHERE l.entity_type = 'player' AND l.provider = 'transfermarkt'
-                  AND l.entity_id = a.player_id AND l.quarantined_at IS NOT NULL)"""
+  AND NOT EXISTS (SELECT 1 FROM disputed d WHERE d.entity_type = 'player' AND d.entity_id = a.player_id)"""
 ROLES = """
 SELECT DISTINCT ON (player_id) player_id, position
 FROM agg.player_level

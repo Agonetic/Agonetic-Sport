@@ -352,7 +352,39 @@ async function crossCheck(page, open, name, scenario, parts) {
     expected_goals_vega: 0.09,
   });
   match.home.shots = 2;
-  await read("unattributed", ["0,43", "0,45"]);
+  const anonymous = ["0,43", "0,45"];
+  for (const shots of [2, 3]) {
+    totals.home = String(shots);
+    if (shots === 3) await read("different counts with one unnamed player", []);
+    match.home.shots = shots;
+    const table = await read("unattributed " + shots, anonymous);
+    for (const [key, expected] of [
+      ["shots", [String(shots), "1"]],
+      ["perShot", [shots === 2 ? "—" : "0,143", "0,450"]],
+    ]) {
+      const actual = await table
+        .locator('[data-metric="' + key + '"]')
+        .allTextContents();
+      if (actual.join("/") !== expected.join("/"))
+        failures.push([name, "unattributed " + shots, key, actual, expected]);
+    }
+    await open("/matchs/", { id, view: "board" });
+    await page
+      .getByRole("slider", { name: "Minute" })
+      .waitFor({ timeout: 5000 });
+    const row = page
+      .locator("li")
+      .filter({ has: page.locator("span", { hasText: /^xG/ }) })
+      .last();
+    const rows = row.locator("..").locator("li");
+    const values = await rows.first().locator("b").allTextContents();
+    const amounts = await row.locator("b").allTextContents();
+    if (
+      values.join("/") !== shots + "/1" ||
+      amounts.join("/") !== anonymous.join("/")
+    )
+      failures.push([name, "anonymous board " + shots, values, amounts]);
+  }
   first.pop();
   // The number of attempts agrees but a goal is absent from the source.
   parts.shots.periods.pop();

@@ -144,6 +144,21 @@ class InternationalDecisions(unittest.TestCase):
         self.assertFalse(self.x("SELECT 1 FROM core.match_events").fetchone())
         self.assertFalse(self.x("SELECT 1 FROM core.international_goals").fetchone())
 
+    def test_a_new_match_cannot_inherit_a_retired_key_or_have_the_same_team_twice(self):
+        game = fixture("2024-02-03|Ivory Coast|Mali", (2, 1))
+        for duplicate in (False, True):
+            with self.subTest(duplicate=duplicate), self.db.transaction(force_rollback=True):
+                team, = self.x("INSERT INTO core.teams(name) VALUES('An old team') RETURNING id").fetchone()
+                self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                          VALUES('team','international_results','Mali',%s,false)""", (team,))
+                if duplicate:
+                    self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                              VALUES('team','international_results','Ivory Coast',%s)""", (team,))
+                before = self.snapshot()
+                with self.assertRaises(SourceError):
+                    self.save(("afcon", "2023"), [game])
+                self.assertEqual(self.snapshot(), before)
+
     def test_scorer_totals_may_agree_while_regulation_minutes_contradict_the_decision(self):
         self.x("""INSERT INTO core.international_goals(match_id,position,side,minute,own_goal,penalty)
                   SELECT id,1,'away',30,false,false FROM core.matches WHERE home_team_name='Morocco'""")
@@ -237,6 +252,20 @@ class InternationalDecisions(unittest.TestCase):
             job.result()
         self.assertEqual(before, self.snapshot())
 
+    def test_new_owner_during_publication_rolls_back_the_whole_set(self):
+        plan = self.command("--dry-run")
+        self.x("""CREATE FUNCTION core.add_secondary() RETURNS trigger LANGUAGE plpgsql AS $$
+                  BEGIN
+                     INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                       VALUES ('match','opta','new-owner',NEW.id);
+                     RETURN NEW;
+                  END $$""")
+        self.x("""CREATE TRIGGER add_secondary AFTER UPDATE OF home_score_90 ON core.matches
+                  FOR EACH ROW WHEN (NEW.home_team_name='Peru') EXECUTE FUNCTION core.add_secondary()""")
+        before = self.snapshot()
+        self.apply(plan, "changed")
+        self.assertEqual(before, self.snapshot())
+
     def test_only_the_confirmed_archive_copy_may_share_the_international_result(self):
         original = self.command("--dry-run")
         for side, key in [("United States", "823638f1"), ("Peru", "ea9a15e2"), ("Morocco", "unrelated")]:
@@ -264,6 +293,18 @@ class InternationalDecisions(unittest.TestCase):
         self.assertEqual(self.save(GENERIC, self.body, "Replayed"), 0)
         self.assertEqual(self.command("--dry-run")["matches"], 0)
         self.assertEqual(self.read()[EXTRA], (1, 0, 0, 0, 1, 0, *NONE))
+
+    def test_archive_key_claimed_elsewhere_is_not_an_absent_copy(self):
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  SELECT 'match','fbref','ea9a15e2',id FROM core.matches WHERE home_team_name='Argentina'""")
+        for active in (True, False):
+            with self.subTest(active=active):
+                self.x("""UPDATE core.provider_ids SET is_current=%s WHERE provider='fbref'
+                          AND entity_type='match' AND provider_key='ea9a15e2'""", (active,))
+                before = self.snapshot()
+                plan = self.command("--dry-run")
+                self.assertEqual((plan["matches"], plan["held"]), (2, {KICKS: "fixture"}))
+                self.assertEqual(before, self.snapshot())
 
     def test_reviewed_opta_results_survive_an_unrelated_edition_refresh(self):
         # A local date the next day in UTC, an extended score and a scoreless direct shoot-out.
@@ -300,4 +341,11 @@ class InternationalDecisions(unittest.TestCase):
                       {"round": "Another round"}, {"home": "Morocco"}):
             with self.subTest(issue=issue), self.assertRaises(SourceError):
                 self.save(season, [dict(body[0], **issue), *body[1:]], "Conflict")
+        for day in ("2025-08-13", "2025-08-14"):
+            copy = dict(body[0], date=day, key="internationals:" + day + "|Second|Listing")
+            with self.subTest(day=day), self.assertRaises(SourceError):
+                self.save(season, [*body, copy], "Duplicate")
+        utc = dict(body[0], date="2025-08-14", key=body[0]["key"].replace("2025-08-13", "2025-08-14"))
+        with self.assertRaises(SourceError):
+            self.save(season, [*body, utc], "UTC copy")
         self.assertEqual(before[0], self.snapshot()[0])

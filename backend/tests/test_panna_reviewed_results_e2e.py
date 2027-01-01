@@ -211,6 +211,17 @@ raise SystemExit(__main__.main(sys.argv[2:]))
         self.x("DELETE FROM core.provider_ids WHERE provider='open_matchday' AND provider_key='late'")
         plan = self.command("--dry-run")
         before = self.snapshot()
+        self.x("""CREATE FUNCTION core.new_match_key() RETURNS trigger LANGUAGE plpgsql AS $$
+                  BEGIN
+                    INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                      VALUES ('match','open_matchday','late',NEW.id);
+                    RETURN NEW;
+                  END $$""")
+        self.x("""CREATE TRIGGER claim_match AFTER UPDATE OF home_score_90 ON core.matches
+                  FOR EACH ROW WHEN (NEW.home_team_name='Tunisia') EXECUTE FUNCTION core.new_match_key()""")
+        self.apply(plan, status="changed")
+        self.assertEqual(self.snapshot(), before)
+        self.x("DROP TRIGGER claim_match ON core.matches")
         self.assertEqual(self.apply(plan)["updated"], 3)
         self.assertEqual({mid: self.read(mid) for mid in expected}, expected)
         self.assertEqual(before[1:4], self.snapshot()[1:4])

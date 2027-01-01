@@ -46,7 +46,7 @@ export function PointsRaceLines({ rows, height = 240 }) {
   const n = data.length,
     m = { t: 14, r: 92, b: 24, l: 30 };
   const ticks = ticksFor(
-    Math.max(...data.map((d) => Math.max(d.points, d.xpts))),
+    Math.max(1, ...data.map((d) => Math.max(d.points, d.xpts))),
   );
   const top = ticks.at(-1);
   const x = (i) => m.l + (n === 1 ? 0 : (i / (n - 1)) * (W - m.l - m.r));

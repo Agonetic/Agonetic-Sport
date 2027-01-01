@@ -209,7 +209,10 @@ function Replays({ spread, points }) {
   const H = 158;
   const from = Math.max(
       0,
-      spread.findIndex((p) => p > 0.0008),
+      Math.min(
+        points,
+        spread.findIndex((p) => p > 0.0008),
+      ),
     ),
     last =
       spread.length - 1 - [...spread].reverse().findIndex((p) => p > 0.0008),

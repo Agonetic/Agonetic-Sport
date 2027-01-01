@@ -154,6 +154,37 @@ class FreshImportTest(Base):
             curated.club_aliases(self.db)
         self.assertEqual((names(740), names(707)), ([("alias", "vega")], []))
 
+    def test_the_first_barcelona_imported_cannot_claim_another_countrys_alias(self):
+        self.x("DELETE FROM core.entity_names WHERE entity_type='team' AND entity_id=740")
+        self.x("DELETE FROM core.provider_ids WHERE entity_type='team' AND entity_id=740")
+        self.x("DELETE FROM core.teams WHERE id=740")
+        self.as_role("vega_collect")
+        with self.db.transaction():
+            _, unmatched = curated.club_aliases(self.db)
+            cups.save(self.db, "open-cups", "copa-del-rey-archive", "2024/2025", copa_body(), NOW)
+        with self.db.transaction():
+            identity.run(self.db, None, "teams", NOW)
+        provisional = self.owner_of_key("openfootball", "name:FC Barcelona")
+        self.assertIsNotNone(provisional)
+        self.assertNotEqual(provisional, 707)
+        self.assertGreaterEqual(unmatched, 1)
+        self.assertFalse(self.x("""SELECT 1 FROM core.entity_names WHERE entity_type='team' AND entity_id=707
+                                   AND normalized='fcbarcelona'""").fetchone())
+        self.x("RESET ROLE")
+        self.x("INSERT INTO core.teams(id, name, country_code, is_national) VALUES (740, 'Barcelona', 'ESP', false)")
+        self.x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team','pitchapi','t_32jSEF',740)")
+        self.x("SET ROLE vega_collect")
+        for _ in range(2):
+            with self.db.transaction():
+                curated.club_aliases(self.db)
+                identity.run(self.db, None, "teams", NOW)
+            self.assertEqual(self.owner_of_key("openfootball", "name:FC Barcelona"), 740)
+        cup = self.x("""SELECT m.id FROM core.matches m JOIN core.competition_seasons cs ON cs.id=m.competition_season_id
+                        WHERE cs.cup_key=%s""", (COPA,)).fetchall()
+        self.assertEqual(len(cup), 6)
+        elo = self.elo_rows()
+        self.assertTrue(all(740 in elo[match] and 707 not in elo[match] for match, in cup))
+
     def test_39l_a_shared_name_without_a_reviewed_country_keeps_what_each_club_holds(self):
         # « Inter » is a reviewed name (CLUB_ALIASES) with no reviewed country: two clubs bear it here.
         alias = curated.CLUB_ALIASES["Inter"]

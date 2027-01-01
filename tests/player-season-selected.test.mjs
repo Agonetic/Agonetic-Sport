@@ -205,6 +205,13 @@ test("selected history season loads only that season and never falls back", asyn
   );
 });
 
+const emptyPage = (generation, limit) =>
+  Response.json({
+    data: { appearances: [], matches: [], fixtures: [], teams: [], competitions: [] },
+    pagination: { page: 1, pages: 1, total: 0, limit, generation },
+    meta: { generation },
+  });
+
 test("all seasons of one competition do not request other editions or literal all", async () => {
   const id = "p_000001";
   const routing = {
@@ -228,23 +235,7 @@ test("all seasons of one competition do not request other editions or literal al
     fetcher: async (url) => {
       const query = new URL(url, "https://test").searchParams;
       calls.push(query);
-      return Response.json({
-        data: {
-          appearances: [],
-          matches: [],
-          fixtures: [],
-          teams: [],
-          competitions: [],
-        },
-        pagination: {
-          page: 1,
-          pages: 1,
-          total: 0,
-          limit: 25,
-          generation: "g1",
-        },
-        meta: { generation: "g1" },
-      });
+      return emptyPage(manifest.publicationVersion, 25);
     },
   });
   assert.deepEqual(
@@ -376,11 +367,7 @@ test("the header reads only national seasons, shares them with Career and keeps 
     if (url.pathname === "/api/scouting/routes")
       return Response.json({ routes: { [id]: routes } });
     calls.push([url.searchParams.get("season"), url.searchParams.get("leagues")]);
-    return Response.json({
-      data: { appearances: [], matches: [], fixtures: [], teams: [], competitions: [] },
-      pagination: { page: 1, pages: 1, total: 0, limit: 100, generation: manifest.publicationVersion },
-      meta: { generation: manifest.publicationVersion },
-    });
+    return emptyPage(manifest.publicationVersion, 100);
   };
   const header = await loadPlayerHistory(manifest, id, { fetcher, selectionOnly: true });
   assert.deepEqual(header.map((r) => r.season), ["2026/2027", "2025/2026", "2024/2025"]);

@@ -38,19 +38,23 @@ def move_player_figures(cur, pairs):
     """Keep one copy of each proven figure. A conflicting late insert must still abort the redirect."""
     sources, targets = zip(*pairs)
     ids = list(sources), list(targets)
-    cur.execute(
+    removed = cur.execute(
         """DELETE FROM ops.opta_goal_figures d
            USING unnest(%s::integer[],%s::integer[]) m(previous,keeper), ops.opta_goal_figures c
            WHERE d.player_id=m.previous AND c.player_id=m.keeper
              AND (d.season_id,d.match_id)=(c.season_id,c.match_id)
-             AND (d.team_id,d.goals,d.own_goals) IS NOT DISTINCT FROM (c.team_id,c.goals,c.own_goals)""",
+             AND (d.team_id,d.goals,d.own_goals) IS NOT DISTINCT FROM (c.team_id,c.goals,c.own_goals)
+           RETURNING d.match_id""",
         ids,
     )
-    cur.execute(
+    changed = {mid for mid, in removed}
+    moved = cur.execute(
         """UPDATE ops.opta_goal_figures f SET player_id=m.keeper
            FROM unnest(%s::integer[],%s::integer[]) m(previous,keeper)
-           WHERE f.player_id=m.previous""", ids,
+           WHERE f.player_id=m.previous RETURNING f.match_id""", ids,
     )
+    changed.update(mid for mid, in moved)
+    return changed
 
 
 def _read(path: Path, match_map: dict, teams: dict, players: dict) -> tuple[list[tuple], set[tuple[int, int]]]:

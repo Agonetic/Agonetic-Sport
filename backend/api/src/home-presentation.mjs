@@ -39,8 +39,9 @@ const potwFields = [
 const leaderFields = fields(
   "playerId lastId name imageUrl team teamId goals assists xg xa apps",
 );
-const tableFields = fields("leagueId played");
-const tableRowFields = fields("id rank name imageUrl points form cumulative");
+// After a deduction the site breaks new ties and checks whether a club outside the first six could pass a displayed one.
+const tableFields = fields("leagueId played teamCount");
+const tableRowFields = fields("id rank name imageUrl points difference goalsFor form cumulative");
 
 const match = (value, featured = false) => {
   if (value == null) return value;

@@ -357,7 +357,9 @@ export function resultsAsOpenCup(matches) {
     team1: match.home,
     team2: match.away,
     round: match.round || "",
-    score: Array.isArray(match.score) ? { ft: match.score } : undefined,
+    score:
+      match.periods ??
+      (Array.isArray(match.score) ? { ft: match.score } : undefined),
     ...(match.scorers && { scorers: match.scorers }),
   }));
 }

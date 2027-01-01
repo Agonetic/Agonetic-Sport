@@ -1610,7 +1610,7 @@ class TwoSources(Base):
         self.assertEqual((len(preview["unsure"]), done["merged"], len(done["unsure"])), (1, 0, 1))
         self.assertEqual(self.state(), before)
 
-    def test_ld1_ld2_ld3_one_final_two_sources(self):
+    def final_with_grades(self):
         ours, theirs = self.final()
         shared, double = self.players("Alexis Vega", "Paulinho", "Erik Lira", "Kevin Mier"), self.players("K. Mier")
         self.told(ours, shared, 12, saves=3)
@@ -1625,6 +1625,10 @@ class TwoSources(Base):
                        SEASON, match, player, SEASON, z, z, run)
         self.x("""INSERT INTO ops.identity_review(entity_type, provider, provider_key, provider_name, candidate_entity_ids, reason, status)
                   VALUES ('match', 'opta', 'op_final', 'Toluca vs Cruz Azul', %s, 'CROSS_PROVIDER_DUPLICATE_MATCH', 'pending')""", sorted([ours, theirs]))
+        return ours, theirs, shared
+
+    def test_ld1_ld2_ld3_one_final_two_sources(self):
+        ours, theirs, shared = self.final_with_grades()
         from vega.panna.identity_guard import baseline_report, require_preserved
         baseline_report(self.db, create=True)
         done = self.settle()
@@ -1643,6 +1647,34 @@ class TwoSources(Base):
         self.assertEqual(self.x("SELECT player_id, first_z FROM agg.player_match_grades WHERE match_id IN (%s, %s)", ours, theirs).fetchall(), [(shared[0], 1.5)])
         self.assertEqual(self.x("SELECT status::text, resolved_entity_id FROM ops.identity_review WHERE provider_key = 'op_final'").fetchone(), ("linked", ours))
         self.assertNothing(self.edition)
+
+    def pending_transfers(self):
+        return self.x("""SELECT asset_name, checkpoint, xmin::text FROM ops.panna_sync_state
+                         WHERE release_tag='_fixture_agg_pending' ORDER BY asset_name""").fetchall()
+
+    def test_the_limit_also_protects_a_pending_transfer(self):
+        ours, theirs, shared = self.final_with_grades()
+        self.assertEqual(self.settle(dry_run=True)["found"], 1)
+        with patch("vega.panna.reconcile._drain_fixture_agg_pending", side_effect=psycopg.errors.LockNotAvailable):
+            self.assertEqual(self.settle()["status"], "incomplete")
+        self.assertGone(theirs, ours)
+        self.assertEqual(len(self.pending_transfers()), 1)
+        for day in (10, 17):
+            self.final(date(SEASON, 12, day))
+
+        def state():
+            return self.state(), self.pending_transfers(), self.x(
+                "SELECT match_id, player_id, first_z, xmin::text FROM agg.player_match_grades ORDER BY 1, 2").fetchall()
+
+        before = state()
+        with patch("vega.panna.fixture_doubles.AT_MOST", 1):
+            done = self.settle()
+        self.assertEqual((done["status"], done["found"], done["merged"]), ("too_many", 2, 0))
+        self.assertEqual(state(), before)
+        self.assertEqual(self.settle()["merged"], 2)
+        self.assertEqual(self.pending_transfers(), [])
+        self.assertEqual(self.one("SELECT first_z FROM agg.player_match_grades WHERE match_id=%s AND player_id=%s",
+                                  ours, shared[0]), 1.5)
 
     def test_an_opta_detail_cannot_place_a_starter_on_the_opposing_team(self):
         ours, theirs = self.final()
@@ -2875,6 +2907,31 @@ class Postponed(Base):
         """(the postponed row, the other). The other is written second, as the provider gives it a new key."""
         gone = self.match(self.edition, self.home, self.away, day, "postponed", round=round)
         return gone, self.match(self.edition, self.home, self.away, day + timedelta(days=moved), new, round=new_round or round, **more)
+
+    def test_a_played_match_survives_the_postponement_it_confirms(self):
+        day = date(SEASON, 12, 1)
+        postponed, replacement = self.pair(day, 7, "8", new="not_started")
+        reported = self.match(self.edition, self.home, self.away, day, by="opta", score=(2, 1), round="8")
+        before = self.state()
+        for dry_run in (True, False):
+            done = self.settle(dry_run)
+            self.assertEqual([(p["gone"], p["stays"]) for p in done["pairs"]], [(reported, postponed)])
+            self.assertEqual((done["status"], done["merged"]), ("ok", int(not dry_run)))
+            if dry_run:
+                self.assertEqual(self.state(), before)
+        self.assertGone(reported, postponed)
+        self.assertEqual(self.ids(self.edition), {postponed, replacement})
+        self.assertEqual(self.x("SELECT status::text,home_score,away_score FROM core.matches WHERE id=%s", postponed).fetchone(),
+                         ("finished", 2, 1))
+        self.assertNothing(self.edition)
+
+    def test_several_postponements_can_still_share_one_replacement(self):
+        first, played = self.pair(date(SEASON, 12, 1), 14, "8")
+        second = self.match(self.edition, self.home, self.away, date(SEASON, 12, 8), "postponed", round="8")
+        self.assertEqual(self.settle()["merged"], 2)
+        self.assertGone(first, played)
+        self.assertGone(second, played)
+        self.assertNothing(self.edition)
 
     def test_unlabeled_edition_stays_identifiable_in_preview_and_after_merges(self):
         first = self.pair(date(SEASON, 10, 5), 14, "8")

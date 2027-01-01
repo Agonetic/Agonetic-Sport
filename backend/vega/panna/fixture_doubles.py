@@ -218,13 +218,12 @@ def _candidates(conn, edition=None):
 
 
 def _plan(conn, calc):
-    """([(rule, row to leave, row that stays)], [(the same, why not)] of the pairs that look alike without proof). Each row
-    leaves once."""
-    plan, unsure = {}, []
+    """Keepers can receive several rows, but cannot leave in the same pass."""
+    plan, keepers, unsure = {}, set(), []
     columns = None
     for pair, doubt in _candidates(conn):
         rule, gone, stays = pair
-        if gone.id in plan or stays.id in plan:
+        if gone.id in plan or stays.id in plan or gone.id in keepers:
             continue
         if rule == TWO_SOURCES:
             gone.details = {}
@@ -249,6 +248,7 @@ def _plan(conn, calc):
             unsure.append((pair, doubt))
         else:
             plan[gone.id] = pair
+            keepers.add(stays.id)
     return list(plan.values()), unsure
 
 
@@ -301,13 +301,14 @@ def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None)
             return {"status": "locked", "dry_run": False, "found": 0, "merged": 0, "held": [], "pairs": [], "unsure": [], "leagues": {}}
     try:
         incomplete = False
-        if not dry_run:
+        plan, unsure = _plan(conn, calc)
+        too_many = len(plan) > (AT_MOST if at_most is None else at_most)
+        if not dry_run and not too_many:
             summary = {"agg_rows_deleted": 0}
             _drain_fixture_agg_pending(conn, calc, summary)
             if summary.get("status") == "incomplete":
                 return {"status": "incomplete", "dry_run": False, "found": 0, "merged": 0,
                         "held": [], "pairs": [], "unsure": [], "leagues": {}}
-        plan, unsure = _plan(conn, calc)
         by_league = defaultdict(list)
         for pair in plan:
             by_league[pair[1].edition].append(pair)
@@ -316,7 +317,7 @@ def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None)
             """SELECT cs.id, c.name || ' ' || coalesce(nullif(btrim(cs.native_label), ''), '(#' || cs.id || ')')
                FROM core.competition_seasons cs JOIN core.competitions c ON c.id = cs.competition_id
                WHERE cs.id = ANY(%s)""", (editions,)))
-        held, too_many = [], len(plan) > (AT_MOST if at_most is None else at_most)
+        held = []
         for edition in () if dry_run or too_many else sorted(by_league):
             pairs, why = by_league[edition], None
             try:

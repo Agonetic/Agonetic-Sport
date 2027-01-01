@@ -23,6 +23,7 @@ import { editionArtworkFields } from "../edition-artwork.mjs";
 import { createHash } from "node:crypto";
 import { calendarDay, matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { outcomeColumn } from "../match-record.mjs";
+import { teamStats } from "../team-stats.mjs";
 import { currentGeneration, foldSql, generationParam, KEPT_PLAN, likeText, versionGate, versionParam } from "../publication.mjs";
 
 const MATCH = /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/,
@@ -118,9 +119,11 @@ function keyset(alias, dayParam, idParam, order = "asc") {
 // The planner settings of a list of api.fixtures (db.mjs, PLANNER_SETTINGS): its joins as the view writes them, and what bounds
 // them when a table has no statistics.
 const WRITTEN = ["writtenJoins", "noKeptLists"];
-const FIXTURE_COLUMNS = `f.id,f.season,f.native_season,f.day,f.time_utc,f.status,f.round_name,f.has_playoff,
- f.home_team_id,f.home_name,f.home_image_url,f.away_team_id,f.away_name,f.away_image_url,
- f.league_id,f.league_name,f.league_image_url,f.edition_emblem_url,f.score_home,f.score_away,f.score_penalty_home,f.score_penalty_away`;
+const FIXTURE_TEAMS = `f.id,f.season,f.native_season,f.day,f.time_utc,f.status,f.round_name,f.has_playoff,
+ f.home_team_id,f.home_name,f.home_image_url,f.away_team_id,f.away_name,f.away_image_url`;
+const FIXTURE_SCORES = "f.score_home,f.score_away,f.score_penalty_home,f.score_penalty_away";
+const FIXTURE_COLUMNS = `${FIXTURE_TEAMS},
+ f.league_id,f.league_name,f.league_image_url,f.edition_emblem_url,${FIXTURE_SCORES}`;
 
 /** The forecast column `fixture()` reads, for the api.fixtures row `f`: null unless upcoming, in play, or suspended.
  * Keeps `home_win`/`draw`/`away_win` from `api.match_forecasts` (existing contract) while preferring confirmed
@@ -171,16 +174,19 @@ export function ratesOf(f) {
     : null;
 }
 
+function fixtureForecast(row) {
+  if (!["not_started", "in_play", "suspended"].includes(row.status)) return {};
+  const forecast = forecastOf(row.forecast), rates = ratesOf(row.forecast);
+  return { ...(forecast && { forecast }), ...(rates && { rates }) };
+}
+
 export function fixture(row) {
+  return { ...fixtureForecast(row), ...editionArtworkFields(row.edition_emblem_url), ...fixtureFields(row, true) };
+}
+
+function fixtureFields(row, includeLeague) {
   const team = (side) => ({ id: row[side + "_team_id"], name: row[side + "_name"], image_url: row[side + "_image_url"] });
-  // Every competition's lists show the forecast of each match to come or in play (VI-19, GH #399).
-  const active = row.status === "not_started" || row.status === "in_play" || row.status === "suspended";
-  const forecast = active ? forecastOf(row.forecast) : null;
-  const rates = active ? ratesOf(row.forecast) : null;
   return {
-    ...(forecast && { forecast }),
-    ...(rates && { rates }),
-    ...editionArtworkFields(row.edition_emblem_url),
     id: row.id,
     season: row.native_season ?? row.season,
     date: row.day,
@@ -190,7 +196,7 @@ export function fixture(row) {
     has_playoff: row.has_playoff,
     home_team: team("home"),
     away_team: team("away"),
-    league: { id: row.league_id, name: row.league_name, image_url: row.league_image_url },
+    ...(includeLeague && { league: { id: row.league_id, name: row.league_name, image_url: row.league_image_url } }),
     score_home: row.score_home,
     score_away: row.score_away,
     score_penalty_home: row.score_penalty_home,
@@ -348,9 +354,8 @@ const changed = () => reject(409, "La publication a changé. Rechargez la saison
 const tooLarge = () => reject(413, `Plus de ${SEASON_FIXTURES_MAX} rencontres : lisez /api/fixtures par pages.`, "SEASON_TOO_LARGE");
 // The refusal send() gives a GET whose answer passes its bytes (http.mjs), word for word.
 const tooHeavy = (req) => send(req, { error: { code: "PAGE_TOO_LARGE", message: "Réduisez la taille de page.", retry: false } }, 413);
-const NAV_FIXTURE_COLUMNS = `f.id,f.season,f.native_season,f.day,f.time_utc,f.status,f.round_name,f.has_playoff,
- f.home_team_id,f.home_name,f.home_image_url,f.away_team_id,f.away_name,f.away_image_url,
- f.score_home,f.score_away,f.score_penalty_home,f.score_penalty_away,
+const NAV_FIXTURE_COLUMNS = `${FIXTURE_TEAMS},
+ ${FIXTURE_SCORES},
  CASE WHEN f.status='finished' THEN (
    SELECT ARRAY[max(s.xg::numeric::float8) FILTER (WHERE s.team_id=f.home_internal_id),
                 max(s.xg::numeric::float8) FILTER (WHERE s.team_id=f.away_internal_id)]
@@ -364,30 +369,14 @@ const NAV_SHAPE = "fixtures-season-nav-4";
 const finiteNumber = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 function navFixture(row) {
-  const active = row.status === "not_started" || row.status === "in_play" || row.status === "suspended";
-  const forecast = active ? forecastOf(row.forecast) : null;
-  const rates = active ? ratesOf(row.forecast) : null;
   const xgHome = finiteNumber(row.xg?.[0]);
   const xgAway = finiteNumber(row.xg?.[1]);
   return {
-    id: row.id,
-    season: row.native_season ?? row.season,
-    date: row.day,
-    time_utc: row.time_utc,
-    status: row.status,
-    round_name: row.round_name,
-    has_playoff: row.has_playoff,
-    home_team: { id: row.home_team_id, name: row.home_name, image_url: row.home_image_url },
-    away_team: { id: row.away_team_id, name: row.away_name, image_url: row.away_image_url },
-    score_home: row.score_home,
-    score_away: row.score_away,
-    score_penalty_home: row.score_penalty_home,
-    score_penalty_away: row.score_penalty_away,
+    ...fixtureFields(row, false),
     ...(xgHome != null && { xg_home: xgHome }),
     ...(xgAway != null && { xg_away: xgAway }),
     ...(row.outcome && { outcome: row.outcome }),
-    ...(forecast && { forecast }),
-    ...(rates && { rates }),
+    ...fixtureForecast(row),
   };
 }
 
@@ -471,14 +460,13 @@ export async function seasonFixtures(req, p, read, clock = Date.now) {
 }
 
 // The overview statistics of a summary (legacy keys of team_statistics) and their columns.
-// Labels are null as in team-stats.mjs: the provider's titles are not stored.
 const SUMMARY_STATS = [
-  ["expected_goals", "xg", null, "double"],
-  ["total_shots", "shots", null, "integer"],
-  ["ShotsOnTarget", "shots_on_target", null, "integer"],
-  ["BallPossesion", "possession", null, "integer"],
-  ["big_chance", "big_chances", null, "integer"],
-  ["corners", "corners", null, "integer"],
+  ["expected_goals", "xg", "double"],
+  ["total_shots", "shots", "integer"],
+  ["ShotsOnTarget", "shots_on_target", "integer"],
+  ["BallPossesion", "possession", "integer"],
+  ["big_chance", "big_chances", "integer"],
+  ["corners", "corners", "integer"],
 ];
 
 // Only bare, reviewed results can gain a notice while their statistics are
@@ -509,9 +497,7 @@ SELECT g.version||':'||f.revision AS version,row_to_json(f) AS fixture, sheet.ma
    CASE WHEN a.team_id=f.home_internal_id THEN f.home_name WHEN a.team_id=f.away_internal_id THEN f.away_name ELSE a.team END team,
    a.player_name AS name,a.image_url,a.minutes,a.grade,a.grade_z,a.goals,a.assists
    FROM api.player_appearances a WHERE a.season_id=f.season_id AND a.match_id=f.match_id AND a.minutes>=60 AND a.grade_z IS NOT NULL
-   ORDER BY a.grade_z DESC,1 LIMIT 5) l) leaders,
- f.referee AS referee,
- f.stadium AS stadium
+   ORDER BY a.grade_z DESC,1 LIMIT 5) l) leaders
 FROM (${publication}) g, f LEFT JOIN LATERAL (
  SELECT match_id, half_time FROM api.league_sheet_scores s
  WHERE s.season_id=f.season_id AND s.match_id=f.match_id LIMIT 1
@@ -561,18 +547,9 @@ export function summaryMatch(r) {
       lineupConfirmed: s.lineup_confirmed ?? null,
     };
   };
-  const stats = SUMMARY_STATS.filter(([, column]) => sides.home?.[column] != null || sides.away?.[column] != null).map(
-    ([key, column, label, format]) => ({
-      key,
-      label,
-      home: sides.home?.[column] ?? null,
-      away: sides.away?.[column] ?? null,
-      homeRaw: sides.home?.[column] ?? null,
-      awayRaw: sides.away?.[column] ?? null,
-      format,
-      reliable: true,
-    }),
-  );
+  const stats = teamStats(sides.home, sides.away, SUMMARY_STATS).map(({ key, home, away, format }) => ({
+    key, label: null, home, away, homeRaw: home, awayRaw: away, format, reliable: true,
+  }));
   const n = r.players || {};
   return {
     state: "ready",
@@ -588,8 +565,8 @@ export function summaryMatch(r) {
       status: f.status,
       roundName: f.round_name,
       hasPlayoff: f.has_playoff,
-      referee: r.referee,
-      stadium: r.stadium,
+      referee: Object.hasOwn(r, "referee") ? r.referee : f.referee,
+      stadium: Object.hasOwn(r, "stadium") ? r.stadium : f.stadium,
       home: side("home"),
       away: side("away"),
       shots: (r.shots || []).map(camelRow),

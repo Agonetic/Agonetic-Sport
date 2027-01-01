@@ -548,6 +548,8 @@ def write_report(conn, key: str, report: Report) -> int:
 
 def apply_reports(conn, *, dry_run: bool = False, chunk_size: int = 500) -> dict[str, int]:
     """Settle the stored events of the matches whose report has not been used yet. The caller holds the sync's lock."""
+    from psycopg.errors import SerializationFailure
+
     from .panna.halves import facts_of, seat_events
     from .panna.ingest import _bump_matches_tx
     from .panna.reconcile import _run_tx_with_retry
@@ -561,8 +563,15 @@ def apply_reports(conn, *, dry_run: bool = False, chunk_size: int = 500) -> dict
         for start in range(0, len(all_mids), chunk_size):
             chunk = all_mids[start:start + chunk_size]
 
-            def _apply(sid=sid, chunk=chunk) -> Counter:
-                facts = facts_of(conn, chunk, lock=not dry_run)
+            def _apply(sid=sid, selected=chunk) -> Counter:
+                # The queue is a snapshot. Decisions can change before a batch
+                # starts, and an empty report is different from a withheld one.
+                facts = facts_of(conn, selected, lock=not dry_run)
+                eligible = f"""SELECT match_id FROM ({_ELIGIBLE_REPORTS}
+                               AND p.applied_at IS NULL AND p.season_id=%s AND p.match_id=ANY(%s)) r"""
+                chunk = sorted(mid for mid, in conn.execute(eligible, (sid, selected)))
+                if not chunk:
+                    return Counter()
                 changed = {mid: match.changes for mid, match in seat_events(conn, sid, chunk, facts=facts, appended=False, dry_run=dry_run).items()
                            if match.changes}
                 found = Counter(reports=len(chunk), matches=len(changed),
@@ -579,7 +588,12 @@ def apply_reports(conn, *, dry_run: bool = False, chunk_size: int = 500) -> dict
                 if changed:
                     _bump_matches_tx(conn, set(changed), calculate={mid for mid, rows in changed.items() if any(new.kind == "goal" for _o, new in rows)},
                                      players={p for rows in changed.values() for old, _new in rows for p in (old.player, old.related) if p is not None})
-                conn.execute("UPDATE ops.match_reports SET applied_at = now() WHERE match_id = ANY(%s)", (chunk,))
+                # A decision committed while reading events must leave the entire
+                # batch pending. The existing bounded retry reselects eligible rows.
+                saved = conn.execute(f"""UPDATE ops.match_reports SET applied_at=now()
+                                         WHERE applied_at IS NULL AND match_id IN ({eligible})""", (sid, chunk))
+                if saved.rowcount != len(chunk):
+                    raise SerializationFailure("match report eligibility changed")
                 return found
 
             total.update(_run_tx_with_retry(conn, _apply, label=f"apply_match_reports:{sid}:{start}"))

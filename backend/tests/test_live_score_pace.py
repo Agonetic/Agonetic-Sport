@@ -372,6 +372,56 @@ class ScorePaceTest(unittest.TestCase):
     def test_a_daily_budget_keeps_the_usual_cadences(self):
         self.assertUsual(self.round(self.adapter(50, daily_budget=4000)), "daily_budget")
 
+    def test_a_failed_debit_is_not_replayed_as_a_second_charge(self):
+        class Client:
+            charges = 0
+
+            def get_item(self, **kwargs):
+                return {}
+
+            def update_item(self, **kwargs):
+                self.charges += 1
+                if self.charges == 1:
+                    raise TypeError("receipt failed after the debit")
+                return {}
+
+        client = Client()
+        ad = self.adapter(store=DynamoStore({"state": "s"}, client=client), daily_budget=10)
+        with self.assertRaisesRegex(TypeError, "receipt failed"):
+            ad._admit_call("m_000001", self.now, skip_reads=True)
+        self.assertEqual(client.charges, 1)
+
+    def test_a_failed_precheck_never_retries_without_inflight_calls(self):
+        ad = self.adapter()
+        with patch.object(ad, "_inflight_unacked_calls", return_value=2), patch.object(
+            self.store, "can_consume_daily_quota", side_effect=TypeError("read failed")
+        ) as read:
+            with self.assertRaisesRegex(TypeError, "read failed"):
+                ad._can_admit_call(self.now, check_durable=True)
+        read.assert_called_once()
+        self.assertEqual(read.call_args.kwargs["inflight"], 2)
+
+    def test_a_failed_day_write_never_drops_the_remaining_quota_deadline(self):
+        ad = self.adapter()
+        until = self.now.timestamp() + 60
+        with patch.object(self.store, "record_provider_quota", side_effect=TypeError("write failed")) as write:
+            ad._sync_quota_headers({"remaining": 5000}, self.now, remaining_until=until)
+        write.assert_called_once()
+        self.assertEqual(write.call_args.kwargs["remaining_until"], until)
+        self.assertIn("quota_telemetry_write_error error=TypeError", self.logs[-1])
+
+    def test_an_embargo_retry_keeps_the_original_observation_and_deadline(self):
+        ad = self.adapter()
+        now = self.now.timestamp()
+        ad._queue_pending_embargo(now + 60, now=now, observed_at=now, remaining_until=now + 60)
+        with patch.object(self.store, "record_provider_embargo", side_effect=[TypeError("write failed"), {}]) as write:
+            ad._flush_pending_embargo(max_attempts=2, retry_sleep=0)
+        self.assertEqual(write.call_count, 2)
+        self.assertEqual(write.call_args_list[0], write.call_args_list[1])
+        self.assertEqual(write.call_args.kwargs["observed_at"], now)
+        self.assertEqual(write.call_args.kwargs["remaining_until"], now + 60)
+        self.assertFalse(ad.has_unpersisted_embargo)
+
     def test_only_the_local_budget_was_spent_so_the_new_utc_day_can_start(self):
         last_minute = SATURDAY.replace(hour=23, minute=59)
         midnight = last_minute + timedelta(minutes=1)

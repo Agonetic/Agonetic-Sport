@@ -1154,24 +1154,15 @@ class PitchApiLiveAdapter(LiveAdapter):
                 if attempt > 0 and wall_deadline is not None and time.monotonic() >= wall_deadline:
                     break
                 try:
-                    try:
-                        stored = self.store.record_provider_embargo(
-                            pending["paused_until"],
-                            remaining=pending["remaining"],
-                            limit=pending["limit"],
-                            reset_at=pending["reset_at"],
-                            now=pending["now"],
-                            observed_at=pending.get("observed_at"),
-                            remaining_until=pending.get("remaining_until"),
-                        )
-                    except TypeError:
-                        stored = self.store.record_provider_embargo(
-                            pending["paused_until"],
-                            remaining=pending["remaining"],
-                            limit=pending["limit"],
-                            reset_at=pending["reset_at"],
-                            now=pending["now"],
-                        )
+                    stored = self.store.record_provider_embargo(
+                        pending["paused_until"],
+                        remaining=pending["remaining"],
+                        limit=pending["limit"],
+                        reset_at=pending["reset_at"],
+                        now=pending["now"],
+                        observed_at=pending.get("observed_at"),
+                        remaining_until=pending.get("remaining_until"),
+                    )
                     break
                 except Exception as err:
                     self.log(f"live provider=pitchapi outcome=quota_embargo_write_error attempt={attempt + 1} error={type(err).__name__}")
@@ -2279,21 +2270,13 @@ class PitchApiLiveAdapter(LiveAdapter):
         if check_durable and self.store is not None and hasattr(self.store, "can_consume_daily_quota"):
             utc_day = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
             inflight = self._inflight_unacked_calls()
-            try:
-                allowed, quota_item = self.store.can_consume_daily_quota(
-                    utc_day,
-                    self.daily_budget,
-                    now=now.timestamp(),
-                    reserve=self.quota_reserve,
-                    inflight=inflight,
-                )
-            except TypeError:
-                allowed, quota_item = self.store.can_consume_daily_quota(
-                    utc_day,
-                    self.daily_budget,
-                    now=now.timestamp(),
-                    reserve=self.quota_reserve,
-                )
+            allowed, quota_item = self.store.can_consume_daily_quota(
+                utc_day,
+                self.daily_budget,
+                now=now.timestamp(),
+                reserve=self.quota_reserve,
+                inflight=inflight,
+            )
             item = quota_item or {}
             rem = item.get("provider_remaining")
             raw_reset = item.get("provider_reset_at")
@@ -2338,21 +2321,13 @@ class PitchApiLiveAdapter(LiveAdapter):
             return False
         if self.store is not None and hasattr(self.store, "consume_daily_quota"):
             utc_day = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
-            try:
-                allowed, quota_item = self.store.consume_daily_quota(
-                    utc_day,
-                    self.daily_budget,
-                    now=now.timestamp(),
-                    reserve=self.quota_reserve,
-                    skip_reads=skip_reads,
-                )
-            except TypeError:
-                allowed, quota_item = self.store.consume_daily_quota(
-                    utc_day,
-                    self.daily_budget,
-                    now=now.timestamp(),
-                    reserve=self.quota_reserve,
-                )
+            allowed, quota_item = self.store.consume_daily_quota(
+                utc_day,
+                self.daily_budget,
+                now=now.timestamp(),
+                reserve=self.quota_reserve,
+                skip_reads=skip_reads,
+            )
             if not allowed:
                 self._apply_quota_refusal(utc_day, quota_item, now)
                 return False
@@ -2481,25 +2456,15 @@ class PitchApiLiveAdapter(LiveAdapter):
         recorded = None
         if not skip_day_row_write and self.store is not None and hasattr(self.store, "record_provider_quota"):
             try:
-                try:
-                    recorded = self.store.record_provider_quota(
-                        receipt_day,
-                        remaining=remaining,
-                        reset_at=reset_at,
-                        limit=limit,
-                        now=receipt.timestamp(),
-                        paused_until=None,
-                        remaining_until=eff_remaining_until,
-                    )
-                except TypeError:
-                    recorded = self.store.record_provider_quota(
-                        receipt_day,
-                        remaining=remaining,
-                        reset_at=reset_at,
-                        limit=limit,
-                        now=receipt.timestamp(),
-                        paused_until=None,
-                    )
+                recorded = self.store.record_provider_quota(
+                    receipt_day,
+                    remaining=remaining,
+                    reset_at=reset_at,
+                    limit=limit,
+                    now=receipt.timestamp(),
+                    paused_until=None,
+                    remaining_until=eff_remaining_until,
+                )
             except Exception as err:
                 self.log(f"live provider=pitchapi outcome=quota_telemetry_write_error error={type(err).__name__}")
         # R4-P1-1 / R6-P1-2: never trigger or extend an embargo on a reset-only (remaining is None) response,

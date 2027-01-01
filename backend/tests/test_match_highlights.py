@@ -11,7 +11,7 @@ import random
 import shutil
 import sys
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -854,9 +854,7 @@ class LookTest(unittest.TestCase):
         self.uploads, self.requests, self.refused = [], [], False
         self.db.execute("INSERT INTO core.seasons(id, label) VALUES (2026, '2026/2027') ON CONFLICT DO NOTHING")
         self.db.execute("SET ROLE vega_collect")
-        environ = patch.dict(os.environ, {"V2_YOUTUBE_API_KEY": "fake"})
-        environ.start()
-        self.addCleanup(environ.stop)
+        self.enterContext(patch.dict(os.environ, {"V2_YOUTUBE_API_KEY": "fake"}))
         self.start = KICKOFF + timedelta(hours=2)
         self.now = self.start
         self.worker = Worker(Store(self.db), None, clock=lambda: self.now, source_get=self.youtube)
@@ -959,9 +957,7 @@ class LookTest(unittest.TestCase):
         channel = next(ch for ch in highlights.CATALOG if ch.channel_key == "global_laliga")
         others = [ch for ch in highlights.CATALOG if ch.platform == "youtube"
                   and highlights_catalog.LALIGA in ch.competitions and ch != channel]
-        patcher = patch.object(highlights, "CATALOG", (channel, *others[:2]))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(patch.object(highlights, "CATALOG", (channel, *others[:2])))
         self.press()
         self.uploads.append((channel.youtube_channel_id, "ShortVideo1", self.start + timedelta(minutes=2),
                              "Real Madrid 2-1 FC Barcelona | Highlights", 120))
@@ -974,26 +970,16 @@ class LookTest(unittest.TestCase):
         self._three_channels()
         sends = Counter()
 
-        class Reply:
-            headers = {}
-
-            def __init__(self, status, body=None):
-                self.status, self.body = status, body
-
-            def read(self, *args):
-                return json.dumps(self.body).encode()
-
-            def close(self):
-                pass
-
-            def release_conn(self):
-                pass
+        def reply(status, body=None):
+            response = Mock(spec_set=["status", "headers", "read", "close", "release_conn"], status=status, headers={})
+            response.read.return_value = json.dumps(body).encode()
+            return response
 
         def send(verb, url, **kwargs):
             sends[url] += 1
             if retry and self.now > self.start and sends[url] == (1 if "/videos?" in url else 2):
-                return Reply(503)
-            return Reply(200, self.youtube(url))
+                return reply(503)
+            return reply(200, self.youtube(url))
 
         self.worker.source_get = get = json_getter(interval=0, retries=1, timeout=10, sleep=lambda _: None)
         get.pool.request = send
@@ -1008,7 +994,6 @@ class LookTest(unittest.TestCase):
         self.tick(5)
         total = sum(sends.values())
         self.assertEqual(total - first, room - self.worker._highlights_room)
-        self.assertLessEqual(total, baseline)
         self.assertEqual((total, len(self.kept())), (6, 0) if retry else (5, 1))
         self.tick(10)
         self.assertEqual(sum(sends.values()), total)

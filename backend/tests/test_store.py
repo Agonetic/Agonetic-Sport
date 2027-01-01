@@ -64,18 +64,18 @@ class StoreTest(unittest.TestCase):
 
     def test_competitions_do_not_match_on_empty_transliterations(self):
         x = self.db.execute
-        x("INSERT INTO core.countries(code) VALUES ('JPN')")
-        x("INSERT INTO core.competitions(id,name,country_code,kind) VALUES(91,'東京大学','JPN','league')")
+        x("INSERT INTO core.countries(code) VALUES ('TWN')")
+        x("INSERT INTO core.competitions(id,name,country_code,kind) VALUES(91,'臺灣大學','TWN','league')")
         x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
-             VALUES ('competition','opta','tokyouniv',91)""")
-        for name, same in (("大阪工業", False), ("東京大学", True)):
+             VALUES ('competition','opta','taiwanuniv',91)""")
+        for name, same in (("清華大學", False), ("臺灣大學", True)):
             with self.subTest(name=name), self.db.transaction(force_rollback=True):
-                league = {"id": "l_000001", "name": name, "country_code": "JPN", "season": "2026"}
+                league = {"id": "l_000001", "name": name, "country_code": "TWN", "season": "2026"}
                 self.Store(self.db).save_references(self.normalize("leagues", {"leagues": [league]}))
                 linked = x("""SELECT entity_id FROM core.provider_ids WHERE entity_type='competition'
                               AND provider='pitchapi' AND provider_key='l_000001'""").fetchone()[0]
                 self.assertEqual(linked == 91, same)
-                self.assertEqual(x("SELECT name FROM core.competitions WHERE id=91").fetchone()[0], "東京大学")
+                self.assertEqual(x("SELECT name FROM core.competitions WHERE id=91").fetchone()[0], "臺灣大學")
 
     def test_upcoming_match_season_correction_preserves_its_forecasts(self):
         from vega import forecast, lineup

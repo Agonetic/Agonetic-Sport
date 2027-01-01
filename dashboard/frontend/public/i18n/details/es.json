@@ -3157,5 +3157,6 @@
   "analysis.player.unclassifiedShots": "Se incluyen tiros de situación desconocida. Podrían ser penaltis.",
   "player.peers.A": "delanteros",
   "player.proj.roleGap": "Índice de rol del jugador seleccionado menos el del jugador de esta fila. Ambos se redondean antes de restar.",
-  "cup.seriesAria": "Marcadores de la serie al mejor de tres en el orden de los equipos mostrados"
+  "cup.seriesAria": "Marcadores de la serie al mejor de tres en el orden de los equipos mostrados",
+  "match.coverage.partialGoals": "Lista de goleadores incompleta."
 }

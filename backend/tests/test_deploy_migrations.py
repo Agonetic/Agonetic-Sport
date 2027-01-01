@@ -359,7 +359,8 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "370_squad_and_match_evidence.sql",
          "371_competition_and_archive_evidence.sql",
          # 372 adds three tables and three views: what a crowd opens, read ready (-- vega:online).
-         "372_kept_reads.sql"]
+         "372_kept_reads.sql",
+         "373_nz_rosters.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -512,6 +513,13 @@ class ChecksumPreflightTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(x(triggers).fetchall(), installed)
         apply_with_worker_stopped(precision)
+        rosters = "373_nz_rosters.sql"
+        for name in ADDED:
+            if precision < name < rosters:
+                shutil.copyfile(ROOT / "sql" / name, previous / "sql" / name)
+        done = run_cli(previous, "--online")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        apply_with_worker_stopped(rosters)
         for _ in range(2):
             done = run_cli(ROOT, "--online")
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

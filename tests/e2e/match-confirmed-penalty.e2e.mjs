@@ -144,7 +144,9 @@ await onScreens(root, out, async ({ page, open, name, phone }) => {
       shots: { match_id: id, periods: selected },
     };
     const path = "/api/matches/" + id + "/";
-    await page.route("**" + path + "*", (r) => {
+    // Include nested sections such as players/display. A real network
+    // retry here would make the duration depend on the host of the test.
+    await page.route("**" + path + "**", (r) => {
       const key = new URL(r.request().url()).pathname.slice(path.length);
       const data = source[key];
       return r.fulfill({

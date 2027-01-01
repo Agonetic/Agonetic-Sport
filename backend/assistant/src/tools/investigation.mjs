@@ -4,7 +4,7 @@
  * (dashboard/shared/europe-pool.js, POOL_METRICS), reserved like them: the read is made with its `depth`.
  */
 import { z } from "zod";
-import { centile, POOL_METRICS, teamRows } from "../../../../dashboard/shared/europe-pool.js";
+import { centile, POOL_METRICS, teamRows, xgotAgainst, xgotFor } from "../../../../dashboard/shared/europe-pool.js";
 import { clubLeagues, leagueMatches } from "../../../../dashboard/frontend/src/services/club-league.js";
 import { gameStates } from "../../../../dashboard/frontend/src/services/club-game-states.js";
 import { placeOf } from "../../../../dashboard/frontend/src/services/match-clock.js";
@@ -73,11 +73,12 @@ function pointsOf(rows, all) {
 /** The gap in goals a match to the championship's average, shared out: how many shots, how good, how they were hit, the keeper. */
 function sharesOf(rows, all, side) {
   const of = (list) => {
-    const told = list.filter((r) => [r[side]?.xg, r[side]?.xgot, r[side]?.shots].every(Number.isFinite));
+    const xgot = side === "opp" ? xgotAgainst : xgotFor;
+    const told = list.filter((r) => [r[side]?.xg, xgot(r), r[side]?.shots].every(Number.isFinite));
     const sum = (value) => told.reduce((total, r) => total + value(r), 0) / told.length;
     const goals = (r) => (side === "opp" ? r.ga : r.gf);
     const given = (r) => (side === "opp" ? r.opponent.ownGoalsFor : r.match[r.side].ownGoalsFor) ?? 0;
-    return told.length >= list.length * MEASURED && told.length && { goals: sum(goals), own: sum(given), xg: sum((r) => r[side].xg), xgot: sum((r) => r[side].xgot), shots: sum((r) => r[side].shots) };
+    return told.length >= list.length * MEASURED && told.length && { goals: sum(goals), own: sum(given), xg: sum((r) => r[side].xg), xgot: sum(xgot), shots: sum((r) => r[side].shots) };
   };
   const [mine, usual] = [of(rows), of(all)];
   if (!mine || !usual || !mine.shots) return null;

@@ -59,10 +59,12 @@ export const outcomeColumn = (season) =>
   `(SELECT json_build_array(round(o.p_win::numeric,4),round(o.p_draw::numeric,4),round(o.p_loss::numeric,4)) FROM api.match_xpts o
    WHERE f.status='finished' AND o.season_id=${season} AND o.match_id=f.match_id AND o.team_id=f.home_internal_id AND o.p_win IS NOT NULL) outcome`;
 
-/** A side's scoring (VI-23 stage 8, FAILURE_MODES §17.2): `ownGoalsFor`, the opponent's own goals in
- * its score, and `penaltyAttempts`; null when not established, 0 when established none. */
+/** A side's scoring (VI-23 stage 8, FAILURE_MODES §17.2): `ownGoalsFor`, the opponent's own goals in its score,
+ * `penaltyAttempts`, and `penaltyXgot`, what its penalties were worth once hit, which its xGOT leaves out (363); null when
+ * not established, 0 when established none. */
 export function sideScoring(scoring, name) {
-  return { ownGoalsFor: scoring?.[`own_goals_for_${name}`] ?? null, penaltyAttempts: scoring?.[`penalties_${name}`] ?? null };
+  const of = (key) => scoring?.[`${key}_${name}`] ?? null;
+  return { ownGoalsFor: of("own_goals_for"), penaltyAttempts: of("penalties"), penaltyXgot: of("penalty_xgot") };
 }
 
 const strip = (row) => (row ? Object.fromEntries(Object.entries(row).filter(([k]) => k.startsWith("for_")).map(([k, v]) => [k.slice(4), v])) : null);

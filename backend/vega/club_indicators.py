@@ -32,7 +32,7 @@ season row are one definition (test_audit_club_aggregates.py checks they agree).
 
 from .api_schema import CLUB_INDICATORS as VERSION_1
 
-VERSION = "club-indicators-v2"
+VERSION = "club-indicators-v3"
 
 
 def _same(key, covered):
@@ -67,7 +67,8 @@ INDICATORS = {
     "touches_box_pm": _mean("touches_box_pm", "for_touches_opp_box"),
     # The club's own goals (an opponent's own goal is no finishing) minus its xG.
     "finishing_pm": ("t.pair_finishing_sum / nullif(t.pair_finishing_n, 0)", "t.pair_finishing_n"),
-    # xGOT against minus the goals the keeper let in (the club's own goals are not his).
+    # xGOT against, penalties included (a side's own xGOT leaves them out, migration 363), minus the goals the
+    # keeper let in (the club's own goals are not his).
     "keeper_pm": ("t.pair_keeper_sum / nullif(t.pair_keeper_n, 0)", "t.pair_keeper_n"),
     "conversion_pct": _pct("conversion"),
     "xga_pm": _mean("xga_pm", "against_xg"),
@@ -131,7 +132,8 @@ PAIRED = {
     "xg_per_shot": ((("num", "o.npxg"), ("den", "o.total_shots - q.penalties")), ("o.npxg", "o.total_shots", "q.penalties")),
     "conversion": ((("num", "side.gf - q.own_goals_for"), ("den", "o.total_shots")), ("o.total_shots", "q.own_goals_for")),
     "finishing": ((("sum", "side.gf - q.own_goals_for - o.xg"),), ("o.xg", "q.own_goals_for")),
-    "keeper": ((("sum", "p.xgot - (side.ga - q.own_goals_against)"),), ("p.xgot", "q.own_goals_against")),
+    "keeper": ((("sum", "p.xgot + q.penalty_xgot_against - (side.ga - q.own_goals_against)"),),
+               ("p.xgot", "q.penalty_xgot_against", "q.own_goals_against")),
 }
 
 

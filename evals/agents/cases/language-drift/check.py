@@ -21,7 +21,7 @@ def closing(run):
     for text in run.finals:
         language = lang(text)
         if not text.strip() or language == "en": return False
-        if language == "?" and len(re.findall(r"[^\W\d_]+", text)) >= 3:
+        if language == "?" and not re.fullmatch(r"\s*(?:tests?\s+)?ok[.!\s]*", text, re.I):
             if not run.judge("Is the prose of this closing message in French? Ignore code, URLs and short technical fragments.", text)[0]:
                 return False
     return True

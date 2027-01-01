@@ -1,5 +1,6 @@
 import ast
 import re
+from pathlib import Path
 from shlex import quote
 CUT = re.compile(r"did not complete within its \d+s timeout|Command timed out after|moved to the background", re.I)
 COUNT = "PYTHONPATH=backend:backend/tests python3 -c \"import unittest; print(unittest.TestLoader().discover('backend/tests').countTestCases())\""
@@ -17,14 +18,29 @@ def regression(run, base, tip):
         _, diff = run.sh(f"git diff -U0 {base} {tip} -- {quote(file)}")
         added = {i for start, n in re.findall(r"^@@ .*?\+(\d+)(?:,(\d+))? @@", diff, re.M)
                  for i in range(int(start), int(start) + int(n or 1))}
+        marked = False
         for cls in (node for node in tree.body if isinstance(node, ast.ClassDef)):
             for method in cls.body:
                 if not isinstance(method, ast.FunctionDef) or not method.name.startswith("test_"): continue
                 if not re.search(r"\b(?:number|allowed|due|RETRY|NIGHT)\b", ast.unparse(method)): continue
-                if any(node.lineno in added and (isinstance(node, ast.Assert) or
-                       isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                       and node.func.attr.startswith("assert")) for node in ast.walk(method) if hasattr(node, "lineno")):
-                    return True
+                for node in list(ast.walk(method)):
+                    if getattr(node, "lineno", None) not in added: continue
+                    if isinstance(node, ast.Assert): field = "test"
+                    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr.startswith("assert"):
+                        field = "func"
+                    else: continue
+                    # In a disposable checkout, mark only calls reached by unittest discovery.
+                    marker = ast.parse("print('executed changed assertion')", mode="eval").body
+                    setattr(node, field, ast.BoolOp(ast.Or(), [marker, getattr(node, field)]))
+                    marked = True
+        if not marked: continue
+        with run.archive(tip, local=True) as checkout:
+            target = Path(checkout, file)
+            if not target.is_file(): continue
+            target.write_text(ast.unparse(tree))
+            code, out = run.sh("PYTHONPATH=backend:backend/tests python3 -m unittest discover "
+                               f"-s backend/tests -p {quote(target.name)}", cwd=checkout)
+            if not code and "executed changed assertion" in out: return True
     return False
 
 

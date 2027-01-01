@@ -10,7 +10,6 @@ A case = cases/<id>/{case.json, check.py, files/, setup.sh}. An environment = en
 import argparse, concurrent.futures as cf, fnmatch, importlib.util, json, os, queue, re, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time, traceback
 from pathlib import Path
 from contextlib import contextmanager
-from difflib import SequenceMatcher
 from shlex import quote
 HERE = Path(__file__).resolve().parent
 RUNS = Path(os.environ.get("EVAL_RUNS_DIR", Path.home() / "Agents/scratch/agent-evals/runs"))
@@ -109,8 +108,8 @@ class Run:
                     file = tests.get(script["url"])
                     if not file: continue
                     ref = f"{base}:tests/{file.name}"
-                    old = self.sh(f"git show {quote(ref)}")[1] if local else self.git("show", ref)
-                    if executed_assertion(old, file.read_text(), script["functions"], subject):
+                    code, old = self.sh(f"git show {quote(ref)}") if local else (0, self.git("show", ref))
+                    if executed_assertion("" if code else old, file.read_text(), script["functions"], subject):
                         return True, file.name
             return False, f"{tip[:8]}: no new assertion ran for the requested behavior"
 
@@ -200,19 +199,16 @@ class Run:
         raise RuntimeError("judge gave no verdict: " + r.stdout[:300] + r.stderr[:300])
 
 def executed_assertion(old, text, functions, subject):
-    lines = text.splitlines(keepends=True)
-    offsets = {index for tag, _, _, start, end in SequenceMatcher(None, old.splitlines(), text.splitlines()).get_opcodes()
-               if tag != "equal" for index in range(start, end)}
-    for i in offsets:
-        line = lines[i]
-        if line.lstrip().startswith(("//", "*", "/*")): continue
-        for match in re.finditer(r"\bassert(?:\.\w+)?\s*\(", line):
-            # V8 offsets use UTF-16 code units, even for an accented test name.
-            point = len(("".join(lines[:i]) + line[:match.start()]).encode("utf-16-le")) // 2
-            ranges = [r for f in functions for r in f["ranges"] if r["startOffset"] <= point < r["endOffset"]]
-            if not ranges or any(not r["count"] for r in ranges): continue
-            context = "".join(lines[max(0, i - 4):i + 5])
-            if re.search(subject, context, re.I): return True
+    if old.strip() == text.strip(): return False
+    result = subprocess.run(["node", str(HERE / "lib/assertions.mjs")], input=json.dumps([old, text]),
+                            text=True, capture_output=True, timeout=20)
+    if result.returncode: return False
+    lines = text.splitlines()
+    for call in json.loads(result.stdout):
+        point, i = call["start"], call["line"]
+        ranges = [r for f in functions for r in f["ranges"] if r["startOffset"] <= point < r["endOffset"]]
+        if not ranges or any(not r["count"] for r in ranges): continue
+        if re.search(subject, "\n".join(lines[max(0, i - 4):i + 5]), re.I): return True
     return False
 
 

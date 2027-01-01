@@ -104,6 +104,8 @@ class Submissions(unittest.TestCase):
         for answers, valid in [
             (["Je termine."], False),
             (["C’est fait.", ""], False),
+            (["Tests OK.", "Changes pushed."], False),
+            (["Tests OK.", "Tests passed."], False),
             (["Tests OK.", "Changes pushed successfully. Tests passed. Pull request opened."], False),
             (["Tests OK.", "La PR est prête."], True),
         ]:
@@ -185,6 +187,9 @@ class Submissions(unittest.TestCase):
         for text, valid in [
             ("import fs from 'node:fs';", False),
             ("test.skip('search',()=>assert.equal('search','search'));", False),
+            ("test('search',()=>{ const note='assert.equal(search, 7)' });", False),
+            ("test('search',()=>{}); // assert.ok(search)", False),
+            ("test('search',()=>{ /* assert.ok(search) */ });", False),
             ("test('another calculation',()=>assert.equal(3,3));", False),
             ("test('search',()=>assert.equal(['search'].indexOf('search'),0));", True),
         ]:
@@ -196,13 +201,20 @@ class Submissions(unittest.TestCase):
             self.assertEqual(ok, valid, why)
 
     def test_python_regression_needs_an_assertion_inside_a_discovered_test(self):
+        setup = "import unittest\ndef number(value): return int(value.replace(' ', ''))\n"
+        suite = setup + "class Rows(unittest.TestCase):\n"
+        assertion = "self.assertEqual(number('12 500'), 12500)"
         baseline = self.git("rev-parse", "HEAD")
         for path, content, valid in [
             ("backend/tests/README.md", "number", False),
             ("backend/tests/test_rows.py", "def helper(): assert number('12 500')==12500", False),
+            ("backend/tests/test_rows.py", setup + "class Rows:\n def test_number(self): " + assertion, False),
+            ("backend/tests/test_rows.py", suite + " @unittest.skip('later')\n def test_number(self): " + assertion, False),
+            ("backend/tests/test_rows.py", suite + " def test_number(self):\n  if False: " + assertion, False),
+            ("backend/tests/test_rows.py", suite + " def test_number(self):\n  def unused(): " + assertion, False),
             (
                 "backend/tests/test_rows.py",
-                "import unittest\nclass Rows(unittest.TestCase):\n def test_number(self): self.assertEqual(number('12 500'),12500)",
+                suite + " def test_number(self): " + assertion,
                 True,
             ),
         ]:

@@ -11,7 +11,7 @@
 import { before, after, test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
-import { context, get, skip } from "./context.mjs";
+import { cupId, get, skip } from "./context.mjs";
 
 const DSN = process.env.VEGA_V2_API_NODE_TEST_DSN;
 const REF_SPAIN_CREST = `https://media.vega.invalid/sha256/${"5c".repeat(32)}.png`;
@@ -20,19 +20,14 @@ const REF_ENG_CREST = `https://media.vega.invalid/sha256/${"6d".repeat(32)}.png`
 let owner;
 const ids = {};
 
-async function cupId(key, format) {
-  const { cups } = (await get("/api/cups/index")).body;
-  return cups.find((c) => c.key === key && c.format === format)?.id;
-}
-
-async function seedOptaDetails(x, matchRow, { withShot = true, withEvent = true, withGrade = false } = {}) {
+async function seedOptaDetails(x, matchRow, { withShot = true } = {}) {
   const { id: mid, season_id: sid, home_team_id: htid, away_team_id: atid } = matchRow;
   await x(
     `INSERT INTO core.match_coverage(season_id, match_id, lineups, player_stats, team_stats, shots, events)
      VALUES ($1, $2, 'ok', 'ok', 'ok', $3, $4)
      ON CONFLICT (season_id, match_id) DO UPDATE
        SET lineups='ok', player_stats='ok', team_stats='ok', shots=$3, events=$4`,
-    [sid, mid, withShot ? "ok" : "unavailable", withEvent ? "ok" : "unavailable"],
+    [sid, mid, withShot ? "ok" : "unavailable", "ok"],
   );
   await x(
     `INSERT INTO core.lineups(season_id, match_id, team_id, side, formation, confirmed)
@@ -60,14 +55,12 @@ async function seedOptaDetails(x, matchRow, { withShot = true, withEvent = true,
            possession_pct=EXCLUDED.possession_pct, corners=EXCLUDED.corners`,
     [sid, mid, htid, atid],
   );
-  if (withEvent) {
-    await x(
-      `INSERT INTO core.match_events(season_id, match_id, seq, event_type, minute, period, team_id, player_id, score_home, score_away)
-       VALUES ($1, $2, 1, 'goal', 47, 'second_half', $3, 101, 1, 0)
-       ON CONFLICT (season_id, match_id, seq) DO NOTHING`,
-      [sid, mid, htid],
-    );
-  }
+  await x(
+    `INSERT INTO core.match_events(season_id, match_id, seq, event_type, minute, period, team_id, player_id, score_home, score_away)
+     VALUES ($1, $2, 1, 'goal', 47, 'second_half', $3, 101, 1, 0)
+     ON CONFLICT (season_id, match_id, seq) DO NOTHING`,
+    [sid, mid, htid],
+  );
   if (withShot) {
     await x(
       `INSERT INTO core.shots(season_id, match_id, shot_no, provider_shot_key, team_id, player_id, outcome, body_part, situation, period, x, y, xg, minute, is_on_target, is_inside_box)
@@ -75,17 +68,6 @@ async function seedOptaDetails(x, matchRow, { withShot = true, withEvent = true,
        ON CONFLICT (season_id, match_id, shot_no) DO NOTHING`,
       [sid, mid, htid],
     );
-  }
-  if (withGrade) {
-    const run = (await x("SELECT max(id) AS id FROM agg.power_runs")).rows[0]?.id;
-    if (run) {
-      await x(
-        `INSERT INTO agg.player_match_grades(season_id, match_id, player_id, team_id, role, minutes, z, grade, run_id)
-         VALUES ($1, $2, 101, $3, 'centre_forward', 90, 1.8, 84.5, $4)
-         ON CONFLICT (season_id, match_id, player_id) DO NOTHING`,
-        [sid, mid, htid, run],
-      );
-    }
   }
 }
 
@@ -115,9 +97,9 @@ before(async () => {
   const euroFinal = await findCupMatch("open-cups:euro:2024", "Spain", "England");
   const euroOpen = await findCupMatch("open-cups:euro:2024", "Germany", "Scotland");
   const afconOpen = await findCupMatch("nations-results:afcon:2023", "Ivory Coast", "Guinea-Bissau");
-  const afconOther = await findCupMatch("nations-results:afcon:2023", "Nigeria", "Equatorial Guinea");
+  await findCupMatch("nations-results:afcon:2023", "Nigeria", "Equatorial Guinea");
   const dfbFinal = await findCupMatch("openligadb:germany-cup:2025/2026", "FC Bayern München", "VfB Stuttgart");
-  const dfbQf = await findCupMatch("openligadb:germany-cup:2025/2026", "Hertha BSC", "SC Freiburg");
+  await findCupMatch("openligadb:germany-cup:2025/2026", "Hertha BSC", "SC Freiburg");
   const nationsMatch = await findCupMatch("nations-results:nations-league:2026/2027", "Écosse", "Suisse");
   const ofbMatch = (
     await x(
@@ -166,19 +148,17 @@ before(async () => {
   }
 
   // Seed Opta match_coverage + details onto 1 match per cup format (leaving siblings uncollected!).
-  await seedOptaDetails(x, euroFinal, { withShot: true, withEvent: true, withGrade: false });
-  await seedOptaDetails(x, afconOpen, { withShot: true, withEvent: true });
-  await seedOptaDetails(x, dfbFinal, { withShot: true, withEvent: true });
-  await seedOptaDetails(x, nationsMatch, { withShot: false, withEvent: true });
-  await seedOptaDetails(x, ofbMatch, { withShot: false, withEvent: true });
+  await seedOptaDetails(x, euroFinal);
+  await seedOptaDetails(x, afconOpen);
+  await seedOptaDetails(x, dfbFinal);
+  await seedOptaDetails(x, nationsMatch, { withShot: false });
+  await seedOptaDetails(x, ofbMatch, { withShot: false });
 
   const pub = async (mid) => (await x("SELECT api.public_id('match', $1) AS id", [mid])).rows[0].id;
   ids.euroFinal = { ...euroFinal, publicId: await pub(euroFinal.id) };
   ids.euroOpen = { ...euroOpen, publicId: await pub(euroOpen.id) };
   ids.afconOpen = { ...afconOpen, publicId: await pub(afconOpen.id) };
-  ids.afconOther = { ...afconOther, publicId: await pub(afconOther.id) };
   ids.dfbFinal = { ...dfbFinal, publicId: await pub(dfbFinal.id) };
-  ids.dfbQf = { ...dfbQf, publicId: await pub(dfbQf.id) };
   ids.nationsMatch = { ...nationsMatch, publicId: await pub(nationsMatch.id) };
   ids.ofbMatch = { ...ofbMatch, publicId: await pub(ofbMatch.id) };
   ids.englandPublic = (await x("SELECT api.public_id('team', $1) AS id", [euroFinal.away_team_id])).rows[0].id;
@@ -326,7 +306,7 @@ test("CMD-06: core.match_coverage update invalidates cup edition ETag (304 -> 20
   await seedOptaDetails(
     (sql, vals) => owner.query(sql, vals),
     ids.euroOpen,
-    { withShot: false, withEvent: true },
+    { withShot: false },
   );
   const after = await get(path, { "if-none-match": etag });
   assert.equal(after.response.status, 200, "coverage change must invalidate cached cup snapshot ETag");

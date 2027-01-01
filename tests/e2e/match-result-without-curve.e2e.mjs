@@ -61,7 +61,9 @@ try {
       if (out && ["m_v0788018", "m_v0788009", "m_v0795260"].includes(id))
         await page.screenshot({ path: join(out, `${id}-${width}.png`) });
       if (["m_v0788018", "m_v0788009", "m_v0795260"].includes(id)) {
-        await page.goto(new URL("/matchs/?id=" + id + "&view=board", origin).href);
+        await page.goto(
+          new URL("/matchs/?id=" + id + "&view=board", origin).href,
+        );
         const clock = page.getByRole("slider", { name: "Minute" });
         await clock.waitFor({ timeout: 10000 });
         await clock.press("End");

@@ -1,0 +1,124 @@
+// PLAYWRIGHT_CORE=… node tests/e2e/match-late-decision.e2e.mjs ORIGIN
+// The score is published before the match's other sections. Keep the events,
+// but never let a late live document reverse the decision in either banner.
+import { createRequire } from "node:module";
+import assert from "node:assert/strict";
+
+const browser = await createRequire(import.meta.url)(
+  process.env.PLAYWRIGHT_CORE || "playwright-core",
+).chromium.launch();
+const origin = process.argv[2];
+const id = "m_v9201467";
+const home = { id: "t_41iFW3", name: "Domicile", score: 1 };
+const away = { id: "t_0tnX1I", name: "Extérieur", score: 1 };
+const host = "live.e2e.invalid";
+const headers = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-headers": "*",
+};
+const reply = (route, json, status = 200) =>
+  route.fulfill({ json, status, headers });
+const failed = [];
+try {
+  for (const [status, pens, expected] of [
+    ["finished", [3, 4], "3–4"],
+    ["finished", null, "prolongation"],
+    ["in_play", undefined, "4–3"],
+  ]) {
+    const page = await browser.newPage({
+      locale: "fr",
+      viewport: { width: 390, height: 900 },
+    });
+    await page
+      .context()
+      .addCookies([{ name: "vega.lang", value: "fr", url: origin }]);
+    const timeUtc = new Date(Date.now() - 150 * 60000).toISOString();
+    const summary = {
+      id,
+      status,
+      home,
+      away,
+      date: timeUtc.slice(0, 10),
+      timeUtc,
+      season: "2026/2027",
+      leagueId: "l_4fFAUG",
+      league: "Coupe",
+      shots: [],
+      stats: [],
+      coverage: {},
+      summaryVersion: 1,
+      extraTime: status === "finished",
+      penalties: pens,
+    };
+    const live = {
+      match: id,
+      revision: 3,
+      status,
+      minute: 120,
+      period: "penalties",
+      score: { home: 1, away: 1 },
+      homeTeam: home.id,
+      awayTeam: away.id,
+      penalties: { home: 4, away: 3 },
+      kickoffAt: timeUtc,
+      updatedAt: new Date().toISOString(),
+      families: {
+        score: status === "finished" ? "core" : "live",
+        events: "live",
+        stats: "live",
+      },
+      events: [
+        {
+          seq: 1,
+          revision: 1,
+          type: "goal",
+          playerName: "Roux",
+          minute: 17,
+          teamId: home.id,
+          period: "first_half",
+        },
+        {
+          seq: 2,
+          revision: 2,
+          type: "penalty_goal",
+          playerName: "Picard",
+          minute: 120,
+          teamId: home.id,
+          period: "penalties",
+        },
+      ],
+    };
+    await page.route("**/api/matches/" + id + "/*", (route) =>
+      new URL(route.request().url()).pathname.endsWith("/summary")
+        ? reply(route, { data: { state: "ready", match: summary } })
+        : reply(route, {}, 404),
+    );
+    await page.route("**/live/config*", (r) =>
+      reply(r, { enabled: true, http: host, realtime: host, key: "fixture" }),
+    );
+    await page.route("**/live/scores*", (r) =>
+      reply(r, { matches: { [id]: live } }),
+    );
+    await page.route("**/live/matches/" + id + "*", (r) => reply(r, live));
+    await page.routeWebSocket("wss://" + host + "/**", () => {});
+    await page.goto(new URL("/matchs/?id=" + id, origin).href);
+    await page
+      .getByText("Roux", { exact: false })
+      .first()
+      .waitFor({ timeout: 8000 });
+    const label = (
+      await page.locator(".scoreboard-center").innerText()
+    ).toLowerCase();
+    const visible = await page.locator("body").innerText();
+    if (
+      !label.includes(expected) ||
+      (status === "finished" && /4\s*[–-]\s*3|Picard/.test(visible))
+    ) {
+      failed.push([status, expected, label, visible.includes("Picard")]);
+    }
+    await page.close();
+  }
+} finally {
+  await browser.close();
+}
+assert.deepEqual(failed, []);

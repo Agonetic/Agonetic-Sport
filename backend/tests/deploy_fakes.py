@@ -58,6 +58,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shlex
 import shutil
 import socket
 import socketserver
@@ -94,7 +95,7 @@ _SHIM_CACHE = None
 
 # Minimal POSIX C99 client shim: forwards aws/npm/gh and non-BuildKit docker calls over a Unix domain socket to the
 # in-process Python daemon (~0.4 ms/call vs ~50 ms Python interpreter startup x ~180 calls per deploy.sh run).
-# Calls that may exec real binaries (python3, node, docker build --target build-inputs, aws ecs run-task) exec Python directly.
+# Python and Node use separate launchers. Docker build-inputs and AWS run-task exec Python directly.
 _SHIM_C = r'''
 #include <errno.h>
 #include <stdint.h>
@@ -157,9 +158,6 @@ int main(int argc, char **argv) {
     const char *tool = base ? base + 1 : argv[0];
 
     /* Always delegate tools that exec real binaries or spawn long migrate subprocesses to Python. */
-    if (strcmp(tool, "python3") == 0 || strcmp(tool, "node") == 0) {
-        exec_python(tool, argc, argv);
-    }
     if (strcmp(tool, "docker") == 0 && argc >= 2 && strcmp(argv[1], "build") == 0) {
         for (int i = 2; i + 1 < argc; i++) {
             if (strcmp(argv[i], "--target") == 0 && strcmp(argv[i + 1], "build-inputs") == 0) {
@@ -454,6 +452,13 @@ def _ensure_daemon(python):
         return _DAEMON, _SHIM_CACHE
 
 
+def python_launcher(path, python, source):
+    """A shebang cannot quote an interpreter path containing spaces."""
+    command = shlex.join([str(python), "-c", source])
+    path.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
+    path.chmod(0o755)
+
+
 def install(bin_dir, python=sys.executable):
     """bin/<name> for each tool: compiled Unix-socket shim (if cc is available) with bytecode Python fallback."""
     bin_dir = Path(bin_dir)
@@ -470,11 +475,11 @@ def install(bin_dir, python=sys.executable):
                 shutil.copy2(shim, path)
         else:
             module = "deploy_programs" if name in PROGRAMS else "deploy_fakes"
-            path.write_text(
-                f"#!{python}\nimport sys\nsys.path.insert(0, {str(HERE.parent)!r})\n"
-                f"import {module}\n{module}.cli({name!r})\n"
+            python_launcher(
+                path, python,
+                f"import sys\nsys.path.insert(0, {str(HERE.parent)!r})\n"
+                f"import {module}\n{module}.cli({name!r})\n",
             )
-            path.chmod(0o755)
     return bin_dir
 
 
@@ -1243,8 +1248,6 @@ def copy_base(dsn, template, into_template):
 def docker(argv):
     state = load()
     log("docker", argv, cwd=os.getcwd())
-    words, opts = options(argv)
-    command = words[0] if words else (argv[0] if argv else "")
     if argv[:1] == ["login"]:
         # Its token was read before the lock (__main__): the aws that writes it holds the lock meanwhile.
         if state.get("faults", {}).get("docker_login"):

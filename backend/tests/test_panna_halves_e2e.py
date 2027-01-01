@@ -163,7 +163,7 @@ class OptaFilesCase(unittest.TestCase):
         self.addCleanup(self.db.close)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.dir, self.run = Path(folder.name), 0
+        self.dir, self.run_number = Path(folder.name), 0
         one = lambda *a: self.db.execute(*a).fetchone()[0]  # noqa: E731
         self.db.execute("INSERT INTO core.countries(code) VALUES ('FRA') ON CONFLICT DO NOTHING")
         self.db.execute("INSERT INTO core.seasons(id, label) VALUES (2026, '2026/2027') ON CONFLICT DO NOTHING")
@@ -200,8 +200,8 @@ class OptaFilesCase(unittest.TestCase):
         """One nightly sync of the given files, through the command's own entry point."""
         from vega.panna.sync import run_sync
 
-        self.run += 1
-        out = self.dir / f"run{self.run}"
+        self.run_number += 1
+        out = self.dir / f"run{self.run_number}"
         out.mkdir()
         made = {"opta_fixtures.parquet": (fixtures_file, files.get("fixtures")), "opta_events.parquet": (events_file, files.get("events")), "opta_shot_events.parquet": (shots_file, files.get("shots")),
                 "opta_player_stats.parquet": (figures_file, files.get("figures")), "events_Ligue_1.parquet": (raw_file, files.get("raw")),
@@ -211,8 +211,8 @@ class OptaFilesCase(unittest.TestCase):
             if rows is not None:
                 p = make(out / name, rows)
                 assets.append({"release_tag": "opta-latest", "name": name, "path": str(p), "size": p.stat().st_size,
-                               "sha256": None, "updated_at": f"{date(2026, 12, 1) + timedelta(days=self.run - 1)}T00:00:00Z"})
-        done = run_sync(self.db, assets=assets, scratch_dir=self.dir / f"scratch{self.run}", recent_days=60)
+                               "sha256": None, "updated_at": f"{date(2026, 12, 1) + timedelta(days=self.run_number - 1)}T00:00:00Z"})
+        done = run_sync(self.db, assets=assets, scratch_dir=self.dir / f"scratch{self.run_number}", recent_days=60)
         self.assertEqual((done["status"], done["errors"]), ("ok", 0), done)
         return done
 
@@ -238,7 +238,7 @@ class OptaFilesCase(unittest.TestCase):
             """SELECT (SELECT array_agg(xmin::text || ':' || seq ORDER BY match_id, seq) FROM core.match_events WHERE match_id = ANY(%(m)s)),
                       (SELECT array_agg(xmin::text || ':' || shot_no ORDER BY match_id, shot_no) FROM core.shots WHERE match_id = ANY(%(m)s)),
                       (SELECT array_agg(revision ORDER BY id) FROM core.matches WHERE id = ANY(%(m)s)),
-                      (SELECT array_agg(v.resource_kind::text || v.resource_id || ':' || v.version ORDER BY 1) FROM ops.resource_versions v)""",
+                      (SELECT array_agg(v.resource_kind::text || v.resource_id || ':' || v.version ORDER BY v.resource_kind, v.resource_id) FROM ops.resource_versions v)""",
             {"m": list(mids)}).fetchone()
 
 
@@ -448,6 +448,11 @@ class OptaHalvesTest(OptaFilesCase):
         self.assertEqual(self.events(mid), [*self.SETTLED, ("yellow_card", 80, "second_half", "a1")])
         self.assertEqual({k: p for k, (_n, p) in self.shots(mid).items()}, {k: p for k, (_n, p) in self.SETTLED_SHOTS.items()})
 
+    def check_shot_reload(self, mid, shots):
+        before = self.state(mid)
+        self.sync(shots=shots)
+        self.assertEqual(self.state(mid), before)
+
     def test_shots_arriving_after_the_raw_file_recover_only_proven_periods(self):
         """A merge or a partial reload can leave a match's actions in place before its shots arrive."""
         mid = self.match("final", score=(0, 0), home_penalty_score=2, away_penalty_score=4)
@@ -474,9 +479,7 @@ class OptaHalvesTest(OptaFilesCase):
         self.db.execute("UPDATE core.shots SET period=NULL WHERE season_id=2026 AND match_id=%s AND provider_shot_key='102'", (mid,))
         self.sync(shots=shots)
         self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()}, expected)
-        before = self.state(mid)
-        self.sync(shots=shots)
-        self.assertEqual(self.state(mid), before)
+        self.check_shot_reload(mid, shots)
 
     def test_raw_period_does_not_follow_a_reused_event_number(self):
         mid = self.match("final", score=(0, 0), home_penalty_score=2, away_penalty_score=4)
@@ -507,9 +510,7 @@ class OptaHalvesTest(OptaFilesCase):
         # A later file can put the true shot back even if the raw file never changes.
         self.sync(shots=shots)
         self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()}, dict.fromkeys(range(1, 6), "extra_time"))
-        before = self.state(mid)
-        self.sync(shots=shots)
-        self.assertEqual(self.state(mid), before)
+        self.check_shot_reload(mid, shots)
 
     def test_a_joined_match_cannot_recover_the_half_of_a_different_shot_at_the_same_minute(self):
         mid = self.match("om", score=(0, 0))
@@ -525,9 +526,7 @@ class OptaHalvesTest(OptaFilesCase):
                 self.assertIsNone(self.shots(mid)[key][1])
             self.sync(shots=shots)
             self.assertEqual(self.shots(mid)[1][1], "first_half")
-        before = self.state(mid)
-        self.sync(shots=shots)
-        self.assertEqual(self.state(mid), before)
+        self.check_shot_reload(mid, shots)
 
     def test_a_reviewed_historical_shot_survives_a_full_reload_without_raw_actions(self):
         from vega.panna.ingest import load_shot_events

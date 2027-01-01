@@ -1,10 +1,54 @@
 // Contract tests of /api/read/player and /api/read/club (relational-actors.js on main).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import pg from "pg";
+import { createHandler } from "../src/handler.mjs";
 import { context, get, skip } from "./context.mjs";
 
 const scope = "season=2025/2026&leagues=all";
 const DATA_KEYS = ["appearances", "competitions", "fixtures", "matches", "meta", "metrics", "teams"];
+
+test("retired and promoted links keep the requested key and identify the current player or club", { skip }, async () => {
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  try {
+    await db.query("BEGIN");
+    await db.query(`INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+      VALUES ('player','pitchapi','p_old52a',101,false),('team','pitchapi','t_old52a',1,false)`);
+    await db.query("INSERT INTO core.player_native_aliases(player_id) VALUES (101)");
+    await db.query("SET LOCAL ROLE vega_read; SET LOCAL search_path=api; SET LOCAL jit=off");
+    const handle = createHandler({
+      read: async (sql, values) => (await db.query(sql, values)).rows,
+      clock: () => context.now,
+    });
+    const summary = async (kind, id) => {
+      const path = `/api/read/${kind}?${scope}&${kind === "player" ? "player" : "team"}=${id}&detail=summary`;
+      const response = await handle(new Request("https://api.test" + path));
+      assert.equal(response.status, 200);
+      return (await response.json()).data;
+    };
+    for (const [kind, current, aliases] of [
+      ["player", "p_aaaab1", ["p_old52a", "p_v0000101"]],
+      ["club", "t_aaaaa1", ["t_old52a"]],
+    ]) {
+      const original = await summary(kind, current);
+      assert.deepEqual(original.meta.actor, { kind, id: current });
+      assert.equal(original.matches.length, 3);
+      for (const id of aliases) {
+        const linked = await summary(kind, id);
+        assert.deepEqual(linked.meta.actor, { kind, id, resolvedId: current });
+        assert.deepEqual(linked.matches, original.matches);
+        assert.deepEqual(linked.appearances, original.appearances);
+      }
+    }
+    const absent = await summary("player", "p_v0000102");
+    assert.deepEqual(absent.meta.actor, { kind: "player", id: "p_v0000102" });
+    assert.deepEqual(absent.matches, []);
+  } finally {
+    await db.query("ROLLBACK");
+    await db.end();
+  }
+});
 
 test("player profile: his matches, appearances and context", { skip }, async () => {
   const { response, body } = await get(`/api/read/player?${scope}&player=p_aaaab1`);
@@ -46,6 +90,9 @@ test("club profile, with and without appearances", { skip }, async () => {
   const withPlayers = (await get(`/api/read/club?${scope}&team=t_aaaaa1&include=appearances`)).body.data;
   assert.equal(withPlayers.appearances.length, 6); // P1 three times, P2 three times (one on the bench)
   const summary = (await get(`/api/read/club?${scope}&team=t_aaaaa1&detail=summary`)).body.data;
+  const preview = (await get(`/api/read/club?${scope}&team=t_aaaaa1&detail=preview&include=appearances`)).body.data;
+  for (const page of [club, summary, preview])
+    assert.equal(page.competitions.find((c) => c.id === "l_3FJFUl").kind, "league");
   assert.deepEqual(summary.matches[2].coverage, { teamStatsReliable: true });
   assert.ok(summary.matches[2].stats.length > 0);
 });

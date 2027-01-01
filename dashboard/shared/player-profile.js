@@ -212,7 +212,12 @@ export function performanceProfileFromCounts(row, counts) {
     Number(counts?.peers || 0),
     (key, value) => {
       const metric = counts?.metrics?.[key];
-      if (!metric || !isNumber(value) || !(Number(metric.known) >= MIN_PEERS))
+      if (
+        metric?.below == null ||
+        metric.equal == null ||
+        !isNumber(value) ||
+        !(Number(metric.known) >= MIN_PEERS)
+      )
         return null;
       return Math.round(
         ((Number(metric.below) + Number(metric.equal) / 2) /

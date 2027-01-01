@@ -140,6 +140,22 @@ test("a player's style: his zones by third and side, the foot he shoots with", {
   assert.equal("passes" in body.data, false);
 });
 
+test("shot location needs full coverage, independently of the shooting foot", { skip }, async () => {
+  await owner.query(`INSERT INTO core.players(id,name) VALUES (9345,'Left foot');
+    INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('player','pitchapi','p_leftft',9345);
+    INSERT INTO core.shots(season_id,match_id,shot_no,team_id,player_id,period,minute,body_part,x,y)
+      SELECT 2025,1,n,1,9345,'first_half',n,'left_foot',95,50 FROM generate_series(11,20) n`);
+  const locations = [];
+  for (const [last, inside] of [[10, null], [19, true], [20, false], [20, true]]) {
+    await owner.query("UPDATE core.shots SET is_inside_box=$1 WHERE season_id=2025 AND match_id=1 AND player_id=9345 AND shot_no<=$2", [inside, last]);
+    const { body } = await get("/api/players/p_leftft/style?season=2025/2026");
+    const { shots, leftFoot, insideBox } = body.data.shots;
+    assert.deepEqual([shots, leftFoot], [10, 10]);
+    locations.push(insideBox);
+  }
+  assert.deepEqual(locations, [null, null, 0, 10]);
+});
+
 test("a player without a birth date of ours takes his linked profile's in the club's ages", { skip }, async () => {
   const birth = async () => (await get("/api/players/p_aaaab1")).body.data.birth_date;
   const ages = async () => (await get("/api/teams/t_aaaaa1/age-profile?season=2025/2026")).body.data.minutesByAge;

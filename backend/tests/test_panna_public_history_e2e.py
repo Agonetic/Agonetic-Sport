@@ -71,8 +71,7 @@ class PublicHistory(unittest.TestCase):
         """)
         self.calls = []
         self.failure = None
-        self.http = patch("vega.panna.public_history.HTTPSConnection").start()
-        self.addCleanup(patch.stopall)
+        self.http = self.enterContext(patch("vega.panna.public_history.HTTPSConnection"))
         self.http.return_value.request.side_effect = self.request
         self.http.return_value.getresponse.side_effect = self.response
 

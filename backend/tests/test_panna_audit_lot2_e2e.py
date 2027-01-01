@@ -35,10 +35,13 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 try:
     import psycopg
+except ImportError:
+    psycopg = None
+
+try:
     import pyarrow as pa
     import pyarrow.parquet as pq
 except ImportError:
-    psycopg = None
     pa = None
     pq = None
 
@@ -193,7 +196,10 @@ class Lot2StaticContractTest(unittest.TestCase):
             security_groups=("sg-1",),
             clock=lambda: t_now[0],
         )
-        outcome = disp.tick(FakeWorker())
+        with patch.object(disp, "_dispatch_error", wraps=disp._dispatch_error) as failed:
+            outcome = disp.tick(FakeWorker())
+        failed.assert_called_once()
+        self.assertIsInstance(failed.call_args.args[1], psycopg.OperationalError)
         self.assertEqual(outcome, "error", "Transient 53300 on scoped calc_conn must return 'error' with backoff, not raise!")
         self.assertGreater(disp._next_retry, t_now[0])
 

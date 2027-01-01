@@ -49,6 +49,7 @@ function links({
   current = first,
   renderBanner,
   requested,
+  picker = false,
 } = {}) {
   const links = {};
   const load = tree({
@@ -98,17 +99,56 @@ function links({
     },
   });
   const Head = load("components/MatchNav.jsx").default;
-  renderToStaticMarkup(
+  const html = renderToStaticMarkup(
     React.createElement(Head, {
       match: { ...current, leagueId: "l_test", season: "2030/2031" },
       currentLive,
       renderBanner,
     }),
   );
-  return links;
+  return picker ? html : links;
 }
 
 test.beforeEach((t) => t.mock.timers.enable({ apis: ["Date"], now }));
+
+test("the picker skips closed and expired fixtures without calling them played", () => {
+  const second = fixture("b", {
+    round_name: "2",
+    date: "2030-10-15",
+    time_utc: "2030-10-15T16:30:00Z",
+  });
+  const upcoming = defaultI18nContext.td("match.upcomingLower");
+  const draw = (first, scores) =>
+    links({ first, second, scores, picker: true });
+  for (const fields of [
+    { date: "2030-10-09", time_utc: "2030-10-09T08:30:00Z" },
+    { status: "canceled" },
+    { status: "postponed" },
+    { status: "abandoned" },
+  ]) {
+    const html = draw(fixture("a", fields));
+    assert.match(html, /data-round="regular:2"[^>]+data-state="next"/);
+    assert.doesNotMatch(html, /data-round="regular:1"[^>]+data-state/);
+    assert.ok(!html.includes(upcoming));
+  }
+  const first = fixture("a", {
+    date: "2030-10-13",
+    time_utc: "2030-10-13T16:30:00Z",
+  });
+  assert.match(draw(first), /data-round="regular:1"[^>]+data-state="next"/);
+  assert.ok(draw(first).includes(upcoming));
+  const terminal = draw(a, { a: { ...live, match: a.id, status: "finished" } });
+  assert.match(terminal, /data-round="regular:1"[^>]+data-state="played"/);
+  assert.match(terminal, /data-round="regular:2"[^>]+data-state="next"/);
+  const missing = draw(a, {
+    a: { ...live, match: a.id, status: "finished", score: null },
+  });
+  assert.doesNotMatch(missing, /data-round="regular:1"[^>]+data-state/);
+  const award = draw(
+    fixture("a", { status: "awarded", score_home: 3, score_away: 0 }),
+  );
+  assert.match(award, /data-round="regular:1"[^>]+data-state="played"/);
+});
 
 test("a provisional final still reaches every link after the calendar labels a missing result", (t) => {
   const requested = [];

@@ -83,8 +83,9 @@ export const peerCountsSql = (season, scoped) => `lines AS MATERIALIZED (
       own AS MATERIALIZED (SELECT v.metric,v.value FROM target t JOIN api.performance_values v
         ON v.season_id=${season} AND v.match_id=t.match_id AND v.player_id=t.player_id),
       counts AS MATERIALIZED (SELECT d.metric,sum(d.appearances) AS known,
-        coalesce(sum(d.appearances) FILTER(WHERE d.value<o.value),0) AS below,
-        coalesce(sum(d.appearances) FILTER(WHERE d.value=o.value),0) AS equal
+        -- No own observation leaves both comparisons null, even when the appearance displays a zero.
+        sum(d.appearances * (d.value<o.value)::integer) AS below,
+        sum(d.appearances * (d.value=o.value)::integer) AS equal
         FROM lines l JOIN api.performance_distribution d ON d.profile_group=l.profile_group AND d.competition_season_id=ANY(${scoped})
         LEFT JOIN own o ON o.metric=d.metric GROUP BY d.metric)`;
 export const PEER_COUNTS = `json_object_agg(c.metric,json_build_object('known',c.known,'below',c.below,'equal',c.equal))`;

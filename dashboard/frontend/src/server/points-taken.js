@@ -60,8 +60,8 @@ export async function pointsTaken(table, ms, onFresh) {
       now: !onFresh || ms <= 0,
       sure: true,
       keptS: TAKEN_S,
-      onAt: () => {
-        kept = true;
+      onAt: (_, fallback) => {
+        kept = fallback;
       },
     }).then((body) => {
       if (body === undefined) return null;

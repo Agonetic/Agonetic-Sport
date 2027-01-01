@@ -105,8 +105,8 @@ def main(argv):
     parser.add_argument("deployed", nargs="+", help="NAME=TAG: the stack parameter naming a deployed image, and its tag")
     try:
         args = parser.parse_args(argv)
-    except SystemExit:
-        return 2
+    except SystemExit as error:
+        return error.code
     groups = {}
     for item in args.deployed:
         name, _, tag = item.partition("=")
@@ -118,11 +118,9 @@ def main(argv):
         print(f"migration_manifest: the candidate {args.candidate!r} is not an image identity", file=sys.stderr)
         return 2
     short = args.candidate[:12]
-    compared = {tag: names for tag, names in groups.items() if tag != args.candidate}
-    for tag, names in groups.items():
-        if tag == args.candidate:
-            print(f"migrations: {' and '.join(names)} {tag[:12]}: the candidate itself")
-    if not compared:
+    if identical := groups.pop(args.candidate, None):
+        print(f"migrations: {' and '.join(identical)} {short}: the candidate itself")
+    if not groups:
         return 0
     try:
         candidate = read(args.registry, args.platform, args.candidate)
@@ -130,7 +128,7 @@ def main(argv):
         print(f"migrations: the candidate {short} could not be read: {error}")
         return 1
     code = 0
-    for tag, names in compared.items():
+    for tag, names in groups.items():
         label = f"{' and '.join(names)} {tag[:12]}"
         try:
             deployed = read(args.registry, args.platform, tag)

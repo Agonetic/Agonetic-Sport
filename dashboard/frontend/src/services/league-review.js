@@ -23,7 +23,7 @@ function perspective(match, id) {
     xg,
     xga,
     points:
-      match.status !== "finished" ? null : gf > ga ? 3 : gf === ga ? 1 : 0,
+      match.status === "not_started" ? null : gf > ga ? 3 : gf === ga ? 1 : 0,
     xpts: matchChances(match, home ? "home" : "away", xg, xga)?.xpts ?? null,
   };
 }

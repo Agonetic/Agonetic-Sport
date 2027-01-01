@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import required  # noqa: E402
+from cli_signals import run_cli  # noqa: E402
 from template_base import fresh  # noqa: E402
 
 try:
@@ -69,7 +70,7 @@ class PerfBackendStaticTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=False), \
              patch.object(worker, "connect", side_effect=fake_connect), \
              patch.object(worker, "calc_loop", side_effect=lambda w, **kw: None):
-            rc = worker.main(["--calc-work", "only"])
+            rc = run_cli(worker.main, ["--calc-work", "only"])
         self.assertEqual(rc, 0)
         self.assertEqual(opened, [env["V2_CALC_DATABASE_URL"]], "calc-work only must not open a collect connection")
 
@@ -125,7 +126,7 @@ class PerfBackendStaticTests(unittest.TestCase):
              patch.object(worker, "calc_loop", side_effect=fake_calc_loop), \
              patch.object(worker.time, "sleep", side_effect=lambda _: None), \
              patch.object(worker.time, "monotonic", side_effect=fake_clock):
-            rc = worker.main(["--calc-work", "only"])
+            rc = run_cli(worker.main, ["--calc-work", "only"])
         self.assertEqual(rc, 0)
         self.assertEqual(attempt[0], 2)
         self.assertIs(seen_dicts[0], seen_dicts[1], "keep_running reconnect must preserve pending_rollups dict")

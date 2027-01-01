@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from cli_signals import run_cli  # noqa: E402
 from template_base import fresh  # noqa: E402
 
 DSN = os.environ.get("VEGA_V2_LIVE_TEST_DSN")
@@ -1533,7 +1534,7 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         env = {"V2_LIVE_PROVIDER": "pitchapi", "V2_LIVE_STREAM": "auto", "V2_DATABASE_URL": STREAM_DSN,
                "V2_LIVE_STATE_TABLE": "s", "V2_LIVE_EVENTS_TABLE": "e", "V2_LIVE_STATS_TABLE": "t"}
         with patch.dict(ing_mod.ADAPTERS, {"pitchapi": lambda **kw: PitchApiLiveAdapter(client=client, **kw)}):
-            result = ing_mod.main(["--once"], env=env, store_factory=lambda _: store,
+            result = run_cli(ing_mod.main, ["--once"], env=env, store_factory=lambda _: store,
                                   connect_fn=lambda _: psycopg.connect(STREAM_DSN, autocommit=True))
         self.assertEqual(result, 0)
         self.assertEqual((server.count(stream=True), server.count(stream=False)), (0, 1))
@@ -1610,7 +1611,7 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         client = _client(srv)
         store, out = MemoryStore(), io.StringIO()
         with contextlib.redirect_stdout(out), patch.dict(ing_mod.ADAPTERS, {"pitchapi": lambda **kw: PitchApiLiveAdapter(client=client, **kw)}):
-            rc = ing_mod.main(
+            rc = run_cli(ing_mod.main,
                 ["--until-idle"],
                 env={"V2_LIVE_PROVIDER": "pitchapi", "V2_LIVE_EXPOSURE": "off", "V2_DATABASE_URL": "postgresql://local",
                      "V2_LIVE_STATE_TABLE": "s", "V2_LIVE_EVENTS_TABLE": "e", "V2_LIVE_STATS_TABLE": "t"},
@@ -2338,7 +2339,7 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         with patch.object(ing_mod.time, "sleep", lambda _: None), patch.dict(
             ing_mod.ADAPTERS, {"pitchapi": lambda **kw: Shutdown401Adapter(client=client, **kw)}
         ):
-            rc = ing_mod.main(
+            rc = run_cli(ing_mod.main,
                 ["--once"], env=env, store_factory=lambda _: store,
                 connect_fn=connect_fn, publisher_factory=TimedPublisher, schedule_guard_factory=lambda _: None,
             )
@@ -2449,7 +2450,7 @@ deploy_live_stack
             out = io.StringIO()
             t0 = time.monotonic()
             with contextlib.redirect_stdout(out):
-                rc = ing_mod.main(
+                rc = run_cli(ing_mod.main,
                     ["--replay", feed_path, "--once"], env=env, store_factory=lambda _: store,
                     connect_fn=lambda url: db_connects.append(time.monotonic()) or None,
                     publisher_factory=TimedPublisher, schedule_guard_factory=lambda _: None,
@@ -2948,7 +2949,7 @@ deploy_live_stack
             }
             out = io.StringIO()
             with patch.object(ing_mod, "AppSyncPublisher", make_pub), patch.object(ing_mod.Ingestor, "step", scripted_step), contextlib.redirect_stdout(out):
-                rc = ing_mod.main(
+                rc = run_cli(ing_mod.main,
                     ["--replay", feed_path, "--until-idle", "--interval", "0.01"],
                     env=env,
                     store_factory=lambda _: store,
@@ -3038,7 +3039,7 @@ deploy_live_stack
                 "V2_LIVE_WAIT_ROLLOVER": "1", "V2_LIVE_ROLLOVER_WAIT_SECONDS": "3", "V2_LIVE_ROLLOVER_POLL_SECONDS": "0.05",
             }
             with contextlib.redirect_stdout(io.StringIO()):
-                rc = ing_mod.main(
+                rc = run_cli(ing_mod.main,
                     ["--replay", feed_path, "--once"], env=env, store_factory=lambda _: st_e2e,
                     connect_fn=lambda url: None, publisher_factory=TimedPublisher, schedule_guard_factory=lambda _: None,
                 )
@@ -3174,7 +3175,7 @@ deploy_live_stack
 
             ing_mod.Ingestor = StubIngestor
             try:
-                rc = ing_mod.main(
+                rc = run_cli(ing_mod.main,
                     ["--replay", str(replay_path), "--once"],
                     env=env,
                     store_factory=lambda _names: store,
@@ -3554,7 +3555,7 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                 }
                 out_a = io.StringIO()
                 with contextlib.redirect_stdout(out_a):
-                    rc_a = ing_mod.main(
+                    rc_a = run_cli(ing_mod.main,
                         ["--replay", feed_path, "--once"], env=env_a, store_factory=lambda _: st_a,
                         connect_fn=lambda url: (conn_a.__setitem__(0, conn_a[0] + 1), None)[1],
                         publisher_factory=TimedPublisher, schedule_guard_factory=lambda _: guard_a,
@@ -3593,7 +3594,7 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                 )
                 out_b = io.StringIO()
                 with contextlib.redirect_stdout(out_b):
-                    rc_b = ing_mod.main(
+                    rc_b = run_cli(ing_mod.main,
                         ["--replay", feed_path, "--once"], env=env_a, store_factory=lambda _: st_b,
                         connect_fn=lambda url: (conn_b.__setitem__(0, conn_b[0] + 1), None)[1],
                         publisher_factory=TimedPublisher, schedule_guard_factory=lambda _: guard_b,
@@ -3623,7 +3624,7 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                 # The post-lease recheck has a budget of its own since PL-59, LEASE_RENEW_INTERVAL (20 s), which the wait
                 # above no longer shortens: a short one here, or each store sleeps through the whole of it.
                 with contextlib.redirect_stdout(out_c), patch.object(ing_mod, "LEASE_RENEW_INTERVAL", 0.5):
-                    rc_c = ing_mod.main(
+                    rc_c = run_cli(ing_mod.main,
                         ["--replay", feed_path, "--once"], env=env_c, store_factory=lambda _: st_c,
                         connect_fn=lambda url: (conn_c.__setitem__(0, conn_c[0] + 1), None)[1],
                         publisher_factory=TimedPublisher, schedule_guard_factory=lambda _: guard_c,
@@ -4067,7 +4068,7 @@ deploy_live_stack
 
         buf = io.StringIO()
         with redirect_stdout(buf):
-            rc = ing_mod.main(
+            rc = run_cli(ing_mod.main,
                 ["--once"],
                 env={
                     "V2_LIVE_PROVIDER": "replay",

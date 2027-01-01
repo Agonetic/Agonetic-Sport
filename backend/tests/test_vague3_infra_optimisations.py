@@ -6,6 +6,11 @@ import re
 import unittest
 from unittest.mock import patch
 
+if __package__:
+    from .cli_signals import run_cli
+else:
+    from cli_signals import run_cli
+
 try:
     import yaml
 except ImportError:  # CI python-* shards install only backend/requirements.txt (no PyYAML).
@@ -165,7 +170,7 @@ class Vague3InfraOptimisationsTest(unittest.TestCase):
         daily_argv = [str(v).lower() if isinstance(v, bool) else str(v) for v in daily_cmd]
         with patch.dict(os.environ, {"V2_DATABASE_URL": "postgresql://u:p@127.0.0.1:5432/vega_v2"}, clear=True), \
              patch.object(worker_mod, "connect", return_value=_NoopConn()):
-            rc_daily = worker_mod.main(daily_argv)
+            rc_daily = run_cli(worker_mod.main, daily_argv)
         self.assertEqual(rc_daily, 0, f"DailyTask argv {daily_argv!r} failed worker.main()")
 
         backfill_argv = [str(v).lower() if isinstance(v, bool) else str(v) for v in backfill_cmd]
@@ -180,7 +185,7 @@ class Vague3InfraOptimisationsTest(unittest.TestCase):
             clear=True,
         ), patch.object(worker_mod, "connect", side_effect=lambda d: (backfill_opened.append(d), _NoopConn())[1]), \
              patch.object(worker_mod.Worker, "run", return_value=0):
-            rc_backfill = worker_mod.main(backfill_argv)
+            rc_backfill = run_cli(worker_mod.main, backfill_argv)
         self.assertEqual(rc_backfill, 0, f"BackfillTask argv {backfill_argv!r} failed worker.main()")
         self.assertEqual(
             backfill_opened,

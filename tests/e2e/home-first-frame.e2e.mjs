@@ -15,15 +15,20 @@ const browser = await chromium.launch({
 });
 after(() => browser.close());
 
-for (const mode of [
-  "first frame",
-  "late content",
-  "hidden tab",
-  "hidden before paint",
+for (const [mode, width = 1350] of [
+  ["first frame"],
+  ["late content"],
+  ["hidden tab"],
+  ["hidden before paint"],
+  // In the stacked layout the player sits below the match. The existing
+  // zero-delay task can show them without holding up the first paint.
+  ["stacked layout", 390],
+  ["stacked layout", 979],
+  ["first frame", 980],
 ]) {
-  test(`server home is ready without an extra paint or grace period — ${mode}`, async (t) => {
+  test(`server home is ready without an extra paint or grace period — ${mode} at ${width}px`, async (t) => {
     const page = await browser.newPage({
-      viewport: { width: 1350, height: 940 },
+      viewport: { width, height: 940 },
     });
     t.after(() => page.close());
     await page.route("**/*", (route) =>

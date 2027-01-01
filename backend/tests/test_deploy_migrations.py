@@ -342,7 +342,9 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "353_shot_input_version.sql",
          "354_match_shot_scores.sql",
          "355_preview_squad_links.sql",
-         "356_league_move_inputs.sql"]
+         "356_league_move_inputs.sql",
+         "357_signing_link_decisions.sql",
+         "358_disputed_player_facts.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -450,10 +452,18 @@ class ChecksumPreflightTest(unittest.TestCase):
             WHERE tgrelid = 'ops.reep_links'::regclass AND NOT tgisinternal ORDER BY tgname"""
         before = x(triggers).fetchall()
         self.assertEqual(len([r for r in before if r[0].startswith("vega_change_")]), 4)
+        installed = None
         for _ in range(2):
             done = run_cli(ROOT, "--online")
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            self.assertEqual(x(triggers).fetchall(), before)
+            after = x(triggers).fetchall()
+            signing = {"signing_link_held", "signing_link_removed", "signing_link_decision"}
+            self.assertEqual([r for r in after if r[0] not in signing], before)
+            self.assertCountEqual([name for name, state, body in after
+                                   if name in signing and state == "O" and "ops.mark_signing_ideas()" in body], signing)
+            if installed is not None:
+                self.assertEqual(after, installed)
+            installed = after
             self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
                 WHERE source = 'ops.reep_links' AND relation = 'api.player_profiles')""").fetchone()[0])
         self.assertIn("migrations applied=0 ", done.stdout)

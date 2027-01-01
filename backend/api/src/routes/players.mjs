@@ -24,12 +24,13 @@
  */
 import { createHash } from "node:crypto";
 import { calendarDay, matchesEtag, reject, send, validateParams } from "../http.mjs";
-import { namedPlayers } from "../full-names.mjs";
+import { namedPlayers, usesFullName } from "../full-names.mjs";
 import { isCoreStat } from "../../../../dashboard/shared/core-stats.js";
 import { everyScoreJoinSql, fullDepth, playerScoreJoinSql } from "./rankings.mjs";
 import {
   EDITIONS_SQL,
   bindValue,
+  checkReadVersion,
   finiteSql,
   foldSql,
   idScopeWhere,
@@ -1661,18 +1662,21 @@ function readSelection(read, filters, params, editions, { includePower = false }
   return read(sql, values, { plan: ["hashJoins"] });
 }
 
-const datedSumKey = filters => datedTotals(filters) ? "decimal-sums" : null;
+function selectionKey(filters) {
+  const shape = datedTotals(filters) ? "decimal-sums" : null;
+  return usesFullName(filters.q) ? JSON.stringify([shape, filters.named]) : shape;
+}
 
 function selectionGate(req, params, filters, version, ttl) {
-  // Retire validators for dated sums only. The scope version still pins
+  // Retire validators for dated sums and changed name matches. The scope version still pins
   // every selection of the same editions, regardless of its filters.
-  const key = datedSumKey(filters);
+  const key = selectionKey(filters);
   if (key) {
     params = new URLSearchParams(params);
     params.set("shape", key);
   }
   if (!filters.profiles) return versionGate(req, params, version, { ttl });
-  if (filters.pin && filters.pin !== version) reject(409, "Les données ont été actualisées. Rechargez la première page.");
+  checkReadVersion(filters.pin, version);
   const signature = [[...params].sort(([a], [b]) => a.localeCompare(b)), version];
   const etag = `W/"players-profile-${createHash("sha256").update(JSON.stringify(signature)).digest("hex")}"`;
   const held = req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag);
@@ -1689,22 +1693,31 @@ export function createPlayerReadRoute(read, { clock = Date.now } = {}) {
     const ttl = Math.max(filters.profiles ? 300 : 0, seasonTtl(filters.scope.season, now));
     const versioned = versionParam(params);
     let editions;
+    const resolveNames = async () => (await namedPlayers(read, filters.q, editions.seasonId)).map((player) => player.player_id);
     if (versioned) {
       const validate = req.method === "HEAD" || req.headers.has("if-none-match") || filters.pin !== null;
       const state = await resolveDirectoryState(read, filters.scope, now, { profiles: filters.profiles, validate });
       editions = state.editions;
       if (validate) {
+        checkReadVersion(filters.pin, state.version);
+        filters.named = await resolveNames();
         const { unchanged } = selectionGate(req, params, filters, state.version, ttl);
         if (unchanged) return unchanged;
       }
     } else {
-      const validated = await readValidator(req, params, filters.scope, read, { ttl, periodKey: datedSumKey(filters) });
+      const validated = await readValidator(req, params, filters.scope, read, { ttl, periodKey: async () => {
+        if (usesFullName(filters.q)) {
+          editions = await resolveEditions(read, filters.scope);
+          filters.named = await resolveNames();
+        }
+        return selectionKey(filters);
+      } });
       if (validated) return validated;
       // Pinned to another publication: refused before the selection is planned (publication.mjs, currentGeneration).
       await pinnedGeneration(req, params, read);
-      editions = await resolveEditions(read, filters.scope);
+      editions ??= await resolveEditions(read, filters.scope);
     }
-    filters.named = (await namedPlayers(read, filters.q, editions.seasonId)).map((player) => player.player_id);
+    filters.named ??= await resolveNames();
     const [snapshot] = await readSelection(read, filters, params, editions, { includePower: !filters.profiles });
     let gate;
     if (versioned) {
@@ -1741,7 +1754,7 @@ export function createPlayerReadRoute(read, { clock = Date.now } = {}) {
         // 3,000; compressed by the transport (about a sixth), within its 6 MB.
         maxBytes: filters.whole ? 16 * 1024 * 1024 : 1024 * 1024,
         ttl,
-        periodKey: datedSumKey(filters),
+        periodKey: selectionKey(filters),
         ...(gate && { version: gate.version, etag: gate.etag }),
       },
     );

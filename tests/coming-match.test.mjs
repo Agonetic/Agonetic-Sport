@@ -80,7 +80,7 @@ async function hooks(answer, responses) {
     for (const name of others) own[name] = await import(new URL(name, new URL("../dashboard/frontend/src/services/", import.meta.url)));
     return compile(`services/${file}`, own);
   };
-  const forecasts = await from("forecasts.js", "./public-half.js", "./fixtures.js", "../model.js", "../../../shared/inplay.js", "./cup-matches.js", "./match-clock.js", "./match-page-reads.js", "./match-live.js");
+  const forecasts = await from("forecasts.js", "./public-half.js", "./fixtures.js", "../model.js", "../../../shared/inplay.js", "./chances.js", "./match-clock.js", "./match-page-reads.js", "./match-live.js");
   forecasts.useMatchForecast(MATCH.id);
   (await from("match-preview-insights.js", "./resource-cache.js", "./public-half.js", "./club-analysis.js", "./match-preview.js", "./format.js", "./grades.js")).useMatchPreviewInsights(MATCH.id);
   return { loaders, from, forecasts };

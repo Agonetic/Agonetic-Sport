@@ -282,8 +282,9 @@ _TEAM_DISPUTES = DISPUTED + """, held_teams AS (
     SELECT i.provider_key FROM held_teams d JOIN core.provider_ids i
       ON i.entity_type='team' AND i.provider='transfermarkt' AND i.is_current AND i.entity_id=d.team
 )"""
-_CLEAR_PAIR = """(m.home_team_id IN (SELECT team FROM held_teams) OR m.away_team_id IN (SELECT team FROM held_teams)
-                   OR g.home_club IN (SELECT club FROM held_clubs) OR g.away_club IN (SELECT club FROM held_clubs)) IS NOT TRUE"""
+_HELD_GAME = "(g.home_club IN (SELECT club FROM held_clubs) OR g.away_club IN (SELECT club FROM held_clubs))"
+_CLEAR_PAIR = f"""(m.home_team_id IN (SELECT team FROM held_teams) OR m.away_team_id IN (SELECT team FROM held_teams)
+                    OR {_HELD_GAME}) IS NOT TRUE"""
 _CURRENT_CLUBS = """
     SELECT entity_id AS team, provider_key AS club FROM core.provider_ids i
     WHERE entity_type = 'team' AND provider = 'transfermarkt' AND is_current
@@ -501,11 +502,15 @@ def write_games(conn, code: str, year: int, games: list[Game], now, current: int
     # would let the opponent or a run of matching results put them back.
     teams = list({t for m in matches for t in m[2:4]})
     keys = list({c for g in games for c in (g.home, g.away)})
-    held_teams, held_clubs = map(set, conn.execute(
-        _TEAM_DISPUTES + """SELECT ARRAY(SELECT team FROM held_teams WHERE team=ANY(%s)),
-                                   ARRAY(SELECT club FROM held_clubs WHERE club=ANY(%s))""", (teams, keys)).fetchone())
+    # A refreshed list can name new clubs. The upsert preserves the original
+    # ones for write_report, so check both versions before making a link.
+    held_teams, held_clubs, held_games = map(set, conn.execute(
+        f"""{_TEAM_DISPUTES} SELECT ARRAY(SELECT team FROM held_teams WHERE team=ANY(%s)),
+                                    ARRAY(SELECT club FROM held_clubs WHERE club=ANY(%s)),
+                                    ARRAY(SELECT game_key FROM ops.provider_games g WHERE game_key=ANY(%s) AND {_HELD_GAME})""",
+        (teams, keys, [g.key for g in games])).fetchone())
     clubs = dict(conn.execute(_CLUBS + " AND i.entity_id=ANY(%s)", (teams,)).fetchall())
-    linked = pair([g for g in games if g.home not in held_clubs and g.away not in held_clubs],
+    linked = pair([g for g in games if g.key not in held_games and g.home not in held_clubs and g.away not in held_clubs],
                   [m[:6] for m in matches if m[2] not in held_teams and m[3] not in held_teams], clubs)
     conn.execute(
         """UPDATE ops.provider_games g SET match_id = n.mid FROM unnest(%s::text[], %s::integer[]) n(key, mid)

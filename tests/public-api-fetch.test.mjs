@@ -48,6 +48,29 @@ test("one shared budget bounds API bursts and reserves capacity for interactive 
   assert.deepEqual(transport.pending(), { active: 0, images: 0, queued: 0 });
 });
 
+test("a full image queue still admits data into free slots but refuses true overflow", async () => {
+  const transport = createPublicApiTransport();
+  const active = await Promise.all(Array.from({ length: 4 }, () => transport.imagePermit()));
+  const queue = Array.from({ length: 256 }, () => transport.imagePermit().then((release) => release()));
+  const { fetcher, started } = pendingFetcher();
+  assert.deepEqual(transport.pending(), { active: 4, images: 4, queued: 256 });
+  await assert.rejects(transport.imagePermit(), { code: "CLIENT_QUEUE_FULL" });
+  const reads = ["a", "b", "c", "d"].map((id) => transport.read(id, {}, fetcher));
+  const done = Promise.allSettled(reads);
+  try {
+    await assert.rejects(transport.read("overflow", {}, fetcher), { code: "CLIENT_QUEUE_FULL" });
+    await turn();
+    assert.deepEqual(started.map((s) => s.url), ["a", "b", "c", "d"]);
+    assert.deepEqual(transport.pending(), { active: 8, images: 4, queued: 256 });
+  } finally {
+    for (const request of started) request.finish();
+    for (const release of active) release();
+    await Promise.all(queue);
+  }
+  assert.ok((await done).every((item) => item.status === "fulfilled"));
+  assert.deepEqual(transport.pending(), { active: 0, images: 0, queued: 0 });
+});
+
 test("abandoned queued reads never start and active abort returns the permit", async () => {
   const transport = createPublicApiTransport({
     concurrency: 1,

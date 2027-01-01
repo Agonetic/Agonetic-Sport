@@ -9,6 +9,67 @@ import * as homeInsights from "../dashboard/frontend/src/services/home-insights.
 import * as matchNav from "../dashboard/frontend/src/services/match-nav.js";
 import fr from "../dashboard/frontend/src/i18n/messages/fr.js";
 
+test("clearing scores during transport keeps the old answer out of the next read", async (t) => {
+  liveClient.clearLiveScoresCache();
+  t.after(() => liveClient.clearLiveScoresCache());
+  const config = { enabled: true, origin: "https://api.test" };
+  let release, count = 0;
+  const paused = new Promise((resolve) => { release = resolve; });
+  const read = () => liveClient.readLiveScores({
+    config, now: 1_000_000,
+    fetcher: async () => {
+      const minute = 30 + count++;
+      if (minute === 30) await paused;
+      return { ok: true, json: async () => ({ matches: { m_bat001: { minute } } }) };
+    },
+  });
+  const pending = read();
+  liveClient.clearLiveScoresCache();
+  release();
+  assert.equal((await pending).matches.m_bat001.minute, 30);
+  assert.equal((await read()).matches.m_bat001.minute, 31);
+  assert.equal((await read()).matches.m_bat001.minute, 31);
+  assert.equal(count, 2);
+});
+
+test("live detail alone asks to retry a busy response", async (t) => {
+  liveClient.clearLiveScoresCache();
+  t.after(() => liveClient.clearLiveScoresCache());
+  for (const status of [404, 429, 503]) {
+    const fetcher = async () => ({ status, ok: false, headers: new Headers({ "Retry-After": "3" }) });
+    for (const detail of [false, true]) {
+      const read = detail ? liveClient.readLive("m_bat001", { fetcher }) : liveClient.readLiveScores({ fetcher });
+      if (status === 404) assert.equal(await read, null);
+      else await assert.rejects(read, (e) => {
+        assert.equal(e.status, status);
+        assert.equal(e.retryable, detail && status === 503 ? true : undefined);
+        assert.equal(e.retryAfterMs, detail && status === 503 ? 3000 : undefined);
+        return true;
+      });
+    }
+  }
+});
+
+test("live event names and red-card fallbacks agree with the match view", () => {
+  const initial = { match: "m_bat001", revision: 1, homeTeam: 1, awayTeam: 2 };
+  const events = [
+    { seq: 1, event_type: "red_card", team_id: 1, player_name: " T.B.D. ", related_player_name: " Mara " },
+    { seq: 2, event_type: "red_card", team_id: 2, is_cancelled: true },
+    { seq: 3, event_type: "red_card", team_id: 2, period: "penalties" },
+  ];
+  for (const [state, expected] of [
+    [undefined, [1, 0]],
+    [{ home_red_cards: null }, [1, 0]],
+    [{ away_red_cards: 2 }, [0, 2]],
+    [{ home_red_cards: -1 }, [0, 0]],
+  ]) {
+    const result = liveClient.applyLive(initial, { match: initial.match, revision: 2, state, events });
+    assert.deepEqual(result.reds, { home: expected[0], away: expected[1] });
+    assert.equal(result.events[0].playerName, null);
+    assert.equal(result.events[0].relatedPlayerName, "Mara");
+  }
+});
+
 const makeT = (dict) => (key, params = {}) =>
   String(dict[key] || key).replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? ""));
 
@@ -408,6 +469,20 @@ test("Astra R1 frontend regressions: freshAt staleness, shootout staleness, and 
   sock.onmessage({ data: JSON.stringify({ type: "subscribe_error", id: subAId, errors: [{ errorType: "SubscriptionProcessingError" }] }) });
   assert.equal(sock.closed, false, "late non-auth error for unsubscribed ID must not close peer socket");
   assert.equal(bRefused, 0, "healthy peer B must not be refused");
+  const goals = [];
+  const stopReopened = liveClient.subscribeLive("m_r2subA", (m) => goals.push(m.revision), { config: cfg, WebSocketImpl: FakeWS });
+  const replacement = sock.sent.at(-1);
+  assert.equal(replacement.type, "subscribe");
+  const goal = (id, revision) => sock.onmessage({
+    data: JSON.stringify({ type: "data", id, event: JSON.stringify({ match: "m_r2subA", revision }) }),
+  });
+  goal(subAId, 8);
+  goal(replacement.id, 9);
+  sock.onmessage({ data: JSON.stringify({ type: "subscribe_error", id: subAId, errors: [{ errorType: "SubscriptionProcessingError" }] }) });
+  goal(replacement.id, 10);
+  assert.deepEqual(goals, [9, 10], "old events and refusals cannot affect the reopened match");
+  assert.equal(sockets.length, 1);
+  stopReopened();
   stopB();
 
   // R2-P2-10: Stalled forced readLiveScores transport releases pending slot after timeoutMs!

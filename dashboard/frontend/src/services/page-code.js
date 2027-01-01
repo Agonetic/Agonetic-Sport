@@ -111,8 +111,9 @@ export function readOpenedActor(intent, first) {
       }),
     );
   } else {
-    const club = prefetchActor(intent);
-    quiet(club);
+    const controller = new AbortController();
+    release = () => controller.abort();
+    const club = prefetchActor(intent, { signal: controller.signal });
     quiet(
       Promise.all([code.then(loadClubReads), club]).then(
         ([{ startClubDossier }]) => {
@@ -124,9 +125,12 @@ export function readOpenedActor(intent, first) {
     );
   }
   const letGo = () => {
+    if (!release) return;
     gone = true;
+    clearTimeout(timer);
     release();
+    release = null;
   };
-  setTimeout(letGo, OPENING_MS);
+  const timer = setTimeout(letGo, OPENING_MS);
   return letGo;
 }

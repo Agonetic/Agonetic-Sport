@@ -1,5 +1,4 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { createCardFontLoader } from "../../../../src/server/card-fonts.js";
 import { ImageResponse } from "next/og";
 import {
   reportQuery,
@@ -24,39 +23,7 @@ import {
 
 export const dynamic = "force-dynamic";
 
-// A family of its own for each file: the drawing takes one file for a family and a weight, the first, and looks in the
-// other families for a letter it lacks. Under one name, the « ć » of a name and all of Russian were asked of Google
-// Fonts, without a limit of time, and came in another font (docs/audits/2026-12-27/FAILURE_MODES_CARD_FONTS.md).
-const FONTS = [
-  ["Inter", "inter-latin-400-normal", 400],
-  ["Inter", "inter-latin-700-normal", 700],
-  ["Inter Latin Ext", "inter-latin-ext-400-normal", 400],
-  ["Inter Latin Ext", "inter-latin-ext-700-normal", 700],
-  ["Inter Cyrillic", "inter-cyrillic-400-normal", 400],
-  ["Inter Cyrillic", "inter-cyrillic-700-normal", 700],
-];
-let fonts;
-async function loadFonts() {
-  // As the next/og guide does in the Node.js runtime (next.config traces the files).
-  // The server runs from the site's folder (Vercel) or from dashboard/ (next dev frontend).
-  const read = async (file) => {
-    for (const folder of ["src/server/fonts", "frontend/src/server/fonts"]) {
-      try {
-        return await readFile(join(process.cwd(), folder, `${file}.woff`));
-      } catch {}
-    }
-    throw new Error(`font ${file} not found`);
-  };
-  fonts ??= Promise.all(
-    FONTS.map(async ([name, file, weight]) => ({
-      name,
-      weight,
-      style: "normal",
-      data: await read(file),
-    })),
-  );
-  return fonts;
-}
+const loadFonts = createCardFontLoader();
 
 /** An image as a data URL, or nothing: a card never fails for a portrait or a crest. */
 const dataUrl = (url) =>

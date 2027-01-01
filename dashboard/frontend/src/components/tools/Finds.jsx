@@ -71,7 +71,9 @@ function FindsExample({ season }) {
   const one = read.value?.player && read.value;
   return (
     <div className="an-grid">
-      {!one && !read.error ? (
+      {read.value?.failed ? (
+        <ToolFailed onRetry={read.retry} />
+      ) : read.value === undefined && !read.error ? (
         <Skeleton label={t("ui.loading")} lines={6} />
       ) : (
         one && (
@@ -117,12 +119,13 @@ function FindsExample({ season }) {
   );
 }
 
-function Funnel({ list, keys, role, most, shown, href, picked, onPick }) {
+function Funnel({ list, keys, role, most, shown, picked, onPick }) {
   const { tl } = useTools();
   const top = Math.max(3, ...list.map((r) => Math.min(6, r.raw))) + 0.3,
     low = Math.min(-2, ...list.map((r) => Math.max(-3, r.raw))) - 0.2,
     longest = Math.max(...list.map((r) => r.minutes)),
-    names = new Set(shown.slice(0, 6).map((r) => r.player.id));
+    names = new Set(shown.slice(0, 6).map((r) => r.player.id)),
+    bounded = (v) => Math.max(low, Math.min(top, v));
   return (
     <Chart
       height={400}
@@ -142,7 +145,7 @@ function Funnel({ list, keys, role, most, shown, href, picked, onPick }) {
             data-tip={`${r.player.name}\n${tl("finds.minutes", { count: fmt(r.minutes, 0) })}\n${tl("finds.chance", { chance: percent(r.chance) })}`}
             style={{
               left: x(r.minutes),
-              top: y(Math.min(top, r.raw)),
+              top: y(bounded(r.raw)),
               zIndex: SHOWN - i,
             }}
             onClick={() => onPick(r.player.id)}
@@ -163,7 +166,7 @@ function Funnel({ list, keys, role, most, shown, href, picked, onPick }) {
           at = Array.from({ length: 60 }, (_, i) =>
             Math.max(LEAST, (longest * (i + 1)) / 60),
           ),
-          held = (v) => y(Math.max(low, Math.min(top, v)));
+          held = (v) => y(bounded(v));
         return (
           <>
             {ticks(low, top, 6).map((v) => (
@@ -289,7 +292,6 @@ function FindsTool({ role, read, state, patch }) {
               role={role}
               most={most}
               shown={shown}
-              href={href}
               picked={one?.player.id}
               onPick={setPicked}
             />

@@ -2,25 +2,24 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   applyLive,
-  forgetLiveConfig,
   liveConfigured,
-  loadLiveConfig,
   missing,
   newer,
-  peekLiveConfig,
   peekLiveScores,
   readLive,
   readLiveScores,
   subscribeLive,
 } from "../services/live-client.js";
+import {
+  REFRESH_MS,
+  initialSettings,
+  useLiveSettings,
+  visible,
+} from "./useLiveSettings.js";
 
-const REFRESH_MS = 30_000;
 // AppSync takes 200 subscriptions per connection, and the page's other readers share it. Up to 108 matches were in
 // their live window at once on 31 October 2026.
 const MAX_WS_SUBS = 150;
-
-const visible = () =>
-  typeof document === "undefined" || document.visibilityState !== "hidden";
 
 const uniqueIds = (ids) =>
   [...new Set(ids)].filter((id) => typeof id === "string" && id);
@@ -48,68 +47,14 @@ export default function useLiveScores(ids, enabled = true, eventIds = null) {
   orderRef.current = subscriptions;
   const priority = idList.length > MAX_WS_SUBS ? keyOf(subscriptions) : "";
   const wanted = Boolean(enabled && idList.length > 0);
-  const initialConfig =
-    wanted && typeof peekLiveConfig === "function" ? peekLiveConfig() : null;
-  const initialScores =
-    initialConfig && typeof peekLiveScores === "function"
-      ? peekLiveScores(idList, { origin: initialConfig.origin })
-      : {};
-  const [config, setConfig] = useState(initialConfig);
-  const [scores, setScores] = useState(() => initialScores);
-  const currentRef = useRef(initialScores);
-  const refusedRef = useRef(null);
-  const refreshConfigRef = useRef(null);
-
-  useEffect(() => {
-    if (!wanted) {
-      refreshConfigRef.current = null;
-      refusedRef.current = null;
-      return undefined;
-    }
-    let alive = true;
-    let seq = 0;
-    const check = () => {
-      const n = ++seq;
-      if (refusedRef.current) forgetLiveConfig(refusedRef.current);
-      return loadLiveConfig().then((settings) => {
-        if (!alive || n !== seq) return settings;
-        const sig = settings ? JSON.stringify(settings) : null;
-        if (
-          refusedRef.current &&
-          (!liveConfigured(settings) ||
-            JSON.stringify(refusedRef.current) !== sig)
-        ) {
-          refusedRef.current = null;
-        }
-        setConfig((old) => (JSON.stringify(old) === sig ? old : settings));
-        return settings;
-      });
-    };
-    refreshConfigRef.current = check;
-    check();
-    // A hidden tab does not ask (RD-3); it does as soon as it is seen again, if it missed a turn.
-    let missed = false;
-    const timer = setInterval(() => {
-      if (visible()) check();
-      else missed = true;
-    }, REFRESH_MS);
-    const onSeen = () => {
-      if (!missed || !visible()) return;
-      missed = false;
-      check();
-    };
-    if (typeof document !== "undefined")
-      document.addEventListener("visibilitychange", onSeen);
-    return () => {
-      alive = false;
-      refreshConfigRef.current = null;
-      refusedRef.current = null;
-      clearInterval(timer);
-      if (typeof document !== "undefined")
-        document.removeEventListener("visibilitychange", onSeen);
-    };
-  }, [wanted]);
-
+  const [config, setConfig] = useState(() => initialSettings(wanted));
+  const [scores, setScores] = useState(() =>
+    config && typeof peekLiveScores === "function"
+      ? peekLiveScores(idList, { origin: config.origin })
+      : {},
+  );
+  const currentRef = useRef(scores);
+  const refused = useLiveSettings(wanted, setConfig);
   const active = wanted && liveConfigured(config);
 
   useEffect(() => {
@@ -280,21 +225,13 @@ export default function useLiveScores(ids, enabled = true, eventIds = null) {
     };
 
     const onRefused = () => {
-      if (!alive) return;
-      refusedRef.current = config;
-      const refresh = refreshConfigRef.current;
-      if (refresh) refresh();
-      else forgetLiveConfig(config);
+      if (alive) refused(config);
     };
 
     const onMessage = (message) => {
       if (!alive || !message || !watched.has(message.match)) return;
       const prev = currentRef.current[message.match];
-      if (!prev) {
-        if (!scoresUnavailable) load(true);
-        return;
-      }
-      if (missing(prev, message)) {
+      if (!prev || missing(prev, message)) {
         if (!scoresUnavailable) load(true);
         return;
       }
@@ -378,7 +315,7 @@ export default function useLiveScores(ids, enabled = true, eventIds = null) {
       if (typeof document !== "undefined")
         document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [active, config, priority, idList, eventKey]);
+  }, [active, config, priority, idList, eventKey, refused]);
 
   return active ? scores : {};
 }

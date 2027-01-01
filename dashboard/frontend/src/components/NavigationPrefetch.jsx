@@ -106,6 +106,7 @@ export default function NavigationPrefetch() {
       const link = linkOf(event);
       if (!link) return;
       letGo?.();
+      letGo = undefined;
       const { searchParams } = new URL(link.href);
       const here = [link.href, location.href, footballRef.current];
       // After the router's own request, which draws the page's skeleton.
@@ -117,9 +118,10 @@ export default function NavigationPrefetch() {
       const intent = actorIntent(...here);
       if (!intent) return;
       const view = searchParams.get(`${intent.kind}View`) || "overview";
-      setTimeout(() => {
+      const opening = setTimeout(() => {
         letGo = readOpenedActor(intent, view === "overview");
       });
+      letGo = () => clearTimeout(opening);
     };
     const readAhead = async () => {
       const { saveData, effectiveType } = navigator.connection || {};
@@ -141,6 +143,7 @@ export default function NavigationPrefetch() {
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       hold();
+      letGo?.();
       document.removeEventListener("pointerdown", hold, true);
       document.removeEventListener("click", onClick, true);
       window.removeEventListener("scroll", onScroll);
@@ -166,10 +169,8 @@ export default function NavigationPrefetch() {
     const prefetchRoute = (href) => {
       const target = routePrefetchTarget(href, location.href);
       if (!target || prefetchedRoutes.has(target)) return;
-      if (prefetchedRoutes.size >= MAX_PREFETCHED_ROUTES) {
-        const oldest = prefetchedRoutes.values().next().value;
-        if (oldest !== undefined) prefetchedRoutes.delete(oldest);
-      }
+      if (prefetchedRoutes.size >= MAX_PREFETCHED_ROUTES)
+        prefetchedRoutes.delete(prefetchedRoutes.values().next().value);
       prefetchedRoutes.add(target);
       try {
         routerRef.current?.prefetch?.(target);

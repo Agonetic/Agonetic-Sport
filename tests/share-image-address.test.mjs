@@ -39,8 +39,7 @@ async function openRoute({ entity = (kind, id) => ({ kind, id, season: "2026/202
     }
   }
   const route = await compile("../app/api/og/route.jsx", {
-    "node:fs/promises": { readFile: async () => Buffer.from("font") },
-    "node:path": path,
+    "../../../src/server/card-fonts.js": { createCardFontLoader: () => async () => [] },
     "next/og": { ImageResponse },
     "../../../src/server/entity-bootstrap.js": {
       resolveEntityId,

@@ -1,6 +1,5 @@
 // app/api/rapport/image/route.jsx as Next runs it, for the unit tests: compiled with its drawing, fonts and portraits
 // stubbed; its report reads (report-data.js) and its language helpers (cards-server.js) are the real ones.
-import path from "node:path";
 import { compile } from "./render-component.mjs";
 import * as reportData from "../../dashboard/frontend/src/server/report-data.js";
 import * as reports from "../../dashboard/frontend/src/services/reports.js";
@@ -16,8 +15,7 @@ export async function compileImageRoute() {
     }
   }
   const route = await compile("../app/api/rapport/image/route.jsx", {
-    "node:fs/promises": { readFile: async () => Buffer.from("font") },
-    "node:path": path,
+    "../../../../src/server/card-fonts.js": { createCardFontLoader: () => async () => [] },
     "next/og": { ImageResponse },
     "../../../../src/server/report-data.js": reportData,
     "../../../../src/server/report-cards.jsx": {

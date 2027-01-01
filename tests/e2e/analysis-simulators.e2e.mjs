@@ -5,24 +5,28 @@
 // up to 100, a change that does not move them or that « Rétablir » leaves behind, the same
 // substitute sent on twice, and a European match read as a race for the first four places.
 import assert from "node:assert/strict";
-import { onScreens, SCREENS } from "./support/analysis-page.mjs";
+import { currentSeason } from "../../dashboard/frontend/src/server/report-data.js";
+import { onScreens, EXTENDED_SCREENS } from "./support/analysis-page.mjs";
 const [
   ,
   ,
   root = "http://127.0.0.1:3302",
   out = "dashboard/outputs/analysis-simulators/e2e",
 ] = process.argv;
-const season = { season: "2026/2027", focus: "europe" };
+const season = { season: currentSeason(), focus: "europe" };
 const api = process.env.VEGA_API || "https://dngp6kh9jx2bl.cloudfront.net";
 
 /** The next match of a league that has its forecast. */
 async function nextMatch(league) {
-  const answer = await fetch(
-    `${api}/api/fixtures/season?league=${league}&season=2026%2F2027&detail=nav`,
-  ).then((r) => r.json());
-  const match = (answer.data?.matches || answer.matches)
+  const response = await fetch(
+    `${api}/api/fixtures/season?league=${league}&season=${encodeURIComponent(season.season)}&detail=nav`,
+  );
+  assert.ok(response.ok, `${league} ${season.season} fixtures returned ${response.status}`);
+  const answer = await response.json();
+  const match = (answer.data?.matches ?? answer.matches ?? [])
     .filter((m) => m.status === "not_started" && m.rates)
     .sort((a, b) => a.date.localeCompare(b.date))[0];
+  assert.ok(match, `${league} ${season.season} has no upcoming match with a forecast`);
   return { id: match.id, competition: league, preview: "analysis" };
 }
 const [league, europe] = await Promise.all(
@@ -83,5 +87,5 @@ await onScreens(
       assert.match(goal, /^(direct|playoff)$/, name);
     await snap("preview-europe");
   },
-  [...SCREENS, [SCREENS[0][0], 1440, "ru"], [SCREENS[2][0], 390, "de"]],
+  EXTENDED_SCREENS,
 );

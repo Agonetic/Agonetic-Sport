@@ -113,16 +113,6 @@ function NationMark({ nation }) {
   );
 }
 
-function Record({ wins, draws, losses }) {
-  return (
-    <span className={s.record}>
-      <b data-r="V">{wins}</b>
-      <b data-r="N">{draws}</b>
-      <b data-r="D">{losses}</b>
-    </span>
-  );
-}
-
 /* ---------------------------------------------------------------- index */
 
 export function NationIndex({ query, onQueryChange, actions }) {
@@ -379,7 +369,7 @@ function NationBoard({ rows, all, scope, count, empty, reveal, canReveal }) {
                       className="nations-record"
                       title={t("nations.colRecord")}
                     >
-                      {item ? <Record {...item} /> : "–"}
+                      {item ? `${item.wins}–${item.draws}–${item.losses}` : "–"}
                     </td>
                     <td className="rb-wide">{fmt(item?.expected, 2)}</td>
                     <td className="rb-wide">{fmt(item?.results)}</td>
@@ -916,19 +906,11 @@ function Tournaments({ runs, nation, preview = false }) {
                 {groupLabel}
                 <span className={s.medals}>
                   {MEDAL_TONES.filter((tone) => group.medals[tone]).map(
-                    (tone) => {
-                      const label = medalWords(tone, group.medals[tone], td);
-                      return (
-                        <span
-                          key={tone}
-                          data-tone={tone}
-                          title={label}
-                          aria-label={label}
-                        >
-                          {group.medals[tone]}
-                        </span>
-                      );
-                    },
+                    (tone) => (
+                      <span key={tone} data-tone={tone}>
+                        {medalWords(tone, group.medals[tone], td)}
+                      </span>
+                    ),
                   )}
                 </span>
                 <small className={s.runRecord}>

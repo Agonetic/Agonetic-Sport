@@ -22,3 +22,4 @@ export * as freshness from "./components/IfOld.jsx";
 export { pool } from "./services/request-pool.js";
 export * as offer from "./services/visitor-offer.js";
 export { useDrawnView } from "./hooks/useDrawnView.js";
+export * as level from "./services/percentile-tone.js";

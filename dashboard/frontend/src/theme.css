@@ -33,6 +33,12 @@
   --chart-rest: light-dark(#c3c3bd, #484b52);
   /* The one green and the one red: a result, or a gap with a sign. The red is --danger. */
   --win: light-dark(#157047, #58d4a0);
+  /* A level among players or clubs, in five steps (services/percentile-tone.js). Used for nothing else. */
+  --mq-pos-2: light-dark(#1c5fa6, #72beff);
+  --mq-pos-1: light-dark(#7fa9d6, #3f78ad);
+  --mq-mid: light-dark(#b4bcc7, #4d535d);
+  --mq-neg-1: light-dark(#dba57d, #9a6439);
+  --mq-neg-2: light-dark(#b0561a, #f0915a);
   --pitch: var(--bg);
   --pitch-line: color-mix(in srgb, var(--ink) 26%, transparent);
 

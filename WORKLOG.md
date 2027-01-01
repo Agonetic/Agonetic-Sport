@@ -704,3 +704,12 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - `useCrestColours(club)` with one argument gives `--club`; with two it still gives both sides, so a second club not loaded yet must be passed as `null`.
 - A yellow crest gives its next colour (`clubColour`): yellow cannot be read on paper and looks like a card.
 - Left for later, named in `docs/DESIGN.md`: the thin bars of a match's statistics, some tracks, the nations.
+
+# The last charts of the one art direction (2 January 2027, `claude/graphiques-derniers`, on the beta first)
+
+- The clubs' wheel was missed the day before: each wedge now has the colour of its level, as on a player's page, and the three phases are named around it instead of by colour. `services/percentile-tone.js` holds that scale, its five colours are in `theme.css`.
+- A match's statistics: 8 px bars. With room, a row is one line (value, bar, name, bar, value), as on the home; on a phone the bars stay under the name.
+- No grey track behind a bar any more: percentiles, players' list, squad, rankings, Ballon d'Or, comparison, chances of a result.
+- Nations: the Elo line in ink, the record as plain figures, a title as the filled tile. Gold, silver and bronze are gone; « 2 titres, 2 fois finaliste » says it in words.
+- Absent players in ink and greys: orange is the scale's low level, and being injured is not one.
+- `percentile-tone.js` is named in `shared-modules.js`: as a file of its own it moved the cuts between chunks and cost 6 KB of JavaScript.

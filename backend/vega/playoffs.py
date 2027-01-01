@@ -47,16 +47,14 @@ def _both_go_on(ties):
 
 
 def _has_third_place(ties):
-    """Two ties that lead to a final and a third place, the last matches of all four clubs."""
-    if len(both := _both_go_on(ties)) != 2:
-        return False
-    first, second = ({id(after) for after in tie.then.values()} for tie in both)
-    return first == second and len(first) == 2 and not any(after.then for after in both[0].then.values())
+    """Two semi-finals lead to the same two terminal ties. An earlier play-in may also send both clubs on."""
+    last = [set(tie.then.values()) for tie in _both_go_on(ties) if not any(after.then for after in tie.then.values())]
+    return len(last) == 2 and last[0] == last[1] and len(last[0]) == 2
 
 
 def _nobody_out(ties):
     """How many ties let both clubs go on, but for the two before a final and a third place."""
-    return 0 if _has_third_place(ties) else len(_both_go_on(ties))
+    return len(_both_go_on(ties)) - (2 if _has_third_place(ties) else 0)
 
 
 def _is_knockout(ties, level=False):
@@ -98,9 +96,22 @@ def _after_their_rounds(matches):
     """1. Every league match of these clubs has a round and comes before."""
     last = {club: match.day for match in matches if match.named for club in (match.home, match.away)}
     tail = [m for m in matches if not m.named and all(club in last and last[club] < m.day for club in (m.home, m.away))]
-    phases = _phases(_ties(tail))
+    if not tail:
+        return set()
+    candidates = set(tail)
+    before = [m for m in matches if m not in candidates]
+    totals = _played(matches)
+    level = _level(_played(before), totals)
+    ties = _ties(tail)
+    if level and _are_playoffs(ties, True):
+        return candidates  # a relegation decider beside a bracket counts only with the bracket removed
+    # A full home-and-away calendar for at least one club, with no repeated fixture anywhere:
+    # missing games elsewhere must not turn delayed league returns into a knockout bracket.
+    if not level and max(totals.values()) == 2 * (len(totals) - 1) and len({(m.home, m.away) for m in matches}) == len(matches):
+        return set()
+    phases = _phases(ties)
     found = {match for ties in phases if _is_knockout(ties) for match in _matches(ties)}
-    played, others = _played(m for m in matches if m not in found), max((m.day for m in matches if m not in set(tail)), default=None)
+    played, others = _played(m for m in matches if m not in found), before[-1].day
     short = set()
     for ties in phases:
         these = _matches(ties)

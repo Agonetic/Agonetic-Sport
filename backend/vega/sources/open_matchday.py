@@ -156,11 +156,12 @@ def read_files(get, league, code, folder):
     return out["results"], out["fixtures"]
 
 
-def candidate(folder, season, results, fixtures, label, report=None):
+def candidate(folder, season, results, fixtures, label, report=None, *, undated=None):
     """{provider key: row} of the snapshot, results first then fixtures, in source order.
 
     A result row names both sides, its day and its two goals (INVALID_RESULT_ROW otherwise); a
-    fixture row without them names no match and is skipped. A fixture with the key of a result is
+    fixture without a valid day is skipped, but its clubs and round can still rule out a
+    withdrawal (see _pending_fixtures). A fixture with the key of a result is
     that result. Rows of one key otherwise make one match, from the last of them (as before). A result
     contradicting an organizer's attested final takes that final, the contradiction added to `report`
     (open_matchday_history.final_score, FAILURE_MODES.md §41)."""
@@ -170,10 +171,13 @@ def candidate(folder, season, results, fixtures, label, report=None):
         for item in items:
             home, away, day = (item.get("home") or "").strip(), (item.get("away") or "").strip(), (item.get("date") or "").strip()
             home, away = SPELLINGS.get(home, home), SPELLINGS.get(away, away)
+            stage = (item.get("gw") or "").strip() or None
             goals = (_int(item.get("ft_home")), _int(item.get("ft_away"))) if status == "finished" else (None, None)
             if not home or not away or not _valid_day(day):
                 if status == "finished":
                     raise SourceError("INVALID_RESULT_ROW", f"{label}: a result without its sides or day: {dict(item)}")
+                if home and away and undated is not None:
+                    undated[home, away].add(stage)
                 continue
             if status == "finished" and None in goals:
                 raise SourceError("INVALID_RESULT_ROW", f"{label}: {day} {home}–{away} without its goals: {item.get('ft_home')!r}–{item.get('ft_away')!r}")
@@ -182,7 +186,7 @@ def candidate(folder, season, results, fixtures, label, report=None):
                 goals = open_matchday_history.final_score(key, goals, attestations[key], report)
             half = (_int(item.get("ht_home")), _int(item.get("ht_away")))
             row = {
-                "status": status, "home": home, "away": away, "date": day, "round": (item.get("gw") or "").strip() or None,
+                "status": status, "home": home, "away": away, "date": day, "round": stage,
                 "home_score": goals[0], "away_score": goals[1],
                 "home_score_ht": half[0] if None not in half else None, "away_score_ht": half[1] if None not in half else None,
                 "stats": _row_stats(item),
@@ -245,6 +249,43 @@ def _write_stats(conn, season, match, row, home, away):
             [season, match, team, period, *columns.values()],
         ).rowcount
     return bool(changed)
+
+
+def _pending_fixtures(conn, before, snap, undated):
+    """Keep a stored fixture when the files still list it without a usable date.
+
+    Compare only leaving and arriving rows. An unchanged tie between the same clubs
+    cannot supply the missing date. A distinct round can identify the other leg.
+    """
+    leaving = defaultdict(set)
+    if undated:
+        for key, m in before.items():
+            teams = m["home_team_name"], m["away_team_name"]
+            if teams in undated and key not in snap and m["status"] == "not_started":
+                leaving[teams].add(key)
+    if not leaving:
+        return set()
+    ids = sorted({before[k]["round_id"] for keys in leaving.values() for k in keys if before[k]["round_id"]})
+    rounds = dict(conn.execute("SELECT id, name FROM core.rounds WHERE id = ANY(%s)", (ids,))) if ids else {}
+    arriving = defaultdict(list)
+    for key, row in snap.items():
+        if key not in before:
+            arriving[row["home"], row["away"]].append(row["round"])
+    pending = set()
+    for teams, keys in leaving.items():
+        dated = arriving[teams]
+        overlap = False
+        for key in keys:
+            stage = rounds.get(before[key]["round_id"])
+            if stage and None not in undated[teams] and stage not in undated[teams]:
+                continue
+            if dated and (not stage or None in dated or stage in dated):
+                overlap = True  # a unique valid reschedule takes precedence
+            else:
+                pending.add(key)
+        if overlap and (len(keys - pending) != 1 or len(dated) != 1):
+            raise SourceError("INVALID_FIXTURE_DATE", f"Cannot distinguish the dated and undated ties of {teams[0]}–{teams[1]}")
+    return pending
 
 
 def reschedules(conn, before, snap, preserved):
@@ -481,7 +522,8 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
         raise SourceError("INVALID_SEASON")
     cup_key = f"open-matchday:{folder}:{season}"
     report = [] if report is None else report
-    snap = candidate(folder, season, results, fixtures, cup_key, report)
+    undated = defaultdict(set)
+    snap = candidate(folder, season, results, fixtures, cup_key, report, undated=undated)
     # One writer of the edition at a time, from its first read (FAILURE_MODES.md §35).
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (cup_key,))
     stored = conn.execute("SELECT id FROM core.competition_seasons WHERE cup_key = %s", (cup_key,)).fetchone()
@@ -512,7 +554,10 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
     status = {key: row["status"] for key, row in snap.items()}
     status.update(dict.fromkeys(preserved, "finished"))
     snapshot.guard("open_matchday", before, status, cup_key)
-    moved, ambiguous = reschedules(conn, before, snap, preserved)
+    pending = _pending_fixtures(conn, before, snap, undated)
+    status.update(dict.fromkeys(pending, "not_started"))
+    report.extend(("INVALID_FIXTURE_DATE", f"{key} kept until its fixture has a valid date") for key in sorted(pending))
+    moved, ambiguous = reschedules(conn, before, snap, preserved | pending)
     for old, new in moved.items():
         before[new] = snapshot.rekey(conn, "open_matchday", before.pop(old), old, new)
     for (home, away), olds, news in ambiguous:
@@ -548,6 +593,7 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
     changes = 0
     # Of a copied league, the results that left the window go to the league: the place they had is free.
     reserved = {before[key]["archive_position"] for key in (preserved if league is None else kept)}
+    reserved.update(before[key]["archive_position"] for key in pending)
     position = 0
     for key, row in whole.items():
         if key in theirs:

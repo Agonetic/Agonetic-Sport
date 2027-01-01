@@ -32,3 +32,60 @@ LEFT JOIN core.assets ta ON ta.id = t.crest_asset_id
 LEFT JOIN core.assets fa ON fa.id = f.crest_asset_id
 LEFT JOIN (SELECT DISTINCT entity_id FROM core.disputed_transfermarkt_entities WHERE entity_type = 'player') d
   ON d.entity_id = s.player_id;
+
+-- A saved absence can outlive the link behind its cause. The break in the
+-- match record and the return date are independently observable.
+CREATE OR REPLACE VIEW api.player_returns AS
+SELECT r.player_id AS player_key, api.public_id('team', r.team_id) AS team_id, t.name AS team, r.absent_from::text AS absent_from,
+  r.returned_on::text AS returned_on, r.days, r.matches_missed, r.matches_back, r.bucket,
+  r.usual_minutes::numeric::float8 AS usual_minutes, r.minutes_back::numeric::float8 AS minutes_back,
+  CASE WHEN r.absence_source <> 'lineup_gap' AND EXISTS (
+    SELECT FROM core.disputed_transfermarkt_entities d WHERE d.entity_type = 'player' AND d.entity_id = r.player_id
+  ) THEN 'lineup_gap' ELSE r.absence_source END AS absence_source, r.role_group
+FROM agg.player_returns r
+JOIN core.teams t ON t.id = r.team_id;
+
+-- Completed seasons need not run again. Recheck a disputed birth date on
+-- the small list already published, keeping the calculator's order, age
+-- cutoff (breakout-v3) and independently attested dates. On release the
+-- original list becomes visible again without rewriting its history.
+CREATE VIEW agg.breakout_places AS
+SELECT b.season_id, b.player_id,
+  row_number() OVER (PARTITION BY b.season_id ORDER BY b.rank, b.player_id)::integer AS rank
+FROM agg.player_breakouts b
+JOIN core.players p ON p.id = b.player_id
+WHERE p.birth_date IS NOT NULL OR (
+  NOT EXISTS (SELECT FROM core.disputed_transfermarkt_entities d WHERE d.entity_type = 'player' AND d.entity_id = b.player_id)
+  AND NOT EXISTS (
+    SELECT FROM core.provider_ids i
+    JOIN ops.provider_links l USING (entity_type, provider, provider_key)
+    WHERE i.entity_type = 'player' AND i.entity_id = b.player_id AND i.provider = 'opta'
+      AND i.is_current AND l.quarantined_at IS NOT NULL
+  )
+) OR coalesce(
+  (SELECT pp.birth_date FROM core.absence_squad_links i
+   JOIN core.provider_players pp ON pp.provider = 'transfermarkt' AND pp.provider_key = i.provider_key
+   WHERE i.entity_type = 'player' AND i.entity_id = b.player_id),
+  (SELECT pp.birth_date FROM core.provider_ids i
+   JOIN core.provider_players pp USING (provider, provider_key)
+   WHERE i.entity_type = 'player' AND i.entity_id = b.player_id AND i.provider = 'opta' AND i.is_current
+     AND NOT EXISTS (SELECT FROM ops.provider_links l WHERE l.entity_type = i.entity_type AND l.provider = i.provider
+                     AND l.provider_key = i.provider_key AND l.quarantined_at IS NOT NULL))
+) > make_date(b.season_id - 23, 8, 1);
+
+CREATE OR REPLACE VIEW api.breakout_runs AS
+SELECT r.season_id, r.version, r.computed_at, r.candidates,
+  (SELECT count(*)::integer FROM agg.breakout_places v WHERE v.season_id = r.season_id) AS flagged
+FROM agg.breakout_runs r;
+
+CREATE OR REPLACE VIEW api.player_breakouts AS
+SELECT b.season_id, b.player_id AS player_key, api.public_id('player', b.player_id) AS player_id, p.name, ph.source_url AS image_url,
+  b.role, api.public_id('team', b.team_id) AS team_id, t.name AS team, cr.source_url AS team_image_url,
+  b.minutes, b.rate::numeric::float8 AS rate, b.percentile::numeric::float8 AS percentile, b.regulars, v.rank,
+  b.universe, b.exceedance_prob::numeric::float8 AS exceedance_prob
+FROM agg.player_breakouts b
+JOIN agg.breakout_places v USING (season_id, player_id)
+JOIN core.players p ON p.id = b.player_id
+LEFT JOIN core.assets ph ON ph.id = p.photo_asset_id
+LEFT JOIN core.teams t ON t.id = b.team_id
+LEFT JOIN core.assets cr ON cr.id = t.crest_asset_id;

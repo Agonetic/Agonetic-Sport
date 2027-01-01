@@ -25,7 +25,7 @@ import {
   percent,
   Ratio,
 } from "./analysis-kit.jsx";
-import { teamXg } from "../services/match-xg.js";
+import { teamXg, xgName } from "../services/match-xg.js";
 
 const WIDTH = 3;
 const ROWS = 12;
@@ -342,9 +342,8 @@ export default function MatchThreat({
   const shots = Object.fromEntries(
     sides.map((s) => [s, view.rows.filter((r) => r.side === s && !r.ownGoal)]),
   );
-  const totals = completeXg && range.mode === "all" ? teamXg(match) : null;
-  const xg = (s) =>
-    totals?.[s] ?? shots[s].reduce((t, r) => t + (r.shotXg || 0), 0);
+  const team = range.mode === "all" ? teamXg(match) : null;
+  const xg = (s) => team?.[s] ?? shots[s].reduce((t, r) => t + r.shotXg, 0);
   const goals = (s) =>
     view.markers.filter((m) => m.kind === "goal" && m.side === s).length;
   // How likely the winner's goals were from its own shots, over the whole match.
@@ -513,9 +512,9 @@ export default function MatchThreat({
           away={threatTotal(moves.away)}
           digits={2}
         />
-        {completeXg && (
+        {(team || completeXg) && (
           <Ratio
-            label={td("match.vx.xg")}
+            label={team ? "xG" : xgName(lens, td)}
             home={xg("home")}
             away={xg("away")}
             digits={2}

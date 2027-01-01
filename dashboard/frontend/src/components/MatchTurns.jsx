@@ -6,6 +6,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 import useBoxWidth from "../hooks/useBoxWidth.js";
 import { minuteOf } from "../services/match-clock.js";
+import { xgName } from "../services/match-xg.js";
 import {
   closest,
   curve,
@@ -281,6 +282,7 @@ const Plot = memo(function Plot({
         const [cx, cy] = L.place.get(e.id),
           on = e.id === selected;
         const label = `${e.row.player || names[e.k]}, ${minuteLabel(e)}`;
+        const chance = `${xgName(e.row, td)} ${fmt(e.xg, 2)}`;
         return (
           <g
             key={e.id}
@@ -288,13 +290,13 @@ const Plot = memo(function Plot({
             role="button"
             tabIndex={e.id === tabStop ? 0 : -1}
             aria-pressed={on}
-            aria-label={`${label}, ${e.row.outcome}, xG ${fmt(e.xg, 2)}`}
+            aria-label={`${label}, ${e.row.outcome}, ${chance}`}
             data-shot={e.id}
             data-k={e.k}
             data-goal={e.goal || undefined}
             data-turned={flips.has(e.id) || undefined}
             data-dim={(who && !who(e)) || undefined}
-            data-tip={`${label}\nxG ${fmt(e.xg, 2)}`}
+            data-tip={`${label}\n${chance}`}
             onKeyDown={(event) => {
               const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
               if (step) {
@@ -479,7 +481,11 @@ function ShotPanel({ e, first, last, turned, names, side, match, images, on }) {
   const parts = e.own
     ? []
     : [
-        [td("analysis.turns.chance"), `xG ${fmt(e.xg, 2)}`, e.chance],
+        [
+          td("analysis.turns.chance"),
+          `${xgName(e.row, td)} ${fmt(e.xg, 2)}`,
+          e.chance,
+        ],
         ...(e.finish != null
           ? [
               [
@@ -858,7 +864,7 @@ export default function MatchTurns({ match, game, players, images }) {
           ...p,
           key: p.id,
           url: images.get(p.id),
-          detail: `${goals(p.goals)} · ${fmt(p.xg, 2)} xG`,
+          detail: `${goals(p.goals)} · ${fmt(p.xg, 2)} ${xgName(game.shots[0].row, td)}`,
         })),
       ...faced
         .filter((f) => f.shots)
@@ -881,7 +887,7 @@ export default function MatchTurns({ match, game, players, images }) {
           };
         }),
     ];
-  }, [real, side, images, players, match, names, t, td]);
+  }, [real, side, images, players, match, names, t, td, game]);
   const highlighted = useMemo(
     () =>
       who &&

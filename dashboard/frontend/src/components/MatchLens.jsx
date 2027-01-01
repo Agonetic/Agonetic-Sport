@@ -4,6 +4,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { Hint } from "./Hint.jsx";
 import { clubLabel } from "./HomeCommon.jsx";
 import { number as fmt } from "../services/format.js";
+import { xgName } from "../services/match-xg.js";
 import {
   sides,
   clock,
@@ -118,7 +119,7 @@ export function LensTools({
 const withUnit = (value, digits, unit) =>
   fmt(value, digits) + (unit && Number.isFinite(value) ? unit : "");
 
-export function Pairs({ match, title, figures, help }) {
+export function Pairs({ match, title, figures, help, view }) {
   const { td } = useI18n();
   return (
     <section className="vx-pairs">
@@ -132,7 +133,11 @@ export function Pairs({ match, title, figures, help }) {
       {figures.map(([k, a, b, d, unit]) => (
         <div key={k}>
           <b>{withUnit(a, d, unit)}</b>
-          <span>{td(vk(k))}</span>
+          <span>
+            {k === "xg" || k === "after"
+              ? td(vk(k)).replace("xG", xgName(view, td))
+              : td(vk(k))}
+          </span>
           <b>{withUnit(b, d, unit)}</b>
         </div>
       ))}
@@ -145,7 +150,7 @@ export function PressResults({ match, view }) {
   return (
     <div data-press-xg="">
       <Pairs
-        {...{ match }}
+        {...{ match, view }}
         title="high"
         help="pressHelp"
         figures={[
@@ -249,6 +254,7 @@ export function ThreatField({ view, match, danger }) {
       <aside>
         <Pairs
           match={match}
+          view={view}
           title="territory"
           figures={[
             [
@@ -545,7 +551,7 @@ export function Momentum({ match, view, maxTime, compact = false }) {
       <section>
         <div className="vx-tools">
           {modes("data-metric", metrics, metric, setMetric, (k) =>
-            td(vk(k === "tilt" ? "field" : k)),
+            k === "xg" ? xgName(view, td) : td(vk(k === "tilt" ? "field" : k)),
           )}
           {modes("data-span", [5, 10, 15], span, setSpan, (n) => n + "′")}
         </div>
@@ -658,6 +664,7 @@ export function Momentum({ match, view, maxTime, compact = false }) {
         </div>
         <Pairs
           match={match}
+          view={view}
           title="window"
           figures={["shots", "xg", "entries", "xt", "tilt", "wins"]
             .filter(

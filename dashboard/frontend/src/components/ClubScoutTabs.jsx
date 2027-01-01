@@ -615,7 +615,7 @@ export function ExpectedCard({ dossier, base = dossier }) {
             <p className={c.muted}>{td("club.xg.notSpecified")}</p>
           )}
         </div>
-        {activeDossier ? (
+        {activeDossier?.clubs.length > 1 ? (
           <LeagueTable dossier={activeDossier} sort="xpts" compact />
         ) : cohortState.status === "error" ? (
           <div className={s.expectedTableState} role="alert">
@@ -632,7 +632,7 @@ export function ExpectedCard({ dossier, base = dossier }) {
               </button>
             )}
           </div>
-        ) : cohortState.status === "ready" ? (
+        ) : activeDossier || cohortState.status === "ready" ? (
           <p className={c.muted}>
             {td("club.expected.tableUnavailable", { league: leagueName })}
           </p>

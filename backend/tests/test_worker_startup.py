@@ -28,6 +28,7 @@ import unittest
 from unittest.mock import patch
 
 from prerequisites import required
+from cli_signals import run_cli
 from template_base import fresh, is_disposable_local_dsn
 from vega import startup, worker
 
@@ -116,7 +117,9 @@ class StartupTest(unittest.TestCase):
             env = {"V2_DATABASE_URL": "postgresql://nobody@127.0.0.1:1/none", "PITCHAPI_API_KEY": "pk_test_dummy"}
             with self.subTest(argv=argv), patch.dict(os.environ, env), patch.object(startup, "Startup") as made, \
                     patch.object(worker, "keep_running", return_value=True):
-                worker.main(argv)
+                before = signal.getsignal(signal.SIGTERM)
+                run_cli(worker.main, argv)
+                self.assertEqual(signal.getsignal(signal.SIGTERM), before)
                 made.assert_not_called()  # HC6
 
 

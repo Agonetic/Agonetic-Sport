@@ -1079,11 +1079,22 @@ export default function MatchBoard({ match, review, past }) {
       ),
     [moments, past],
   );
-  // A review has running scores only when every attempt is timed and all goals are accounted for.
-  const measured =
-    !!review?.rows?.[0]?.score &&
-    review.rows.length === review.sources.size &&
-    match.coverage?.shots !== false;
+  // Running scores can reconcile even when a missing shot was a miss.
+  const measured = useMemo(() => {
+    if (
+      !review?.rows?.[0]?.score ||
+      review.rows.length !== review.sources.size ||
+      match.coverage?.shots === false
+    )
+      return false;
+    if (match.coverage?.teamStatsReliable === false) return true;
+    const totals = boardTotals(moments, Infinity);
+    return ["home", "away"].every(
+      (side) =>
+        !Number.isFinite(match[side].shots) ||
+        totals[side].shots === match[side].shots,
+    );
+  }, [match, review, moments]);
   const coverage = {
     shots: measured,
     xg: measured && !!review.xgModel,

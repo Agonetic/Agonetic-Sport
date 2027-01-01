@@ -9,7 +9,7 @@
  * wear a « Données fictives » badge.
  */
 import { clubGround } from "./club-season.js";
-import { shotOnTarget } from "./match-shots.js";
+import { shotOnTarget, shotsOf } from "./match-shots.js";
 import {
   matchChances,
   rankExpectedPoints,
@@ -1323,12 +1323,9 @@ function sidesOf(row) {
  * and its attempts are in no team statistic, as the server reads them. Null without a list. The
  * reading of a match's shots for shotProfile (VI-23 stage 5, §14.4); the scoring is the server's.
  */
-const SHOOTOUT_PERIODS = new Set(["penalties", "Penalties"]);
 function matchShots(row) {
   const shots = row.match?.shots;
-  return Array.isArray(shots)
-    ? shots.filter((s) => !SHOOTOUT_PERIODS.has(s?.period))
-    : null;
+  return Array.isArray(shots) ? shotsOf(shots, "all") : null;
 }
 /**
  * A count the server established: a non-negative integer, else unknown.

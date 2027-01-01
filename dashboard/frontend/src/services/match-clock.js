@@ -19,15 +19,14 @@ const addedOf = (e) => e.minuteAdded ?? e.minute_added ?? 0;
 const isAdded = (e) => e.minute <= 60 && addedOf(e) > 0;
 
 // Without a period, the likeliest half for the minute.
-export const periodRank = (e) =>
-  RANK[periodKey(e.period)] ||
-  (Number.isFinite(e.minute)
-    ? e.minute <= 46 || isAdded(e)
-      ? 1
-      : e.minute <= 90
-        ? 2
-        : 3
-    : undefined);
+export function periodRank(e) {
+  const key = periodKey(e.period);
+  if (key === "extratime" && e.minute >= 120) return 4;
+  if (RANK[key]) return RANK[key];
+  if (!Number.isFinite(e.minute)) return undefined;
+  if (e.minute <= 46 || isAdded(e)) return 1;
+  return e.minute <= 90 ? 2 : 3;
+}
 
 /** Where an event stands in its match: "first", "second", "extra" or "penalties". A place, never a claim: halfOf says what is known. */
 export const placeOf = (e) => PLACES[periodRank(e) - 1];
@@ -45,16 +44,39 @@ export function halfOf(e) {
 
 /** An event's minute on the clock of the whole match, where a half stops at its end: 45 for 45+7, 90 for 90+4. */
 export const clockOf = (e) =>
-  Math.min(e.minute, { first: 45, second: 90 }[placeOf(e)] ?? Infinity);
+  Math.min(
+    e.minute,
+    periodKey(e.period) === "extrafirsthalf"
+      ? 105
+      : ({ first: 45, second: 90, extra: 120 }[placeOf(e)] ?? Infinity),
+  );
+
+function orderInPeriod(e) {
+  // With no split between extra halves, 107 could mean 105+2 or
+  // the second minute after the break. Preserve feed order in this range.
+  if (periodKey(e.period) === "extratime" && e.minute >= 105 && e.minute < 120)
+    return [105, 0];
+  const minute = clockOf(e);
+  return [minute, addedOf(e) || e.minute - minute];
+}
 
 /** Sorts a match's events or shots: by half, then minute, then added time; one without a minute comes last.
  * The two periods of extra time share one name and the minutes from 105: the server's order tells them apart. */
-export const byClock = (a, b) =>
-  Number.isFinite(b.minute) - Number.isFinite(a.minute) ||
-  periodRank(a) - periodRank(b) ||
-  (periodRank(a) === 3 && a.period && b.period
-    ? 0
-    : a.minute - b.minute || addedOf(a) - addedOf(b));
+export function byClock(a, b) {
+  const period =
+    Number.isFinite(b.minute) - Number.isFinite(a.minute) ||
+    periodRank(a) - periodRank(b);
+  if (period) return period;
+  const [minute, added] = orderInPeriod(a);
+  const [other, extra] = orderInPeriod(b);
+  return (
+    minute - other || added - extra || Number(!!b.period) - Number(!!a.period)
+  );
+}
+
+// On player pages an untimed action can still be placed in its known period.
+export const byPeriod = (a, b) =>
+  (periodRank(a) ?? Infinity) - (periodRank(b) ?? Infinity) || byClock(a, b);
 
 /** The minute as readers write it: its number, or "45+7" for 52 of the first half; null without one. */
 export function minuteOf(e) {

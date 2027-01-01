@@ -3,7 +3,7 @@
  * leading, reactions, leads lost, and the goals of each half. Kept in its own module so
  * it can be read without the page's components.
  */
-import { byClock, halfOf, placeOf } from "./match-clock.js";
+import { byClock, halfOf, periodKey, placeOf } from "./match-clock.js";
 
 const num = (v) => (Number.isFinite(v) ? v : null);
 
@@ -52,12 +52,13 @@ export function gameStates(rows, clubId) {
   for (const row of rows) {
     const rawGoals = goalsOf(row.match).map((s) => {
       const rawMinute = num(s.minute);
-      const added = Math.max(0, num(s.minuteAdded) || 0);
+      const added = Math.max(0, num(s.minuteAdded ?? s.minute_added) || 0);
       return {
         rawMinute,
         added,
         mine: s.isOwnGoal ? s.teamId !== clubId : s.teamId === clubId,
         half: halfOf(s),
+        firstExtra: periodKey(s.period) === "extrafirsthalf",
       };
     });
     const wentEt =
@@ -74,6 +75,8 @@ export function gameStates(rows, clubId) {
         } else if (g.half === "second") {
           const m2 = g.rawMinute > 90 ? g.rawMinute : g.rawMinute + g.added;
           clock = wentEt ? Math.min(90, m2) : m2;
+        } else if (g.firstExtra) {
+          clock = Math.min(105, g.rawMinute);
         } else if (g.half === "other") {
           clock =
             g.rawMinute === 120 ? 120 + g.added : Math.max(90, g.rawMinute);

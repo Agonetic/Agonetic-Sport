@@ -9,7 +9,7 @@ import {
   shotPeriod,
   SHOOTOUT,
 } from "./match-shots.js";
-import { byClock, halfOf, periodRank } from "./match-clock.js";
+import { byPeriod, halfOf, periodRank } from "./match-clock.js";
 
 const FEET = { left_foot: "left", right_foot: "right", header: "head" };
 const zoneOf = ({ x, y }) => {
@@ -41,11 +41,7 @@ export function scoutingGames(matches, rows, playerId) {
       const shots = [];
       const attemptsInOrder = (match.shots || [])
         .filter((shot) => shotPeriod(shot) !== SHOOTOUT)
-        .sort(
-          (a, b) =>
-            (periodRank(a) ?? Infinity) - (periodRank(b) ?? Infinity) ||
-            byClock(a, b),
-        );
+        .sort(byPeriod);
       const goals = attemptsInOrder.filter(
         (shot) => shot.isGoal || shot.isOwnGoal,
       );
@@ -70,7 +66,7 @@ export function scoutingGames(matches, rows, playerId) {
             playerId: shot.playerId,
             playerName: shot.playerName,
             minute: shot.minute,
-            minuteAdded: shot.minuteAdded,
+            minuteAdded: shot.minuteAdded ?? shot.minute_added,
             period: shot.period,
             spot,
             zone: spot && zoneOf(spot),
@@ -103,12 +99,14 @@ export function scoutingGames(matches, rows, playerId) {
       if (!told) for (const shot of shots) shot.lead = null;
       // A player with zero attempts and a player without a shot feed are different cases.
       const attempts = shots.filter((shot) => shot.mine);
+      const possibleTargets = attempts.filter((s) => s.framed !== false).length;
       const measured =
         match.coverage?.shots !== false &&
         (shots.length > 0 || row.shots === 0) &&
         (!Number.isInteger(row.shots) || attempts.length === row.shots) &&
-        !(row.shotsOnTarget > attempts.length) &&
-        !(attempts.length === 0 && (row.xg > 0 || row.xgot > 0)) &&
+        !(row.shotsOnTarget > possibleTargets) &&
+        !(possibleTargets === 0 && row.xgot > 0) &&
+        !(attempts.length === 0 && row.xg > 0) &&
         !(row.goals > attempts.filter((s) => s.goal).length) &&
         !(row.npxg > 0 && !attempts.some(SHOT_FILTERS.all));
       return { id: match.id, match, row, own, opponent, shots, measured };

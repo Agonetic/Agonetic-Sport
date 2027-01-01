@@ -39,6 +39,17 @@ test("the labels follow the model clock even when the first goal arrived later",
   for (const g of chart.goals) assert.equal(g.label,chart.series[g.minute].score.join("–"));
 });
 
+test("the finished curve scores added-time goals in order even when both share one probability point", () => {
+  const over = { ...live, status: "finished", score: { home: 1, away: 1 } };
+  const away = { ...goal, minute: 90, minuteAdded: 6 };
+  for (const minute of [90, 92]) {
+    const home = { ...goal, teamId: "h", minute, minuteAdded: 2 };
+    const chart = probabilityLines(withLive(answer, { ...over, events: [away, home] }, match));
+    assert.deepEqual(chart.goals.map(g => [g.at, g.label]), [["90+2", "1–0"], ["90+6", "1–1"]]);
+    assert.ok(chart.goals.every(g => g.from == null && g.to == null));
+  }
+});
+
 test("a completed match attributes its late winner on the same axis for either clock spelling", () => {
   for (const minute of [90,120]) {
     const over = { ...scored, status:"finished", minute, period:minute === 120 ? "extra_time" : "second_half" };

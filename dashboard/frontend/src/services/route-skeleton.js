@@ -51,9 +51,10 @@ export function routeSkeleton(pathname, search = "") {
 export const routeSkeletonScript = `try{var r=${JSON.stringify(ROUTE_SKELETONS)}[location.pathname.replace(/\\/$/,"")],p=new URLSearchParams(location.search),h=p.has("id"),k=!r?"":!r.needsId||h?(h&&r.idKind)||r.kind:r.directory&&!(r.unless||[]).some(function(n){return p.has(n)})?r.directory:"";k?document.documentElement.setAttribute("data-route-skeleton",k):document.documentElement.removeAttribute("data-route-skeleton")}catch{}`;
 
 /**
- * Let React reveal ready content in its first frame. Even an overdue timer
- * can run after that paint and show an unnecessary frame of placeholders.
- * Once React records a frame, keep skipping its 300 ms fallback delay.
+ * Reveal the match and player together in the first wide home frame.
+ * An overdue timer may run after that frame and show only placeholders.
+ * Keep the immediate task elsewhere. With the cards stacked (home.css),
+ * moving both into the paint callback adds work to the first phone frame.
  * See docs/audits/2026-12-27/FAILURE_MODES_HOME_FIRST.md.
  */
 function revealPage() {
@@ -77,6 +78,8 @@ function revealPage() {
         if (
           drawn ||
           document.visibilityState !== "visible" ||
+          document.documentElement.dataset.routeSkeleton !== "home" ||
+          window.matchMedia?.("(max-width: 979px)").matches !== false ||
           !Array.isArray(window.$RB) ||
           typeof window.$RV !== "function"
         )

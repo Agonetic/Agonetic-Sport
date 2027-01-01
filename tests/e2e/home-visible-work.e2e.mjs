@@ -264,8 +264,7 @@ test("a missing photo copy falls back once without taking priority on a phone", 
   await page.setViewportSize({ width: 390, height: 823 });
   release();
   await page
-    .locator(".home-potw-id [data-media-state=ready] img")
-    .first()
+    .locator(".home-potw-id .home-avatar-xl[data-media-state=ready] img")
     .waitFor();
   const result = await picture.evaluate((img) => [
     img.naturalWidth,

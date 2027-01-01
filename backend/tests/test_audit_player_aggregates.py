@@ -59,15 +59,9 @@ class FinishedOnlyAggregatesTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from vega.store import Store
-
         cls.db = open_audit_database(DSN, "agg", cls.addClassCleanup)
-        with cls.db.transaction():
-            Store(cls.db).season("2025/2026")
+        _league(cls.db)
         x = cls.db.execute
-        x("INSERT INTO core.competitions(id,name,kind) VALUES(1,'League','league')")
-        x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(1,1,2025,'2025/2026')")
-        x("INSERT INTO core.teams(id,name) VALUES(1,'Alpha'),(2,'Bravo')")
         x("INSERT INTO core.players(id,name) VALUES(10,'Ten'),(11,'Eleven'),(12,'Twelve'),(13,'Thirteen')")
         for mid, status, hs, as_, day in MATCHES:
             x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at)

@@ -356,6 +356,23 @@ class SideProcessTest(unittest.TestCase):
                 main(["--side-work", "process", *extra])
 
 
+def set_up_worker(case):
+    # Keep the fake clock two minutes ahead so work queued against the database clock is always due.
+    case.now = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=2)
+    case.api = FakeApi()
+    case.api.routes.update(
+        {
+            "/leagues": {"leagues": [dict(LIGUE1, seasons=["2025/2026"])]},
+            "/leagues/" + LIGUE1["id"]: dict(LIGUE1, season="2025/2026"),
+            "/teams/" + HOME["id"]: HOME,
+            "/teams/" + AWAY["id"]: AWAY,
+            "/players/" + PLAYER["id"]: PLAYER,
+        }
+    )
+    client = PitchClient("pk_test_synthetic", interval=0, retries=0, transport=case.api, sleep=lambda _: None)
+    case.worker = Worker(Store(case.db), client, clock=lambda: case.now, cohort_delay=0)
+
+
 @unittest.skipUnless(DSN, "requires dedicated local vega_v2_worker_test DB")
 class WorkerTest(unittest.TestCase):
     @classmethod
@@ -374,22 +391,7 @@ class WorkerTest(unittest.TestCase):
 
     def setUp(self):
         type(self).db = fresh(DSN, self.db)
-        # Leases are checked against the database clock: the fake clock only moves forward.
-        # Two minutes, not one: the next full minute can be a moment away, and what the test then queues by the database's
-        # clock would come after this one, never due.
-        self.now = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=2)
-        self.api = FakeApi()
-        self.api.routes.update(
-            {
-                "/leagues": {"leagues": [dict(LIGUE1, seasons=["2025/2026"])]},
-                "/leagues/" + LIGUE1["id"]: dict(LIGUE1, season="2025/2026"),
-                "/teams/" + HOME["id"]: HOME,
-                "/teams/" + AWAY["id"]: AWAY,
-                "/players/" + PLAYER["id"]: PLAYER,
-            }
-        )
-        client = PitchClient("pk_test_synthetic", interval=0, retries=0, transport=self.api, sleep=lambda _: None)
-        self.worker = Worker(Store(self.db), client, clock=lambda: self.now, cohort_delay=0)
+        set_up_worker(self)
 
     def at(self, value):
         self.now = value

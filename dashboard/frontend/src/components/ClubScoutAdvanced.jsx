@@ -2,20 +2,22 @@
 /* Club profile, « Stats avancées » tab: each phase of play read for and
  * against, ranked in the chosen referential. */
 import React, { useState } from "react";
-import { Segments, Skeleton } from "./UI.jsx";
+import { Segments } from "./UI.jsx";
 import { Gauge, PercentileBar } from "./PlayerScoutCharts.jsx";
 import { METRICS, PHASES } from "../services/club-scout.js";
 import {
   Card,
-  ClubLoading,
+  DetailPending,
   Kpis,
   LeaguePlot,
+  StylePlot,
   ExpectedGapTable,
   LeagueTable,
   mixedReferential,
   MetricTable,
   MirrorBars,
-  ShotPair,
+  PhaseRank,
+  ShotMapCard,
   SituationTable,
   StyleSpectrum,
   clubStyles as c,
@@ -85,13 +87,6 @@ export function Synthesis({ dossier }) {
           </div>
           {PHASES.map((phase) => {
             const value = self.phases[phase.key];
-            const rank =
-              value == null
-                ? null
-                : 1 +
-                  dossier.clubs.filter(
-                    (club) => (club.phases[phase.key] ?? -1) > value,
-                  ).length;
             return (
               <div key={phase.key} className={`${c.card} ${s.phaseTile}`}>
                 <span>{localizeClubPhase(phase.key, td, phase.label)}</span>
@@ -104,12 +99,11 @@ export function Synthesis({ dossier }) {
                     )
                     .join(" · ")}
                 >
-                  {rank
-                    ? td("shared.rankOfTotal", {
-                        rank: ordinal(rank, lang),
-                        total,
-                      })
-                    : td("club.unranked")}
+                  <PhaseRank
+                    clubs={dossier.clubs}
+                    phase={phase}
+                    value={value}
+                  />
                 </small>
               </div>
             );
@@ -242,20 +236,7 @@ export function WithoutBall({ dossier }) {
           term="Carte des styles défensifs"
           text={td("club.adv.defStyleText")}
         >
-          <LeaguePlot
-            dossier={dossier}
-            x="possession"
-            y="ppda"
-            invertY
-            fill
-            yLabel={td("club.style.ppdaAxis")}
-            quadrants={[
-              [td("club.style.qPressNoBall"), "top-left"],
-              [td("club.style.qDomPress"), "top-right"],
-              [td("club.style.qLowBlock"), "bottom-left"],
-              [td("club.style.qPatientPoss"), "bottom-right"],
-            ]}
-          />
+          <StylePlot dossier={dossier} />
         </Card>
         <Card
           title={td("club.adv.withoutBallTitle")}
@@ -286,14 +267,6 @@ export function WithoutBall({ dossier }) {
 const setXg = (side) =>
   sumKnown(["corner", "setPiece", "freeKick"].map((k) => side[k].xg));
 
-function DetailPending({ state, lines = 4 }) {
-  const { td } = useI18n();
-  if (state?.status === "error") {
-    return <ClubLoading state={state} compact />;
-  }
-  return <Skeleton label={td("club.loading.club")} lines={lines} />;
-}
-
 export function SetPieces({ dossier, detailState }) {
   const { td, locale } = useI18n();
   if (dossier.detailed === false) {
@@ -322,38 +295,40 @@ export function SetPieces({ dossier, detailState }) {
   );
   return (
     <Section>
-      <Kpis
-        items={[
-          [
-            td("club.adv.fastBreakShots"),
-            `${fast.shots} – ${fastAgainst.shots}`,
-            td("club.hero.forAgainst"),
-            undefined,
-            "Contre-attaques : tirs",
-          ],
-          [
-            td("club.adv.fastBreakGoals"),
-            `${fast.goals} – ${fastAgainst.goals}`,
-            `${fmtNum(fast.xg, 1, false, locale)} – ${fmtNum(fastAgainst.xg, 1, false, locale)} xG`,
-            undefined,
-            "Contre-attaques : buts",
-          ],
-          [
-            td("club.adv.setPieceGoalsNoPen"),
-            `${setFor} – ${setAgainst}`,
-            td("club.adv.setPieceTypes"),
-            undefined,
-            "Buts sur CPA (hors penalty)",
-          ],
-          [
-            td("club.adv.penalties"),
-            `${p.for.penalty.goals}/${p.for.penalty.shots} – ${p.against.penalty.goals}/${p.against.penalty.shots}`,
-            td("club.adv.penaltiesNote"),
-            undefined,
-            "Penalties",
-          ],
-        ]}
-      />
+      {p.matches > 0 && (
+        <Kpis
+          items={[
+            [
+              td("club.adv.fastBreakShots"),
+              `${fast.shots} – ${fastAgainst.shots}`,
+              td("club.hero.forAgainst"),
+              undefined,
+              "Contre-attaques : tirs",
+            ],
+            [
+              td("club.adv.fastBreakGoals"),
+              `${fast.goals} – ${fastAgainst.goals}`,
+              `${fmtNum(fast.xg, 1, false, locale)} – ${fmtNum(fastAgainst.xg, 1, false, locale)} xG`,
+              undefined,
+              "Contre-attaques : buts",
+            ],
+            [
+              td("club.adv.setPieceGoalsNoPen"),
+              `${setFor} – ${setAgainst}`,
+              td("club.adv.setPieceTypes"),
+              undefined,
+              "Buts sur CPA (hors penalty)",
+            ],
+            [
+              td("club.adv.penalties"),
+              `${p.for.penalty.goals}/${p.for.penalty.shots} – ${p.against.penalty.goals}/${p.against.penalty.shots}`,
+              td("club.adv.penaltiesNote"),
+              undefined,
+              "Penalties",
+            ],
+          ]}
+        />
+      )}
       <div className={c.grid2}>
         <Card
           className={c.grow}
@@ -362,24 +337,31 @@ export function SetPieces({ dossier, detailState }) {
           text={td("club.adv.shotSitText")}
         >
           <SituationTable profile={p} />
-          <p className={c.note}>
-            {td("club.adv.setShareNote", {
-              share: fmtNum(dossier.self.values.setShare, 0, false, locale),
-              median: fmtNum(dossier.stats.setShare?.median, 0, false, locale),
-              forXg: fmtNum(
-                sumKnown([fast.xg, setXg(p.for)]),
-                1,
-                false,
-                locale,
-              ),
-              againstXg: fmtNum(
-                sumKnown([fastAgainst.xg, setXg(p.against)]),
-                1,
-                false,
-                locale,
-              ),
-            })}
-          </p>
+          {p.matches > 0 && (
+            <p className={c.note}>
+              {td("club.adv.setShareNote", {
+                share: fmtNum(dossier.self.values.setShare, 0, false, locale),
+                median: fmtNum(
+                  dossier.stats.setShare?.median,
+                  0,
+                  false,
+                  locale,
+                ),
+                forXg: fmtNum(
+                  sumKnown([fast.xg, setXg(p.for)]),
+                  1,
+                  false,
+                  locale,
+                ),
+                againstXg: fmtNum(
+                  sumKnown([fastAgainst.xg, setXg(p.against)]),
+                  1,
+                  false,
+                  locale,
+                ),
+              })}
+            </p>
+          )}
         </Card>
         <Card
           title={td("club.adv.setPiecesForAgainstTitle")}
@@ -489,17 +471,7 @@ export function Finishing({ dossier, detailState }) {
             ]}
           />
         </Card>
-        <Card
-          title={td("club.matches.shotMapsTitle")}
-          term="Cartes des tirs"
-          text={td("club.matches.allComps")}
-        >
-          {dossier.detailed === false ? (
-            <DetailPending state={detailState} lines={4} />
-          ) : (
-            <ShotPair profile={dossier.shotsAll} />
-          )}
-        </Card>
+        <ShotMapCard dossier={dossier} detailState={detailState} />
       </div>
     </Section>
   );

@@ -1979,7 +1979,7 @@ export function centile(values, value, better = 1) {
   const raw = Math.round((100 * (below + equal / 2)) / values.length);
   return better === -1 ? 100 - raw : raw;
 }
-const median = (values) => {
+export const median = (values) => {
   if (!values.length) return null;
   const s = [...values].sort((a, b) => a - b),
     m = Math.floor(s.length / 2);
@@ -2016,11 +2016,11 @@ function shotOutcome(shot) {
  * §7.5). A shot is the club's or its opponent's by the match's actual sides; another team's, or
  * none's, counts on neither side, and a shoot-out attempt is none of the match's (matchShots,
  * stage 5). A bucket's xG is known only while each of its shots has one; a
- * shot without a recognized situation is counted in `unclassified` and keeps its map point,
- * labelled « — ». On the map, a known 0 stays 0 and a missing xG stays null: ShotPair draws the
+ * shot without a recognized situation is counted in `unclassified`, labelled « — ». Attempts
+ * without coordinates count in totals but have no mark. A known 0 stays 0 and a missing xG stays null: ShotPair draws the
  * point small, says « xG indisponible » and leaves its header total unknown (VI-22).
  */
-export function shotProfile(rows, clubId) {
+export function shotProfile(rows, clubId, totalMatches = rows.length) {
   const empty = () => ({ shots: 0, xg: 0, goals: 0 });
   const buckets = () =>
     Object.fromEntries(Object.keys(SITUATION_LABELS).map((k) => [k, empty()]));
@@ -2031,13 +2031,16 @@ export function shotProfile(rows, clubId) {
     mapFor: [],
     mapAgainst: [],
     matches: 0,
+    totalMatches,
   };
   for (const row of rows) {
-    const shots = matchShots(row) || [];
+    const shots = matchShots(row);
     const sides = sidesOf(row);
-    if (!shots.length || !sides || sides.us !== clubId) continue;
+    if (!shots || !sides || sides.us !== clubId) continue;
+    // The API also sends [] when there was no feed at all.
+    if (!(row.match.coverage?.shots ?? shots.length)) continue;
     out.matches++;
-    for (const shot of shots) {
+    for (const [index, shot] of shots.entries()) {
       if (shot.isOwnGoal) continue;
       const mine = shot.teamId === sides.us;
       if (!mine && shot.teamId !== sides.them) continue;
@@ -2049,19 +2052,19 @@ export function shotProfile(rows, clubId) {
       bucket.shots++;
       if (bucket.xg !== null) bucket.xg = xg === null ? null : bucket.xg + xg;
       if (shot.isGoal) bucket.goals++;
-      if (num(shot.x) != null && num(shot.y) != null)
-        (mine ? out.mapFor : out.mapAgainst).push({
-          id: shot.id,
-          x: Math.round((105 - shot.x) * 10) / 10,
-          y: shot.y,
-          xg: xg,
-          outcome: shotOutcome(shot),
-          player: shot.playerName,
-          minute: minuteOf(shot),
-          situation: key ? SITUATION_LABELS[key] : "—",
-          opponent: row.opponent.name,
-          date: row.match.date,
-        });
+      (mine ? out.mapFor : out.mapAgainst).push({
+        id: shot.id,
+        markId: `${row.match.id}:${index}`,
+        x: num(shot.x) == null ? null : Math.round((105 - shot.x) * 10) / 10,
+        y: num(shot.y),
+        xg,
+        outcome: shotOutcome(shot),
+        player: shot.playerName,
+        minute: minuteOf(shot),
+        situation: key ? SITUATION_LABELS[key] : "—",
+        opponent: row.opponent.name,
+        date: row.match.date,
+      });
     }
   }
   return out;
@@ -2501,6 +2504,7 @@ export function buildDossier({
     phases: {},
   };
   const lastRow = allRows[allRows.length - 1];
+  const coverage = seasonCoverage(summary, allRows);
   return {
     id,
     season,
@@ -2517,7 +2521,7 @@ export function buildDossier({
     summary,
     allRows,
     leagueRows,
-    coverage: seasonCoverage(summary, allRows),
+    coverage,
     allRecord: record(allRows),
     self,
     clubs,
@@ -2525,7 +2529,7 @@ export function buildDossier({
     squad,
     formations: formationRecords(summary),
     upcoming: upcomingClubMatches(summary, Date.now(), 6),
-    shotsAll: shotProfile(allRows, id),
+    shotsAll: shotProfile(allRows, id, coverage.played),
     states: gameStates(allRows, id),
     detailed: Boolean(detailed),
     data,

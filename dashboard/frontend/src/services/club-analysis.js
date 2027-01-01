@@ -226,8 +226,12 @@ export function clubMetric(club, key) {
   };
 }
 export function clubSquad(data, club, options = {}) {
-  const valid = new Set(
-    club.games.filter((m) => m.status === "finished").map((m) => m.id),
+  const games = club.games.filter((m) => m.status === "finished");
+  const valid = new Set(games.map((m) => m.id));
+  const extra = new Set(
+    games
+      .filter((m) => m.extraTime === true || m.scoreEt != null)
+      .map((m) => m.id),
   );
   const rows = data.appearances.filter(
     (row) => row.teamId === club.id && valid.has(row.matchId),
@@ -245,11 +249,14 @@ export function clubSquad(data, club, options = {}) {
       (a, b) => b.minutes - a.minutes || a.name.localeCompare(b.name, "fr"),
     );
   const lineups = new Map();
-  for (const row of rows)
+  for (const row of rows) {
+    if (isNumber(row.minutes) && row.minutes > 90 && row.minutes <= 120)
+      extra.add(row.matchId);
     if (row.starter === true) {
       if (!lineups.has(row.matchId)) lineups.set(row.matchId, new Set());
       lineups.get(row.matchId).add(row.playerId);
     }
+  }
   const known = club.forms
     .slice()
     .reverse()
@@ -266,6 +273,7 @@ export function clubSquad(data, club, options = {}) {
     profiles,
     used: profiles.filter((p) => p.matches > 0).length,
     totalMinutes,
+    possibleMinutes: valid.size * 90 + extra.size * 30,
     lineupMatches: known.length,
     transitions: Math.max(0, known.length - 1),
     continuity: known.length > 1 ? continuity / (known.length - 1) : null,

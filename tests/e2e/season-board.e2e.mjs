@@ -6,7 +6,7 @@
 // search that closes the panel, a former address that opens the wrong view, and a finished
 // season that keeps empty forecast columns.
 import { createRequire } from "node:module";
-import { mkdir } from "node:fs/promises";
+import { visitScreens } from "./support/screen-context.mjs";
 import assert from "node:assert/strict";
 const { chromium, webkit } = createRequire(import.meta.url)(
   process.env.PLAYWRIGHT_CORE || "playwright-core",
@@ -17,7 +17,6 @@ const [
   root = "http://127.0.0.1:3301",
   out = "dashboard/outputs/season-board/e2e",
 ] = process.argv;
-await mkdir(out, { recursive: true });
 const address = (hash = "", over = {}) => {
   const url = new URL("/competitions", root);
   for (const [key, value] of Object.entries({
@@ -32,38 +31,10 @@ const address = (hash = "", over = {}) => {
 };
 const number = (text) => Number(text.replace("−", "-").replace(",", "."));
 
-for (const [engine, width] of [
-  [chromium, 1440],
-  [webkit, 1440],
-  [chromium, 1024],
-  [webkit, 390],
-  [webkit, 320],
-]) {
-  const phone = width < 600;
-  const name = `${engine.name()}-${width}`;
-  const browser = await engine.launch();
-  try {
-    const context = await browser.newContext({
-      viewport: { width, height: phone ? 844 : 950 },
-      locale: "fr",
-      colorScheme: phone ? "light" : "dark",
-      ...(phone
-        ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 }
-        : {}),
-    });
-    await context.addCookies([{ name: "vega.lang", value: "fr", url: root }]);
-    await context.addInitScript(
-      (theme) => {
-        if (location.protocol === "about:") return;
-        localStorage.setItem(
-          "vega.consent.v1",
-          JSON.stringify({ measurement: false, at: new Date().toISOString() }),
-        );
-        localStorage.setItem("statarena.theme", theme);
-      },
-      phone ? "light" : "dark",
-    );
-    const page = await context.newPage();
+await visitScreens(
+  root,
+  out,
+  async ({ page, $, act, fits, save, phone, width, name }) => {
     page.setDefaultTimeout(30000);
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -74,8 +45,6 @@ for (const [engine, width] of [
       )
         errors.push(m.text().slice(0, 200));
     });
-    const $ = (s) => page.locator(s);
-    const act = (locator) => (phone ? locator.tap() : locator.click());
     const rows = $(".sb-table tbody tr");
     const ids = () => rows.evaluateAll((list) => list.map((r) => r.dataset.id));
     const column = (className) =>
@@ -87,22 +56,9 @@ for (const [engine, width] of [
       await rows.nth(17).waitFor();
       await $(".sb-strip").first().waitFor({ state: "attached" });
     };
-    const fits = async (state) =>
-      assert.ok(
-        await page.evaluate(
-          () =>
-            document.documentElement.scrollWidth <=
-            document.documentElement.clientWidth,
-        ),
-        `${name} ${state}: the page scrolls sideways`,
-      );
     const snap = async (state) => {
       await fits(state);
-      await page.screenshot({
-        path: `${out}/${name}-${state}.png`,
-        fullPage: !(await $("dialog[open]").count()),
-        animations: "disabled",
-      });
+      await save(state, { fullPage: !(await $("dialog[open]").count()) });
     };
     const choose = async (pill, value) => {
       await act($(`${pill} .home-settings-segment`));
@@ -350,7 +306,12 @@ for (const [engine, width] of [
 
     assert.deepEqual(errors, []);
     console.log("PASS season board", name);
-  } finally {
-    await browser.close();
-  }
-}
+  },
+  [
+    [chromium, 1440],
+    [webkit, 1440],
+    [chromium, 1024],
+    [webkit, 390],
+    [webkit, 320],
+  ],
+);

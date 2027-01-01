@@ -38,7 +38,7 @@ const scenarios = [
     assert.equal(data.id, team);
     assert.deepEqual([data.pair.passes, ids(data.pair.players)], [14, ["p_aaaab1", "p_aaaab2"]]);
     assert.deepEqual(data.pair.players, [{ id: "p_aaaab1", name: "Élie Durand", image_url: photo }, { id: "p_aaaab2", name: "Marc Petit" }]);
-    assert.deepEqual([data.triangle.passes, ids(data.triangle.players)], [25, ["p_aaaab1", "p_aaaab2", "p_aaaab4"]]);
+    assert.deepEqual([data.triangle.passes, ids(data.triangle.players)], [25, ["p_aaaab1", "p_aaaab2", "p_aaaab5"]]);
   }],
   [club + "/substitutions?season=" + season, ({ data }) =>
     assert.deepEqual([data.id, data.matches, data.pointsThen, data.points, data.substitutes], [team, 2, 4, 4, []]),
@@ -72,7 +72,7 @@ const scenarios = [
   [lineups, ({ data }) => {
     assert.equal(data.match_id, "m_aaaaa1");
     assert.deepEqual(dressed(data).map((r) => [r.player_id, r.image_url]).sort(),
-      [["p_aaaab1", photo], ["p_aaaab2", null], ["p_aaaab4", null]]);
+      [["p_aaaab1", photo], ["p_aaaab2", null], ["p_aaaab4", null], ["p_aaaab5", null]]);
   }],
   ["/api/rankings/level?season=" + season, (body) =>
     assert.deepEqual(body.rows.map((r) => [r.playerId, r.rank, r.score]), [["p_aaaab1", 1, 79.7], ["p_aaaab4", 2, 50], ["p_aaaab3", 3, 40.5]])],
@@ -96,6 +96,7 @@ before(async () => {
   const dsn = process.env.VEGA_V2_API_NODE_TEST_DSN;
   owner = new pg.Client({ connectionString: dsn });
   await owner.connect();
+  await owner.query(readFileSync(new URL("./passing-lineup.sql", import.meta.url), "utf8"));
   report.setup.postgres = (await owner.query("SHOW server_version")).rows[0].server_version;
   reader = createReader(dsn, { role: "vega_read", max: 1, idleSessionMs: 120_000 });
   await owner.query("UPDATE core.match_coverage SET lineups='ok' WHERE season_id=2025 AND match_id=1");
@@ -150,6 +151,14 @@ async function request(path, { headers = {}, database = reader, expected = 200, 
   }
   return { body, headers: response.headers, statements };
 }
+
+test("the passing triangle only connects team-mates on that match's sheet", { skip }, async () => {
+  const { rows } = await owner.query(`SELECT e.to_player_id FROM core.pass_network_edges e
+    WHERE e.season_id=2025 AND e.team_id=1 AND NOT EXISTS (
+      SELECT 1 FROM core.lineup_players l WHERE l.season_id=e.season_id AND l.match_id=e.match_id
+        AND l.team_id=e.team_id AND l.player_id=e.to_player_id)`);
+  assert.deepEqual(rows, []);
+});
 
 test("cold public read scenarios cover the club panels and cross-family reads", { skip }, async (t) => {
   for (const [path, verify, options] of scenarios) {
@@ -320,7 +329,7 @@ test("a corrected player photo reaches both passing and line-ups under their old
     const found = await request(lineups, { headers: { "if-none-match": reads[1].headers.etag } });
     assert.notEqual(found.headers.etag, reads[1].headers.etag);
     assert.deepEqual(dressed(found.body.data).map((r) => [r.player_id, r.image_url]).sort(),
-      [["p_aaaab1", updated], ["p_aaaab2", null], ["p_aaaab4", null]]);
+      [["p_aaaab1", updated], ["p_aaaab2", null], ["p_aaaab4", null], ["p_aaaab5", null]]);
   });
 });
 

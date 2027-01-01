@@ -435,6 +435,25 @@ class ScorePaceTest(unittest.TestCase):
         self.round(ad)
         self.assertEqual(len(self.pace_lines()), 3)
 
+    def test_the_log_tracks_changed_intervals_even_when_the_reason_is_unchanged(self):
+        ad = self.adapter(25)
+        first = self.round(ad, self.afternoon(unopened=2))
+        second = self.round(ad)
+        self.assertNotEqual(first["cold_cadence"], second["cold_cadence"])
+        self.assertEqual(len(self.pace_lines()), 2)
+        for line, profile in zip(self.pace_lines(), (first, second)):
+            self.assertIn(" pace=faster reason=none ", line)
+            self.assertIn(f" warm_s={round(profile['warm_cadence'])} cold_s={round(profile['cold_cadence'])} ", line)
+
+    def test_the_log_reports_the_intervals_after_overload_stretching(self):
+        profile = self.round(self.adapter(25, max_rpm=50))
+        self.assertGreater(profile["warm_cadence"], 35)
+        self.assertGreater(profile["cold_cadence"], 75)
+        self.assertIn(
+            f" warm_s={round(profile['warm_cadence'])} cold_s={round(profile['cold_cadence'])} ",
+            self.pace_lines()[-1],
+        )
+
     def test_the_days_calls_are_added_in_dynamodb_in_one_write(self):
         sent = []
 

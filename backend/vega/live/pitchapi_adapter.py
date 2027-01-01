@@ -1666,12 +1666,12 @@ class PitchApiLiveAdapter(LiveAdapter):
             return
         refused, warm, cold = self._spare_pace
         last = self._spare_logged
-        if last is None or last[0] != refused or now - last[1] >= SPARE_LOG_INTERVAL:
-            self._spare_logged = (refused, now)
+        if last is None or last[0] != self._spare_pace or now - last[1] >= SPARE_LOG_INTERVAL:
+            self._spare_logged = (self._spare_pace, now)
             self._prune_dispatch_window(now)
             self.log(
                 f"live provider=pitchapi outcome=score_pace pace={'usual' if refused else 'faster'} reason={refused or 'none'} share={self.spare_share} "
-                f"warm_s={round(warm)} cold_s={round(cold)} calls_minute={len(self._dispatch_times)} calls_day={self._spent_today()} "
+                f"warm_s={warm} cold_s={cold} calls_minute={len(self._dispatch_times)} calls_day={self._spent_today()} "
                 f"quota_left={'unknown' if self._spare_left is None else self._spare_left} fetch_ms={round(self._fetch_seconds * 1000)}"
             )
         self._spare_pace = None
@@ -1834,7 +1834,8 @@ class PitchApiLiveAdapter(LiveAdapter):
         cold_cad = cold_base
         bounded_overhead = min(float(max(0.0, probe_overhead_rpm)), self.max_rpm * 0.5)
         target_rpm = max(1.0, float(self.max_rpm) * OVERLOAD_TARGET_RATIO - bounded_overhead)
-        if self.spare_share and warm_in_play + cold_in_play > 0:
+        report_pace = self.spare_share and warm_in_play + cold_in_play > 0
+        if report_pace:
             refused = self._spare_refused(now)
             if refused is None:
                 # The shortest cadence that keeps all calls within the share, and within half of what the fetch threads
@@ -1857,7 +1858,6 @@ class PitchApiLiveAdapter(LiveAdapter):
                         if refused is None:
                             warm_cad, cold_cad = warm_try, cold_try
                         break
-            self._spare_pace = (refused, warm_cad, cold_cad)
         if eff_in_play > 0:
             hot_rpm = hot_in_play * (60.0 / hot_cad)
             warm_rpm = self._lane_rpm(warm_norm, warm_stop, warm_burst, warm_base, warm_cad)
@@ -1900,6 +1900,8 @@ class PitchApiLiveAdapter(LiveAdapter):
             in_play_rpm = hot_rpm + warm_rpm + cold_rpm
         else:
             in_play_rpm = 0.0
+        if report_pace:
+            self._spare_pace = (refused, round(warm_cad), round(cold_cad))
         # PL-42 (P1-6) / R4-P2-4: reserve Tier-1 SSE headroom whenever active streams exist, while keeping
         # >= 1 RPM unreserved whenever ANY Tier-2 due probe (503 or newly kicked-off scheduled match) needs a slot!
         stream_headroom_rpm = (

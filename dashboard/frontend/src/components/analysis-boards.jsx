@@ -87,7 +87,12 @@ export function SwapBoard({ season, out, position, own, club, limit = 12 }) {
     [...others, ...own.map((p) => ({ ...p, own: true }))].map((p) => [p.id, p]),
   );
   const all = [...(own.length ? mates || [] : []), ...(best || [])]
-    .filter((a) => known.has(a?.in?.id) && finite(a.estimate?.pointsPerSeason))
+    .filter(
+      (a) =>
+        known.has(a?.in?.id) &&
+        a.club?.id === club &&
+        finite(a.estimate?.pointsPerSeason),
+    )
     .map((a) => ({
       ...known.get(a.in.id),
       gain: a.estimate.pointsPerSeason,

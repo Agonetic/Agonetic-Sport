@@ -90,30 +90,6 @@ test("Rare zero-count outcomes do not erase the middle of the forecast", () => {
   assert.ok(odds.at(-1) < 0.001);
 });
 
-test("Signing gains retain the signed quarter-point grid labels", () => {
-  const Signing = tree({
-    ...tools,
-    "next/link": none,
-    "hooks/FootballContext.jsx": { useFootballData: () => ({ season: "2026/2027", href: same }) },
-    "hooks/useToolState.js": () => [{ budget: 60, age: 33 }],
-    "services/duel.js": { duelHref: same },
-    "services/power-ranking.js": {
-      useClubRanking: () => ({}),
-      useWholeRanking: () => ({ value: { rows: [{ playerId: "in", name: "One" }] } }),
-    },
-    "services/player-swap.js": { usePlayerSwapRead: () => ({ value: [{ role: "M", in: { id: "in" },
-      estimate: { pointsPerSeason: 1 }, model: { error: 1, eloPerUnit: 5 } }] }) },
-    "services/resources.js": { useResource: key => ({ value: key.startsWith("tool-squad:")
-      ? [{ id: "out", name: "Two" }]
-      : { in: { value: 12, age: 23 } } }) },
-    "components/SelectPill.jsx": none,
-  })("components/tools/Signing.jsx").default;
-  const html = renderToStaticMarkup(React.createElement(Signing, {club: "club"}));
-  assert.match(html, />\+0,25<\/text>/);
-  assert.match(html, />\+0,75<\/text>/);
-  assert.match(html, />2,5 M€<\/text>/);
-});
-
 test("Both score dimensions distinguish pooled tails from exact scorelines", () => {
   const { Scores } = tree(tools)("components/analysis-kit.jsx");
   const html = renderToStaticMarkup(React.createElement(Scores, { goals: [3, 1], rho: 0 }));

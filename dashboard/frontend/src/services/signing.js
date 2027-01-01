@@ -1,6 +1,9 @@
 // The signings worth looking at. Failure modes: docs/FAILURE_MODES_TOOLS.md § 6.
 import { ageOn, isoDate } from "./age.js";
 
+/** Recruter looks for regular outfield players at the selected club this season. */
+export const SIGNING_MINUTES = 450;
+
 /** One profile, whether read on its own or with the simulator's estimates. */
 export function sheet(data, today) {
   const born = isoDate(data?.birth_date),

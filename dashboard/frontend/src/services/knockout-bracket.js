@@ -146,6 +146,7 @@ export function attachNativeMatches(
   matches,
   nativeMatches,
   sameTeam = (a, b) => teamName(a) === teamName(b),
+  { exactDay = false } = {},
 ) {
   const collected = (nativeMatches || []).flatMap((match) => {
     const home = match.home_team || match.home,
@@ -175,7 +176,7 @@ export function attachNativeMatches(
       stage = fixtureStage(match.roundName);
     const found = collected.filter(
       (row) =>
-        Math.abs(row.at - at) <= DAY &&
+        Math.abs(row.at - at) <= (exactDay ? 0 : DAY) &&
         (!stage || !row.stage || stage === row.stage) &&
         ((sameTeam(row.home.name, match.home) &&
           sameTeam(row.away.name, match.away)) ||
@@ -728,7 +729,7 @@ function buildDomesticTie(
   stage,
   roundName,
   rawGames,
-  { isSeries = false } = {},
+  { competitionId, isSeries = false } = {},
 ) {
   const games = [...rawGames].sort((x, y) =>
     dateOrder(
@@ -764,7 +765,14 @@ function buildDomesticTie(
     };
   });
 
-  if (games.length === 1 && !isSeries) {
+  // MLS adopted best-of-three for the first round in 2023. Earlier knockouts were single games.
+  const series =
+    games.length === 3 ||
+    isSeries ||
+    (competitionId === "l_0eg6C9" &&
+      stage === "round16" &&
+      (!first.match.date || first.match.date >= "2023"));
+  if (games.length === 1 && !series) {
     const leg = legs[0];
     return {
       key,
@@ -782,7 +790,6 @@ function buildDomesticTie(
     };
   }
 
-  const series = games.length === 3 || isSeries;
   if (series) {
     const wins = [0, 0];
     for (const g of games) {
@@ -791,9 +798,6 @@ function buildDomesticTie(
       else if (side === 1) wins[1]++;
     }
     const decided = wins[0] >= 2 || wins[1] >= 2;
-    const allFinished = legs.every((l) => l.status === "finished");
-    const complete =
-      decided || (games.length >= 3 && allFinished && wins[0] !== wins[1]);
     // Drop unplayed Game 3s once a Best-of-3 series is already decided (e.g. 2-0 sweep in MLS Round 1).
     const shownLegs = decided
       ? legs.filter((l) => l.status === "finished")
@@ -807,9 +811,9 @@ function buildDomesticTie(
       homeImage: first.home.image_url || first.home.imageUrl,
       awayImage: first.away.image_url || first.away.imageUrl,
       roundName: STAGE_ROUND_NAME[stage] || roundName,
-      score: complete ? wins : null,
+      score: decided ? wins : null,
       penalties: null,
-      status: complete ? "finished" : "scheduled",
+      status: decided ? "finished" : "scheduled",
       legs: shownLegs,
       seriesFormat: "bo3",
     };
@@ -840,9 +844,6 @@ function buildDomesticTie(
     legs,
   };
 }
-
-// Domestic leagues whose specific knockout stage uses Best-of-3 series (even if all ties finish 2-0 with no Game 3).
-const BEST_OF_THREE_STAGES = { l_0eg6C9: new Set(["round16"]) };
 
 /**
  * Reconstruct a verified post-regular elimination tree when a league's playoffs carry no round_name
@@ -1152,18 +1153,16 @@ function reconstructUnlabelledPlayoffTies(cleanMatches, rounds, options = {}) {
       if (built) result.push(built);
     }
   }
-  const bo3Stages = BEST_OF_THREE_STAGES[options.competitionId];
   mainWaves.forEach((wave, wi) => {
     const stage = STAGE_ORDER[startIdx + wi];
-    const isSeries =
-      Boolean(bo3Stages?.has(stage)) || wave.some((t) => t.games.length === 3);
+    const isSeries = wave.some((t) => t.games.length === 3);
     for (const tie of wave) {
       const built = buildDomesticTie(
         `dom:${stage}:${tie.pairKey}`,
         stage,
         STAGE_ROUND_NAME[stage],
         tie.games,
-        { isSeries },
+        { isSeries, competitionId: options.competitionId },
       );
       if (built) result.push(built);
     }
@@ -1367,7 +1366,7 @@ function attachUnlabelledPlayoffMatches(namedItems, cleanMatches, rounds) {
 
 /** Split an unprefixed set of knockout items into chronological runs (gap >= 45 days with overlapping stages)
  *  and disjoint connected components (e.g. Serie B promotion Play-offs vs relegation Play-out). */
-function splitUnprefixedTies(items) {
+function splitUnprefixedTies(items, competitionId) {
   if (!items.length) return [];
   const sorted = [...items].sort((x, y) =>
     dateOrder(
@@ -1408,7 +1407,9 @@ function splitUnprefixedTies(items) {
     }
     const ties = [];
     for (const t of tiesMap.values()) {
-      const built = buildDomesticTie(t.key, t.stage, t.roundName, t.games);
+      const built = buildDomesticTie(t.key, t.stage, t.roundName, t.games, {
+        competitionId,
+      });
       if (built)
         ties.push({
           ...built,
@@ -1567,7 +1568,11 @@ export function domesticPlayoffBrackets(matches, rounds = {}, options = {}) {
           });
         }
         const ties = [...tiesMap.values()]
-          .map((t) => buildDomesticTie(t.key, t.stage, t.roundName, t.games))
+          .map((t) =>
+            buildDomesticTie(t.key, t.stage, t.roundName, t.games, {
+              competitionId: options.competitionId,
+            }),
+          )
           .filter(Boolean);
         if (ties.length)
           brackets.push({
@@ -1576,7 +1581,7 @@ export function domesticPlayoffBrackets(matches, rounds = {}, options = {}) {
             matches: ties,
           });
       } else {
-        brackets.push(...splitUnprefixedTies(items));
+        brackets.push(...splitUnprefixedTies(items, options.competitionId));
       }
     }
     // When one half of a two-tournament season is unprefixed ("Play-offs") and the other is prefixed

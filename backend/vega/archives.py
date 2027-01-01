@@ -689,6 +689,10 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                    WHERE kind='match' AND season_id=%s AND plan_sha256 IS NULL
                    AND archive_key=ANY(%s::text[]) LIMIT 1""", (start, feeds)).fetchone():
             raise ArchiveError(f"{label}: a retired goal-only sheet reappeared")
+        if competitions and conn.execute(
+                """SELECT 1 FROM ops.archive_removals WHERE kind='edition' AND season_id=%s
+                   AND archive_key=ANY(%s::text[]) LIMIT 1""", (start, [c["id"] for c in competitions])).fetchone():
+            raise ArchiveError(f"{label}: a retired archive edition reappeared")
         removed, held_rows, editions_out = loader.removals(label, competitions, matches, excluded, overlap,
                                                            {a["goal"]: a["result"] for a in data.get("absorbed") or []})
         if historic:
@@ -762,6 +766,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
     stored = goals_stored = events_stored = columns = None
     paired_goals = archive_goal_pairs.protected_keys()
     sequences = archive_repeated_goals.protected_keys()
+    displaced = archive_repeated_goals.displaced_keys(start, matches)
     verified_orders = None
     for position, (match, row) in enumerate(zip(matches, rows)):
         key, edition_id = match["key"], editions[match["competitionId"]]
@@ -784,7 +789,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         cup_final = known and archive_cup_finals.book()["sheets"].get(key)
         stage = known and archive_stages.book()["sheets"].get(key)
         round_id = None
-        if match.get("round") and key not in paired_goals and key not in sequences:
+        if match.get("round") and key not in paired_goals and key not in sequences and key not in displaced:
             round_id = rounds.get((edition_id, match["round"]))
             if round_id is None:
                 if write and not stage and not cup_final and not leg:
@@ -815,8 +820,19 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         # Keep both keys before side resolution can create or reassign a club.
         if not reason and key in paired_goals:
             reason = "reviewed_goal_pair"
-        if not reason and key in sequences:
+        if not reason and key in displaced:
             reason = "reviewed_goal_sequence"
+        if not reason and key in sequences:
+            # A replay must never replace a reviewed sequence. On a first
+            # load, however, there is no stored parent for a repair to update.
+            first = None
+            if not stored and not stored_editions and not removed and not editions_out:
+                comp = next(c for c in competitions if c["id"] == match["competitionId"])
+                first = archive_repeated_goals.first_import(loader, start, comp, match, row, provider_of(match), write)
+            if first is None:
+                reason = "reviewed_goal_sequence"
+            else:
+                match, row = first
         if not reason and key.startswith("g:") and key not in historical:
             existing = known and goal_rows(match, known[3], known[4])
             reason = archive_sides.replay_hold(match, before, loader, edition_id,

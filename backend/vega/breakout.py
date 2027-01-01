@@ -10,6 +10,8 @@ alongside the posterior mean and percentile.
 
 from math import erfc, sqrt
 
+from .transfermarkt_disputes import DISPUTED
+
 MODEL_VERSION = "breakout-v3"
 MIN_MINUTES = 270
 TOP_SHARE = 0.8
@@ -31,7 +33,7 @@ def exceedance_probability(observed_own, minutes, threshold, *, noise_minutes=PO
     return max(0.0, min(1.0, 0.5 * erfc(z)))
 
 
-_SOURCE_CTE = """
+_SOURCE_CTE = f"""
 pool AS (
   SELECT lv.player_id, lv.position AS role, lv.team_id, lv.universe, lv.eligible, lv.linked,
     lv.minutes, lv.own::float8 AS rate
@@ -44,6 +46,7 @@ pool AS (
     AND NOT EXISTS (SELECT 1 FROM agg.player_level WHERE season_id = %(season)s)
 ),
 linked_dob AS (
+  {DISPUTED}
   SELECT DISTINCT ON (i.entity_id) i.entity_id AS player_id, pp.birth_date
   FROM core.provider_ids i
   JOIN core.provider_players pp ON pp.provider = i.provider AND pp.provider_key = i.provider_key
@@ -51,8 +54,12 @@ linked_dob AS (
     AND i.provider IN ('transfermarkt', 'opta')
     AND pp.birth_date IS NOT NULL
     AND NOT EXISTS (
+      SELECT 1 FROM disputed d
+      WHERE i.provider = 'transfermarkt' AND d.entity_type = 'player' AND d.entity_id = i.entity_id
+    )
+    AND NOT EXISTS (
       SELECT 1 FROM ops.provider_links l
-      WHERE l.entity_type = 'player' AND l.provider = i.provider
+      WHERE i.provider = 'opta' AND l.entity_type = 'player' AND l.provider = i.provider
         AND l.provider_key = i.provider_key AND l.quarantined_at IS NOT NULL
     )
   ORDER BY i.entity_id, CASE i.provider WHEN 'transfermarkt' THEN 0 ELSE 1 END, i.provider_key

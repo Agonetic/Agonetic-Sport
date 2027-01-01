@@ -2902,7 +2902,8 @@ def stale_rankings(conn, *, include_award=True):
     stale = {s for (s,) in conn.execute(
         "SELECT season_id FROM agg.power_runs WHERE kind = 'players' AND status = 'published' AND method_version <> %s", (METHOD_VERSION,)
     ).fetchall()}
-    for season in partial_years(conn):
+    partials = partial_years(conn)
+    for season in partials:
         own, ranked, following, references = conn.execute(
             """WITH own AS (SELECT started_at, players FROM agg.power_runs
                             WHERE kind = 'players' AND season_id = %(season)s AND status = 'published' AND method_version = %(method)s
@@ -2920,5 +2921,5 @@ def stale_rankings(conn, *, include_award=True):
 
     from . import award
 
-    later = set(level.stale(conn)) | (set(award.stale(conn)) if include_award else set()) | {s for (s,) in conn.execute(NATION_STALE).fetchall()}
+    later = set(level.stale(conn, partials=partials)) | (set(award.stale(conn)) if include_award else set()) | {s for (s,) in conn.execute(NATION_STALE).fetchall()}
     return sorted(stale, reverse=True) + sorted(later - stale)

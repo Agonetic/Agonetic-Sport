@@ -1901,6 +1901,10 @@ def read_inputs(conn, season_id, reference_season):
            WHERE season_id = %s AND status = 'published' AND version = %s FOR SHARE""",
         (year, LEVEL_VERSION),
     ).fetchone()
+    # An earlier rule ranked partial award years (§47). That ranking is awaiting
+    # removal and must never feed the next year's level, in either publication order.
+    if previous and power.partial_year(conn, year):
+        previous = None
     run, prev_digest = previous or (None, "")
     if prev_digest is None:
         prev_digest = conn.execute("SELECT agg.level_cells_digest(%s::smallint, %s)", (year, LEVEL_VERSION)).fetchone()[0]
@@ -1990,16 +1994,20 @@ def keep_digest(conn, run):
             conn.execute("UPDATE agg.level_runs SET digest = agg.level_cells_digest(season_id, version) WHERE id = %s", (run,))
 
 
-def stale(conn):
+def stale(conn, *, partials=None):
     """Ranked years missing the current level or computed with different settings or
     previous-year inputs, oldest first. Repairs can change those inputs without a new run."""
     from psycopg.types.json import Jsonb
 
+    # A partial year follows the next full year's grades. The reverse dependency
+    # would send that year back to the stale step whenever a partial is cleared (§49s).
+    if partials is None:
+        partials = power.partial_years(conn)
     for (run,) in conn.execute(
         """SELECT prev.id FROM agg.level_runs own
            JOIN agg.level_runs prev ON prev.season_id = own.season_id - 1 AND prev.status = 'published' AND prev.version = own.version
-           WHERE own.status = 'published' AND own.version = %s AND prev.digest IS NULL
-           ORDER BY 1""", (LEVEL_VERSION,)).fetchall():
+           WHERE own.status = 'published' AND own.version = %s AND prev.digest IS NULL AND prev.season_id <> ALL(%s)
+           ORDER BY 1""", (LEVEL_VERSION, partials)).fetchall():
         keep_digest(conn, run)
     return [s for (s,) in conn.execute(
         """SELECT p.season_id FROM agg.power_runs p
@@ -2009,7 +2017,7 @@ def stale(conn):
              AND (
                own.id IS NULL
                OR own.settings IS DISTINCT FROM %(settings)s
-               OR coalesce(own.prev_digest, '') IS DISTINCT FROM
-                  CASE WHEN prev.id IS NULL THEN '' ELSE coalesce(prev.digest, agg.level_cells_digest(prev.season_id, prev.version)) END
+               OR (p.season_id - 1 <> ALL(%(partials)s) AND coalesce(own.prev_digest, '') IS DISTINCT FROM
+                   CASE WHEN prev.id IS NULL THEN '' ELSE coalesce(prev.digest, agg.level_cells_digest(prev.season_id, prev.version)) END)
              )
-           ORDER BY 1""", {"version": LEVEL_VERSION, "settings": Jsonb(SETTINGS)}).fetchall()]
+           ORDER BY 1""", {"version": LEVEL_VERSION, "settings": Jsonb(SETTINGS), "partials": partials}).fetchall()]

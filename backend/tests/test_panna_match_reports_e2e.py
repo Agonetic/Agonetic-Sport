@@ -204,6 +204,28 @@ class MatchReportsTest(OptaFilesCase):
         self.assertEqual(self.halves(mid), self.AFTER)
         self.assertIsNotNone(x(report_row, (mid,)).fetchone()[1])
 
+    def test_decision_between_report_selection_and_batch_does_not_consume_the_report(self):
+        from vega.panna import reconcile
+
+        mid = self.match("om", score=(1, 0))
+        self.sync(events=self.EVENTS)
+        self.read(self.provider())
+        run = reconcile._run_tx_with_retry
+
+        def intervene(*args, **kwargs):
+            self._dispute("reep", self.team[A], "99999")
+            return run(*args, **kwargs)
+
+        with mock.patch.object(reconcile, "_run_tx_with_retry", side_effect=intervene):
+            actual = mr.settle_match_reports(self.db)
+        self.assertEqual(actual["reports"], 0)
+        self.assertIsNone(self.db.execute("SELECT applied_at FROM ops.match_reports WHERE match_id=%s", (mid,)).fetchone()[0])
+        self.assertCountEqual(self.halves(mid), self.BEFORE)
+        self.db.execute("UPDATE ops.reep_links SET status='superseded' WHERE target_key='99999'")
+        self.assertEqual(mr.settle_match_reports(self.db)["reports"], 1)
+        self.assertEqual(self.halves(mid), self.AFTER)
+        self.assertEqual(mr.settle_match_reports(self.db)["reports"], 0)
+
     def test_disputed_reports_cannot_be_paired_by_one_opponent_or_repeated_results(self):
         x = self.db.execute
         days = [10, 17, 24]

@@ -294,6 +294,37 @@ class ArtworkCorrectionsTest(ArtworkTest):
                 report = self.run_pack(records=order, apply=False)
                 self.assertEqual(self.outcomes(report), {("team", "name:Union Alias"): "duplicate", ("team", "64125"): "linked"})
 
+    def test_22v_a_repeated_binding_has_one_winner_even_with_a_merged_alias(self):
+        self.x("INSERT INTO core.teams(id, name, country_code, is_national, merged_into) VALUES (7, 'Union SG', 'BEL', false, 1)")
+        self.x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team', 'open_matchday', 'name:Union Alias', 7)")
+        club = self.records[0]
+        alias = record("team", "open_matchday", "name:Union Alias", "Union SG", "BEL", self.files[club["display_sha256"]])
+        for order in ([club, club], [club, club, alias], [club, alias, club], [alias, club, club], [alias, alias, club]):
+            with self.subTest(keys=[r["resolve_using"]["key"] for r in order]):
+                plan = self.run_pack(records=order)
+                self.assertEqual(plan["counts"], {"linked": 1, "duplicate": len(order) - 1})
+                self.assertEqual([r["key"] for r in plan["records"] if r["outcome"] == "linked"], ["64125"])
+        self.assertIsNone(self.crest(1))
+        uploads = []
+        order = [alias, club, club]
+        linked = self.run_pack(records=order, apply=True, put=lambda *args: uploads.append(args))
+        self.assertEqual([r["outcome"] for r in linked["records_in_order"]], ["duplicate", "linked", "duplicate"])
+        self.assertIsNotNone(self.crest(1))
+        self.assertIsNone(self.crest(7))
+        self.assertEqual(self.run_pack(records=order, apply=True, put=lambda *args: uploads.append(args))["counts"],
+                         {"already_linked": 1, "duplicate": 2})
+        self.assertEqual(len(uploads), 1)
+
+    def test_22v_a_repeated_binding_does_not_hide_conflicts_or_missing_proof(self):
+        club = self.records[0]
+        unproved = dict(club, image_url="https://publisher.example/false.png")
+        for order in ([unproved, club], [club, unproved]):
+            plan = self.run_pack(records=order)
+            self.assertEqual(plan["counts"], {"linked": 1, "proof_missing": 1})
+        other = record("team", "uefa", "64125", "Union SG", "BEL", self.files[self.records[2]["display_sha256"]], image_url=UEFA)
+        self.assertEqual(self.run_pack(records=[club, other, club], apply=True)["counts"], {"manifest_conflict": 3})
+        self.assertIsNone(self.crest(1))
+
     def test_22w_a_binding_moved_during_the_upload_links_nothing(self):
         other = self.other()
         moved = other.execute("INSERT INTO core.teams(name, country_code, is_national) VALUES ('Airdrieonians', 'SCO', false) RETURNING id").fetchone()[0]

@@ -56,6 +56,7 @@ from .forecast import LEAGUE_PHASE_CUPS
 from .lineup import year_of
 from .panna.catalog import opta_position_id
 from .power import award_year, role_of
+from .rounds import assign as minimum_cost_assignment
 from .transfermarkt_disputes import DISPUTED
 
 METHOD = "probable-v3"  # the method the worker's step writes
@@ -378,46 +379,10 @@ def labels(formation, spots):
 
 
 def assign(val):
-    """The assignment that maximises Σ val[i][j], one column per row, each column once (rows <= columns): [each row's
-    column]. The Hungarian method, O(n² m), as the study's."""
-    n = len(val)
-    if not n:
+    """Maximise the slots' total worth, choosing a distinct column per row (rows ≤ columns)."""
+    if not len(val):
         return []
-    m = len(val[0])
-    inf = float("inf")
-    u, v, p, way = [0.0] * (n + 1), [0.0] * (m + 1), [0] * (m + 1), [0] * (m + 1)
-    for i in range(1, n + 1):
-        p[0], j0 = i, 0
-        minv, used = [inf] * (m + 1), [False] * (m + 1)
-        while True:
-            used[j0] = True
-            i0, delta, j1 = p[j0], inf, 0
-            row, ui = val[i0 - 1], u[i0]
-            for j in range(1, m + 1):
-                if not used[j]:
-                    cur = -row[j - 1] - ui - v[j]
-                    if cur < minv[j]:
-                        minv[j], way[j] = cur, j0
-                    if minv[j] < delta:
-                        delta, j1 = minv[j], j
-            for j in range(m + 1):
-                if used[j]:
-                    u[p[j]] += delta
-                    v[j] -= delta
-                else:
-                    minv[j] -= delta
-            j0 = j1
-            if p[j0] == 0:
-                break
-        while j0:
-            j1 = way[j0]
-            p[j0] = p[j1]
-            j0 = j1
-    out = [None] * n
-    for j in range(1, m + 1):
-        if p[j]:
-            out[p[j] - 1] = j - 1
-    return out
+    return minimum_cost_assignment([[-worth for worth in row] for row in val])
 
 
 class RoleShares:

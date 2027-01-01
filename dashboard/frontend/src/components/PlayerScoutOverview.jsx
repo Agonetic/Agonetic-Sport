@@ -2236,6 +2236,23 @@ function bestOf(values) {
   return known.length ? Math.max(...known) : null;
 }
 
+function percentileCells(columns, values) {
+  const best = bestOf(values);
+  return values.map((value, index) => (
+    <td
+      key={columns[index].id}
+      className={s.num}
+      style={
+        value != null && value === best
+          ? { color: "var(--ink-strong)", fontWeight: 700 }
+          : undefined
+      }
+    >
+      {value ?? "—"}
+    </td>
+  ));
+}
+
 function PercentileTable({ columns, keys }) {
   const { t, td, lang } = useI18n();
   const glossary = useGlossary(lang);
@@ -2260,7 +2277,6 @@ function PercentileTable({ columns, keys }) {
           <tbody>
             {keys.map((key) => {
               const values = columns.map((column) => column.values[key]);
-              const best = bestOf(values);
               const displayLabel = localizedLabel(key, t, td);
               return (
                 <tr key={key}>
@@ -2271,19 +2287,7 @@ function PercentileTable({ columns, keys }) {
                       label={displayLabel}
                     />
                   </th>
-                  {values.map((value, index) => (
-                    <td
-                      key={columns[index].id}
-                      className={s.num}
-                      style={
-                        value != null && value === best
-                          ? { color: "var(--ink-strong)", fontWeight: 700 }
-                          : undefined
-                      }
-                    >
-                      {value ?? "—"}
-                    </td>
-                  ))}
+                  {percentileCells(columns, values)}
                 </tr>
               );
             })}
@@ -2312,7 +2316,6 @@ function SideBySide({ profile, cohorts, columns }) {
   const averages = columns.map((column) =>
     averageScore(shared.map((key) => column.values[key])),
   );
-  const best = bestOf(averages);
   return (
     <section className={`${s.block} ${s.tableCard}`}>
       <div className="table-scroll">
@@ -2409,19 +2412,7 @@ function SideBySide({ profile, cohorts, columns }) {
                   {td("player.scompare.avgRow")}
                 </Term>
               </th>
-              {averages.map((value, index) => (
-                <td
-                  key={columns[index].id}
-                  className={s.num}
-                  style={
-                    value != null && value === best
-                      ? { color: "var(--ink-strong)", fontWeight: 700 }
-                      : undefined
-                  }
-                >
-                  {value ?? "—"}
-                </td>
-              ))}
+              {percentileCells(columns, averages)}
             </tr>
           </tbody>
         </table>

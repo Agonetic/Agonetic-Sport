@@ -106,22 +106,15 @@ export function speedZones(metrics) {
     sprinting = get("sprinting"),
     walking = get("walking");
   if (distance == null || running == null || sprinting == null) return null;
-  if (walking != null) {
-    const rest = Math.max(0, distance - running - sprinting - walking);
-    const zones = [
-      { label: "Sprint", value: sprinting },
-      { label: "Course", value: running },
-      { label: "Marche", value: walking },
-    ];
-    if (rest > 0) zones.push({ label: "Reste de la distance", value: rest });
-    return zones;
-  }
-  const rest = Math.max(0, distance - running - sprinting);
-  return [
+  const rest = Math.max(0, distance - running - sprinting - (walking ?? 0));
+  const zones = [
     { label: "Sprint", value: sprinting },
     { label: "Course", value: running },
-    { label: "Reste de la distance", value: rest },
   ];
+  if (walking != null) zones.push({ label: "Marche", value: walking });
+  if (walking == null || rest > 0)
+    zones.push({ label: "Reste de la distance", value: rest });
+  return zones;
 }
 
 /* ---------------------------------------------------------- match load */

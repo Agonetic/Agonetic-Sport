@@ -3,7 +3,7 @@
  * formats a club's season: what only needs to know its league (report-data.js, through club-league.js) imports none of
  * that.
  */
-import { fixtureSides } from "./club-fixtures.js";
+import { fixtureSides } from "./fixture-result.js";
 
 const cache = new WeakMap();
 

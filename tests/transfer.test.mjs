@@ -57,3 +57,42 @@ test("TR-5 without the plan the page asks for the open example, never for a play
   assert.match(code, /open && player\s*\? `signing\?player=/);
   assert.equal(code.match(/signing\?player=/g).length, 1);
 });
+
+import { openPage } from "./support/drive-component.mjs";
+import { tree } from "./support/render-tree.mjs";
+
+test("TR-4 the map title follows the first available metric even with a partial fit", async t => {
+  const data = {
+    player: { team: { name: "From" } }, clubs: [{ id: "c", name: "To", z: 0 }],
+    best: "c", fee: [0, 0, 0], dots: {}, stats: [], ideas: [], leagues: [],
+  };
+  const labels = {
+    "transfer.chance": "Playing time", "transfer.map.goals": "Play or score",
+    "transfer.map.passes": "Play or pass", "transfer.map.key_passes": "Play or create",
+    "transfer.stat.goals": "Goals", "transfer.stat.passes": "Passes", "transfer.stat.key_passes": "Key passes",
+    "transfer.stat.shots": "Shots", "transfer.stat.box_touches": "Touches in the box",
+  };
+  const { default: Transfer } = tree({
+    "i18n/I18nProvider.jsx": { useI18n: () => ({ t: String }) },
+    "i18n/tools.js": { useTools: () => ({ tl: key => labels[key] ?? key }) },
+    "hooks/useAccess.js": { useAccess: () => "open" },
+    "hooks/useCrestColours.js": () => ({}), "hooks/useBoxWidth.js": () => [],
+    "hooks/useToolState.js": () => [{ joueur: "p", club: "c", prix: 0 }, () => {}],
+    "hooks/useStaticRender.js": { useHydrated: () => true },
+    "services/resources.js": { useResource: () => ({ value: data }) },
+    "components/ToolView.jsx": () => null, "components/UI.jsx": {}, "components/PlanGate.jsx": {},
+    "components/ClubPicker.jsx": {}, "components/IfOld.jsx": () => null,
+    "components/SelectPill.jsx": () => null, "components/analysis-kit.jsx": {},
+  })("components/tools/Transfer.jsx");
+  const tool = await openPage(t).mount(Transfer().props.children[1].props.children.type);
+  const heading = () => tool.find(el => el.props.aside).props.title;
+  assert.equal(heading(), "Playing time");
+  for (const [stat, text] of [
+    ["goals", "Play or score"], ["passes", "Play or pass"], ["key_passes", "Play or create"],
+    ["shots", "Shots"], ["box_touches", "Touches in the box"],
+  ]) {
+    data.stats = [stat, "passes"];
+    await tool.render({});
+    assert.ok(heading().includes(text), heading());
+  }
+});

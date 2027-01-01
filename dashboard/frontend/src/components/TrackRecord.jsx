@@ -8,7 +8,7 @@ import { useFootballData } from "../hooks/FootballContext.jsx";
 import { useTools } from "../i18n/tools.js";
 import { siteFile } from "../services/again.js";
 import { track } from "../services/forecast-track.js";
-import { previewChances } from "../services/cup-matches.js";
+import { above99, previewChances } from "../services/cup-matches.js";
 import { useResource } from "../services/resources.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { ToolButton } from "./ToolLink.jsx";
@@ -36,10 +36,9 @@ export default function TrackRecord({ match, forecast, onBench }) {
         <div data-track-record="">
           <dt>
             {tl("track.said", {
-              said:
-                chance > 0.995 && chance < 1
-                  ? "> " + percent(0.99)
-                  : percent(Math.round(chance * 100) / 100),
+              said: above99(chance)
+                ? "> " + percent(0.99)
+                : percent(Math.round(chance * 100) / 100),
             })}
           </dt>
           <dd>

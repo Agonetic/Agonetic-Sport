@@ -45,6 +45,7 @@ const HEIGHT = 430;
 
 /** What a direction of the map means: its two heaviest measures, at each end. */
 function ends(axis, tl) {
+  if (!axis.share) return [];
   const top = Object.entries(axis.weights)
     .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
     .slice(0, 2);
@@ -60,7 +61,9 @@ function Field({ map, me, close, league, onPick, colour }) {
   const { clubs, axes } = map,
     range = (key) => {
       const v = clubs.map((c) => c[key]);
-      return [Math.min(...v), Math.max(...v)];
+      const min = Math.min(...v),
+        max = Math.max(...v);
+      return min === max ? [-1, 1] : [min, max];
     },
     [xa, xb] = range("x"),
     [ya, yb] = range("y"),
@@ -70,7 +73,7 @@ function Field({ map, me, close, league, onPick, colour }) {
     most = Math.max(...clubs.map((c) => Math.abs(c.level)));
   return (
     <>
-      <p className="tool-end">↑ {top}</p>
+      {top && <p className="tool-end">↑ {top}</p>}
       <Chart
         height={HEIGHT}
         fill
@@ -99,9 +102,10 @@ function Field({ map, me, close, league, onPick, colour }) {
                     league !== "all" && c.club.league?.id !== league && !on
                       ? 0.16
                       : 1,
-                  "--glow": colour
-                    ? `color-mix(in srgb,var(--an-${c.level > 0 ? "plus" : "minus"}) ${Math.round((90 * Math.abs(c.level)) / most)}%,transparent)`
-                    : "transparent",
+                  "--glow":
+                    colour && most
+                      ? `color-mix(in srgb,var(--an-${c.level > 0 ? "plus" : "minus"}) ${Math.round((90 * Math.abs(c.level)) / most)}%,transparent)`
+                      : "transparent",
                 }}
                 onClick={() => onPick(id)}
               >
@@ -138,7 +142,7 @@ function Field({ map, me, close, league, onPick, colour }) {
           );
         }}
       </Chart>
-      <p className="tool-end">↓ {bottom}</p>
+      {bottom && <p className="tool-end">↓ {bottom}</p>}
       <p className="tool-end" data-across="">
         <span>← {left}</span>
         <span>{right} →</span>
@@ -157,10 +161,10 @@ function useClubs(season) {
     own = useReferential(!kept.value && kept.error ? FIVE : null);
   const entries = useMemo(
     () =>
-      kept.value || (own.status === "ready" ? styleEntries(own.value) : null),
+      kept.value ||
+      (own.status === "ready" ? styleEntries(own.value, FIVE) : null),
     [kept.value, own.status, own.value],
   );
-  // Nothing from the site nor from the API: both are asked again.
   return { entries, retry: own.status === "error" ? own.retry : null };
 }
 
@@ -179,7 +183,7 @@ function AtlasTool({ read }) {
     [read.entries],
   );
   if (read.retry) return <ToolFailed onRetry={read.retry} />;
-  if (read.entries && !map) return <Empty>{tl("tool.failed")}</Empty>;
+  if (read.entries && !map) return <Empty>{t("ui.noData")}</Empty>;
   if (!map) return <Skeleton label={t("ui.loading")} lines={12} />;
   const clubs = [...map.clubs].sort(
       (a, b) => b.level - b.due - (a.level - a.due),
@@ -189,7 +193,7 @@ function AtlasTool({ read }) {
       [...map.clubs].sort((a, b) => b.level - a.level)[0],
     close = map.near(me.club.id, 4),
     ranked = [...clubs.slice(0, 5), ...clubs.slice(-5)],
-    far = Math.max(...ranked.map((c) => Math.abs(c.level - c.due))),
+    far = Math.max(...ranked.map((c) => Math.abs(c.level - c.due))) || 1,
     x = scale(-far, far, 0, 100);
   return (
     <>

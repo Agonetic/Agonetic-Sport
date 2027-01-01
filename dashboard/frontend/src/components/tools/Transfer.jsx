@@ -683,9 +683,11 @@ function Tool() {
               </section>
               <Card
                 title={
-                  axis
-                    ? tl(`transfer.map.${data.stats[0]}`)
-                    : tl("transfer.chance")
+                  !axis
+                    ? tl("transfer.chance")
+                    : ["goals", "passes", "key_passes"].includes(data.stats[0])
+                      ? tl(`transfer.map.${data.stats[0]}`)
+                      : `${tl("transfer.chance")} · ${axis} / 90 min`
                 }
                 aside={
                   <Segments

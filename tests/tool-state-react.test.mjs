@@ -217,3 +217,13 @@ test("choosing less bold forecasts moves a vanished band to an actual plotted po
   const headline = tool.find(el => el.props.items?.[0]?.to === "record-curve").props.items[0].value;
   assert.equal(headline, `${format.percent(selected.said)} → ${format.percent(selected.happened)}`);
 });
+
+test("the calibration legend distinguishes single intervals from the overall result", async t => {
+  const tool = await accuracy(t, "");
+  const caption = () => tool.find(el => el.props.className === "an-card").props.children;
+  assert.match(String(caption()), /record\.intervals/);
+  assert.match(String(caption()), /record\.(true|off)/);
+  await tool.fire(el => el.type === "input", "onChange", { target: { value: "160" } });
+  assert.match(String(caption()), /record\.intervals/);
+  assert.doesNotMatch(String(caption()), /record\.(true|off)/);
+});

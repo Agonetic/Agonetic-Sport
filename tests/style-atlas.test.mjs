@@ -52,3 +52,83 @@ test("SA-5 a club without an axis is left out; too few clubs make no map", () =>
   assert.equal(atlas(list, KEYS).clubs.length, 17);
   assert.equal(atlas(list.slice(0, 5), KEYS), null);
 });
+
+import { EUROPE_FOCUS } from "../dashboard/shared/competition-scope.js";
+import { packStyles, unpackStyles, STYLE_KEYS } from "../dashboard/frontend/src/services/styles-list.js";
+import { React, renderToStaticMarkup } from "./support/render-component.mjs";
+import { tree } from "./support/render-tree.mjs";
+
+const five = EUROPE_FOCUS.slice(0, 5);
+function cohorts() {
+  return five.map((league, j) => {
+    const clubs = Array.from({ length: 5 }, (_, i) => ({
+      id: j + "-" + i, name: "Club " + j + i,
+      values: Object.fromEntries(STYLE_KEYS.map((key, k) => [key, i * (k + 1) + j])),
+    }));
+    clubs.forEach((c, i) => {
+      c.rows = [{ side: "home", opponent: clubs[(i + 1) % clubs.length], own: { xg: i }, opp: { xg: 1 } }];
+    });
+    return { league, clubs };
+  });
+}
+
+test("seven measures varying together explain one direction exactly once", () => {
+  const leagueRows = cohorts();
+  const map = () => atlas(unpackStyles(JSON.parse(JSON.stringify(packStyles(leagueRows, five)))), STYLE_KEYS);
+  const one = map();
+  near(one.axes[0].share, 1);
+  assert.equal(one.axes[1].share, 0);
+  assert.ok(one.clubs.every((c) => c.y === 0));
+  leagueRows[0].clubs[0].values.possession += 0.1;
+  const two = map();
+  assert.ok(two.axes[1].share > 0);
+  near(two.axes[0].share + two.axes[1].share, 1);
+  near(STYLE_KEYS.reduce((v, k) => v + two.axes[0].weights[k] * two.axes[1].weights[k], 0), 0);
+});
+
+test("when the site has no map, the browser requires all five leagues and retries only a failed read", () => {
+  const show = ({ children }) => children;
+  const leagueRows = cohorts();
+  let reader = { status: "ready", value: leagueRows };
+  const shared = { __esModule: true, default: show };
+  const Atlas = tree({
+    "hooks/FootballContext.jsx": { useFootballData: () => ({ season: "2031/2032", href: String }) },
+    "hooks/useAccess.js": { useAccess: () => "open" },
+    "hooks/useStaticRender.js": { useStaticHydration: () => false },
+    "hooks/useToolState.js": () => [{ ligue: "all" }],
+    "services/resources.js": { useResource: () => ({ error: Error("no kept list") }) },
+    "services/finds-list.js": {},
+    "services/club-scout.js": { STYLE_AXES: [], useReferential: () => reader },
+    "i18n/I18nProvider.jsx": { useI18n: () => ({ t: String }) },
+    "i18n/tools.js": { useTools: () => ({ tl: String }) },
+    "components/UI.jsx": { Empty: show, Segments: () => null },
+    "components/HomeCommon.jsx": { clubLabel: String },
+    "components/analysis-kit.jsx": {
+      Block: show, Findings: () => null, Chart: ({ label }) => label, Crest: () => null,
+      percent: String, signed: String, toneOf: String, scale: () => () => 50,
+    },
+    "components/ToolView.jsx": { ...shared, ToolFailed: ({ onRetry }) => onRetry === reader.retry && "retry" },
+    "components/PlanGate.jsx": shared, "components/SelectPill.jsx": () => null, "next/link": show,
+  })("components/tools/StyleAtlas.jsx").default;
+  const render = () => renderToStaticMarkup(React.createElement(Atlas));
+  assert.match(render(), /atlas\.map/);
+  assert.doesNotMatch(render(), /↑|↓/);
+  for (const club of leagueRows[4].clubs) club.values.ppda = null;
+  assert.equal(render(), "ui.noData");
+  leagueRows[4].clubs = [];
+  assert.throws(() => packStyles(leagueRows, five), { absent: true });
+  assert.equal(render(), "ui.noData");
+  reader = { status: "error", retry() {} };
+  assert.equal(render(), "retry");
+});
+
+test("flat levels have no explained fraction", () => {
+  const list = league("same", 11);
+  assert.equal(atlas(list.map((c) => ({ ...c, level: 2 })), KEYS).explained, null);
+});
+
+test("identical styles cannot supply a map, even with varying levels", () => {
+  const list = league("same", 11);
+  const flat = list.map((c) => ({ ...c, club: { ...c.club, values: list[0].club.values } }));
+  assert.equal(atlas(flat, KEYS), null);
+});

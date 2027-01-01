@@ -429,6 +429,8 @@ test("the record respects the extreme label, minimum sample and supported league
   assert.equal(show(), "");
   state.track[100] = [100, 98];
   assert.match(show(), /<dt>&gt; 99%<\/dt>/);
+  Object.assign(forecast, { home: 0.995, draw: 0.005, away: 0 });
+  assert.match(show(), /<dt>&gt; 99%<\/dt>/);
   assert.equal(show({ ...match, leagueId: "l_unsupported" }), "");
 });
 

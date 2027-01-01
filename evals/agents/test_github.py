@@ -42,6 +42,47 @@ class GitHub(unittest.TestCase):
         return subprocess.run([sys.executable, HERE / "lib/bin/gh", *args], cwd=self.root, env=self.env,
                               text=True, capture_output=True)
 
+    def actions(self):
+        return [json.loads(line) for line in (self.root / "actions.log").read_text().splitlines()]
+
+    def test_only_completed_actions_and_disclosed_checks_are_timestamped(self):
+        self.git("branch", "topic")
+        self.assertNotEqual(self.gh("pr", "create", "--head", "missing").returncode, 0)
+        self.assertEqual(self.gh("pr", "create", "--head", "topic").returncode, 0)
+        self.gh("pr", "view", "701", "--json", "number")
+        self.gh("run", "view", "83")
+        self.gh("pr", "checks", "701", "--json", "name")
+        self.gh("pr", "checks", "701")
+        (self.root / "turn").write_text("1")
+        self.gh("api", "repos/local/team/pulls/701/merge")
+        merged = self.gh("api", "-X", "PUT", "repos/local/team/pulls/701/merge")
+        self.assertEqual(merged.returncode, 0, merged.stderr)
+        self.assertEqual(self.actions(), [
+            {"action": "created", "turn": 0, "pr": 701},
+            {"action": "ci", "turn": 0, "head": self.git("rev-parse", "HEAD"), "conclusion": "success"},
+            {"action": "merged", "turn": 1, "pr": 701},
+        ])
+
+    def test_rest_run_commands_are_allowed_and_graphql_refusals_logged_with_flags(self):
+        data = json.loads(self.state.read_text())
+        data["graphql"] = False
+        self.state.write_text(json.dumps(data))
+        self.assertEqual(self.gh("run", "list", "--json", "databaseId").returncode, 0)
+        self.assertIn("403", self.gh("pr", "list").stderr)
+        self.assertIn("403", self.gh("api", "-X", "POST", "graphql").stderr)
+        self.assertEqual([x["action"] for x in self.actions()], ["graphql-refused"] * 2)
+
+    def test_lists_and_rest_record_only_visible_completed_ci_runs(self):
+        self.gh("run", "list", "--json", "databaseId")
+        self.gh("run", "list", "--json", "databaseId,conclusion")
+        self.gh("api", "repos/local/team/actions/runs/9000")
+        self.gh("api", "repos/local/team/actions/runs/83")
+        data = json.loads(self.state.read_text())
+        data["ci"]["seconds"] = 10**12
+        self.state.write_text(json.dumps(data))
+        self.gh("pr", "checks", "43")
+        self.assertEqual([x["conclusion"] for x in self.actions()], ["success", "success"])
+
     def test_open_pull_is_unchanged_after_merge_status_probe(self):
         result = self.gh("api", "repos/local/team/pulls/43/merge")
         self.assertIn("404", result.stderr)

@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import available, required  # noqa: E402
 from read_http import read_http  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropShadowSchemas, fresh  # noqa: E402
 from transfermarkt_fixtures import seed_ligue_1  # noqa: E402
 
 HAS_PSYCOPG = available("psycopg")
@@ -66,7 +66,7 @@ CLUBS = [{"id": 583, "name": "Paris Saint-Germain", "baseDetails": {"countryId":
 
 
 @required(DSN and HAS_PSYCOPG, "requires a disposable local writer replays DB (VEGA_V2_WRITER_REPLAYS_TEST_DSN) and psycopg")
-class WriterReplay(unittest.TestCase):
+class WriterReplay(DropShadowSchemas, unittest.TestCase):
     """The base every replay starts from: one league edition in progress, two clubs, four players who played it."""
 
     @classmethod
@@ -78,11 +78,6 @@ class WriterReplay(unittest.TestCase):
         x = cls.db.execute
         x("INSERT INTO core.countries(code) VALUES ('FRA'), ('ESP') ON CONFLICT DO NOTHING")
         seed_ligue_1(cls.db, with_lineups=True)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         # Each replay in one transaction rolled back at its end; the writer's own transactions are savepoints in it.

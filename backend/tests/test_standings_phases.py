@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prerequisites import required  # noqa: E402
 from vega import sources  # noqa: E402
 from vega.sources import SourceError, sportscore  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropShadowSchemas, fresh  # noqa: E402
 
 try:
     import psycopg
@@ -125,7 +125,7 @@ class ReplayedRules(unittest.TestCase):
 
 
 @required(DSN and psycopg and NODE_READY, "requires VEGA_V2_CLASSEMENTS_TEST_DSN, psycopg, node and backend/api/node_modules")
-class VeikkausliigaPhases(unittest.TestCase):
+class VeikkausliigaPhases(DropShadowSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -133,11 +133,6 @@ class VeikkausliigaPhases(unittest.TestCase):
             raise RuntimeError("dedicated local test DB required")
         cls.db = fresh(DSN)
         build(cls.db)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def test_43a_the_captured_answer_is_refused_and_the_stored_rows_stay(self):
         from vega.store import connect_local

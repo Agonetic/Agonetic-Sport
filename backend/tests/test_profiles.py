@@ -4,7 +4,7 @@ import os, sys, unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
-from template_base import fresh
+from template_base import FreshEmpty
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -18,7 +18,7 @@ DSN = os.environ.get("VEGA_V2_PROFILES_TEST_DSN")
 @unittest.skipUnless(
     DSN and psycopg, "requires disposable local profile DB and psycopg"
 )
-class ProfileTest(unittest.TestCase):
+class ProfileTest(FreshEmpty, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -27,20 +27,10 @@ class ProfileTest(unittest.TestCase):
             or target.path != "/vega_v2_profiles_test"
         ):
             raise RuntimeError("dedicated local profile DB required")
-        from vega.store import connect_local, Store
+        from vega.store import Store
 
-        cls.db = connect_local(DSN)
-        if not cls.db.execute(
-            "SELECT to_regnamespace('core') IS NULL AND to_regnamespace('agg') IS NULL AND to_regnamespace('ops') IS NULL"
-        ).fetchone()[0]:
-            raise RuntimeError("test DB must be empty")
-        cls.db = fresh(DSN, cls.db)
+        cls.fresh_empty(DSN)
         cls.store = Store(cls.db)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.tx = self.db.transaction(force_rollback=True)

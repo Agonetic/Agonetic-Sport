@@ -1,10 +1,15 @@
 import os, sys, unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+if __package__:
+    from .template_base import rollback_database
+else:
+    from template_base import rollback_database
+
 from vega.jobs import (
     enqueue,
     enqueue_or_accelerate,
@@ -56,19 +61,10 @@ class CadenceTests(unittest.TestCase):
 class QueueTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if (
-            target.hostname not in ("localhost", "127.0.0.1", "::1")
-            or target.path != "/vega_v2_jobs_test"
-        ):
-            raise RuntimeError("dedicated local jobs test DB required")
-        cls.db = psycopg.connect(DSN)
-        if not cls.db.execute(
-            "SELECT to_regnamespace('core') IS NULL AND to_regnamespace('agg') IS NULL AND to_regnamespace('ops') IS NULL"
-        ).fetchone()[0]:
-            raise RuntimeError("test DB must be empty")
-        for name in ("001_core.sql", "002_aggregates.sql", "003_ops.sql", "332_fetch_provider_retry.sql"):
-            cls.db.execute((ROOT / "sql" / name).read_text(encoding="utf-8"))
+        cls.db = rollback_database(
+            cls, DSN, "vega_v2_jobs_test", "dedicated local jobs test DB required",
+            "332_fetch_provider_retry.sql",
+        )
         cls.db.execute(
             "INSERT INTO core.seasons(id,label) VALUES(2025,'2025/2026')"
         )
@@ -79,11 +75,6 @@ class QueueTests(unittest.TestCase):
         cls.db.execute(
             "INSERT INTO core.matches(id,competition_season_id,season_id,source) VALUES(1,1,2025,'pitchapi')"
         )
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.rollback()
-        cls.db.close()
 
     def setUp(self):
         self.db.execute("SAVEPOINT test_case")

@@ -19,6 +19,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 from vega import sources
 from vega.sources import SourceError, sportscore
 
+from template_base import DropSchemas, fresh
+
 try:
     import psycopg
 except ImportError:
@@ -72,10 +74,9 @@ class GH432SportScoreUnitTests(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
-class GH432StandingsDatabaseTests(unittest.TestCase):
+class GH432StandingsDatabaseTests(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from template_base import fresh
         from vega.store import Store
 
         target = urlparse(DSN)
@@ -85,11 +86,6 @@ class GH432StandingsDatabaseTests(unittest.TestCase):
         with cls.db.transaction():
             Store(cls.db).season("2021/2022")
             Store(cls.db).season("2026/2027")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.enterContext(self.db.transaction(force_rollback=True))

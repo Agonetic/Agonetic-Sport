@@ -36,6 +36,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from cli_signals import run_cli  # noqa: E402
+from live_samples import empty_replay  # noqa: E402
 from template_base import fresh  # noqa: E402
 
 DSN = os.environ.get("VEGA_V2_LIVE_TEST_DSN")
@@ -2411,11 +2412,7 @@ deploy_live_stack
             "V2_LIVE_WAIT_ROLLOVER": "1", "V2_LIVE_ROLLOVER_WAIT_SECONDS": "3", "V2_LIVE_ROLLOVER_POLL_SECONDS": "0.05",
             "VEGA_EMF_METRICS": "1",
         }
-        import tempfile
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-            json.dump({"provider": "pitchapi", "fixtures": [], "snapshots": {}}, tf)
-            feed_path = tf.name
-        try:
+        with empty_replay(provider="pitchapi") as feed_path:
             out = io.StringIO()
             t0 = time.monotonic()
             with contextlib.redirect_stdout(out):
@@ -2430,8 +2427,6 @@ deploy_live_stack
             self.assertGreaterEqual(db_connects[0] - t0, 0.15, "Must wait for old lease release BEFORE connecting to RDS")
             self.assertLess(elapsed, 2.0)
             self.assertIn("RolloverGapSeconds", out.getvalue())
-        finally:
-            os.unlink(feed_path)
 
     def test_PL50_P2_7_upgrade3_competition_tier_allocator_hysteresis_and_suspended_excluded(self):
         base = _utc()
@@ -2884,33 +2879,29 @@ deploy_live_stack
                 return True
             return orig_step(self_ing)
 
-        import tempfile
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-            json.dump({"provider": "pitchapi", "fixtures": [], "snapshots": {}}, tf)
-            feed_path = tf.name
-        try:
-            env = {
-                "V2_LIVE_PROVIDER": "replay", "V2_LIVE_EXPOSURE": "public", "V2_LIVE_EVENTS_HTTP": "example.test",
-                "V2_DATABASE_URL": STREAM_DSN,
-                "V2_LIVE_STATE_TABLE": "s", "V2_LIVE_EVENTS_TABLE": "e", "V2_LIVE_STATS_TABLE": "t",
-            }
-            out = io.StringIO()
-            with patch.object(ing_mod, "AppSyncPublisher", make_pub), patch.object(ing_mod.Ingestor, "step", scripted_step), contextlib.redirect_stdout(out):
-                rc = run_cli(ing_mod.main,
-                    ["--replay", feed_path, "--until-idle", "--interval", "0.01"],
-                    env=env,
-                    store_factory=lambda _: store,
-                    connect_fn=lambda url: None,
-                    schedule_guard_factory=lambda _: None,
-                )
-            gate.set()
-            self.assertEqual(rc, 0, out.getvalue())
-            self.assertNotIn("/live/match/m-r4d002", sent, f"R3-P1-1: queued broadcast must be dropped after round-2 lease loss; got {sent}")
-        finally:
-            gate.set()
-            for p in pub_ref:
-                p.close(timeout=0.5)
-            os.unlink(feed_path)
+        with empty_replay(provider="pitchapi") as feed_path:
+            try:
+                env = {
+                    "V2_LIVE_PROVIDER": "replay", "V2_LIVE_EXPOSURE": "public", "V2_LIVE_EVENTS_HTTP": "example.test",
+                    "V2_DATABASE_URL": STREAM_DSN,
+                    "V2_LIVE_STATE_TABLE": "s", "V2_LIVE_EVENTS_TABLE": "e", "V2_LIVE_STATS_TABLE": "t",
+                }
+                out = io.StringIO()
+                with patch.object(ing_mod, "AppSyncPublisher", make_pub), patch.object(ing_mod.Ingestor, "step", scripted_step), contextlib.redirect_stdout(out):
+                    rc = run_cli(ing_mod.main,
+                        ["--replay", feed_path, "--until-idle", "--interval", "0.01"],
+                        env=env,
+                        store_factory=lambda _: store,
+                        connect_fn=lambda url: None,
+                        schedule_guard_factory=lambda _: None,
+                    )
+                gate.set()
+                self.assertEqual(rc, 0, out.getvalue())
+                self.assertNotIn("/live/match/m-r4d002", sent, f"R3-P1-1: queued broadcast must be dropped after round-2 lease loss; got {sent}")
+            finally:
+                gate.set()
+                for p in pub_ref:
+                    p.close(timeout=0.5)
 
     def test_R5_P2_1_rollover_ready_handshake_eliminates_blackout_and_keeps_disabled_immediate(self):
         from vega.live import ingestor as ing_mod
@@ -2975,11 +2966,7 @@ deploy_live_stack
                 time.sleep(0.02)
         t_inc = threading.Thread(target=incumbent_watcher, daemon=True)
         t_inc.start()
-        import tempfile
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-            json.dump({"provider": "pitchapi", "fixtures": [], "snapshots": {}}, tf)
-            feed_path = tf.name
-        try:
+        with empty_replay(provider="pitchapi") as feed_path:
             env = {
                 "V2_LIVE_PROVIDER": "replay", "V2_LIVE_EXPOSURE": "off", "V2_DATABASE_URL": STREAM_DSN,
                 "V2_LIVE_STATE_TABLE": "s", "V2_LIVE_EVENTS_TABLE": "e", "V2_LIVE_STATS_TABLE": "t",
@@ -2994,8 +2981,6 @@ deploy_live_stack
             self.assertEqual(rc, 0)
             self.assertTrue(seen_ready, "R4-P2-1: rollover successor must signal rollover#ready before lease wait")
             self.assertIsNone(st_e2e.get_rollover_ready(), "R4-P2-1: successor must clear rollover#ready after acquiring lease")
-        finally:
-            os.unlink(feed_path)
 
     def test_R7_P1_4_rollover_two_phase_claim_prevents_successor_timeout_race(self):
         from vega.live import ingestor as ing_mod
@@ -3043,10 +3028,7 @@ deploy_live_stack
 
         t_inc = threading.Thread(target=_incumbent_driver, daemon=True)
         t_inc.start()
-        import tempfile
-        with tempfile.TemporaryDirectory() as td:
-            replay_path = Path(td) / "replay.json"
-            replay_path.write_text('{"fixtures": [], "snapshots": {}}')
+        with empty_replay() as feed_path:
             env = {
                 "V2_DATABASE_URL": "postgresql://unused/unused",
                 "V2_LIVE_STATE_TABLE": "s",
@@ -3078,7 +3060,7 @@ deploy_live_stack
             ing_mod.Ingestor = StubIngestor
             try:
                 rc = run_cli(ing_mod.main,
-                    ["--replay", str(replay_path), "--once"],
+                    ["--replay", feed_path, "--once"],
                     env=env,
                     store_factory=lambda _names: store,
                     connect_fn=lambda *a, **kw: StubConn(),
@@ -3405,13 +3387,8 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                 ad.close()
 
     def test_R15_final_P2_1_wait_rollover_requires_confirmed_own_td_and_post_lease_fresh_recheck(self):
-        import tempfile
         from vega.live import ingestor as ing_mod
         from vega.live.store import DynamoStore, INGESTOR, MemoryStore
-
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-            json.dump({"provider": "pitchapi", "fixtures": [], "snapshots": {}}, tf)
-            feed_path = tf.name
 
         def run_rollover(st, guard, connections, env):
             def connect(_url):
@@ -3427,7 +3404,7 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
             self.assertEqual(rc, 0, out.getvalue())
             return out.getvalue()
 
-        try:
+        with empty_replay(provider="pitchapi") as feed_path:
             for label, mk in (("memory", MemoryStore), ("dynamo", lambda: DynamoStore({"state": "s", "events": "e", "stats": "t"}, client=self._make_r15_rollover_ddb()))):
                 # (a) Metadata temporarily None while get_schedule populates last_observed_td_id=":11";
                 #     MUST NOT signal readiness or call store.lease() until own_td is confirmed (then aborts on :10 != :11)!
@@ -3515,8 +3492,6 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                 self.assertIn("outcome=rollover_aborted_post_lease", out_c, f"R15-P2-1(c,{label}): must end on the post-lease deadline")
                 self.assertEqual(conn_c[0], 0, f"R15-P2-1(c,{label}): must NOT init DB when post-lease recheck cannot confirm by deadline:\n{out_c}")
                 self.assertEqual((st_c.get_state(INGESTOR) or {}).get("lease_until"), 0, f"R15-P2-1(c,{label}): must release lease#ingestor when post-lease recheck expires: {st_c.get_state(INGESTOR)}")
-        finally:
-            os.unlink(feed_path)
 
     def test_R15_r2_P1_1_concurrent_boundary_crossing_retries_and_lowers_to_zero(self):
         from vega.live.store import DynamoStore

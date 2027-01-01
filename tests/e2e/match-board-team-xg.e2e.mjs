@@ -135,6 +135,95 @@ async function analysis(page, open, scenario, parts, topic) {
   }
 }
 
+// A regulation-time match with a rebound. Even an empty window still uses
+// the same model as the whole sequence and the individual chances.
+async function shotLabels(page, open, name, parts) {
+  const match = parts.summary.match;
+  const { id } = match;
+  const [first, , last] = parts.shots.periods;
+  const [a, b, c] = parts["advanced/actions"].actions;
+  last.period = "SecondHalf";
+  Object.assign(last.shots[0], { minute: 75, minute_added: null });
+  Object.assign(c, { period: 2, at: 4500 });
+  first.shots.unshift({
+    ...first.shots[0],
+    id: 7,
+    is_goal: false,
+    event_type: "AttemptSaved",
+    expected_goals_vega: 0.09,
+  });
+  parts.stats.periods[0].groups[0].items[0].home = "3";
+  parts.heatmaps = {
+    grid: { length: 16, width: 12, frame: "acting_ltr" },
+    teams: ["home", "away"].map((side) => ({ side, cells: [[12, 6, 2]] })),
+  };
+  parts["advanced/actions"].actions = [
+    { ...a, id: "6", kind: "recovery", goal: false, ok: true, at: a.at - 8 },
+    { ...a, id: "7", goal: false, at: a.at - 2 },
+    a,
+    b,
+    c,
+  ].map((e, seq) => ({ ...e, seq }));
+  await page.route("**/api/forecasts/live?match=" + id, (r) =>
+    r.fulfill({
+      headers,
+      json: {
+        match: id,
+        status: "finished",
+        rates: { home: 1.6, away: 1.1 },
+        rho: -0.03,
+        model: { version: "inplay-v3" },
+        inplay: {
+          profile: [0.13, 0.14, 0.18, 0.16, 0.16, 0.16, 0.07],
+          down: 0.6,
+          up: 1.7,
+          ahead: 0.9,
+          behind: 1.1,
+        },
+        points: [],
+        events: [a, b, c].map((s) => ({
+          kind: "goal",
+          side: s.side,
+          minute: s.at / 60,
+        })),
+      },
+    }),
+  );
+  for (const [topic, selectors, range] of [
+    ["chances", [".ma-highlight b:last-child"], { layer: "raw" }],
+    [
+      "momentum",
+      ['.vx-momentum [data-metric="xg"]', ".vx-momentum .vx-pairs"],
+      { period: "custom", lo: 1, hi: 6 },
+    ],
+    ["pressing", ["[data-press-xg]"]],
+    ["zones", [".vx-pairs"], { layer: "danger" }],
+    ["turns", [".mt-panel", "[data-people]"]],
+  ])
+    try {
+      await open("/matchs/#" + topic, { id, view: "analyses", ...range });
+      for (const selector of selectors) {
+        const section = page.locator(selector).first();
+        await section.waitFor({ timeout: 5000 });
+        const text = await section.innerText();
+        if (!text.includes("xG Agonetic"))
+          failures.push([name, topic, selector, text.slice(0, 200)]);
+      }
+      if (topic === "turns") {
+        const shot = page.locator("[data-turns] [data-shot]").first();
+        for (const attr of ["aria-label", "data-tip"])
+          if (
+            !(await shot.getAttribute(attr, { timeout: 1500 }))?.includes(
+              "xG Agonetic",
+            )
+          )
+            failures.push([name, topic, attr]);
+      }
+    } catch (error) {
+      failures.push([name, topic, error.message.slice(0, 220)]);
+    }
+}
+
 const failures = [];
 await onScreens(root, out, async ({ page, open, name }) => {
   const unavailable = (r) => r.fulfill({ status: 404, headers, json: {} });
@@ -269,6 +358,7 @@ await onScreens(root, out, async ({ page, open, name }) => {
       } catch (error) {
         failures.push([name, scenario, topic, error.message.slice(0, 320)]);
       }
+    if (scenario === "fallback") await shotLabels(page, open, name, parts);
   }
 });
 assert.deepEqual(failures, []);

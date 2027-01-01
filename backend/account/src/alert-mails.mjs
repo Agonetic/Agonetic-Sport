@@ -2,7 +2,10 @@
  * The e-mail of what an account's alerts found: one for all of them, the names first (texts: alert-texts.mjs). The players'
  * pages are the public site's; the alerts are deleted in « Mon compte ».
  */
-import { button, footLines, heading, links, mailPage, note, people } from "../../../dashboard/shared/mail-page.js";
+import { crestPath, posterKind, posterPath, POSTER_ROWS } from "../../../dashboard/shared/alert-poster.js";
+import { footLines, heading, note, people } from "../../../dashboard/shared/mail-page.js";
+import { posterPage } from "../../../dashboard/shared/mail-poster.js";
+import { leadOf } from "./alert-story.mjs";
 import { ALERT_MAILS } from "./alert-texts.mjs";
 import { LOCALES } from "./mails.mjs";
 
@@ -14,6 +17,12 @@ export const ALERTS_PAGE = "https://beta.agonetic.com/compte#assistants";
 /** The names in the subject, and the lines of one alert: past them, how many more. */
 const NAMES_MAX = 3;
 const LINES_MAX = 15;
+
+/** The opening player and the lines that follow, excluding anyone represented only by a count. */
+export function shownInMail(finds, lead) {
+  const others = Map.groupBy(finds.filter((one) => one !== lead), (one) => one.alertId);
+  return [lead, ...[...others.values()].flatMap((list) => list.slice(0, LINES_MAX))];
+}
 
 const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
 const joined = (parts) => parts.filter(Boolean).join(" · ");
@@ -37,47 +46,75 @@ function lineOf({ kind, detail: d }, { copy, locale, site }) {
   };
 }
 
-/** `finds`: the store's owedAlerts, in the order of the alerts: { subject, text, html }. */
-export function writeAlertMail({ lang, finds }, { site, contact }) {
+/** What the poster says of the find it opens on, beside its picture. */
+function openingOf(find, { changes = [], bars, colour, isDrawn }, { copy, locale, line }) {
+  const { kind, stat, detail: d } = find;
+  const past = (value, text) => ({ value, text, isPast: true }), now = (value, text) => ({ value, text, colour });
+  const number = (value) => new Intl.NumberFormat(locale, { minimumFractionDigits: kind === "rise" ? 1 : 0, maximumFractionDigits: 1 }).format(value);
+  const figures = copy.halves[kind] && Number.isFinite(d.before)
+    ? [past(number(d.before), copy.halves[kind][0]), now(line.value, copy.halves[kind][1])]
+    : line.value ? [now(line.value, fill(copy[kind], { stat: copy.stats[stat] }))] : [];
+  const [change] = changes;
+  const amount = (value) => new Intl.NumberFormat(locale, change.unit === "percent" ? { style: "percent" } : {}).format(change.unit === "percent" ? value / 100 : value);
+  return {
+    about: line.about,
+    figures,
+    sentence: kind === "player" ? d.score : change ? fill(copy.changes[change.key], { name: d.name, last: amount(change.last), before: amount(change.before) }) : null,
+    note: isDrawn && bars ? copy.columns[kind] : null,
+  };
+}
+
+/**
+ * `finds`: the store's owedAlerts, in the order of the alerts; `story`: storyOf(leadOf(finds)), with `colour` and `isDrawn` once
+ * the site has drawn its picture (alert-run.mjs). The e-mail opens on one find, the others are under it: { subject, text, html }.
+ */
+export function writeAlertMail({ lang, finds, story = {} }, { site, contact }) {
   const copy = ALERT_MAILS[lang], locale = LOCALES[lang] ?? lang;
+  const lead = leadOf(finds);
   const alerts = [...Map.groupBy(finds, ({ alertId }) => alertId).values()];
-  const names = [...new Set(finds.map(({ detail }) => detail.name))];
+  const names = [...new Set([lead, ...finds].map(({ detail }) => detail.name))];
   const more = names.length - NAMES_MAX;
   const subject = fill(copy.subject, { names: names.slice(0, NAMES_MAX).join(", ") + (more > 0 ? ` +${more}` : "") });
-  const isOne = alerts.length === 1;
-  const title = isOne ? finds[0].title : copy.several;
-  const parts = alerts.map((list) => {
-    const [{ title: name, kind, stat }] = list;
-    const rest = list.length - LINES_MAX;
-    const lines = list.slice(0, LINES_MAX).map((one) => lineOf(one, { copy, locale, site }));
-    // A match whose grade never came has no figure to explain.
-    const meaning = lines.some(({ value }) => value) ? fill(copy[kind], { stat: copy.stats[stat] }) : "";
-    return { name, lines, notes: [rest > 0 ? `+${rest}` : "", meaning].filter(Boolean) };
+  const first = lineOf(lead, { copy, locale, site });
+  const opening = openingOf(lead, story, { copy, locale, line: first });
+  const action = [lead.kind === "player" ? copy.match : copy.page, first.url];
+  const parts = alerts.flatMap((list) => {
+    const others = list.filter((one) => one !== lead), rest = others.length - LINES_MAX;
+    if (!others.length) return [];
+    const [{ title, kind, stat }] = list;
+    const lines = others.slice(0, LINES_MAX).map((one) => lineOf(one, { copy, locale, site }));
+    // Under its own alert, the opening has said what the figures are. A match whose grade never came has none to explain.
+    const meaning = !list.includes(lead) && lines.some(({ value }) => value) ? fill(copy[kind], { stat: copy.stats[stat] }) : "";
+    return { name: list.includes(lead) ? copy.also : title, lines, notes: [rest > 0 ? `+${rest}` : "", meaning].filter(Boolean) };
   });
-  // A single line: its page is the thing to open. Several: each name is its own link.
-  const only = finds.length === 1 ? [finds[0].kind === "player" ? copy.match : copy.page, parts[0].lines[0].url] : null;
-  const why = isOne ? copy.why : copy.whyAll;
+  const why = alerts.length === 1 ? copy.why : copy.whyAll;
   return {
     subject,
     text: [
-      title,
-      ...parts.flatMap(({ name, lines, notes }) => [...(isOne ? [] : [name]), ...lines.map((l) => [joined([l.name, l.about]), joined([l.value, l.below]), l.url].filter(Boolean).join("\n")), ...notes]),
+      lead.title,
+      [lead.detail.name, opening.about, first.url].filter(Boolean).join("\n"),
+      ...opening.figures.map(({ value, text }) => `${value} · ${text}`),
+      ...[opening.sentence].filter(Boolean),
+      ...parts.flatMap(({ name, lines, notes }) => [name, ...lines.map((l) => [joined([l.name, l.about]), joined([l.value, l.below]), l.url].filter(Boolean).join("\n")), ...notes]),
       why,
       `${copy.manage} : ${ALERTS_PAGE}`,
       footLines(lang, contact).join("\n"),
     ].join("\n\n"),
-    html: mailPage({
+    html: posterPage({
       lang,
       subject,
-      title,
+      label: copy.label,
+      title: lead.title,
+      name: lead.detail.name,
+      ...opening,
+      crest: story.isDrawn && story.crest ? site + crestPath(story.crest) : null,
+      picture: story.isDrawn ? { src: site + posterPath(story), height: POSTER_ROWS[posterKind(story)] * 6 } : null,
+      action,
+      more: parts.map(({ name, lines, notes }) => heading(name) + people(lines) + notes.map(note).join("")).join(""),
+      why,
+      manage: [copy.manage, ALERTS_PAGE],
       site,
       contact,
-      inner:
-        parts.map(({ name, lines, notes }) => (isOne ? "" : heading(name)) + people(lines) + notes.map(note).join("")).join("") +
-        (only ? button(...only) : "") +
-        `<div style="height:${only ? 16 : 40}px;line-height:0"></div>` +
-        note(why) +
-        links([[copy.manage, ALERTS_PAGE]]),
     }),
   };
 }

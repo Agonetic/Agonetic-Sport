@@ -49,6 +49,8 @@ const basePlayer = (overrides = {}) => ({
   ...overrides,
 });
 
+const quietKeeper = { xg: null, xa: null, saves: 0, goals_conceded: 0, xgot_faced: 0, goals_prevented: 0 };
+
 const groupKeys = (stats) => stats.map((g) => g.key);
 const topStatLabels = (stats) => Object.keys(stats.find((g) => g.key === "top_stats")?.stats || {});
 
@@ -93,12 +95,7 @@ test("FM-1A: starting GK (position_id=11) and substitute GK (position_id=0) with
     player_public_id: "p_000102",
     player_name: "Joan Garcia",
     position_id: 11,
-    xg: null,
-    xa: null,
-    saves: 0,
-    goals_conceded: 0,
-    xgot_faced: 0,
-    goals_prevented: 0,
+    ...quietKeeper,
   });
   const subGk = basePlayer({
     player_id: 103,
@@ -106,12 +103,7 @@ test("FM-1A: starting GK (position_id=11) and substitute GK (position_id=0) with
     player_name: "Wojciech Szczesny",
     position_id: 0,
     minutes_played: 15,
-    xg: null,
-    xa: null,
-    saves: 0,
-    goals_conceded: 0,
-    xgot_faced: 0,
-    goals_prevented: 0,
+    ...quietKeeper,
   });
   const entries = F.playersBody([starterGk, subGk], (a, b) => a.player_id - b.player_id);
   for (const e of entries) {
@@ -138,12 +130,12 @@ test("FM-1A: emergency outfield keeper (position_id=115, saves=1) renders keeper
   assert.ok(topStatLabels(entry.stats).includes("Saves"));
 });
 
-test("FM-1A: route /api/matches/{id}/players/display uses lineup position_id fallback when stats.position_id is null (both outfield sub and sub GK)", async () => {
+function playersHandler(id, match_id, revision, rows, lineup) {
   const fixture = {
-    id: "m_0fuQ35",
+    id,
     season_id: 2026,
-    match_id: 9001,
-    revision: "5",
+    match_id,
+    revision,
     status: "finished",
     home_team_id: "t_000010",
     away_team_id: "t_000020",
@@ -152,6 +144,15 @@ test("FM-1A: route /api/matches/{id}/players/display uses lineup position_id fal
     player_stats: "ok",
     advanced_players: "missing",
   };
+  const read = async (sql) => {
+    if (/api\.data_version/.test(sql)) return [{ version: null }];
+    if (/api\.match_detail_fixtures/.test(sql)) return [fixture];
+    return [{ rows, lineup, appearances: [], carries: [] }];
+  };
+  return createHandler({ read });
+}
+
+test("FM-1A: route /api/matches/{id}/players/display uses lineup position_id fallback when stats.position_id is null (both outfield sub and sub GK)", async () => {
   const rows = [
     basePlayer({
       player_id: 100,
@@ -167,24 +168,14 @@ test("FM-1A: route /api/matches/{id}/players/display uses lineup position_id fal
       player_public_id: "p_000105",
       player_name: "Backup Keeper",
       position_id: null,
-      xg: null,
-      xa: null,
-      saves: 0,
-      goals_conceded: 0,
-      xgot_faced: 0,
-      goals_prevented: 0,
+      ...quietKeeper,
     }),
   ];
   const lineup = [
     { player_id: "p_000100", is_starter: true, lineup_order: 5, position_id: 66 },
     { player_id: "p_000105", is_starter: false, lineup_order: 12, position_id: 0 },
   ];
-  const read = async (sql) => {
-    if (/api\.data_version/.test(sql)) return [{ version: null }];
-    if (/api\.match_detail_fixtures/.test(sql)) return [fixture];
-    return [{ rows, lineup, appearances: [], carries: [] }];
-  };
-  const handler = createHandler({ read });
+  const handler = playersHandler("m_0fuQ35", 9001, "5", rows, lineup);
   for (const suffix of ["/players", "/players/display"]) {
     const res = await handler(new Request(`https://api.test/api/matches/m_0fuQ35${suffix}`));
     assert.equal(res.status, 200, suffix);
@@ -244,19 +235,6 @@ test("P1-3: mis-filed PitchAPI outfield sub at lp.position_id=0 stays outfield; 
 
   // 4) Route precedence: starting GK lp.position_id=11 overrides coarse Opta stats.position_id=75;
   //    mis-filed lp.position_id=0 does NOT override explicit stats.position_id=66.
-  const fixture = {
-    id: "m_0fuQ36",
-    season_id: 2026,
-    match_id: 9002,
-    revision: "1",
-    status: "finished",
-    home_team_id: "t_000010",
-    away_team_id: "t_000020",
-    home_raw_team_id: "t_000010",
-    away_raw_team_id: "t_000020",
-    player_stats: "ok",
-    advanced_players: "missing",
-  };
   const rows = [
     basePlayer({
       player_id: 204,
@@ -283,12 +261,8 @@ test("P1-3: mis-filed PitchAPI outfield sub at lp.position_id=0 stays outfield; 
     { player_id: "p_000204", is_starter: true, lineup_order: 1, position_id: 11 },
     { player_id: "p_000205", is_starter: false, lineup_order: 14, position_id: 0 },
   ];
-  const read = async (sql) => {
-    if (/api\.data_version/.test(sql)) return [{ version: null }];
-    if (/api\.match_detail_fixtures/.test(sql)) return [fixture];
-    return [{ rows, lineup, appearances: [], carries: [] }];
-  };
-  const res = await createHandler({ read })(new Request("https://api.test/api/matches/m_0fuQ36/players/display"));
+  const handler = playersHandler("m_0fuQ36", 9002, "1", rows, lineup);
+  const res = await handler(new Request("https://api.test/api/matches/m_0fuQ36/players/display"));
   assert.equal(res.status, 200);
   const { data } = await res.json();
   assert.deepEqual(groupKeys(data.find((p) => p.player.id === "p_000204").stats), ["top_stats"]);

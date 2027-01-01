@@ -229,3 +229,31 @@ test("P7: the player's calendar has no previous figures on the first render of a
   assert.deepEqual(await draw({ publicationVersion: "40" }), ["grey", "40"]);
   assert.deepEqual(await draw({ publicationVersion: "41", explicitPublication: true }), ["grey", "41"]);
 });
+
+test("the public directory never retains a full result when access changes and its next read fails", async (t) => {
+  const directory = tree({
+    "services/compact-reads.js": {
+      compactQuery: (params) => JSON.stringify(params),
+      readCompact: async (_, { depth, generation }) => {
+        await setImmediate();
+        if (generation === "offline") throw new Error("offline");
+        return { depth };
+      },
+    },
+  })("hooks/useCompactRead.js").default;
+  const page = await mount(t), seen = [];
+  function List({ depth, generation }) {
+    const read = directory("players", { season: "2027/2028", depth, generation });
+    seen.push(read.value ? read.value.depth || "public" : read.error ? "error" : "grey");
+    return null;
+  }
+  async function draw(depth, generation) {
+    seen.length = 0;
+    await page.render(h(List, { depth, generation }));
+    for (let i = 0; i < 8; i++) await page.act(() => setImmediate());
+    return [...new Set(seen)];
+  }
+  assert.deepEqual(await draw("", "one"), ["grey", "public"]);
+  assert.deepEqual(await draw("full", "two"), ["public", "full"]);
+  assert.deepEqual(await draw("", "offline"), ["grey", "error"]);
+});

@@ -1,9 +1,8 @@
 /**
  * League-specific Fantasy Football scoring engine & club performance evaluator.
  *
- * Maps every provider in FANTASY_PROVIDERS (29 worldwide leagues) to its authentic
- * scoring criteria model so /clubs?clubsView=fantasy evaluates a user's synced or
- * imported squad on the EXACT criteria that win their specific fantasy game:
+ * Estimate each league's scores from the season statistics available to the viewer.
+ * The provider supplies official points.
  *
  *  - fpl_standard     : FPL, Liga Portugal, SPL, Eliteserien, Allsvenskan, UCL, JPL, SPFL, etc.
  *  - mpg_notes        : MPG (Mon Petit Gazon, France Ligue 1) — match grade /10 + real goals + Rotaldo risk
@@ -13,7 +12,6 @@
  *  - fantavoto        : Fantacalcio (Italy) & Gran DT (Argentina) — Base vote /10 + Gol (+3) + Assist (+1)
  *  - cartola_scouts   : Cartola FC (Brazil) — G (+8), A (+5), FD (+1.2), DS (+1.2), DE (+1), FS (+0.5), FC (-0.3)
  *
- * Pure module: deterministic, zero DOM, 100% unit-testable.
  */
 import { FANTASY_BY_ID } from "./fantasy-leagues.js";
 import { matchGrade10 } from "./grades.js";
@@ -252,13 +250,15 @@ export function scoreFantasyPlayer(providerId, squadPlayer, directoryRow) {
               ? 0.4
               : 0;
 
+    function scoreWithGoals(base) {
+      const weight = goalPoints(ruleset.id, position);
+      perMatch = (base + goals * weight + assists * 3) / matches;
+      expectedPerMatch = (base + xg * weight + xa * 3) / matches;
+    }
+
     if (ruleset.id === "fpl_standard") {
-      const gw = goalPoints(ruleset.id, position);
       const savePts = position === "G" ? saves / 3 : 0;
-      const basePts = matches * appPerMatch + savePts + matches * gradeBonus;
-      const totalPts = basePts + goals * gw + assists * 3;
-      perMatch = totalPts / matches;
-      expectedPerMatch = (basePts + xg * gw + xa * 3) / matches;
+      scoreWithGoals(matches * appPerMatch + savePts + matches * gradeBonus);
     } else if (ruleset.id === "mpg_notes") {
       const baseNote = grade10 ?? 5.5;
       perMatch = baseNote;
@@ -271,7 +271,6 @@ export function scoreFantasyPlayer(providerId, squadPlayer, directoryRow) {
         ),
       );
     } else if (ruleset.id === "laliga_stats") {
-      const gw = goalPoints(ruleset.id, position);
       const actionPts =
         shotsOnTarget * 0.5 +
         chancesCreated * 0.45 +
@@ -279,10 +278,7 @@ export function scoreFantasyPlayer(providerId, squadPlayer, directoryRow) {
         (dribbles + duelsWon) * 0.2 +
         (recoveries + clearances) * 0.22 +
         (position === "G" ? saves * 0.5 : 0);
-      const basePts = matches * appPerMatch + actionPts + matches * gradeBonus;
-      const totalPts = basePts + goals * gw + assists * 3;
-      perMatch = totalPts / matches;
-      expectedPerMatch = (basePts + xg * gw + xa * 3) / matches;
+      scoreWithGoals(matches * appPerMatch + actionPts + matches * gradeBonus);
     } else if (ruleset.id === "kickbase_actions") {
       const actionPts =
         matches * (avgMinutes >= 60 ? 20 : 10) +
@@ -296,16 +292,12 @@ export function scoreFantasyPlayer(providerId, squadPlayer, directoryRow) {
       perMatch = totalPts / matches;
       expectedPerMatch = (actionPts + xg * 100 + xa * 60) / matches;
     } else if (ruleset.id === "mls_bonus") {
-      const gw = goalPoints(ruleset.id, position);
       const bonus =
         chancesCreated * 0.45 +
         shotsOnTarget * 0.4 +
         defensiveActions * 0.28 +
         (position === "G" ? saves * 0.5 : 0);
-      const basePts = matches * appPerMatch + bonus;
-      const totalPts = basePts + goals * gw + assists * 3;
-      perMatch = totalPts / matches;
-      expectedPerMatch = (basePts + xg * gw + xa * 3) / matches;
+      scoreWithGoals(matches * appPerMatch + bonus);
     } else if (ruleset.id === "fantavoto") {
       const baseVote = grade10 ?? 6.0;
       const gkBonus = position === "G" ? (saves / 3) * 0.5 : 0;
@@ -334,8 +326,8 @@ export function scoreFantasyPlayer(providerId, squadPlayer, directoryRow) {
       : expectedPerMatch;
 
   const expectedDelta =
-    perMatch != null && expectedPerMatch != null
-      ? perMatch - expectedPerMatch
+    effectivePerMatch != null && effectiveExpected != null
+      ? effectivePerMatch - effectiveExpected
       : null;
 
   const numOrNull = (v) =>
@@ -417,9 +409,10 @@ export function evaluateFantasyClub(providerId, squad, rowsById = new Map()) {
 
   // Use starters (up to 11) for headline XI KPIs; if no bench flag exists, take all active players (max 11).
   const hasBenchFlags = players.some((p) => p.isBench);
-  const starters = (
-    hasBenchFlags ? players.filter((p) => !p.isBench) : players.slice(0, 11)
-  ).filter((p) => p.hasStats);
+  const lineup = hasBenchFlags ? players.filter((p) => !p.isBench) : players;
+  const starters = (hasBenchFlags ? lineup : lineup.slice(0, 11)).filter(
+    (p) => p.hasStats,
+  );
   const allWithStats = players.filter((p) => p.hasStats);
   const activePool = starters.length ? starters : allWithStats;
 
@@ -427,25 +420,13 @@ export function evaluateFantasyClub(providerId, squad, rowsById = new Map()) {
     arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null;
   const sum = (arr) => arr.reduce((a, b) => a + b, 0);
 
-  const effScores = activePool
-    .map((p) => p.effectivePerMatch)
-    .filter((v) => v != null);
-  const expScores = activePool
-    .map((p) => p.effectiveExpected)
-    .filter((v) => v != null);
-
-  const teamPerf =
-    effScores.length === 0
-      ? null
-      : ruleset.aggregateMode === "avg"
-        ? avg(effScores)
-        : sum(effScores);
-  const teamExpected =
-    expScores.length === 0
-      ? null
-      : ruleset.aggregateMode === "avg"
-        ? avg(expScores)
-        : sum(expScores);
+  const aggregate = (key) => {
+    const values = activePool.map((p) => p[key]).filter((v) => v != null);
+    if (!values.length) return null;
+    return ruleset.aggregateMode === "avg" ? avg(values) : sum(values);
+  };
+  const teamPerf = aggregate("effectivePerMatch");
+  const teamExpected = aggregate("effectiveExpected");
   const teamDelta =
     teamPerf != null && teamExpected != null ? teamPerf - teamExpected : null;
 
@@ -492,9 +473,7 @@ export function evaluateFantasyClub(providerId, squad, rowsById = new Map()) {
       .sort((a, b) => a.expectedDelta - b.expectedDelta)[0] || null;
 
   // Starters with < 55 min/match (FPL 60-min / MPG Rotaldo rotation alert)
-  const rotationRisks = (
-    hasBenchFlags ? players.filter((p) => !p.isBench) : players
-  ).filter((p) => p.lowMinutesRisk);
+  const rotationRisks = lineup.filter((p) => p.lowMinutesRisk);
 
   return {
     provider,

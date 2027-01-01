@@ -23,6 +23,7 @@ import { editionArtworkFields } from "../edition-artwork.mjs";
 import { createHash } from "node:crypto";
 import { calendarDay, matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { outcomeColumn } from "../match-record.mjs";
+import { teamStats } from "../team-stats.mjs";
 import { currentGeneration, foldSql, generationParam, KEPT_PLAN, likeText, versionGate, versionParam } from "../publication.mjs";
 
 const MATCH = /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/,
@@ -118,9 +119,11 @@ function keyset(alias, dayParam, idParam, order = "asc") {
 // The planner settings of a list of api.fixtures (db.mjs, PLANNER_SETTINGS): its joins as the view writes them, and what bounds
 // them when a table has no statistics.
 const WRITTEN = ["writtenJoins", "noKeptLists"];
-const FIXTURE_COLUMNS = `f.id,f.season,f.native_season,f.day,f.time_utc,f.status,f.round_name,f.has_playoff,
- f.home_team_id,f.home_name,f.home_image_url,f.away_team_id,f.away_name,f.away_image_url,
- f.league_id,f.league_name,f.league_image_url,f.edition_emblem_url,f.score_home,f.score_away,f.score_penalty_home,f.score_penalty_away`;
+const FIXTURE_TEAMS = `f.id,f.season,f.native_season,f.day,f.time_utc,f.status,f.round_name,f.has_playoff,
+ f.home_team_id,f.home_name,f.home_image_url,f.away_team_id,f.away_name,f.away_image_url`;
+const FIXTURE_SCORES = "f.score_home,f.score_away,f.score_penalty_home,f.score_penalty_away";
+const FIXTURE_COLUMNS = `${FIXTURE_TEAMS},
+ f.league_id,f.league_name,f.league_image_url,f.edition_emblem_url,${FIXTURE_SCORES}`;
 
 /** The forecast column `fixture()` reads, for the api.fixtures row `f`: null unless upcoming, in play, or suspended.
  * Keeps `home_win`/`draw`/`away_win` from `api.match_forecasts` (existing contract) while preferring confirmed
@@ -171,16 +174,19 @@ export function ratesOf(f) {
     : null;
 }
 
+function fixtureForecast(row) {
+  if (!["not_started", "in_play", "suspended"].includes(row.status)) return {};
+  const forecast = forecastOf(row.forecast), rates = ratesOf(row.forecast);
+  return { ...(forecast && { forecast }), ...(rates && { rates }) };
+}
+
 export function fixture(row) {
+  return { ...fixtureForecast(row), ...editionArtworkFields(row.edition_emblem_url), ...fixtureFields(row, true) };
+}
+
+function fixtureFields(row, includeLeague) {
   const team = (side) => ({ id: row[side + "_team_id"], name: row[side + "_name"], image_url: row[side + "_image_url"] });
-  // Every competition's lists show the forecast of each match to come or in play (VI-19, GH #399).
-  const active = row.status === "not_started" || row.status === "in_play" || row.status === "suspended";
-  const forecast = active ? forecastOf(row.forecast) : null;
-  const rates = active ? ratesOf(row.forecast) : null;
   return {
-    ...(forecast && { forecast }),
-    ...(rates && { rates }),
-    ...editionArtworkFields(row.edition_emblem_url),
     id: row.id,
     season: row.native_season ?? row.season,
     date: row.day,
@@ -190,7 +196,7 @@ export function fixture(row) {
     has_playoff: row.has_playoff,
     home_team: team("home"),
     away_team: team("away"),
-    league: { id: row.league_id, name: row.league_name, image_url: row.league_image_url },
+    ...(includeLeague && { league: { id: row.league_id, name: row.league_name, image_url: row.league_image_url } }),
     score_home: row.score_home,
     score_away: row.score_away,
     score_penalty_home: row.score_penalty_home,
@@ -348,11 +354,14 @@ const changed = () => reject(409, "La publication a changé. Rechargez la saison
 const tooLarge = () => reject(413, `Plus de ${SEASON_FIXTURES_MAX} rencontres : lisez /api/fixtures par pages.`, "SEASON_TOO_LARGE");
 // The refusal send() gives a GET whose answer passes its bytes (http.mjs), word for word.
 const tooHeavy = (req) => send(req, { error: { code: "PAGE_TOO_LARGE", message: "Réduisez la taille de page.", retry: false } }, 413);
-const NAV_FIXTURE_COLUMNS = `f.id,f.season,f.native_season,f.day,f.time_utc,f.status,f.round_name,f.has_playoff,
- f.home_team_id,f.home_name,f.home_image_url,f.away_team_id,f.away_name,f.away_image_url,
- f.score_home,f.score_away,f.score_penalty_home,f.score_penalty_away,
- CASE WHEN f.status='finished' THEN (SELECT s.xg::numeric::float8 FROM api.match_team_stat_rows s WHERE s.season_id=f.season_id AND s.match_id=f.match_id AND s.team_id=f.home_internal_id AND s.period='all') END AS xg_home,
- CASE WHEN f.status='finished' THEN (SELECT s.xg::numeric::float8 FROM api.match_team_stat_rows s WHERE s.season_id=f.season_id AND s.match_id=f.match_id AND s.team_id=f.away_internal_id AND s.period='all') END AS xg_away,
+const NAV_FIXTURE_COLUMNS = `${FIXTURE_TEAMS},
+ ${FIXTURE_SCORES},
+ CASE WHEN f.status='finished' THEN (
+   SELECT ARRAY[max(s.xg::numeric::float8) FILTER (WHERE s.team_id=f.home_internal_id),
+                max(s.xg::numeric::float8) FILTER (WHERE s.team_id=f.away_internal_id)]
+   FROM api.match_team_stat_rows s
+   WHERE s.season_id=f.season_id AND s.match_id=f.match_id AND s.period='all'
+ ) END AS xg,
  ${outcomeColumn("f.season_id")},
  ${FORECAST_COLUMN}`;
 const NAV_SHAPE = "fixtures-season-nav-4";
@@ -360,36 +369,37 @@ const NAV_SHAPE = "fixtures-season-nav-4";
 const finiteNumber = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 function navFixture(row) {
-  const active = row.status === "not_started" || row.status === "in_play" || row.status === "suspended";
-  const forecast = active ? forecastOf(row.forecast) : null;
-  const rates = active ? ratesOf(row.forecast) : null;
-  const xgHome = finiteNumber(row.xg_home);
-  const xgAway = finiteNumber(row.xg_away);
+  const xgHome = finiteNumber(row.xg?.[0]);
+  const xgAway = finiteNumber(row.xg?.[1]);
   return {
-    id: row.id,
-    season: row.native_season ?? row.season,
-    date: row.day,
-    time_utc: row.time_utc,
-    status: row.status,
-    round_name: row.round_name,
-    has_playoff: row.has_playoff,
-    home_team: { id: row.home_team_id, name: row.home_name, image_url: row.home_image_url },
-    away_team: { id: row.away_team_id, name: row.away_name, image_url: row.away_image_url },
-    score_home: row.score_home,
-    score_away: row.score_away,
-    score_penalty_home: row.score_penalty_home,
-    score_penalty_away: row.score_penalty_away,
+    ...fixtureFields(row, false),
     ...(xgHome != null && { xg_home: xgHome }),
     ...(xgAway != null && { xg_away: xgAway }),
     ...(row.outcome && { outcome: row.outcome }),
-    ...(forecast && { forecast }),
-    ...(rates && { rates }),
+    ...fixtureForecast(row),
   };
 }
 
 // The season's fixtures, as /api/fixtures selects them for one league and season.
 const SEASON_SELECTION = `f.competition_season_id=ANY(ARRAY(SELECT e.competition_season_id FROM api.edition_keys e WHERE e.league_id=$1)) AND f.league_id=$1
  AND (f.season=$2 OR f.native_season=$2)`;
+const NAV_VERSION = `WITH nav_seasons AS MATERIALIZED (
+  SELECT DISTINCT ek.season_id FROM api.edition_keys ek WHERE ek.league_id=$1 AND (ek.season=$2 OR ek.native_label=$2)
+)
+SELECT coalesce(json_agg(json_build_array(e.competition_season_id,coalesce(v.version,0),e.retrieved_at,e.match_count,
+    e.finished_count,e.collected_count,e.team_count) ORDER BY e.competition_season_id),'[]'::json) AS editions,
+  json_build_array(
+    (SELECT json_build_array(count(*),max(fm.fitted_at)) FROM api.match_forecasts_meta fm
+     WHERE fm.season_id=ANY(ARRAY(SELECT season_id FROM nav_seasons))),
+    (SELECT json_build_array(count(*),max(l.computed_at)) FROM api.match_lineup_forecasts l
+     WHERE l.season_id=ANY(ARRAY(SELECT season_id FROM nav_seasons))),
+    (SELECT json_build_array(count(*),max(fl.computed_at)) FROM api.match_forecast_log_meta fl
+     WHERE fl.season_id=ANY(ARRAY(SELECT season_id FROM nav_seasons)))
+  ) AS forecast_ver
+ FROM api.editions e
+ LEFT JOIN api.versions v ON v.resource_kind='competition_season' AND v.resource_id=e.competition_season_id
+ WHERE e.league_id=$1 AND (e.season=$2 OR e.native_label=$2)`;
+
 export async function seasonFixtures(req, p, read, clock = Date.now) {
   validateParams(p, ["league", "season", "generation", "detail", "v"]);
   const league = p.get("league"),
@@ -401,46 +411,7 @@ export async function seasonFixtures(req, p, read, clock = Date.now) {
   const pinned = generationParam(p);
   if (detail !== "nav" && p.has("v")) reject(400, "Filtres invalides.");
   const isNav = detail === "nav";
-  // Edition-versioned 304 fast-path for detail=nav (GH #394 SP-5): matches the exact
-  // season OR native_label editions selected by SEASON_SELECTION in 1 statement.
-  let gate = null;
-  if (isNav && versionParam(p)) {
-    const [vRow] = await read(
-      `SELECT coalesce(json_agg(json_build_array(e.competition_season_id,coalesce(v.version,0),e.retrieved_at,e.match_count,
-          e.finished_count,e.collected_count,e.team_count) ORDER BY e.competition_season_id),'[]'::json) AS editions,
-        coalesce(sum(e.match_count),0)::int AS total_matches,
-        json_build_array(
-          (SELECT json_build_array(count(*),max(fm.fitted_at)) FROM api.match_forecasts_meta fm
-           WHERE fm.season_id=ANY(ARRAY(SELECT DISTINCT ek.season_id FROM api.edition_keys ek WHERE ek.league_id=$1 AND (ek.season=$2 OR ek.native_label=$2)))),
-          (SELECT json_build_array(count(*),max(l.computed_at)) FROM api.match_lineup_forecasts l
-           WHERE l.season_id=ANY(ARRAY(SELECT DISTINCT ek.season_id FROM api.edition_keys ek WHERE ek.league_id=$1 AND (ek.season=$2 OR ek.native_label=$2)))),
-          (SELECT json_build_array(count(*),max(fl.computed_at)) FROM api.match_forecast_log_meta fl
-           WHERE fl.season_id=ANY(ARRAY(SELECT DISTINCT ek.season_id FROM api.edition_keys ek WHERE ek.league_id=$1 AND (ek.season=$2 OR ek.native_label=$2))))
-        ) AS forecast_ver
-       FROM api.editions e
-       LEFT JOIN api.versions v ON v.resource_kind='competition_season' AND v.resource_id=e.competition_season_id
-       WHERE e.league_id=$1 AND (e.season=$2 OR e.native_label=$2)`,
-      [league, season],
-    );
-    const version = createHash("sha256")
-      .update(
-        JSON.stringify([
-          NAV_SHAPE,
-          league,
-          season,
-          vRow?.editions ?? [],
-          vRow?.forecast_ver ?? "",
-          Math.floor(clock() / 86_400_000),
-        ]),
-      )
-      .digest("hex")
-      .slice(0, 16);
-    gate = versionGate(req, p, version, { ttl: PAGE_TTL, stale: { revalidate: 300, error: 3600 } });
-    // HEAD never skips the 1,000-fixture / 4 MiB checks (GH129-l/o); conditional GET skips only when <= SEASON_FIXTURES_MAX.
-    if (gate.unchanged && req.method !== "HEAD" && Number(vRow?.total_matches || 0) <= SEASON_FIXTURES_MAX) {
-      return gate.unchanged;
-    }
-  }
+  const versioned = isNav && versionParam(p);
   // Pinned to a publication: another one is refused on its generation alone, before the season's statement is planned
   // and run (publication.mjs, currentGeneration), a HEAD and a conditional GET as the GET. The statement still compares
   // its own: a publication may come between the two.
@@ -457,9 +428,18 @@ export async function seasonFixtures(req, p, read, clock = Date.now) {
   const rows = `SELECT ${cols} FROM api.fixtures f
  WHERE ${SEASON_SELECTION}
  ORDER BY f.day ASC NULLS LAST,f.id ASC LIMIT ${SEASON_FIXTURES_MAX + 1}`;
-  const [r] = await read(`SELECT g.*,(SELECT coalesce(json_agg(r),'[]'::json) FROM (${rows}) r) AS rows FROM (${fixturePublication}) g`, [league, season], { plan: WRITTEN });
+  // A publication can change the fixtures or forecasts. Read their version and rows in the same snapshot.
+  const navigation = isNav ? `,(SELECT row_to_json(n) FROM (${NAV_VERSION}) n) AS navigation` : "";
+  const [r] = await read(`SELECT g.*,(SELECT coalesce(json_agg(r),'[]'::json) FROM (${rows}) r) AS rows${navigation} FROM (${fixturePublication}) g`, [league, season], { plan: WRITTEN });
   if (!r) reject(503, "Publication indisponible.");
   if (pinned !== null && r.version !== pinned) changed();
+  let gate;
+  if (versioned) {
+    const version = digest(JSON.stringify([
+      NAV_SHAPE, league, season, r.navigation.editions, r.navigation.forecast_ver, Math.floor(clock() / 86_400_000),
+    ])).slice(0, 16);
+    gate = versionGate(req, p, version, { ttl: PAGE_TTL, stale: { revalidate: 300, error: 3600 } });
+  }
   if (r.rows.length > SEASON_FIXTURES_MAX) tooLarge();
   const mapper = isNav ? navFixture : fixture;
   const answer = {
@@ -468,9 +448,10 @@ export async function seasonFixtures(req, p, read, clock = Date.now) {
   };
   // send() answers a HEAD or a validator it matches before it measures a body: measured here for them. A GET is
   // measured by send() itself, once.
-  if ((req.method === "HEAD" || req.headers.has("if-none-match")) && Buffer.byteLength(JSON.stringify(answer)) > SEASON_FIXTURES_MAX_BYTES)
-    return tooHeavy(req);
-  return send(req, answer, 200, {
+  const serialized = req.method === "HEAD" || req.headers.has("if-none-match") ? JSON.stringify(answer) : null;
+  if (serialized && Buffer.byteLength(serialized) > SEASON_FIXTURES_MAX_BYTES) return tooHeavy(req);
+  return gate?.unchanged ?? send(req, answer, 200, {
+    serialized,
     etag: gate ? gate.etag : fixtureEtag(req, r),
     ttl: PAGE_TTL,
     ...(gate && { stale: { revalidate: 300, error: 3600 } }),
@@ -479,14 +460,13 @@ export async function seasonFixtures(req, p, read, clock = Date.now) {
 }
 
 // The overview statistics of a summary (legacy keys of team_statistics) and their columns.
-// Labels are null as in team-stats.mjs: the provider's titles are not stored.
 const SUMMARY_STATS = [
-  ["expected_goals", "xg", null, "double"],
-  ["total_shots", "shots", null, "integer"],
-  ["ShotsOnTarget", "shots_on_target", null, "integer"],
-  ["BallPossesion", "possession", null, "integer"],
-  ["big_chance", "big_chances", null, "integer"],
-  ["corners", "corners", null, "integer"],
+  ["expected_goals", "xg", "double"],
+  ["total_shots", "shots", "integer"],
+  ["ShotsOnTarget", "shots_on_target", "integer"],
+  ["BallPossesion", "possession", "integer"],
+  ["big_chance", "big_chances", "integer"],
+  ["corners", "corners", "integer"],
 ];
 
 // Only bare, reviewed results can gain a notice while their statistics are
@@ -495,7 +475,7 @@ const scoreSheet = `(SELECT true FROM api.league_score_sheets s
   WHERE s.season_id=f.season_id AND s.match_id=f.match_id LIMIT 1)`;
 
 const summarySql = `WITH f AS MATERIALIZED (SELECT * FROM api.match_detail_fixtures WHERE match_id=api.internal_id('match',$1))
-SELECT g.version||':'||f.revision AS version,row_to_json(f) AS fixture, ${scoreSheet} AS sheet_only,
+SELECT g.version||':'||f.revision AS version,row_to_json(f) AS fixture, sheet.match_id IS NOT NULL AS sheet_only, sheet.half_time,
  (SELECT json_agg(s ORDER BY s.side DESC) FROM api.match_sides s WHERE s.season_id=f.season_id AND s.match_id=f.match_id) sides,
  (SELECT coalesce(json_agg(json_build_object('id',x.id,
    'team_id',CASE WHEN x.team_id=f.home_internal_id THEN f.home_team_id WHEN x.team_id=f.away_internal_id THEN f.away_team_id ELSE x.team_public_id END,
@@ -517,10 +497,11 @@ SELECT g.version||':'||f.revision AS version,row_to_json(f) AS fixture, ${scoreS
    CASE WHEN a.team_id=f.home_internal_id THEN f.home_name WHEN a.team_id=f.away_internal_id THEN f.away_name ELSE a.team END team,
    a.player_name AS name,a.image_url,a.minutes,a.grade,a.grade_z,a.goals,a.assists
    FROM api.player_appearances a WHERE a.season_id=f.season_id AND a.match_id=f.match_id AND a.minutes>=60 AND a.grade_z IS NOT NULL
-   ORDER BY a.grade_z DESC,1 LIMIT 5) l) leaders,
- f.referee AS referee,
- f.stadium AS stadium
-FROM (${publication}) g,f`;
+   ORDER BY a.grade_z DESC,1 LIMIT 5) l) leaders
+FROM (${publication}) g, f LEFT JOIN LATERAL (
+ SELECT match_id, half_time FROM api.league_sheet_scores s
+ WHERE s.season_id=f.season_id AND s.match_id=f.match_id LIMIT 1
+) sheet ON true`;
 
 const camel = (k) => k.replace(/_([a-z])/g, (_, v) => v.toUpperCase());
 const camelRow = (row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [camel(k), v]));
@@ -540,6 +521,7 @@ export function summaryMatch(r) {
         date: x.date,
         timeUtc: x.time_utc,
         status: x.status,
+        ...(r.sheet_only && r.half_time ? { halfTime: r.half_time } : {}),
         home: { ...x.home_team, imageUrl: x.home_team.image_url, score: x.score_home },
         away: { ...x.away_team, imageUrl: x.away_team.image_url, score: x.score_away },
         shots: [],
@@ -565,18 +547,9 @@ export function summaryMatch(r) {
       lineupConfirmed: s.lineup_confirmed ?? null,
     };
   };
-  const stats = SUMMARY_STATS.filter(([, column]) => sides.home?.[column] != null || sides.away?.[column] != null).map(
-    ([key, column, label, format]) => ({
-      key,
-      label,
-      home: sides.home?.[column] ?? null,
-      away: sides.away?.[column] ?? null,
-      homeRaw: sides.home?.[column] ?? null,
-      awayRaw: sides.away?.[column] ?? null,
-      format,
-      reliable: true,
-    }),
-  );
+  const stats = teamStats(sides.home, sides.away, SUMMARY_STATS).map(({ key, home, away, format }) => ({
+    key, label: null, home, away, homeRaw: home, awayRaw: away, format, reliable: true,
+  }));
   const n = r.players || {};
   return {
     state: "ready",
@@ -592,8 +565,8 @@ export function summaryMatch(r) {
       status: f.status,
       roundName: f.round_name,
       hasPlayoff: f.has_playoff,
-      referee: r.referee,
-      stadium: r.stadium,
+      referee: Object.hasOwn(r, "referee") ? r.referee : f.referee,
+      stadium: Object.hasOwn(r, "stadium") ? r.stadium : f.stadium,
       home: side("home"),
       away: side("away"),
       shots: (r.shots || []).map(camelRow),

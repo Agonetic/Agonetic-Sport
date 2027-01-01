@@ -79,7 +79,7 @@ export const noStoreHeaders = {
 export function entityTags(value) {
   if (!value) return null;
   if (value.trim() === "*") return { any: true, tags: [] };
-  const grammar = /(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"/g;
+  const grammar = /(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"(?=[ \t]*(?:,|$))/g;
   if (!/^[\s,]*$/.test(value.replace(grammar, ""))) return null;
   return { any: false, tags: (value.match(grammar) || []).map((tag) => tag.replace(/^W\//, "")) };
 }

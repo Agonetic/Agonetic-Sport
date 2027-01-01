@@ -65,7 +65,6 @@ export default function FantasyLeaguePane({
     ? squad.standings
     : null;
 
-  const [selectedLeague, setSelectedLeague] = useState(null);
   const [tableState, setTableState] = useState({
     leagueId: "",
     loading: false,
@@ -80,7 +79,7 @@ export default function FantasyLeaguePane({
     if (
       isPulselive &&
       leagues.length > 0 &&
-      !selectedLeague &&
+      !tableState.leagueId &&
       !inlineStandings
     ) {
       openLeague(leagues[0]);
@@ -99,7 +98,6 @@ export default function FantasyLeaguePane({
 
   async function openLeague(league) {
     if (!isPulselive || !league?.id) return;
-    setSelectedLeague(league);
     setRivalState(CLOSED_RIVAL);
     const pending = {
       leagueId: league.id,
@@ -193,11 +191,7 @@ export default function FantasyLeaguePane({
       ? Math.max(0.1, (squad.overallRank / squad.totalManagers) * 100)
       : null;
   const needsRefresh = isPulselive && leagues.length === 0 && squad.teamId;
-  const activeRows =
-    inlineStandings ||
-    (selectedLeague && tableState.leagueId === selectedLeague.id
-      ? tableState.rows
-      : null);
+  const activeRows = inlineStandings || tableState.rows;
   const drawerOpen = Boolean(rivalState.teamId);
 
   const renderDiffItem = (p, idx) => (
@@ -245,9 +239,19 @@ export default function FantasyLeaguePane({
     </li>
   );
 
+  const differences = (label, players) => (
+    <section>
+      <span className="fc-label">{t(label, { count: players.length })}</span>
+      {players.length ? (
+        <ul className="fc-list">{players.map(renderDiffItem)}</ul>
+      ) : (
+        <p className="fc-muted">{t("fantasyClub.rival.noDiffs")}</p>
+      )}
+    </section>
+  );
+
   return (
     <div className="fc-pane">
-      {/* Global Rank & Mini-League Selector */}
       <section className="fc-panel">
         <div
           className="fantasy-standings-head"
@@ -312,7 +316,7 @@ export default function FantasyLeaguePane({
                 type={isPulselive ? "button" : undefined}
                 className="fantasy-mini-league"
                 aria-pressed={
-                  isPulselive ? selectedLeague?.id === lg.id : undefined
+                  isPulselive ? tableState.leagueId === lg.id : undefined
                 }
                 onClick={isPulselive ? () => openLeague(lg) : undefined}
               >
@@ -343,33 +347,28 @@ export default function FantasyLeaguePane({
         )}
       </section>
 
-      {selectedLeague && tableState.loading && (
+      {tableState.loading && (
         <section className="fc-panel">
           <p className="fantasy-standings-loading">
             <DotLoader>
               {t("fantasyClub.rank.loadingTable", {
-                name: selectedLeague.name,
+                name: tableState.leagueName,
               })}
             </DotLoader>
           </p>
         </section>
       )}
-      {selectedLeague && tableState.error && (
+      {tableState.error && (
         <section className="fc-panel">
           <p className="fc-muted">{t("fantasyClub.rank.tableUnavailable")}</p>
         </section>
       )}
 
-      {/* Split Layout: Standings Table (0.85fr) + Sticky Rival Spy Drawer (1.15fr) */}
-      {activeRows && activeRows.length > 0 && (
+      {activeRows.length > 0 && (
         <div className="fc-split" data-open={drawerOpen ? "" : undefined}>
           <section className="fc-panel">
             <div className="fc-head">
-              <h3>
-                {tableState.leagueName ||
-                  selectedLeague?.name ||
-                  provider.shortName}
-              </h3>
+              <h3>{tableState.leagueName || provider.shortName}</h3>
               <small>
                 {isPulselive
                   ? t("fantasyClub.rival.clickHint")
@@ -408,6 +407,10 @@ export default function FantasyLeaguePane({
                     const isOpen = Boolean(
                       row.teamId && rivalState.teamId === row.teamId,
                     );
+                    const showRival = (e) => {
+                      e.stopPropagation();
+                      openRival(row);
+                    };
                     const canSpy = isPulselive && !isMe && Boolean(row.teamId);
                     return (
                       <tr
@@ -433,10 +436,7 @@ export default function FantasyLeaguePane({
                                 <button
                                   type="button"
                                   className="fc-link"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    openRival(row);
-                                  }}
+                                  onClick={showRival}
                                 >
                                   <b>{row.teamName}</b>
                                 </button>
@@ -477,10 +477,7 @@ export default function FantasyLeaguePane({
                                 type="button"
                                 className="fc-btn fc-btn--sm fc-reveal"
                                 aria-expanded={isOpen}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openRival(row);
-                                }}
+                                onClick={showRival}
                               >
                                 <Eye size={12} aria-hidden="true" />
                                 <span className="fc-hide-sm">
@@ -608,22 +605,10 @@ export default function FantasyLeaguePane({
                       </div>
 
                       <div className="fc-cmp">
-                        <section>
-                          <span className="fc-label">
-                            {t("fantasyClub.rival.yourDiffs", {
-                              count: comparison.myDifferentials.length,
-                            })}
-                          </span>
-                          {comparison.myDifferentials.length ? (
-                            <ul className="fc-list">
-                              {comparison.myDifferentials.map(renderDiffItem)}
-                            </ul>
-                          ) : (
-                            <p className="fc-muted">
-                              {t("fantasyClub.rival.noDiffs")}
-                            </p>
-                          )}
-                        </section>
+                        {differences(
+                          "fantasyClub.rival.yourDiffs",
+                          comparison.myDifferentials,
+                        )}
 
                         <section>
                           <span className="fc-label">
@@ -643,24 +628,10 @@ export default function FantasyLeaguePane({
                           </div>
                         </section>
 
-                        <section>
-                          <span className="fc-label">
-                            {t("fantasyClub.rival.theirDiffs", {
-                              count: comparison.rivalDifferentials.length,
-                            })}
-                          </span>
-                          {comparison.rivalDifferentials.length ? (
-                            <ul className="fc-list">
-                              {comparison.rivalDifferentials.map(
-                                renderDiffItem,
-                              )}
-                            </ul>
-                          ) : (
-                            <p className="fc-muted">
-                              {t("fantasyClub.rival.noDiffs")}
-                            </p>
-                          )}
-                        </section>
+                        {differences(
+                          "fantasyClub.rival.theirDiffs",
+                          comparison.rivalDifferentials,
+                        )}
                       </div>
                     </>
                   )}

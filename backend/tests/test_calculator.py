@@ -301,11 +301,12 @@ class ApiViewTest(LeagueFixture):
         # By name, from the migrations themselves: a view one of them lost (a DROP … CASCADE) or that no file defines is named here.
         self.assertEqual({v for v in views if v.startswith("api.")}, self.views_the_migrations_define("api"))
         # The ops views one by one (FAILURE_MODES_OPTIMISATIONS.md GH171-o): freshness, backlog and coverage gaps (012),
-        # live reliability (042), the statements' statistics (179), the private identity guards (247), the approved key corrections (251).
+        # live reliability (042), the statements' statistics (179), the private identity guards (247), the approved key corrections (251),
+        # and the reviewed result-only league sheets shared with the collector (349).
         self.assertEqual(
             sorted(v for v in views if v.startswith("ops.")),
             ["ops.identity_blocked_entities", "ops.identity_corrected_keys", "ops.identity_guard_blocks", "ops.identity_live_decisions",
-             "ops.identity_live_keys", "ops.live_reliability", "ops.match_publication_gaps", "ops.statement_stats", "ops.v_backlog", "ops.v_coverage_gaps", "ops.v_freshness"],
+             "ops.identity_live_keys", "ops.league_sheet_scores", "ops.live_reliability", "ops.match_publication_gaps", "ops.statement_stats", "ops.v_backlog", "ops.v_coverage_gaps", "ops.v_freshness"],
         )
         preloaded = "pg_stat_statements" in self.one("SHOW shared_preload_libraries")[0]
         for view in views:

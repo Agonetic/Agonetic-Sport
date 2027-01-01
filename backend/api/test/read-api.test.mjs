@@ -88,7 +88,6 @@ test("errors: stable codes and retry advice", { skip }, async () => {
 });
 
 test("a database failure answers DATA_UNAVAILABLE, never the database's code", { skip }, async () => {
-  const { createHandler } = await import("../src/handler.mjs");
   const failing = createHandler({ read: async () => { throw Object.assign(new Error("boom"), { code: "42P18" }); } });
   const response = await failing(new Request("https://api.test" + clubs));
   assert.equal(response.status, 503);

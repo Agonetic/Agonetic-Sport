@@ -12,10 +12,9 @@ copies) runs in the loop by default, and in a process of its own in the deployed
 
 import argparse
 from collections import Counter, defaultdict, deque
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta, timezone
 import gc
-import inspect
 import json
 import os
 import signal
@@ -39,7 +38,7 @@ from .normalize import NormalizedFamily, NormalizationError, normalize_family, n
 from .pilot import DETAILS, safe_code
 from .pitchapi import MAX_RETRY_AFTER, RECOVER_AFTER, DbPacer, PitchClient, PitchError
 from .seasons import LAST_ARCHIVE_SEASON, SPRINTS, provider_edition, vega_edition
-from .store import CONNECTION, Store, StoreError, cancellation_day, connect, connect_local, migrate, obsolete_cancellation
+from .store import CONNECTION, Store, StoreError, connect, connect_local, migrate
 
 DEFAULT_LANES = ("score", "details", "reference")
 LANE_ORDER = ("score", "details", "reference", "backfill")
@@ -71,7 +70,6 @@ WHISTLE_WAIT, WHISTLE_ATTEMPTS = 600, 24
 # Past MAX_ATTEMPTS a try is one request of this many seconds, not four of thirty: every other match waits while it runs, and
 # the provider can hang for a few matches alone.
 LATE_TIMEOUT = 10
-SUMMARY_FIELDS = ("status", "home_score", "away_score", "home_penalty_score", "away_penalty_score")
 LEASE_SECONDS = 300
 # Reading ahead (--ahead-interval, Worker._read_ahead): the match data the queue holds next is asked for while the worker
 # writes what came before, and none that would start more than AHEAD_WAIT seconds from now. It begins with 2 requests at
@@ -145,7 +143,26 @@ SIDE_MEDIA_EVERY = 300
 # DailyTask runs, exponential backoff for ECS dispatch errors, and once-per-UTC-day housekeeping step names.
 DAILY_LOCK_NAME = "vega_v2_daily_pass"
 DAILY_DISPATCH_BACKOFF = (60, 3600)
-DAILY_ONCE_STEPS = ("scope", "archive twins", "analyze", "fetch log purge", "archives", "lineups", "signings")
+_DAILY_DATES = {
+    "scope": "_scoped",
+    "archive twins": "_archive_twins",
+    "analyze": "_analyzed",
+    "fetch log purge": "_fetch_log_purged",
+    "archives": "_archives",
+    "lineups": "_lineups",
+    "signings": "_signings",
+    "award due": "_award",
+}
+# Award checks can still have outstanding years after their daily pass.
+DAILY_ONCE_STEPS = tuple(name for name in _DAILY_DATES if name != "award due")
+
+
+def _emit_cloudwatch(payload, dims, metrics):
+    payload["_aws"] = {
+        "Timestamp": int(time.time() * 1000),
+        "CloudWatchMetrics": [{"Namespace": "Vega/Worker", "Dimensions": dims, "Metrics": metrics}],
+    }
+    print(json.dumps(payload, separators=(",", ":")), flush=True)
 
 
 def emit_metric(step, ms, *, outcome="ok", lane=None, lag_seconds=None, jobs_done=None):
@@ -166,21 +183,11 @@ def emit_metric(step, ms, *, outcome="ok", lane=None, lag_seconds=None, jobs_don
     if emf_mode == "alerts":
         if str(lane or "") != "score" or lag_seconds is None:
             return
-        payload = {
-            "Lane": "score",
-            "JobLagSeconds": round(max(0.0, float(lag_seconds)), 3),
-            "_aws": {
-                "Timestamp": int(time.time() * 1000),
-                "CloudWatchMetrics": [
-                    {
-                        "Namespace": "Vega/Worker",
-                        "Dimensions": [["Lane"]],
-                        "Metrics": [{"Name": "JobLagSeconds", "Unit": "Seconds"}],
-                    }
-                ],
-            },
-        }
-        print(json.dumps(payload, separators=(",", ":")), flush=True)
+        _emit_cloudwatch(
+            {"Lane": "score", "JobLagSeconds": round(max(0.0, float(lag_seconds)), 3)},
+            [["Lane"]],
+            [{"Name": "JobLagSeconds", "Unit": "Seconds"}],
+        )
         return
     if emf_mode != "1":
         return
@@ -197,11 +204,7 @@ def emit_metric(step, ms, *, outcome="ok", lane=None, lag_seconds=None, jobs_don
         if jobs_done is not None:
             metrics.append({"Name": "JobsDone", "Unit": "Count"})
             payload["JobsDone"] = int(jobs_done)
-    payload["_aws"] = {
-        "Timestamp": int(time.time() * 1000),
-        "CloudWatchMetrics": [{"Namespace": "Vega/Worker", "Dimensions": dims, "Metrics": metrics}],
-    }
-    print(json.dumps(payload, separators=(",", ":")), flush=True)
+    _emit_cloudwatch(payload, dims, metrics)
 
 
 def _held(data, field):
@@ -225,6 +228,7 @@ def error_code(error):
 def due_seasons(conn, now):
     """The seasons whose daily models are due:
     - a season played in the last 30 days, once a UTC day;
+    - a failed season once its retry is due, even if an earlier step removed the original trigger;
     - a season with finished matches never computed (a backfilled one);
     - a season whose matches changed after its last computation (a backfill that went on,
       a correction), once RECOMPUTE_AFTER has passed since that computation, or
@@ -232,7 +236,7 @@ def due_seasons(conn, now):
     - a season played in the last 400 days (the season in progress and the award year
       before it) whose player ranking was computed by another version of the method
       (power.METHOD_VERSION), or read another common scale of the leagues than the
-      present one (a league joined it since), after the same wait: neither waits for the
+      present one (even if the count stayed the same), after the same wait: neither waits for the
       next day, nor for a match of the season to change.
     - a season with matches still to play and no forecast of them (forecast.py: the
       forecasts are new to it, or its last pass stopped before them), after the same wait.
@@ -243,7 +247,7 @@ def due_seasons(conn, now):
       present definition (embedding.MODEL_VERSION), after the same wait, when it has enough
       players to learn the axes.
     - a season played in the last 30 days while no in-play model exists (inplay.py), after
-      the same wait, when there is a forecast model and enough goal events to fit one.
+      the same wait, when there is a forecast model and enough eligible matches to fit one.
     - a season played in the last 400 days with a published player ranking and no breakout
       run of the present rule (breakout.MODEL_VERSION), after the same wait. For a season
       that is over this is a whole pass, once per rule: its player ranking filled the 2 GB
@@ -256,15 +260,14 @@ def due_seasons(conn, now):
     from .power import METHOD_VERSION
     from .embedding import MIN_MINUTES as PROFILE_MIN_MINUTES, MIN_PLAYERS as PROFILE_MIN_PLAYERS, MODEL_VERSION as PROFILE_VERSION
     from .breakout import MODEL_VERSION as BREAKOUT_VERSION
-    from .inplay import MIN_FIT as INPLAY_MIN_FIT
-    from .xg import MIN_FIT as XG_MIN_FIT
+    from . import inplay, xg
 
     # The minimum samples for the global models span seasons. Read one partition at a time,
     # newest first, then the shared archive once. Stop at the combined threshold.
     return [
         s
         for (s,) in conn.execute(
-            """WITH last AS (
+            f"""WITH last AS (
                  SELECT DISTINCT ON (cohort_definition) cohort_definition, started_at FROM agg.calc_runs
                  WHERE kind = 'levels' AND status = 'published' ORDER BY cohort_definition, started_at DESC)
                SELECT m.season_id FROM core.matches m
@@ -272,8 +275,10 @@ def due_seasons(conn, now):
                LEFT JOIN last l ON l.cohort_definition = 'season:' || m.season_id
                GROUP BY m.season_id, l.started_at
                HAVING (l.started_at IS NULL AND bool_or(m.status = 'finished'))
+                   OR EXISTS (SELECT 1 FROM ops.daily_steps d
+                              WHERE d.step = 'season ' || m.season_id AND d.retry_at <= %(now)s)
                    OR (bool_or(m.kickoff_at > %(now)s - interval '30 days' AND m.kickoff_at <= %(now)s)
-                       AND (l.started_at IS NULL OR l.started_at < date_trunc('day', %(now)s)))
+                       AND (l.started_at IS NULL OR l.started_at < date_trunc('day', %(now)s::timestamptz, 'UTC')))
                    OR (max(m.updated_at) FILTER (WHERE m.status = 'finished'
                         OR (m.updated_at > l.started_at AND EXISTS (
                             SELECT 1 FROM agg.player_power_matches pp WHERE pp.match_id=m.id
@@ -283,26 +288,36 @@ def due_seasons(conn, now):
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '400 days' AND m.kickoff_at <= %(now)s)
                        AND EXISTS (SELECT 1 FROM agg.power_runs r
+                                   CROSS JOIN (SELECT ARRAY(SELECT competition_id FROM agg.league_levels
+                                                            WHERE linked ORDER BY competition_id) AS ids) scale
                                    WHERE r.kind = 'players' AND r.season_id = m.season_id AND r.status = 'published'
                                      AND (r.method_version <> %(method)s
-                                          OR r.linked_leagues IS DISTINCT FROM (SELECT count(*) FROM agg.league_levels WHERE linked))))
+                                          OR r.linked_leagues IS DISTINCT FROM cardinality(scale.ids)
+                                          OR coalesce(r.linked_league_ids, ARRAY[]::int[]) <> scale.ids)))
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.status = 'not_started' AND m.kickoff_at > %(now)s)
                        AND NOT EXISTS (SELECT 1 FROM agg.match_forecasts f WHERE f.season_id = m.season_id))
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '400 days' AND m.kickoff_at <= %(now)s)
-                       AND EXISTS (SELECT 1 FROM core.shots sh WHERE sh.season_id = m.season_id)
+                       AND EXISTS (SELECT 1 {xg._SHOTS} AND s.season_id = m.season_id)
                        AND NOT EXISTS (SELECT 1 FROM agg.shot_xg v WHERE v.season_id = m.season_id)
-                       AND (EXISTS (SELECT 1 FROM agg.xg_models)
-                            OR EXISTS (SELECT 1 FROM (SELECT id FROM core.seasons WHERE id > %(archive)s ORDER BY id DESC) y
-                                  CROSS JOIN LATERAL (
-                                      SELECT 1 FROM core.shots sh
-                                      WHERE sh.season_id = y.id
-                                      LIMIT %(shots)s + 1
-                                  ) sample
-                                  UNION ALL
-                                  SELECT 1 FROM core.shots sh WHERE sh.season_id <= %(archive)s
-                                  OFFSET %(shots)s LIMIT 1)))
+                       AND (EXISTS (SELECT 1 FROM agg.xg_models WHERE version = %(xg_version)s)
+                            OR (SELECT bool_and(n > 0) AND sum(n) >= %(shots)s
+                                FROM (VALUES (true), (false)) outcome(goal)
+                                CROSS JOIN LATERAL (
+                                  SELECT count(*) AS n FROM (
+                                    SELECT 1 FROM (SELECT id FROM core.seasons WHERE id > %(archive)s ORDER BY id DESC) y
+                                    CROSS JOIN LATERAL (
+                                      SELECT 1 {xg.TRAINING_SHOTS}
+                                      AND s.season_id = y.id AND (s.outcome='goal') = outcome.goal
+                                      LIMIT %(shots)s
+                                    ) sample
+                                    UNION ALL
+                                    SELECT 1 {xg.TRAINING_SHOTS}
+                                    AND s.season_id <= %(archive)s AND (s.outcome='goal') = outcome.goal
+                                    LIMIT %(shots)s
+                                  ) taken
+                                ) per_outcome)))
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '400 days' AND m.kickoff_at <= %(now)s)
                        AND NOT EXISTS (SELECT 1 FROM agg.embedding_models e WHERE e.season_id = m.season_id AND e.version = %(profile_version)s)
@@ -311,17 +326,7 @@ def due_seasons(conn, now):
                                                   LIMIT %(profiles)s) q) >= %(profiles)s)
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '30 days' AND m.kickoff_at <= %(now)s)
-                       AND NOT EXISTS (SELECT 1 FROM agg.inplay_models)
-                       AND EXISTS (SELECT 1 FROM agg.forecast_models)
-                       AND EXISTS (SELECT 1 FROM (SELECT id FROM core.seasons WHERE id > %(archive)s ORDER BY id DESC) y
-                                  CROSS JOIN LATERAL (
-                                      SELECT 1 FROM core.match_events g
-                                      WHERE g.season_id = y.id AND g.event_type = 'goal'
-                                      LIMIT %(goals)s + 1
-                                  ) sample
-                                  UNION ALL
-                                  SELECT 1 FROM core.match_events g WHERE g.season_id <= %(archive)s AND g.event_type = 'goal'
-                                  OFFSET %(goals)s LIMIT 1))
+                       AND %(inplay_ready)s)
                    OR (l.started_at < %(now)s - %(after)s
                        AND bool_or(m.kickoff_at > %(now)s - interval '400 days' AND m.kickoff_at <= %(now)s)
                        AND NOT EXISTS (SELECT 1 FROM agg.breakout_runs b WHERE b.season_id = m.season_id AND b.version = %(breakout)s)
@@ -340,7 +345,7 @@ def due_seasons(conn, now):
                                   SELECT 1 FROM core.player_match_stats a WHERE a.season_id <= %(archive)s AND a.minutes_played > 0
                                   OFFSET %(appearances)s LIMIT 1))
                ORDER BY 1""",
-            {"archive": LAST_ARCHIVE_SEASON, "now": now, "after": RECOMPUTE_AFTER, "past": RECOMPUTE_PAST_AFTER, "method": METHOD_VERSION, "shots": XG_MIN_FIT, "goals": INPLAY_MIN_FIT, "appearances": RETURNS_MIN_APPEARANCES, "breakout": BREAKOUT_VERSION,
+            {"archive": LAST_ARCHIVE_SEASON, "now": now, "after": RECOMPUTE_AFTER, "past": RECOMPUTE_PAST_AFTER, "method": METHOD_VERSION, "shots": xg.MIN_FIT, "xg_version": xg.MODEL_VERSION, "inplay_ready": inplay.first_fit_ready(conn), "appearances": RETURNS_MIN_APPEARANCES, "breakout": BREAKOUT_VERSION,
              "profiles": PROFILE_MIN_PLAYERS, "profile_minutes": PROFILE_MIN_MINUTES, "profile_version": PROFILE_VERSION},
         ).fetchall()
     ]
@@ -514,6 +519,18 @@ def switch_ahead(conn, on):
     )
 
 
+def _drain_dirty_editions(conn):
+    try:
+        row = conn.execute("SELECT ops.drain_dirty_editions()").fetchone()
+        return int(row[0] or 0) if row else 0
+    except psycopg.errors.UndefinedFunction:
+        return 0
+
+def _close_connection(conn):
+    with suppress(psycopg.Error):
+        conn.close()
+
+
 class Worker:
     _held = ()  # a worker made without __init__ holds nothing (run)
 
@@ -541,15 +558,9 @@ class Worker:
         self.results = Counter()
         self.done = 0  # jobs run since this worker started, across run() calls
         self._schedule_before = 2**31  # descending core.matches.id cursor for existing fixtures
-        self._analyzed = None  # UTC day of the last ops.analyze_partitioned()
-        self._fetch_log_purged = None  # UTC day of the last ops.purge_old_fetch_log() (#178)
-        self._archives = None  # UTC day of the last agg.refresh_archive_seasons()
-        self._scoped = None  # UTC day of the last scope.purge()
-        self._archive_twins = None  # UTC day of the last archives.merge_twins() (independent of scope)
-        self._award = None  # UTC day of the last award.due() (§60, 60x)
-        self._award_due = set()  # the years it listed that are still to read again
-        self._lineups = None  # UTC day of the last look at the line-up model (lineup.refresh)
-        self._signings = None  # UTC day of the last look at the players' chances elsewhere (signing.daily)
+        for attr in _DAILY_DATES.values():
+            setattr(self, attr, None)
+        self._award_due = set()  # years still to read again
         self._lineup_seen = {}  # matches whose line-ups gave no forecast: lineup.forecast_matches
         self._probable = None  # when our probable elevens were last computed (probable.refresh, §61)
         self._home_snapshots = None  # which home is kept ready next, and when (home_snapshots.Keeper)
@@ -615,27 +626,14 @@ class Worker:
         try:
             yield conn
         finally:
-            try:
-                conn.close()
-            except psycopg.Error:
-                pass
+            _close_connection(conn)
 
     def _load_daily_steps(self):
         """Hydrate persisted daily watermarks and failure backoffs from ops.daily_steps (#164)."""
         steps = _read_daily_steps(self.conn)
-        date_attrs = {
-            "scope": "_scoped",
-            "archive twins": "_archive_twins",
-            "analyze": "_analyzed",
-            "fetch log purge": "_fetch_log_purged",
-            "archives": "_archives",
-            "lineups": "_lineups",
-            "signings": "_signings",
-            "award due": "_award",
-        }
         for name, (last_on, last_at, retry_at) in steps.items():
-            if name in date_attrs and last_on is not None:
-                setattr(self, date_attrs[name], last_on)
+            if name in _DAILY_DATES and last_on is not None:
+                setattr(self, _DAILY_DATES[name], last_on)
             elif name == "probable lineups" and last_at is not None:
                 self._probable = last_at
             elif name == "match highlights" and last_at is not None:
@@ -870,10 +868,11 @@ class Worker:
         if self._provider_paused_until is None or until > self._provider_paused_until:
             self.client._provider_paused_until = until
 
-    def _release(self, job, *, provider_retry_at=None, keep_order=False):
+    def _release(self, job, *, now=None, provider_retry_at=None, keep_order=False, code=None):
         try:
-            return release(self.conn, job["id"], job["lease_token"], now=self.clock(),
-                           run_after=None if keep_order else provider_retry_at, provider_retry_at=provider_retry_at)
+            return release(self.conn, job["id"], job["lease_token"], now=now if now is not None else self.clock(),
+                           run_after=None if keep_order else provider_retry_at, provider_retry_at=provider_retry_at,
+                           code=code)
         except psycopg.Error:
             return None  # its lease ends by itself
 
@@ -953,6 +952,11 @@ class Worker:
         if job.get("run_after") is not None:
             lag_seconds = max(0.0, (self.clock() - job["run_after"]).total_seconds())
         family = job["family"]
+
+        def report(outcome, jobs_done):
+            emit_metric(f"job_{family}", (time.monotonic() - started) * 1000, outcome=outcome,
+                        lane=job.get("lane"), lag_seconds=lag_seconds, jobs_done=jobs_done)
+
         ahead, refused = self._answer, False
         handler = {
             "calendar": self.calendar,
@@ -1007,14 +1011,7 @@ class Worker:
             # A local limit can be reached between calls in the same job. The unsent
             # request says nothing about the fixture and must not consume an attempt.
             self._release(job)
-            emit_metric(
-                f"job_{family}",
-                (time.monotonic() - started) * 1000,
-                outcome="stopped",
-                lane=job.get("lane"),
-                lag_seconds=lag_seconds,
-                jobs_done=0,
-            )
+            report("stopped", jobs_done=0)
             return False
         if code in ("DAILY_QUOTA_EXCEEDED", "SUBSCRIPTION_SUSPENDED"):
             now = self.clock()
@@ -1026,18 +1023,7 @@ class Worker:
                 outcome_label = "billing_error"
             pause_until = now + timedelta(seconds=delay)
             self._pause_provider(pause_until)
-            try:
-                released = release(
-                    self.conn,
-                    job["id"],
-                    job["lease_token"],
-                    now=now,
-                    run_after=pause_until,
-                    provider_retry_at=pause_until,
-                    code=code,
-                )
-            except psycopg.Error:
-                released = None
+            released = self._release(job, now=now, provider_retry_at=pause_until, code=code)
             if released is True:
                 reported_outcome = outcome_label
                 release_status = "ok"
@@ -1051,27 +1037,13 @@ class Worker:
                 f"family={family} job={job['id']} provider_paused=true outcome={reported_outcome} release={release_status} error={code} retry_after={int(round(delay))}",
                 flush=True,
             )
-            emit_metric(
-                f"job_{family}",
-                (time.monotonic() - started) * 1000,
-                outcome=reported_outcome,
-                lane=job.get("lane"),
-                lag_seconds=lag_seconds,
-                jobs_done=0,
-            )
+            report(reported_outcome, jobs_done=0)
             return True
         if code not in ("ok", "LEASE_LOST"):
             deadline = self.clock() + timedelta(seconds=retry_after) if retry_after else None
             self.failed(job, code, provider_retry_at=deadline)
             print(f"family={family} job={job['id']} error={code}" + (f" reason={reason}" if reason else ""), flush=True)
-        emit_metric(
-            f"job_{family}",
-            (time.monotonic() - started) * 1000,
-            outcome="ok" if code == "ok" else "error",
-            lane=job.get("lane"),
-            lag_seconds=lag_seconds,
-            jobs_done=1,
-        )
+        report("ok" if code == "ok" else "error", jobs_done=1)
         return True
 
     def failed(self, job, code, *, provider_retry_at=None):
@@ -1137,12 +1109,7 @@ class Worker:
         started = time.monotonic()
         try:
             now = clock()
-            drained = 0
-            try:
-                row = self.calc_conn.execute("SELECT ops.drain_dirty_editions()").fetchone()
-                drained = int(row[0] or 0) if row else 0
-            except psycopg.errors.UndefinedFunction:
-                drained = 0
+            drained = _drain_dirty_editions(self.calc_conn)
             # One edition that fails at each call keeps neither the lists of the others nor the cohorts waiting.
             done, flushed, failures = 0, 0, []
             with calculator.apart(failures):
@@ -1153,13 +1120,8 @@ class Worker:
                     now=now,
                 )
             if done:
-                # Drain dirty_editions triggered by process_dirty's own resource_versions bumps so
-                # /api/read/home stays on precomputed api.edition_table_form instead of dirty fallback.
-                try:
-                    row = self.calc_conn.execute("SELECT ops.drain_dirty_editions()").fetchone()
-                    drained += int(row[0] or 0) if row else 0
-                except psycopg.errors.UndefinedFunction:
-                    pass
+                # Processing a scope can dirty another edition.
+                drained += _drain_dirty_editions(self.calc_conn)
             if defer_rollups:
                 with calculator.apart(failures):
                     flushed = calculator.flush_deferred_rollups(self.calc_conn, self._deferred_rollups, now=clock())
@@ -1243,11 +1205,8 @@ class Worker:
         from . import lineup
 
         try:
-            if calc_conn is not None:
-                written = lineup.forecast_matches(calc_conn, self.clock(), self._lineup_seen)
-            else:
-                with self._scoped_calc_conn() as scoped_cc:
-                    written = lineup.forecast_matches(scoped_cc, self.clock(), self._lineup_seen)
+            with (nullcontext(calc_conn) if calc_conn is not None else self._scoped_calc_conn()) as conn:
+                written = lineup.forecast_matches(conn, self.clock(), self._lineup_seen)
             if written:
                 print(f"lineup forecasts matches={written}", flush=True)
             return written
@@ -1262,11 +1221,8 @@ class Worker:
         from . import arrival_grades
 
         try:
-            if calc_conn is not None:
-                done = arrival_grades.refresh(calc_conn, self.clock())
-            else:
-                with self._scoped_calc_conn() as scoped_cc:
-                    done = arrival_grades.refresh(scoped_cc, self.clock())
+            with (nullcontext(calc_conn) if calc_conn is not None else self._scoped_calc_conn()) as conn:
+                done = arrival_grades.refresh(conn, self.clock())
             if done["matches"]:
                 print(f"match grades matches={done['matches']} players={done['players']}", flush=True)
             return done["matches"]
@@ -1642,7 +1598,6 @@ class Worker:
                     remaining = frozenset(stale_editions) - attempted_editions[season]
                     if not remaining:
                         continue
-                    attempted_editions[season].update(remaining)
                     self._daily_step(
                         ("projections", season), now, lambda s=season, eds=remaining: forecast.refresh(self.calc_conn, s, editions=eds)
                     )
@@ -1666,7 +1621,6 @@ class Worker:
                     return seasons
                 if season in attempted_projections:
                     continue
-                attempted_projections.add(season)
                 self._daily_step(("projections", season), now, lambda s=season: forecast.refresh(self.calc_conn, s))
         if not in_global:
             return seasons
@@ -1838,14 +1792,9 @@ class Worker:
                     else:
                         self.lineup_forecasts()
                         self.match_grades()
-                if self.weekly_process is not None:
-                    self.weekly_process.tick()
-                if self.reader_process is not None:
-                    self.reader_process.tick()
-                if self.calc_process is not None:
-                    self.calc_process.tick()
-                if self.media_process is not None:
-                    self.media_process.tick()
+                for process in (self.weekly_process, self.reader_process, self.calc_process, self.media_process):
+                    if process is not None:
+                        process.tick()
                 if self.side_process is not None:
                     self.side_process.tick()
                 elif self.daily_dispatcher is not None:
@@ -1898,11 +1847,10 @@ class Worker:
                 while time.monotonic() < until_wake and not stop():
                     time.sleep(min(1.0, max(0.0, until_wake - time.monotonic())))
         self.release_held()
-        if not stop():
-            if self.calc_enabled and self.calc_process is None:
-                self.calculate()
-            self.publish(force=True)
-        elif done > 0:
+        active = not stop()
+        if active and self.calc_enabled and self.calc_process is None:
+            self.calculate()
+        if active or done > 0:
             self.publish(force=True)
         return done
 
@@ -2003,34 +1951,10 @@ class Worker:
                             self.results[(family, str(error))] += 1
             ack(self.conn, job["id"], job["lease_token"], now=now)
 
-    def _defer_to_summary(self, rows):
-        """Once /matches/{id} has given a final result, calendars no longer rewrite it.
-
-        A calendar can be staler than the match endpoint: without this, a day's
-        calendar would put back the score that the +24 h correction just fixed.
-        """
-        final = dict(self.conn.execute(
-                """SELECT p.provider_key, coalesce(m.match_date, (m.kickoff_at AT TIME ZONE 'UTC')::date)
-                   FROM core.provider_ids p
-                   JOIN core.matches m ON m.id = p.entity_id
-                   JOIN ops.family_state f ON f.match_id = m.id AND f.family = 'summary'
-                   LEFT JOIN ops.independent_fixture_results r ON r.match_key = p.provider_key
-                   WHERE p.entity_type = 'match' AND p.provider = 'pitchapi'
-                     AND (f.status = 'ok' OR (r.family = 'summary' AND r.status = 'finished' AND r.match_date=m.match_date))
-                     AND p.provider_key = ANY(%s) AND m.status = 'finished'""",
-                ([row["id"] for row in rows],),
-            ))
-        return [
-            {k: v for k, v in row.items() if k not in SUMMARY_FIELDS} if row["id"] in final else row
-            for row in rows
-            # Check before stripping the status. Otherwise a stale withdrawal can still move the kickoff.
-            if not obsolete_cancellation(row.get("status"), cancellation_day(row), "finished", final.get(row["id"]))
-        ]
-
     def _save_group(self, competition, season, rows, family, now, received_at=None):
         edition = self._edition_for(competition, season, rows)
         ids = self.store.save_matches(
-            NormalizedFamily(rows={"core.matches": self._defer_to_summary(rows)}, collector_received_at=received_at),
+            NormalizedFamily(rows={"core.matches": rows}, collector_received_at=received_at),
             edition, family=family
         )
         today = now.date()
@@ -2381,14 +2305,6 @@ def _active_daily_backoffs(worker, now):
     return sorted(active)
 
 
-def _call_daily(worker, stop):
-    """Select the legacy no-argument contract before starting the job."""
-    daily = worker.daily
-    if not inspect.signature(daily).parameters:
-        return daily()
-    return daily(stop=stop)
-
-
 def run_daily_once(worker, *, stop=None, lock_held=False):
     """Execute one complete heavy daily pass guarded by a non-blocking PG advisory lock (#167 / W11)."""
     stop = stop or (lambda: False)
@@ -2399,7 +2315,7 @@ def run_daily_once(worker, *, stop=None, lock_held=False):
         print("daily once skipped=locked", flush=True)
         return "skipped_locked"
     try:
-        _call_daily(worker, stop)
+        worker.daily(stop=stop)
         failed_steps = list(worker._last_daily_errors)
         now = worker.clock()
         backoff_steps = _active_daily_backoffs(worker, now)
@@ -2456,8 +2372,7 @@ def rounds_due(calc_conn, now, *, blocked=None, schedule_windows=False):
     Detects time-driven round closures (e.g. 6-hour grace expiry or 7-day hard cap) as well as
     unseen played rounds, updated open rounds, newly played late matches on closed rounds, and
     closed rounds whose Team of the Round goes or comes back (rounds.withdraw_unfounded),
-    while honoring persisted ops.daily_steps backoff for `rounds <season>` and avoiding spin on
-    rounds whose match list shrank or on permanent 10-player legacy races.
+    while honoring daily backoff and avoiding repeated work on rounds whose match list shrank.
     When `schedule_windows=True`, restricts checks to editions in `schedule.active_regions(now)`.
     """
     from . import rounds
@@ -2697,6 +2612,10 @@ def daily_work_due(conn, calc_conn, now, *, check_sources=True, schedule_windows
     return reasons
 
 
+def _schedule_day(now, schedule_windows):
+    return (now.date(), schedule.window_signature(now)) if schedule_windows else now.date()
+
+
 class EcsDailyDispatcher:
     """Periodic lightweight ECS launcher for the on-demand heavy DailyTask (--side-work ecs, #167 / W11).
 
@@ -2759,30 +2678,30 @@ class EcsDailyDispatcher:
         resp = self._ecs().list_tasks(cluster=self.cluster, family=self.family, desiredStatus="RUNNING")
         return list(resp.get("taskArns") or [])
 
+    def _dispatch_error(self, started, error):
+        delay = self._backoff
+        self._last_check = self.clock()
+        self._next_retry = self.clock() + delay
+        self._backoff = min(delay * 2, self._max_backoff)
+        emit_metric("daily_dispatch", (self.clock() - started) * 1000, outcome="error")
+        print(f"daily dispatch outcome=error error={error_code(error)} retry_in={int(delay)}", flush=True)
+        return "error"
+
     def tick(self, worker, *, force=False):
         now_mono = self.clock()
         retrying = self._next_retry != float("-inf")
-        if not force:
-            if retrying:
-                if now_mono < self._next_retry:
-                    return "backoff"
-                elapsed = float("inf")
-            else:
-                elapsed = now_mono - self._last_check
-                if elapsed < self.daily_every:
-                    return "throttled"
-        else:
-            elapsed = float("inf")
+        if not force and retrying and now_mono < self._next_retry:
+            return "backoff"
+        ordinary = not force and not retrying
+        elapsed = now_mono - self._last_check
+        if ordinary and elapsed < self.daily_every:
+            return "throttled"
 
         cur_version = _db_version_token(worker.conn)
         now_utc = worker.clock()
-        if self.schedule_windows:
-            cur_day = (now_utc.date(), schedule.window_signature(now_utc))
-        else:
-            cur_day = now_utc.date()
+        cur_day = _schedule_day(now_utc, self.schedule_windows)
         if (
-            not force
-            and not retrying
+            ordinary
             and cur_version is not None
             and cur_version == self._last_version
             and cur_day == self._last_day
@@ -2806,52 +2725,17 @@ class EcsDailyDispatcher:
         due_kwargs = {"check_sources": getattr(worker, "source_get", None) is not None}
         if self.schedule_windows:
             due_kwargs["schedule_windows"] = True
-        transient_calc_cm = None
-        transient_calc_conn = None
+        # Only failure to open a temporary calculator or losing that session
+        # can be retried here. Check before the context closes it on exit.
+        retry_calculator = worker._calc_conn is None
         try:
-            if worker._calc_conn is None:
+            with worker._scoped_calc_conn() as calc_conn:
+                retry_calculator = False
                 try:
-                    transient_calc_cm = worker._scoped_calc_conn()
-                    transient_calc_conn = transient_calc_cm.__enter__()
-                except psycopg.OperationalError as error:
-                    if getattr(worker.conn, "closed", False):
-                        raise
-                    delay = self._backoff
-                    self._last_check = self.clock()
-                    self._next_retry = self.clock() + delay
-                    self._backoff = min(delay * 2, self._max_backoff)
-                    emit_metric("daily_dispatch", (self.clock() - started) * 1000, outcome="error")
-                    print(f"daily dispatch outcome=error error={error_code(error)} retry_in={int(delay)}", flush=True)
-                    return "error"
-                try:
-                    reasons = self.due_check(
-                        worker.conn,
-                        transient_calc_conn,
-                        worker.clock(),
-                        **due_kwargs,
-                    )
-                except psycopg.OperationalError as error:
-                    if getattr(transient_calc_conn, "closed", False) and not getattr(worker.conn, "closed", False):
-                        delay = self._backoff
-                        self._last_check = self.clock()
-                        self._next_retry = self.clock() + delay
-                        self._backoff = min(delay * 2, self._max_backoff)
-                        emit_metric("daily_dispatch", (self.clock() - started) * 1000, outcome="error")
-                        print(f"daily dispatch outcome=error error={error_code(error)} retry_in={int(delay)}", flush=True)
-                        return "error"
+                    reasons = self.due_check(worker.conn, calc_conn, worker.clock(), **due_kwargs)
+                except psycopg.OperationalError:
+                    retry_calculator = worker._calc_conn is None and getattr(calc_conn, "closed", False)
                     raise
-                finally:
-                    transient_calc_cm.__exit__(None, None, None)
-                    transient_calc_cm = None
-                    transient_calc_conn = None
-            else:
-                with worker._scoped_calc_conn() as calc_conn:
-                    reasons = self.due_check(
-                        worker.conn,
-                        calc_conn,
-                        worker.clock(),
-                        **due_kwargs,
-                    )
             self._last_check = self.clock()
             self._last_version = cur_version
             self._last_day = cur_day
@@ -2908,16 +2792,12 @@ class EcsDailyDispatcher:
             emit_metric("daily_dispatch", (self.clock() - started) * 1000, outcome="launched")
             print(f"daily dispatch outcome=launched task={arn} reasons={','.join(reasons)}", flush=True)
             return "launched"
-        except psycopg.OperationalError:
-            raise
+        except psycopg.OperationalError as error:
+            if not retry_calculator or getattr(worker.conn, "closed", False):
+                raise
+            return self._dispatch_error(started, error)
         except Exception as error:
-            delay = self._backoff
-            self._last_check = self.clock()
-            self._next_retry = self.clock() + delay
-            self._backoff = min(delay * 2, self._max_backoff)
-            emit_metric("daily_dispatch", (self.clock() - started) * 1000, outcome="error")
-            print(f"daily dispatch outcome=error error={error_code(error)} retry_in={int(delay)}", flush=True)
-            return "error"
+            return self._dispatch_error(started, error)
 
 
 def side_loop(worker, *, stop, daily_every=SIDE_DAILY_EVERY, media_every=SIDE_MEDIA_EVERY, idle_max=SIDE_IDLE_MAX, sleep=time.sleep, clock=time.monotonic, recycle=None):
@@ -2937,10 +2817,7 @@ def side_loop(worker, *, stop, daily_every=SIDE_DAILY_EVERY, media_every=SIDE_ME
         if elapsed_daily >= daily_every:
             cur_version = _db_version_token(worker.conn)
             now_utc = worker.clock()
-            if worker.schedule_windows:
-                cur_day = (now_utc.date(), schedule.window_signature(now_utc))
-            else:
-                cur_day = now_utc.date()
+            cur_day = _schedule_day(now_utc, worker.schedule_windows)
             unchanged = (
                 cur_version is not None
                 and cur_version == last_version
@@ -2948,7 +2825,7 @@ def side_loop(worker, *, stop, daily_every=SIDE_DAILY_EVERY, media_every=SIDE_ME
                 and elapsed_daily < idle_max
             )
             if not unchanged:
-                _call_daily(worker, stop)
+                worker.daily(stop=stop)
                 last_daily = clock()  # counted from the end, as the planning round
                 last_version = cur_version
                 last_day = cur_day
@@ -3468,10 +3345,7 @@ def main(argv=None):
             if args.side_work == "only":
                 def _recycle_side_conns():
                     for old in list(conns):
-                        try:
-                            old.close()
-                        except psycopg.Error:
-                            pass
+                        _close_connection(old)
                     conns.clear()
                     conns.append(connect(dsn))
                     if calc_dsn:
@@ -3509,10 +3383,7 @@ def main(argv=None):
             if worker is not None:
                 state["done"] += worker.done
             for conn in conns:
-                try:
-                    conn.close()
-                except psycopg.Error:
-                    pass
+                _close_connection(conn)
 
     try:
         ended = keep_running(session, stop=lambda: bool(stopping))

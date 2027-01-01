@@ -11,7 +11,7 @@ import { mount, tree } from "./support/render-tree.mjs";
 const Nothing = () => null, Missing = () => null;
 const byDefault = (value) => ({ __esModule: true, default: value });
 const icons = new Proxy({}, { get: () => Nothing });
-const word = (key, vars) => (vars?.name ? `${key} ${vars.name}` : key);
+const word = (key, vars) => key === "account.fantasy.gameweekShort" ? `GW${vars.gw}` : (vars?.name ? `${key} ${vars.name}` : key);
 const i18n = { useI18n: () => ({ lang: "fr", t: word }) };
 const link = byDefault(({ children }) => children);
 const [leagues, analytics, scoring, squads, format, live] = await Promise.all(
@@ -138,6 +138,17 @@ test("the arrow keys go along the season's curve, one round at a press", async (
 // ── The dashboard ────────────────────────────────────────────────────────────
 
 /** The dashboard with two linked games, on one of its tabs. */
+const { Segments } = await compile("components/UI.jsx", {
+  "./Icon.jsx": byDefault(Nothing),
+  "./PhoneFold.jsx": { useCardFold: Nothing },
+  "../hooks/useImageIntent.js": byDefault(Nothing),
+  "./ApiImage.jsx": byDefault(Nothing),
+  "./DirectMediaImage.jsx": byDefault(Nothing),
+  "../services/resolved-media.js": await src("services/resolved-media.js"),
+  "../services/dialog-opener.js": await src("services/dialog-opener.js"),
+  "../services/grades.js": await src("services/grades.js"),
+  "../services/format.js": format,
+});
 async function dashboard(t, { tab, client, tables = lateReads(), stubs = {} }) {
   const page = openPage(t), LivePane = () => null, PaneOfLeagues = await leaguePane(tables, lateReads());
   const saved = [];
@@ -149,6 +160,7 @@ async function dashboard(t, { tab, client, tables = lateReads(), stubs = {} }) {
     "../hooks/ResearchContext.jsx": { useResearch: () => RESEARCH },
     "../hooks/useFantasySquads.js": byDefault(() => ({ squads: SQUADS, saveSquad: (id) => saved.push(id) })),
     "../hooks/useCompactRead.js": byDefault(() => NO_READ),
+    "../hooks/useAccess.js": { useDepth: () => ({ depth: "" }) },
     "../hooks/useLiveScores.js": byDefault(() => NO_READ),
     "../services/resources.js": { useResource: () => NO_READ, json: async () => null },
     "../services/power-ranking.js": { useClubRanking: () => NO_READ },
@@ -164,7 +176,7 @@ async function dashboard(t, { tab, client, tables = lateReads(), stubs = {} }) {
     "../services/format.js": format,
     "../i18n/I18nProvider.jsx": i18n,
     "../i18n/extra-client.js": { useI18nExtra() {} },
-    "./UI.jsx": { Empty: Nothing, Grade: Nothing, Media: Nothing, Missing, Skeleton: Nothing },
+    "./UI.jsx": { Empty: Nothing, Grade: Nothing, Media: Nothing, Missing, Skeleton: Nothing, Segments },
     "./NationalFlag.jsx": byDefault(Nothing),
     "./PageFeedback.jsx": byDefault(Nothing),
     "./fantasy/FantasyPlannerPane.jsx": byDefault(Nothing),
@@ -247,7 +259,7 @@ const ANSWERS = {
 };
 
 /** The « Live » tab of LaLiga Fantasy at 21:10 that Sunday. `answers`: what each path gives; an Error is thrown. */
-async function matchday(t, answers = ANSWERS, readLive = async () => null, { provider = "laliga_fantasy", cached = [] } = {}) {
+async function matchday(t, answers = ANSWERS, readLive = async () => null, { provider = "laliga_fantasy", cached = [], reserve = false, liveScores = LIVE } = {}) {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T21:10:00Z") });
   const asked = [], watched = {}, urls = [];
   const player = (name, position, clubName, more) => ({
@@ -261,6 +273,7 @@ async function matchday(t, answers = ANSWERS, readLive = async () => null, { pro
       player("Isco", "M", "Betis"),
       player("Affengruber", "D", "Elche"),
       player("Stuani", "F", "Girona"),
+      ...(reserve ? [player("Reserve", "D", "Unknown", { vegaTeamId: "", isBench: true })] : []),
     ],
   });
   const board = await dashboard(t, {
@@ -269,7 +282,7 @@ async function matchday(t, answers = ANSWERS, readLive = async () => null, { pro
     stubs: {
       "../hooks/FootballContext.jsx": { useFootballData: () => ({ ...FOOTBALL, data: { fixtures: cached } }) },
       "../hooks/useFantasySquads.js": byDefault(() => ({ squads: { [provider]: squad } })),
-      "../hooks/useLiveScores.js": byDefault((ids, enabled, eventIds) => (Object.assign(watched, { ids, eventIds }), LIVE)),
+      "../hooks/useLiveScores.js": byDefault((ids, enabled, eventIds) => (Object.assign(watched, { ids, eventIds }), liveScores)),
       "../services/live-client.js": { ...live, readLive },
       "../services/resources.js": {
         json: async (url) => {
@@ -745,4 +758,230 @@ test("Bench Boost uses all scoring players for live counts while keeping separat
     assert.ok(html.includes("account.fantasy.benchShort (4)"));
     if (chip) assert.ok(html.includes("fantasyClub.filterAll"));
   }
+});
+
+test("the newest live request wins even for the same team and week", async (t) => {
+  const calls = lateReads();
+  const board = await dashboard(t, { tab: "live", client: { fetchFantasyLive: calls.read } });
+  await React.act(() => { board.live().onRefresh(); });
+  await calls.answer(1, { ok: true, liveTotal: 12, players: [{ externalId: "1", livePoints: 12 }] });
+  await calls.answer(0, { ok: true, liveTotal: 8, players: [{ externalId: "1", livePoints: 8 }] });
+  assert.equal(board.live().liveData.liveTotal, 12);
+});
+
+test("a failed official refresh preserves known points and retries that feed", async (t) => {
+  const calls = lateReads();
+  const board = await dashboard(t, { tab: "live", client: { fetchFantasyLive: calls.read } });
+  await calls.answer(0, { ok: true, liveTotal: 10, players: [{ externalId: "1", livePoints: 10 }] });
+  await React.act(() => { board.live().onRefresh(); });
+  await calls.answer(1, { ok: false });
+  assert.equal(board.live()?.liveData?.liveTotal, 10);
+  assert.ok(missingRead(board)?.error);
+  await React.act(() => { missingRead(board).retry(); });
+  assert.deepEqual(calls.asked[2].params, calls.asked[0].params);
+  await calls.answer(2, { ok: true, liveTotal: 14, players: [{ externalId: "1", livePoints: 14 }] });
+  assert.equal(board.live().liveData.liveTotal, 14);
+  assert.equal(missingRead(board), undefined);
+});
+
+const watchlistOnly = (id) => ({
+  "../hooks/useFantasySquads.js": byDefault(() => ({ squads: {} })),
+  "../hooks/ResearchContext.jsx": { useResearch: () => ({ data: { lists: [
+    { id: squads.fantasyListId(id), name: "Team A", entries: [{ kind: "players", id: "p_saka", name: "Saka" }] },
+  ] } }) },
+});
+
+test("a synced watchlist alone never sends its provider as a team identifier", async (t) => {
+  const calls = lateReads();
+  const board = await dashboard(t, {
+    tab: "live", stubs: watchlistOnly("fpl"),
+    client: { fetchFantasyLive: calls.read, fetchFantasyHistory: calls.read, syncFantasyProvider: calls.read },
+  });
+  await board.view.fire((e) => e.type === "button" && says("fantasyClub.tab.history")(e));
+  assert.deepEqual(calls.asked.map((c) => c.params.teamId), []);
+  assert.doesNotMatch(board.view.html(), /account\.fantasy\.refreshAction/);
+  assert.match(board.view.html(), /Saka/);
+});
+
+test("a Fantrax watchlist can display a player when no league read applies", async (t) => {
+  const board = await dashboard(t, { tab: "squad", client: {}, stubs: {
+    ...watchlistOnly("fantrax"), "../hooks/useCompactRead.js": byDefault(() => ({ loading: true })),
+  } });
+  assert.match(board.view.html(), /Saka/);
+});
+
+test("a stats outage offers a retry without calling the team on par", async (t) => {
+  let retries = 0;
+  const board = await dashboard(t, { tab: "squad", client: {}, stubs: {
+    "../hooks/FootballContext.jsx": { useFootballData: () => ({ ...FOOTBALL, compactMode: true }) },
+    "../hooks/useCompactRead.js": byDefault(() => ({ error: failed(503), retry: () => retries++ })),
+  } });
+  assert.ok(missingRead(board)?.error);
+  missingRead(board).retry();
+  assert.equal(retries, 1);
+  assert.doesNotMatch(board.view.html(), /fantasyClub\.deltaOnPar/);
+});
+
+test("a missing reserve mapping does not divert a played match retry to the calendar", async (t) => {
+  const answers = { ...ANSWERS, [playersPath]: [] };
+  const { board, asked, settle } = await matchday(t, answers, undefined, { reserve: true });
+  assert.ok(missingRead(board)?.error);
+  answers[playersPath] = ANSWERS[playersPath];
+  await React.act(() => missingRead(board).retry());
+  await settle();
+  assert.equal(asked.filter((path) => path === playersPath).length, 2);
+  assert.equal(isco(board).minutes, 71);
+});
+
+test("a finished live score can disprove an empty match report on a scoreless calendar", async (t) => {
+  const liveResult = { match: "m_done04", status: "finished", score: { home: 2, away: 0 }, events: [
+    liveEvent(1, "penalty_goal", "p_isco", { relatedPlayer: "p_isco" }),
+    liveEvent(2, "own_goal", "p_affengruber"),
+  ] };
+  const answers = { ...ANSWERS, [eventsPath]: { match_id: "m_done04", events: [] },
+    "/api/fixtures/season": { matches: season.map((fx) => fx.id === "m_done04" ? { ...fx, score_home: null, score_away: null } : fx) } };
+  const { board } = await matchday(t, answers, async () => liveResult, { liveScores: { ...LIVE, m_done04: liveResult } });
+  assert.equal(isco(board).goals, 1);
+  assert.ok(isco(board).livePoints > 0);
+});
+
+test("the market never passes from one provider to another after a failed transfer read", async (t) => {
+  const calls = lateReads();
+  let market;
+  const board = await dashboard(t, { tab: "planner", client: { fetchFantasyMarket: calls.read }, stubs: {
+    "../services/fantasy-analytics.js": { ...analytics, buildGameweekPlanner(params) {
+      market = params.marketPlayers;
+      return analytics.buildGameweekPlanner(params);
+    } },
+  } });
+  await calls.answer(0, { ok: true, players: [{ externalId: "1", name: "Bukayo Saka" }] });
+  assert.equal(market.length, 1);
+  await board.choose(OTHER.shortName);
+  assert.deepEqual(market, []);
+  await calls.answer(1, { ok: false });
+  assert.deepEqual(market, []);
+});
+
+test("a history failure can be retried on the selected team", async (t) => {
+  const calls = lateReads();
+  const board = await dashboard(t, { tab: "history", client: { fetchFantasyHistory: calls.read } });
+  await calls.answer(0, { ok: false });
+  assert.ok(missingRead(board)?.error);
+  await React.act(() => { missingRead(board).retry(); });
+  assert.equal(calls.asked[1].params.teamId, "7");
+  await calls.answer(1, { ok: true, rounds: [], chips: [] });
+  assert.equal(missingRead(board), undefined);
+});
+
+const dashboardButton = (key) => (element) => element.type === "button" && says("fantasyClub." + key)(element);
+const starter = (name, extra) => ({ name, vegaPlayerId: name, externalId: name, vegaTeamId: "club", position: "F", ...extra });
+const captain = starter("Captain", { isCaptain: true, officialPoints: 2 });
+const normal = starter("Striker", { officialPoints: 4 });
+const lineupStats = [captain, normal].map(({ name }, i) => ({
+  playerId: name, name, matches: 1, minutes: 90, totals: { goals: 1, xg: i ? 0.75 : 0.5 },
+}));
+function dashboardSquad(players, stubs = {}) {
+  const teams = { ...SQUADS, fpl: team("fpl", "7", { players }) };
+  return {
+    "../hooks/useFantasySquads.js": byDefault(() => ({ squads: teams })),
+    "../hooks/useCompactRead.js": byDefault(() => ({ value: { data: { players: lineupStats } } })),
+    ...stubs,
+  };
+}
+
+test("expected points sort by the displayed captain value and switching games resets an unavailable sort", async (t) => {
+  const board = await dashboard(t, { tab: "squad", client: {}, stubs: dashboardSquad([normal, captain]) });
+  const sort = (e) => e.type === Segments && e.props.label === "fantasyClub.sortAria";
+  await board.view.fire(sort, "onChange", "xpts");
+  const body = board.view.html().split("<tbody>")[1].split("</tbody>")[0];
+  assert.ok(body.includes("Captain") && body.includes("Striker") && body.indexOf("Captain") < body.indexOf("Striker"));
+  assert.ok(board.view.find(sort).props.items.some(([key]) => key === "official"));
+  await board.view.fire(sort, "onChange", "official");
+  await board.choose(OTHER.shortName);
+  assert.equal(board.view.find(sort).props.value, "perf");
+});
+
+for (const isBench of [false, true]) {
+  test((isBench ? "a bench alone" : "a single starter") + " cannot certify an XI", async (t) => {
+    const board = await dashboard(t, { tab: "squad", client: {}, stubs: dashboardSquad([{ ...normal, isBench }]) });
+    const text = board.view.html();
+    assert.ok(!text.includes("fantasyClub.deadline.ready"));
+    if (isBench) assert.ok(!text.includes("fantasyClub.startersBasis"));
+    assert.ok(!text.includes("fantasyClub.kpiVegaScore"));
+  });
+}
+
+test("the fantasy squad and the comparison pool request only the available stats depth", async (t) => {
+  let depth = "full";
+  const seen = new Map();
+  const board = await dashboard(t, { tab: "planner", client: {}, stubs: dashboardSquad([normal], {
+    "../hooks/FootballContext.jsx": { useFootballData: () => ({ ...FOOTBALL, compactMode: true }) },
+    "../hooks/useAccess.js": { useDepth: (feature) => ({ depth: feature === "playerStats" ? depth : "" }) },
+    "../hooks/useCompactRead.js": byDefault((name, params) => {
+      if (name === "players") seen.set(params.teams ? "team" : "league", params.depth || "");
+      return NO_READ;
+    }),
+  }) });
+  assert.deepEqual(Object.fromEntries(seen), { team: "full", league: "full" });
+  depth = "";
+  await board.view.fire(dashboardButton("tab.overview"));
+  assert.deepEqual(Object.fromEntries(seen), { team: "", league: "" });
+});
+
+test("the planner flag filter lists only starters and a new squad can clear the filter", async () => {
+  const { default: Pane } = await compile("components/fantasy/FantasyPlannerPane.jsx", {
+    "next/link": link, "lucide-react": icons, "../../services/format.js": format,
+    "../UI.jsx": { Grade: Nothing, Media: Nothing },
+  });
+  const a = { name: "Starter", hasFlag: true, nextFixtures: [] };
+  const b = { name: "Reserve", hasFlag: true, nextFixtures: [], isBench: true };
+  const table = (rows, starterFlags) => renderToStaticMarkup(React.createElement(Pane, {
+    planner: { starterFlags, rows, captainPicks: [], benchOrder: [], differentials: [], hasFixtures: true },
+    flagsOnly: true, href: String, t: word, ruleset: scoring.rulesetForProvider("fpl"),
+  }));
+  assert.match(table([a, b], [a]), /Starter/);
+  assert.doesNotMatch(table([a, b], [a]), /Reserve/);
+  assert.match(table([{ ...a, hasFlag: false }], []), /Starter/);
+});
+
+test("a valid empty official history is distinct from an unsupported competition", async () => {
+  const { default: Pane } = await compile("components/fantasy/FantasyHistoryPane.jsx", {
+    "lucide-react": icons, "../../services/format.js": format,
+  });
+  const text = (isPulselive) => renderToStaticMarkup(React.createElement(Pane, { isPulselive, t: word, summary: { rounds: [] } }));
+  assert.match(text(true), /fantasyClub\.history\.empty/);
+  assert.match(text(false), /fantasyClub\.history\.unavailable/);
+});
+
+test("a confirmed final score and cached scorers survive a failed live reread", async (t) => {
+  const final = { match: "m_done04", status: "finished", score: { home: 2, away: 0 }, events: [
+    liveEvent(1, "goal", "p_isco"),
+    liveEvent(2, "goal", "p_other", { relatedPlayer: "p_isco" }),
+    liveEvent(3, "red_card", "p_affengruber"),
+  ] };
+  const answers = { ...ANSWERS, [eventsPath]: { match_id: "m_done04", events: [] } };
+  const { board } = await matchday(t, answers, async () => { throw failed(503); }, { liveScores: { ...LIVE, m_done04: final } });
+  assert.equal(isco(board).livePoints, 11);
+  assert.equal(board.live().liveData.liveTotal, 32);
+});
+
+test("bench history puts negative points below zero and shows the bench average in the active locale", async (t) => {
+  const { default: Pane } = await compile("components/fantasy/FantasyHistoryPane.jsx", {
+    "lucide-react": icons, "../../services/format.js": format,
+  });
+  const summary = analytics.summarizeFantasyHistory({ rounds: [
+    { gameweek: 5, points: 45, benchPoints: -3, overallRank: 10 },
+    { gameweek: 6, points: 44, benchPoints: 1, overallRank: 20 },
+  ] });
+  const pane = await openPage(t).mount(Pane, { summary, isPulselive: true,
+    t: (key, vars) => key === "account.fantasy.gameweekShort" ? "R" + vars.gw : key });
+  await pane.fire((e) => e.type === "button" && says("fantasyClub.history.benchMode")(e));
+  const rects = (style) => pane.all((e) => e.type === "rect" && e.props.className === style).map((e) => e.props);
+  const pts = rects("fc-chart__bar"), bench = rects("fc-chart__bar--bench");
+  assert.equal(bench.length, 2);
+  assert.ok(pts[0].y >= 18 && bench[0].height > 0 && bench[0].y + bench[0].height <= 206.0001);
+  assert.ok(Math.abs(pts[0].y + pts[0].height - bench[0].y) < 0.0001);
+  assert.match(pane.html(), /fantasyClub\.history\.avgGw[^<]*-1/);
+  assert.equal(rects("fc-chart__hit")[0]["aria-label"], "R5");
+  assert.ok(pane.html().includes(">R5</text>"));
 });

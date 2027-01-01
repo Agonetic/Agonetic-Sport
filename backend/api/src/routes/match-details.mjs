@@ -34,6 +34,7 @@ import { serveMatchPreview } from "./match-preview.mjs";
 import { fullDepth } from "./rankings.mjs";
 import { serveMatchActions } from "../match-actions.mjs";
 import * as F from "../match-families.mjs";
+import { confirmedEvents, GOAL_READS } from "../confirmed-goals.mjs";
 
 const ROUTE = /^\/api\/matches\/(m_(?:[A-Za-z0-9]{6}|v\d{7}))(\/(?:preview|highlights|lineups\/probable|lineups|events|shots|stats|players|players\/(?:halves|display)|momentum|territory|advanced|advanced\/players|advanced\/network|advanced\/actions|heatmaps|h2h))?$/;
 const FAMILY = {
@@ -193,8 +194,11 @@ async function body(read, f, suffix, params) {
       const [{ teams, players }] = await read(LINEUPS_BODY_SQL, at);
       return F.lineupsBody(f, teams, players);
     }
-    case "/events":
-      return F.eventsBody(f, remapTeam(f, await read(`SELECT * FROM api.match_event_rows ${where} ORDER BY seq`, at), "team_id"));
+    case "/events": {
+      const events = await read(`SELECT * FROM api.match_event_rows ${where} ORDER BY seq`, at);
+      const corrected = await confirmedEvents(read, [{ ...f, events }]);
+      return F.eventsBody(f, remapTeam(f, corrected.get(f.match_id) ?? events, "team_id"));
+    }
     case "/shots":
       return F.shotsBody(f.id, remapTeam(f, await read(`SELECT * FROM api.match_shot_rows ${where} ORDER BY shot_no`, at), "team_id"));
     case "/stats": {
@@ -382,12 +386,12 @@ const VERSIONED_FAMILIES = {
 // name (two can name one match) once, retaining the canonical sides and the raw ids for events.
 const SHEET_FIXTURES = `WITH requested AS MATERIALIZED (
     SELECT id, api.internal_id('match',id) AS match_id FROM unnest($1::text[]) r(id))
-  SELECT r.id AS requested, f.match_id, f.season_id, f.id, f.status, f.kickoff_at, f.day,
+  SELECT r.id AS requested, f.match_id, f.season_id, f.id, f.status, f.kickoff_at, f.day, f.score_home, f.score_away,
     f.home_internal_id, f.home_team_id, f.home_raw_team_id, f.home_name, f.home_image_url,
-    f.away_internal_id, f.away_team_id, f.away_raw_team_id, f.away_name, f.away_image_url, c.lineups, c.events
+    f.away_internal_id, f.away_team_id, f.away_raw_team_id, f.away_name, f.away_image_url, c.lineups, c.events, c.shots
   FROM requested r
   JOIN LATERAL (SELECT * FROM api.match_detail_fixtures WHERE match_id=r.match_id LIMIT 1) f ON true
-  LEFT JOIN LATERAL (SELECT lineups, events FROM api.match_family_coverage
+  LEFT JOIN LATERAL (SELECT lineups, events, shots FROM api.match_family_coverage
     WHERE season_id=f.season_id AND match_id=f.match_id LIMIT 1) c ON true`;
 
 // Bind the season the fixtures gave, never a label from the page. These are the individual
@@ -401,7 +405,7 @@ const SHEET_SQL = {
 };
 const EVENT_SHEETS_SPEC = {
   ...LINEUPS_SPEC, family: "match-events",
-  reads: ["api.match_detail_fixtures", "api.match_family_coverage", "api.internal_id", "api.match_event_rows"],
+  reads: [...GOAL_READS, "api.internal_id"],
 };
 
 async function matchSheets(read, ids, family, now) {
@@ -415,6 +419,10 @@ async function matchSheets(read, ids, family, now) {
   for (const [season, matches] of seasons)
     for (const row of await read(SHEET_SQL[family], [season, [...matches]])) sheets.set(row.match_id, row);
 
+  if (family === "events") {
+    const matches = [...fixtures.values()].map(f => ({ ...f, events: sheets.get(f.match_id)?.events }));
+    for (const [id, events] of await confirmedEvents(read, matches)) sheets.set(id, { events });
+  }
   const value = {};
   let ttl = 3600;
   for (const id of ids) {

@@ -435,7 +435,7 @@ test("H1 H2 the home's strip: places on the matches in play and to come, the scr
   assert.ok(html.includes(`[${NOW - 40 * MIN},${NOW + 60 * MIN}]`), "asked once one of them has started, the page being kept");
   const css = await fs.readFile(path.join(root, "dashboard/frontend/src/home.css"), "utf8");
   assert.match(css, /\.home-tick-top > \[data-live-first\]:not\(\[hidden\]\) ~ span:not\(\[data-live-first\]\),\s*\.home-tick-live\[hidden\] \{\s*display: none;/);
-  assert.match(html, /<\/nav><div hidden=""><script>\(function\(n,a\)/, "the anchor script finds the strip right before it");
+  assert.match(html, /<\/nav><div hidden=""><script>\(function(?:(?!<\/script>).)*?document\.currentScript\.parentNode\.previousElementSibling,/s, "the anchor script finds the strip right before it");
   assert.ok(html.indexOf("__vegaLiveFirst") > html.lastIndexOf("data-live-first=\""));
   // In the browser React draws the same element without the script: it would never run.
   const before = globalThis.window;

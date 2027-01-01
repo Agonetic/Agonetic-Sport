@@ -328,7 +328,15 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "339_signing_price_range.sql",
          "340_signing_price_candidates.sql",
          # A player's page without a birth date takes the one of the profile he is linked to (view only).
-         "341_linked_birth_dates.sql"]
+         "341_linked_birth_dates.sql",
+         "342_matchday_goal_reports.sql",
+         "343_nation_fixture_aliases.sql",
+         "345_disputed_transfermarkt_reads.sql",
+         "346_verified_goal_attributions.sql",
+         "347_ranking_linked_leagues.sql",
+         "348_fetch_log_utc.sql",
+         "349_league_sheet_scores.sql",
+         "350_match_absence_lookups.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -416,6 +424,34 @@ class ChecksumPreflightTest(unittest.TestCase):
         mixed = self.verify(previous, 4, f"unknown={len(added)} changed=1 pending=0")
         self.assertIn("MIGRATIONS_UNKNOWN", mixed)
         self.assertIn("MIGRATION_CHECKSUM_CHANGED 231_match_forecast_terms.sql", mixed)
+
+    def test_online_upgrade_with_change_tracking_already_installed_by_an_earlier_read(self):
+        self.db = self.enterContext(deployment_db())
+        self.addCleanup(self.db.execute, "DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
+        previous = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copytree(ROOT / "vega", previous / "vega", ignore=shutil.ignore_patterns("__pycache__"))
+        (previous / "sql").mkdir()
+        for path in (ROOT / "sql").glob("*.sql"):
+            if path.name < "343":
+                shutil.copyfile(path, previous / "sql" / path.name)
+        migrate(previous)
+        x = self.db.execute
+        # 337 already reads the identity ledger through the archive decisions.
+        # A clean database built in one pass misses the intermediate tracking sweep.
+        self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
+            WHERE source = 'ops.reep_links' AND relation = 'api.archive_scoreless_decisions')""").fetchone()[0])
+        triggers = """SELECT tgname, tgenabled, pg_get_triggerdef(oid) FROM pg_trigger
+            WHERE tgrelid = 'ops.reep_links'::regclass AND NOT tgisinternal ORDER BY tgname"""
+        before = x(triggers).fetchall()
+        self.assertEqual(len([r for r in before if r[0].startswith("vega_change_")]), 4)
+        for _ in range(2):
+            done = run_cli(ROOT, "--online")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(x(triggers).fetchall(), before)
+            self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
+                WHERE source = 'ops.reep_links' AND relation = 'api.player_profiles')""").fetchone()[0])
+        self.assertIn("migrations applied=0 ", done.stdout)
+        self.verify(ROOT, 0, "unknown=0 changed=0 pending=0")
 
     def test_verify_cannot_be_combined_with_apply(self):
         for args in (("--online", "--verify-checksums"), ("--verify-checksums", "--online")):
@@ -573,6 +609,22 @@ class DeploymentMigrationsTest(unittest.TestCase):
         # The map of what each read's version counts was made again without them (182): a reader still has a version.
         self.assertFalse(x("SELECT ops.data_tracking_stale()").fetchone()[0])
         self.assertIsNotNone(self.read.execute("SELECT api.data_version(ARRAY['api.power_players'], NULL)").fetchone()[0])
+
+    def test_disputed_reads_track_identity_updates_after_upgrade_and_replay(self):
+        triggers = self.db.execute("""SELECT tgname FROM pg_trigger
+            WHERE tgrelid = 'ops.reep_links'::regclass AND tgfoid = 'ops.mark_data_change()'::regprocedure
+              AND tgenabled = 'O' AND NOT tgisinternal""").fetchall()
+        self.assertCountEqual([row[0] for row in triggers], [
+            "vega_change_insert", "vega_change_update", "vega_change_delete", "vega_change_truncate",
+        ])
+        reads = ["api." + name for name in (
+            "player_transfer_reads", "player_injury_reads", "player_suspension_reads", "team_absences", "match_absences",
+            "club_squad", "club_age_minutes", "player_profiles", "player_replacement_facts", "player_replacement_ages",
+        )]
+        missing = self.db.execute("""SELECT unnest(%s::text[]) EXCEPT
+            SELECT relation FROM ops.data_sources WHERE source = 'ops.reep_links'""", (reads,)).fetchall()
+        self.assertEqual(missing, [])
+        self.assertIsNotNone(self.read.execute("SELECT api.data_version(%s::text[], NULL)", (reads,)).fetchone()[0])
 
     def test_54l_the_level_rows_have_their_measured_flag(self):
         # §54: 169 adds the flag to the level's rows (true until a run says otherwise) and serves it last.

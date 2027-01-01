@@ -160,7 +160,6 @@ export default function FantasyLivePane({
 
   return (
     <div className="fc-pane">
-      {/* Live Hero Stats Strip */}
       <section className="fc-panel">
         <div className="fc-head">
           {liveData.isLive && (
@@ -247,7 +246,6 @@ export default function FantasyLivePane({
         </div>
       </section>
 
-      {/* Live Starting XI + Bench Breakdown */}
       <section className="fc-panel">
         <div className="fc-head">
           <span className="fc-label">

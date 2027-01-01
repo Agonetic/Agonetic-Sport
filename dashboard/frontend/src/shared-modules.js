@@ -26,3 +26,4 @@ export * as leagues from "./services/official-leagues.js";
 export * as offer from "./services/visitor-offer.js";
 export * as seasonRead from "./services/season-read.js";
 export * as toolLink from "./components/ToolLink.jsx";
+export { default as hoverCard } from "./components/HoverCard.module.css";

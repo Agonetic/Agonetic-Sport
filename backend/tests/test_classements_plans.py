@@ -67,7 +67,7 @@ def explain(db, sql, args, analyze=False, generic=False):
             finally:
                 db.execute("DEALLOCATE plan_shape")
         else:
-            options = "ANALYZE, FORMAT JSON" if analyze else "FORMAT JSON"
+            options = "ANALYZE, BUFFERS, FORMAT JSON" if analyze else "FORMAT JSON"
             plan = db.execute(f"EXPLAIN ({options}) {sql}", args).fetchone()[0]
     return plan[0]["Plan"]
 
@@ -108,17 +108,39 @@ class Plans(unittest.TestCase):
         cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
         cls.db.close()
 
-    def test_43s_nation_list_reads_the_matches_twice_and_hashes_the_copy_test(self):
-        sql = body(self.db, "api.nation_list(smallint)").replace("season_key", "%s::smallint")
-        plan = explain(self.db, sql, (2025,) * sql.count("%s"))
-        scans = {}
-        for node in nodes(plan):
-            if re.fullmatch(r"matches(_s\d+|_archive)?", node.get("Relation Name", "")):
-                scans[node["Relation Name"]] = scans.get(node["Relation Name"], 0) + 1
-        self.assertTrue(scans)
-        self.assertEqual(set(scans.values()), {2}, scans)
-        filters = [n.get("Join Filter", "") for n in nodes(plan)]
-        self.assertFalse([f for f in filters if "abs(" in f], filters)
+    def test_nation_alias_counts_preserve_all_columns_without_aliases(self):
+        for migration, function, args in (
+            ("215_perf_read_api_hotpaths.sql", "nation_list", "2025::smallint"),
+            ("196_perf_bdd_worker_api.sql", "nation_summary", "2025::smallint, 1"),
+        ):
+            with self.subTest(read=function):
+                original = (ROOT / "sql" / migration).read_text().split(f"CREATE OR REPLACE FUNCTION api.{function}(", 1)[1]
+                prior = original.split("$$", 2)[1].replace("season_key", "2025::smallint").replace("target_team_id", "1")
+                rows = self.db.execute(f"""
+                    WITH prior AS ({prior}), current_read AS (SELECT * FROM api.{function}({args}))
+                    (SELECT * FROM prior EXCEPT ALL SELECT * FROM current_read)
+                    UNION ALL
+                    (SELECT * FROM current_read EXCEPT ALL SELECT * FROM prior)
+                """).fetchall()
+                self.assertEqual(rows, [])
+        self.assertFalse(self.db.execute(
+            "SELECT has_function_privilege('vega_read', 'core.nation_fixture_counts(integer)', 'EXECUTE')"
+        ).fetchone()[0])
+
+    def test_43s_nation_reads_scan_the_matches_twice_and_hash_the_copy_test(self):
+        for signature in ("api.nation_list(smallint)", "api.nation_summary(smallint,integer)"):
+            with self.subTest(read=signature):
+                sql = body(self.db, signature).replace("season_key", "%s::smallint").replace("target_team_id", "1")
+                plan = explain(self.db, sql, (2025,) * sql.count("%s"), analyze=True)
+                self.assertEqual(plan["Temp Written Blocks"], 0)
+                scans = {}
+                for node in nodes(plan):
+                    if re.fullmatch(r"matches(_s\d+|_archive)?", node.get("Relation Name", "")):
+                        scans[node["Relation Name"]] = scans.get(node["Relation Name"], 0) + 1
+                self.assertTrue(scans)
+                self.assertEqual(set(scans.values()), {2}, scans)
+                filters = [n.get("Join Filter", "") for n in nodes(plan)]
+                self.assertFalse([f for f in filters if "abs(" in f], filters)
 
     def unrestricted(self, generic, view=None):
         """The scans of core.standings_official in the route's statement without an edition condition, and the

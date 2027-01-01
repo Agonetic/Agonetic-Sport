@@ -286,6 +286,8 @@ test("L17: an hour of the alerts that broke counts, and an address no key opens;
     return count(UNDONE, lines);
   };
   assert.equal(await told(run), 0);
+  held.owedAlerts = { mails: [], held: 0, unconfirmed: 2 };
+  assert.equal(await told(run), 1);
   held.owedAlerts = { mails: [{ accountId: "a", sealed: "x", lang: "fr", finds: [] }], held: 0 };
   assert.equal(await told(run), 1);
   held.dueAlerts = null;

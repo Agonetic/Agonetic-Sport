@@ -76,6 +76,8 @@ then a new deployment of the site. Without the variable, the page and its entrie
 
 The alerts' e-mails point to « Mon compte », Assistants IA: `ALERTS_PAGE` in `backend/account/src/alert-mails.mjs` holds the private
 beta's address, to change for `https://app.agonetic.com/compte#assistants` in the Deploy that opens Agon to the public.
+Their picture is drawn by the public site (`/api/alert-image`): `main` must have that route when the check starts to send, or the
+e-mails leave without it (`plain` in the check's line). The beta cannot serve it, for it asks an e-mail program to sign in.
 
 **On the private beta**, the same variable goes to the Preview environment, for the branch `beta` alone. So does
 `VEGA_MCP_ORIGIN`; Vercel's sign-in stops an application at beta.agonetic.com/mcp, so « Mon compte » and `/plugins` give

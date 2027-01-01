@@ -41,25 +41,25 @@ def _events(goals, home, away, hs, gs):
     return events
 
 
-def _check(conn, ed, sid, row, goals, holds, lock):
+def _check(conn, ed, sid, row, goals, holds, lock, *, matchday_key=None):
     day, home, away, hs, gs, url, *_ = row
-    key = "league-sheet:" + url
+    source, key = ("open_matchday", matchday_key) if matchday_key else ("vega", "league-sheet:" + url)
     games = conn.execute("""
         SELECT m.id, m.match_date, m.home_team_id, m.away_team_id, m.home_score, m.away_score, m.home_score_ht, m.away_score_ht
         FROM core.provider_ids p
         JOIN core.matches m ON m.id=p.entity_id AND m.season_id=%s AND m.competition_season_id=%s
         JOIN core.teams h ON h.id=m.home_team_id AND h.merged_into IS NULL
         JOIN core.teams a ON a.id=m.away_team_id AND a.merged_into IS NULL
-        WHERE p.entity_type='match' AND p.provider='vega' AND p.provider_key=%s AND p.is_current
-          AND m.status='finished' AND m.source='vega' AND m.archive_key IS NULL
+        WHERE p.entity_type='match' AND p.provider=%s AND p.provider_key=%s AND p.is_current
+          AND m.status='finished' AND m.source=p.provider AND m.archive_key IS NULL
           AND m.match_date < CURRENT_DATE AND m.date_unverified IS NOT TRUE
           AND m.home_penalty_score IS NULL AND m.away_penalty_score IS NULL
           AND NOT EXISTS (SELECT 1 FROM core.league_match_links l WHERE l.match_id=m.id)
-        """ + (" FOR UPDATE OF m FOR SHARE OF p,h,a" if lock else ""), (sid, ed, key)).fetchall()
+        """ + (" FOR UPDATE OF m FOR SHARE OF p,h,a" if lock else ""), (sid, ed, source, key)).fetchall()
     require(len(games) == 1, "missing or changed report")
     mid, date, *values, ht_home, ht_away = games[0]
     require(str(date) == day and values == [home, away, hs, gs], "changed result")
-    require(mid not in holds.blocked_entities and ("vega", key) not in holds.provider_keys,
+    require(mid not in holds.blocked_entities and (source, key) not in holds.provider_keys,
             "disputed report")
     events = _events(goals, home, away, hs, gs)
     for side, recorded in enumerate((ht_home, ht_away)):

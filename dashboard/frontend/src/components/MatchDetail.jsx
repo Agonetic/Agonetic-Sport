@@ -1559,7 +1559,7 @@ export default function MatchDetail({ match: initialMatch }) {
                 <div key={s.key}>
                   <span>{localizeMatchStatLabel(s.label, t, td)}</span>
                   <strong>
-                    <b className="home-number">{s.home}</b>
+                    <b className="match-home-number">{s.home}</b>
                     <i>–</i>
                     <b className="away-number">{s.away}</b>
                   </strong>

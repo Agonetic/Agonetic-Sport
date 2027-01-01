@@ -1,3 +1,12 @@
+# The alert's e-mail becomes a poster (31 December 2026, `claude/affiche-alertes`)
+
+- Question (owner): the aired e-mail was « un peu trop basique et simplette ». Two directions drawn on a real player, « l'affiche » chosen.
+- It opens on one player: his face in the dots of our symbol behind his ten last matches, his club's colour on the last five, his two averages, and what changed the most in his play (« gagne maintenant 55 % de ses duels, contre 41 % avant »), counted on the same ten matches. The others come under him.
+- The four kinds of alert and the eight languages have it. Without a photo, without a picture, the same e-mail with its figures.
+- The site draws the picture (`/api/alert-image`): its address holds file names and ten numbers, nothing somebody could forge a text with. No new table, no migration, no model.
+- Tried on tonight's real players in Ligue 2, and on the crests of its 18 clubs. Not seen yet: a real e-mail in a mailbox, and how each e-mail program draws it.
+- To put online: the site's part on `main` first or together, since e-mail programs cannot read a picture on the beta, then a Deploy.
+
 # Agon finds a player, and explains a club (31 December 2026, `claude/agent-ia-et-mcp`)
 
 - Question (owner): « permettre à Agon de faire des trucs sympas et poussés », then « lance les 5 points alors ». These are the first and the fourth.

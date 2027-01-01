@@ -1,12 +1,4 @@
 "use client";
-/**
- * /clubs?clubsView=fantasy — "Mon Fantasy" Club Performance Center.
- *
- * 5-tab workspace designed via Claude Opus 5.5 xhigh (`fantasy-club.css`):
- *   - Always-visible Hero + Pre-Deadline Readiness Strip (#7)
- *   - Sticky 5-tab bar: Squad (+ Upgrade Finder #4) · Planner (Elo FDR + Captain + Differentials #3)
- *     · Live Matchday (#5) · Season History & Bench Regret (#2) · Mini-Leagues & Rival Spy (#1)
- */
 import "../fantasy-club.css";
 import React, {
   useCallback,
@@ -38,6 +30,7 @@ import {
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { useResearch } from "../hooks/ResearchContext.jsx";
 import useFantasySquads from "../hooks/useFantasySquads.js";
+import { useDepth } from "../hooks/useAccess.js";
 import useCompactRead from "../hooks/useCompactRead.js";
 import useLiveScores from "../hooks/useLiveScores.js";
 import { useResource, json as fetchApiJson } from "../services/resources.js";
@@ -59,6 +52,7 @@ import {
   currentClubFixtures,
   estimateLiveFantasyFromVega,
   findTransferUpgrades,
+  fixtureScore,
   playedMatch,
   summarizeFantasyHistory,
 } from "../services/fantasy-analytics.js";
@@ -68,12 +62,12 @@ import {
   isProvisionalFallbackWindow,
   readLive,
 } from "../services/live-client.js";
-import { number } from "../services/format.js";
+import { fantasyScore, number } from "../services/format.js";
 import { localizeCountry } from "../i18n/countries.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { useI18nExtra } from "../i18n/extra-client.js";
 import DotLoader from "./DotLoader.jsx";
-import { Empty, Grade, Media, Missing, Skeleton } from "./UI.jsx";
+import { Empty, Grade, Media, Missing, Segments, Skeleton } from "./UI.jsx";
 import NationalFlag from "./NationalFlag.jsx";
 import PageFeedback from "./PageFeedback.jsx";
 
@@ -82,6 +76,38 @@ import FantasyLivePane from "./fantasy/FantasyLivePane.jsx";
 import FantasyHistoryPane from "./fantasy/FantasyHistoryPane.jsx";
 import FantasyLeaguePane from "./fantasy/FantasyLeaguePane.jsx";
 import FantasyUpgradeDrawer from "./fantasy/FantasyUpgradeDrawer.jsx";
+
+const NO_MARKET = [];
+function useFantasyRead(read, providerId, teamId, gameweek) {
+  const request = useRef(null);
+  const [state, setState] = useState({});
+  const key = providerId && JSON.stringify([providerId, teamId, gameweek]);
+  const retry = useCallback(async () => {
+    if (!key) return;
+    request.current?.abort();
+    request.current = new AbortController();
+    const { signal } = request.current;
+    setState((old) => ({
+      key,
+      loading: true,
+      data: old.key === key ? old.data : null,
+    }));
+    const result = await read({ providerId, teamId, gameweek }, { signal });
+    if (signal.aborted) return;
+    setState((old) => ({
+      key,
+      loading: false,
+      error: !result.ok,
+      data: result.ok ? result : old.data,
+    }));
+  }, [key, providerId, teamId, gameweek, read]);
+
+  useEffect(() => {
+    retry();
+    return () => request.current?.abort();
+  }, [retry]);
+  return key && state.key === key ? { ...state, retry } : { loading: !!key };
+}
 
 // A Fantrax squad can span leagues. Resolve its clubs in bounded batches
 // instead of applying the provider's example league to the whole squad.
@@ -134,7 +160,6 @@ const METRIC_LABELS = {
   defensiveActions: "fantasyClub.colDefActions",
   saves: "fantasyClub.colSaves",
   avgMinutes: "fantasyClub.colAvgMin",
-  grade10: "fantasyClub.colGrade",
 };
 
 function formatMetricCell(player, key) {
@@ -142,18 +167,7 @@ function formatMetricCell(player, key) {
   if (key === "goalsAssists") return `${player.goals} + ${player.assists}`;
   if (key === "xgi") return number(player.xgi, 2);
   if (key === "avgMinutes") return `${Math.round(player.avgMinutes)}′`;
-  if (key === "grade10")
-    return player.grade10 != null ? number(player.grade10, 1) : "—";
   return number(player[key] ?? 0, 0);
-}
-
-function formatPrimaryScore(value, ruleset) {
-  if (value == null) return "—";
-  if (ruleset.id === "kickbase_actions")
-    return Math.round(value).toLocaleString();
-  if (ruleset.id === "mpg_notes" || ruleset.id === "fantavoto")
-    return number(value, 2);
-  return number(value, 1);
 }
 
 function formatDelta(delta, ruleset) {
@@ -195,7 +209,7 @@ function useAvailableFantasyTeams(squads, researchLists) {
       if (!entries.length) continue;
       byId.set(providerId, {
         providerId,
-        teamId: providerId,
+        teamId: "",
         teamName: list.name || FANTASY_BY_ID[providerId].shortName,
         managerName: "",
         gameweek: null,
@@ -273,14 +287,17 @@ export default function FantasyClubDashboard() {
     [teams, selectedId],
   );
 
-  // Live minute ticker for Pre-Deadline countdown strip (#7)
   useEffect(() => {
     const id = window.setInterval(() => setClockNow(Date.now()), 60_000);
     return () => window.clearInterval(id);
   }, []);
 
   async function handleRefreshLive() {
-    if (!active || active.provider.syncMode !== "live_api" || refreshing)
+    if (
+      !active?.squad.teamId ||
+      active.provider.syncMode !== "live_api" ||
+      refreshing
+    )
       return;
     setRefreshing(true);
     setRefreshFailed("");
@@ -301,7 +318,6 @@ export default function FantasyClubDashboard() {
     }
   }
 
-  // 1. Fetch Agonetic stats for the active Fantasy team's clubs/league in one bounded query.
   const activeTeamIds = useMemo(() => {
     if (!active) return [];
     return [
@@ -320,6 +336,7 @@ export default function FantasyClubDashboard() {
     return !published.size || published.has(active.provider.leagueId);
   }, [active, f.manifest, f.season]);
 
+  const { depth } = useDepth("playerStats", f.manifest);
   const queryParams = useMemo(() => {
     if (!active) return null;
     const provider = active.provider;
@@ -333,6 +350,7 @@ export default function FantasyClubDashboard() {
         leagues: provider.leagueId,
         teams: activeTeamIds.slice(0, 60).join(","),
         whole: 1,
+        depth,
         minutes: 0,
         basis: "total",
         sort: "score",
@@ -347,6 +365,7 @@ export default function FantasyClubDashboard() {
         leagues: "all",
         teams: activeTeamIds.slice(0, 60).join(","),
         whole: 1,
+        depth,
         detail: "profile",
         minutes: 0,
         page: 1,
@@ -358,6 +377,7 @@ export default function FantasyClubDashboard() {
         season: f.season,
         leagues: provider.leagueId,
         whole: 1,
+        depth,
         detail: "profile",
         minutes: 0,
         page: 1,
@@ -365,7 +385,7 @@ export default function FantasyClubDashboard() {
       };
     }
     return null;
-  }, [active, activeTeamIds, hasPublishedLeague, f.season]);
+  }, [active, activeTeamIds, hasPublishedLeague, f.season, depth]);
 
   const statsRead = useCompactRead("players", queryParams || {}, {
     enabled: Boolean(f.compactMode && queryParams),
@@ -397,7 +417,6 @@ export default function FantasyClubDashboard() {
     [active, rowsById],
   );
 
-  // 2. Load club Elo & season fixtures for Pre-Deadline Strip (#7), Planner (#3), Upgrade Finder (#4), and Live (#5)
   const needsPlannerOrUpgrade = Boolean(
     active &&
     (mountedTabs.has("planner") ||
@@ -439,7 +458,6 @@ export default function FantasyClubDashboard() {
     });
   }, [fixturesRes.value, f.data?.fixtures, f.season, leagueIdForFixtures]);
 
-  // League cohort for Differential Radar (#3) & Transfer Upgrade Finder (#4)
   const cohortRead = useCompactRead(
     "players",
     leagueIdForFixtures
@@ -447,6 +465,7 @@ export default function FantasyClubDashboard() {
           season: f.season,
           leagues: leagueIdForFixtures,
           whole: 1,
+          depth,
           minutes: 0,
           basis: "total",
           sort: "score",
@@ -476,91 +495,28 @@ export default function FantasyClubDashboard() {
 
   const isPulselive = active?.provider?.engine === "pulselive";
 
-  // Pulselive market pool (price, ownership %, injury status) for Planner & Upgrades
-  const [marketPlayers, setMarketPlayers] = useState([]);
-  useEffect(() => {
-    if (!isPulselive || !needsPlannerOrUpgrade) {
-      setMarketPlayers([]);
-      return undefined;
-    }
-    let alive = true;
-    fetchFantasyMarket({ providerId: active.providerId }).then((res) => {
-      if (alive && res.ok) setMarketPlayers(res.players || []);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [isPulselive, active?.providerId, needsPlannerOrUpgrade]);
-
-  // #2 Season History (Pulselive)
-  const [historyState, setHistoryState] = useState({
-    key: "",
-    loading: false,
-    data: null,
-  });
-  useEffect(() => {
-    if (!isPulselive || !active?.squad?.teamId || !mountedTabs.has("history"))
-      return undefined;
-    const key = `${active.providerId}:${active.squad.teamId}`;
-    if (historyState.key === key && historyState.data) return undefined;
-    let alive = true;
-    setHistoryState({ key, loading: true, data: null });
-    fetchFantasyHistory({
-      providerId: active.providerId,
-      teamId: active.squad.teamId,
-    }).then((res) => {
-      if (alive)
-        setHistoryState({ key, loading: false, data: res.ok ? res : null });
-    });
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPulselive, active?.providerId, active?.squad?.teamId, mountedTabs]);
-
+  const official = isPulselive && active.squad.teamId && active.providerId;
+  const market = useFantasyRead(
+    fetchFantasyMarket,
+    isPulselive && needsPlannerOrUpgrade && active.providerId,
+  );
+  const marketPlayers = market.data?.players || NO_MARKET;
+  const historyState = useFantasyRead(
+    fetchFantasyHistory,
+    mountedTabs.has("history") && official,
+    active?.squad.teamId,
+  );
   const historySummary = useMemo(
     () =>
       historyState.data ? summarizeFantasyHistory(historyState.data) : null,
     [historyState.data],
   );
-
-  // #5 Live Matchday (Pulselive official live API, or Agonetic live scores fallback)
-  const [liveApiState, setLiveApiState] = useState({
-    key: "",
-    loading: false,
-    data: null,
-  });
-  const loadPulseliveLive = useCallback(() => {
-    if (!isPulselive || !active?.squad?.teamId) return;
-    const key = `${active.providerId}:${active.squad.teamId}:${active.squad.gameweek || ""}`;
-    setLiveApiState((prev) => ({
-      key,
-      loading: true,
-      data: prev.key === key ? prev.data : null,
-    }));
-    fetchFantasyLive({
-      providerId: active.providerId,
-      teamId: active.squad.teamId,
-      gameweek: active.squad.gameweek || null,
-    }).then((res) => {
-      setLiveApiState((prev) =>
-        prev.key === key
-          ? { key, loading: false, data: res.ok ? res : null }
-          : prev,
-      );
-    });
-  }, [
-    isPulselive,
-    active?.providerId,
-    active?.squad?.teamId,
-    active?.squad?.gameweek,
-  ]);
-
-  useEffect(() => {
-    if (isPulselive && mountedTabs.has("live")) {
-      loadPulseliveLive();
-    }
-  }, [isPulselive, mountedTabs, loadPulseliveLive]);
+  const liveApiState = useFantasyRead(
+    fetchFantasyLive,
+    mountedTabs.has("live") && official,
+    active?.squad.teamId,
+    active?.squad.gameweek,
+  );
 
   const estimatesLive = Boolean(
     active && !isPulselive && mountedTabs.has("live"),
@@ -599,19 +555,18 @@ export default function FantasyClubDashboard() {
         : new Map(),
     [estimatesLive, seasonFixtures, vegaLiveScores, clockNow],
   );
-  const playedIds = [
+  const playedFixtures = [
     ...new Set(activeTeamIds.map((id) => clubFixtures.get(id))),
-  ]
-    .filter(
-      (fx) =>
-        fx &&
-        (fx.status === "finished" ||
-          vegaLiveScores[fx.id]?.status === "finished"),
-    )
-    .map((fx) => fx.id)
-    .sort();
+  ].flatMap((fx) => {
+    if (!fx) return [];
+    const live = vegaLiveScores[fx.id];
+    const final = live?.match === fx.id && live.status === "finished";
+    if (!final && fx.status !== "finished") return [];
+    const [home, away] = fixtureScore(fx, vegaLiveScores);
+    return [[fx.id, home, away]];
+  });
   const playedRead = useResource(
-    `fantasy-played:${playedIds.join(",")}`,
+    `fantasy-played:${JSON.stringify(playedFixtures)}`,
     async ({ signal }) => {
       const read = (id, part) =>
         fetchApiJson(`/api/matches/${id}/${part}`, { signal }).then(
@@ -621,15 +576,12 @@ export default function FantasyClubDashboard() {
             return null;
           },
         );
-      const matches = playedIds.map(async (id) => {
+      const matches = playedFixtures.map(async ([id, home, away]) => {
+        const scored = home > 0 || away > 0;
         const [events, players] = await Promise.all([
           read(id, "events"),
           read(id, "players"),
         ]);
-        const fx = seasonFixtures.find((match) => match.id === id);
-        const scored =
-          (fx?.score_home ?? fx?.home?.score) > 0 ||
-          (fx?.score_away ?? fx?.away?.score) > 0;
         const usable = (body) =>
           Array.isArray(body?.events) &&
           (!scored ||
@@ -647,7 +599,15 @@ export default function FantasyClubDashboard() {
         // the player's figures, withholds points and exposes a manual retry.
         let fallback;
         try {
-          const live = await readLive(id, { signal });
+          const saved = vegaLiveScores[id];
+          const live =
+            saved?.match === id &&
+            saved.status === "finished" &&
+            saved.score?.home === home &&
+            saved.score?.away === away &&
+            usable(saved)
+              ? saved
+              : await readLive(id, { signal });
           if (live?.match === id && usable(live)) fallback = live;
         } catch (error) {
           if (signal?.aborted || error.name === "AbortError") throw error;
@@ -656,12 +616,12 @@ export default function FantasyClubDashboard() {
       });
       return Object.fromEntries(await Promise.all(matches));
     },
-    playedIds.length > 0,
+    playedFixtures.length > 0,
   );
   const liveLoading = isPulselive
     ? liveApiState.loading
     : (needsSeasonFixtures && fixturesRes.loading) ||
-      (playedIds.length > 0 && playedRead.loading);
+      (playedFixtures.length > 0 && playedRead.loading);
 
   const liveMatchdayData = useMemo(() => {
     if (!active) return null;
@@ -687,18 +647,23 @@ export default function FantasyClubDashboard() {
 
   const liveFailure =
     estimatesLive &&
-    (playedIds.length && playedRead.error
+    (playedFixtures.length && playedRead.error
       ? playedRead
       : !seasonFixtures.length && fixturesRes.error
         ? fixturesRes
         : null);
-  const retryIncomplete = liveMatchdayData?.players?.some(
-    (p) =>
-      p.fixtureState === "unknown" ||
-      (p.fixtureState === "finished" && !p.fixtureScore),
-  )
-    ? fixturesRes.retry
-    : playedRead.retry;
+  const retryCalendar =
+    needsSeasonFixtures &&
+    liveMatchdayData?.players?.some(
+      (p, index) =>
+        (p.fixtureState === "unknown" &&
+          active.squad.players[index]?.vegaTeamId) ||
+        (p.fixtureState === "finished" && !p.fixtureScore),
+    );
+  function retryIncomplete() {
+    if (retryCalendar) fixturesRes.retry();
+    if (playedFixtures.length) playedRead.retry();
+  }
 
   const squadPlayersByExt = useMemo(() => {
     const map = new Map();
@@ -708,7 +673,6 @@ export default function FantasyClubDashboard() {
     return map;
   }, [active]);
 
-  // #3 Gameweek Planner & #7 Pre-Deadline Readiness
   const planner = useMemo(() => {
     if (!report) return null;
     return buildGameweekPlanner({
@@ -739,7 +703,6 @@ export default function FantasyClubDashboard() {
     [active, planner, clockNow],
   );
 
-  // #4 Transfer Upgrade Candidates for the currently expanded player row
   const squadPlayerIds = useMemo(
     () =>
       new Set(
@@ -790,7 +753,8 @@ export default function FantasyClubDashboard() {
     return [...list].sort((a, b) => {
       if (sortBy === "xpts")
         return (
-          (b.expectedPerMatch ?? -Infinity) - (a.expectedPerMatch ?? -Infinity)
+          (b.effectiveExpected ?? -Infinity) -
+          (a.effectiveExpected ?? -Infinity)
         );
       if (sortBy === "grade")
         return (b.grade10 ?? -Infinity) - (a.grade10 ?? -Infinity);
@@ -847,10 +811,11 @@ export default function FantasyClubDashboard() {
   const hasOfficialPts = report.players.some((p) => p.officialPoints != null);
   const hasBench = report.players.some((p) => p.isBench);
   const maxLinePts = Math.max(1, ...lines.map((l) => l.avgPts || 0));
+  const extraMetrics = ruleset.extraMetrics.filter((key) => key !== "grade10");
   const tableColCount =
     5 +
     (hasOfficialPts ? 1 : 0) +
-    ruleset.extraMetrics.length +
+    extraMetrics.length +
     (leagueIdForFixtures ? 1 : 0);
 
   const cdText = readiness?.countdown
@@ -907,6 +872,8 @@ export default function FantasyClubDashboard() {
                   className="fantasy-club-pill"
                   onClick={() => {
                     setSelectedId(item.providerId);
+                    setFlagsOnly(false);
+                    setSortBy("perf");
                     setFilterLine("all");
                     setUpgradeTargetId("");
                   }}
@@ -1027,22 +994,23 @@ export default function FantasyClubDashboard() {
             <div className="fc-fig fc-fig--lead">
               <dt>{t(`fantasyClub.ruleset.${ruleset.id}.primaryKpi`)}</dt>
               <dd>
-                <strong>{formatPrimaryScore(summary.teamPerf, ruleset)}</strong>
+                <strong>{fantasyScore(summary.teamPerf, ruleset)}</strong>
                 {summary.teamPerf != null && <small>{ruleset.unit}</small>}
               </dd>
               <span className="fantasy-club-kpi-note">
-                {t("fantasyClub.startersBasis", {
-                  count: report.startersCount || report.withStatsCount,
-                })}
+                {report.startersCount > 0
+                  ? t("fantasyClub.startersBasis", {
+                      count: report.startersCount,
+                    })
+                  : report.withStatsCount > 0 &&
+                    t("account.fantasy.benchShort")}
               </span>
             </div>
 
             <div className="fc-fig">
               <dt>{t("fantasyClub.kpiExpected")}</dt>
               <dd>
-                <strong>
-                  {formatPrimaryScore(summary.teamExpected, ruleset)}
-                </strong>
+                <strong>{fantasyScore(summary.teamExpected, ruleset)}</strong>
                 {summary.teamDelta != null && (
                   <span
                     className="fc-pill fc-pill--mono"
@@ -1054,11 +1022,13 @@ export default function FantasyClubDashboard() {
                 )}
               </dd>
               <span className="fantasy-club-kpi-note">
-                {summary.teamDelta != null && summary.teamDelta < -0.5
-                  ? t("fantasyClub.deltaDue")
-                  : summary.teamDelta != null && summary.teamDelta > 0.5
-                    ? t("fantasyClub.deltaHot")
-                    : t("fantasyClub.deltaOnPar")}
+                {summary.teamDelta == null
+                  ? null
+                  : summary.teamDelta < -0.5
+                    ? t("fantasyClub.deltaDue")
+                    : summary.teamDelta > 0.5
+                      ? t("fantasyClub.deltaHot")
+                      : t("fantasyClub.deltaOnPar")}
               </span>
             </div>
 
@@ -1078,7 +1048,13 @@ export default function FantasyClubDashboard() {
             </div>
 
             <div className="fc-fig">
-              <dt>{t("fantasyClub.kpiVegaScore")}</dt>
+              <dt>
+                {t(
+                  summary.avgVegaScore != null
+                    ? "fantasyClub.kpiVegaScore"
+                    : "fantasyClub.colAvgMin",
+                )}
+              </dt>
               <dd>
                 {summary.avgVegaScore != null ? (
                   <Grade
@@ -1121,7 +1097,6 @@ export default function FantasyClubDashboard() {
           </div>
         )}
 
-        {/* Feature #7 — Pre-Deadline Readiness Strip (always visible above tabs) */}
         {readiness && (
           <div className="fc-strip" data-tone={stripTone} role="status">
             <Timer size={16} aria-hidden="true" />
@@ -1171,10 +1146,15 @@ export default function FantasyClubDashboard() {
                   })}
                 </span>
               </button>
-            ) : (
+            ) : readiness.status === "ready" &&
+              (!isPulselive || market.data) ? (
               <span className="fc-pill" data-tone="pos">
                 <CircleCheck size={12} aria-hidden="true" />
                 <span>{t("fantasyClub.deadline.ready")}</span>
+              </span>
+            ) : (
+              <span className="fc-muted">
+                {t("fantasyClub.deadline.partial")}
               </span>
             )}
 
@@ -1195,7 +1175,7 @@ export default function FantasyClubDashboard() {
                       name: readiness.topCaptain.name.split(" ").slice(-1)[0],
                     })}
                     {readiness.topCaptain.captainProjected != null
-                      ? ` · ${formatPrimaryScore(readiness.topCaptain.captainProjected, ruleset)}`
+                      ? ` · ${fantasyScore(readiness.topCaptain.captainProjected, ruleset)}`
                       : ""}
                   </span>
                 </button>
@@ -1256,9 +1236,14 @@ export default function FantasyClubDashboard() {
           })}
         </div>
 
-        {/* PANE 1: Overview & Squad (+ Feature #4 Upgrade Finder) */}
         <div className="fc-pane" hidden={activeTab !== "squad"}>
-          {statsRead.loading && !statsRead.value ? (
+          {queryParams && f.compactMode && statsRead.error && (
+            <Missing read={statsRead} />
+          )}
+          {queryParams &&
+          f.compactMode &&
+          statsRead.loading &&
+          !statsRead.value ? (
             <Skeleton kind="table" lines={8} label={t("fantasyClub.loading")} />
           ) : (
             <>
@@ -1294,7 +1279,7 @@ export default function FantasyClubDashboard() {
                             <span style={{ width: `${pct}%` }} />
                           </span>
                           <strong className="fantasy-club-line-val">
-                            {formatPrimaryScore(line.avgPts, ruleset)}
+                            {fantasyScore(line.avgPts, ruleset)}
                             {line.avgPts != null ? ` ${ruleset.unit}` : ""}
                           </strong>
                           <small className="fantasy-club-line-meta">
@@ -1325,7 +1310,7 @@ export default function FantasyClubDashboard() {
                             >
                               {mvp.name}
                             </Link>{" "}
-                            · {formatPrimaryScore(mvp.perMatch, ruleset)}{" "}
+                            · {fantasyScore(mvp.effectivePerMatch, ruleset)}{" "}
                             {ruleset.unit} ({mvp.goals}G, {mvp.assists}A)
                           </p>
                         </div>
@@ -1347,12 +1332,12 @@ export default function FantasyClubDashboard() {
                             </Link>{" "}
                             ·{" "}
                             {t("fantasyClub.upsideCopy", {
-                              actual: formatPrimaryScore(
-                                duePlayer.perMatch,
+                              actual: fantasyScore(
+                                duePlayer.effectivePerMatch,
                                 ruleset,
                               ),
-                              expected: formatPrimaryScore(
-                                duePlayer.expectedPerMatch,
+                              expected: fantasyScore(
+                                duePlayer.effectiveExpected,
                                 ruleset,
                               ),
                               unit: ruleset.unit,
@@ -1394,12 +1379,11 @@ export default function FantasyClubDashboard() {
               {/* Squad Performance Table + Inline Feature #4 Upgrade Finder */}
               <section className="fc-panel fantasy-club-table-card">
                 <div className="fantasy-club-table-head">
-                  <div
-                    className="segmented-control"
-                    role="group"
-                    aria-label={t("fantasyClub.filterRoleAria")}
-                  >
-                    {[
+                  <Segments
+                    label={t("fantasyClub.filterRoleAria")}
+                    value={filterLine}
+                    onChange={setFilterLine}
+                    items={[
                       ["all", t("fantasyClub.filterAll")],
                       ...(hasBench
                         ? [
@@ -1407,28 +1391,17 @@ export default function FantasyClubDashboard() {
                             ["bench", t("account.fantasy.benchShort")],
                           ]
                         : []),
-                      ["G", "G"],
-                      ["D", "D"],
-                      ["M", "M"],
-                      ["F", "A"],
-                    ].map(([key, label]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        aria-pressed={filterLine === key}
-                        onClick={() => setFilterLine(key)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div
-                    className="segmented-control"
-                    role="group"
-                    aria-label={t("fantasyClub.sortAria")}
-                  >
-                    {[
+                      ...["G", "D", "M", "F"].map((id) => [
+                        id,
+                        t(`positions.${id === "F" ? "A" : id}`),
+                      ]),
+                    ]}
+                  />
+                  <Segments
+                    label={t("fantasyClub.sortAria")}
+                    value={sortBy}
+                    onChange={setSortBy}
+                    items={[
                       ["perf", t("fantasyClub.sortLeague")],
                       ["xpts", t("fantasyClub.sortExpected")],
                       ["grade", t("fantasyClub.colGrade")],
@@ -1436,17 +1409,8 @@ export default function FantasyClubDashboard() {
                         ? [["official", t("fantasyClub.colOfficial")]]
                         : []),
                       ["score", t("players.colVegaScore")],
-                    ].map(([key, label]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        aria-pressed={sortBy === key}
-                        onClick={() => setSortBy(key)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
+                    ]}
+                  />
                 </div>
 
                 <div className="fc-scroll">
@@ -1459,7 +1423,7 @@ export default function FantasyClubDashboard() {
                         {hasOfficialPts && (
                           <th scope="col">{t("fantasyClub.colOfficial")}</th>
                         )}
-                        {ruleset.extraMetrics.map((mKey) => (
+                        {extraMetrics.map((mKey) => (
                           <th scope="col" key={mKey}>
                             {t(METRIC_LABELS[mKey])}
                           </th>
@@ -1548,19 +1512,13 @@ export default function FantasyClubDashboard() {
                                 )}
                               </td>
                               <td className="fantasy-club-num-strong">
-                                {formatPrimaryScore(
-                                  p.effectivePerMatch,
-                                  ruleset,
-                                )}
+                                {fantasyScore(p.effectivePerMatch, ruleset)}
                                 {p.effectivePerMatch != null && (
                                   <small> {ruleset.unit}</small>
                                 )}
                               </td>
                               <td>
-                                {formatPrimaryScore(
-                                  p.effectiveExpected,
-                                  ruleset,
-                                )}
+                                {fantasyScore(p.effectiveExpected, ruleset)}
                                 {p.expectedDelta != null &&
                                   Math.abs(p.expectedDelta) >= 0.2 && (
                                     <span
@@ -1587,7 +1545,7 @@ export default function FantasyClubDashboard() {
                                   )}
                                 </td>
                               )}
-                              {ruleset.extraMetrics.map((mKey) => (
+                              {extraMetrics.map((mKey) => (
                                 <td key={mKey}>{formatMetricCell(p, mKey)}</td>
                               ))}
                               <td>
@@ -1654,13 +1612,13 @@ export default function FantasyClubDashboard() {
           )}
         </div>
 
-        {/* PANE 2: Feature #3 Gameweek Planner (Elo FDR + Captain Advisor + Differentials) */}
         {mountedTabs.has("planner") && (
           <div hidden={activeTab !== "planner"}>
+            {market.error && <Missing read={market} />}
             <FantasyPlannerPane
               planner={planner}
               ruleset={ruleset}
-              flagsOnly={flagsOnly}
+              flagsOnly={flagsOnly && readiness.flagCount > 0}
               onToggleFlagsOnly={setFlagsOnly}
               href={f.href}
               t={t}
@@ -1668,20 +1626,21 @@ export default function FantasyClubDashboard() {
           </div>
         )}
 
-        {/* PANE 3: Feature #5 Live Matchday Fantasy Points */}
         {mountedTabs.has("live") && (
           <div hidden={activeTab !== "live"}>
+            {liveApiState.error && <Missing read={liveApiState} />}
             {liveFailure ? (
               <Missing read={liveFailure} />
             ) : (
               <>
-                {liveMatchdayData?.incomplete && (
-                  <Missing read={{ error: true, retry: retryIncomplete }} />
-                )}
+                {liveMatchdayData?.incomplete &&
+                  (retryCalendar || playedFixtures.length > 0) && (
+                    <Missing read={{ error: true, retry: retryIncomplete }} />
+                  )}
                 <FantasyLivePane
                   liveData={liveMatchdayData}
                   loading={liveLoading}
-                  onRefresh={isPulselive ? loadPulseliveLive : null}
+                  onRefresh={liveApiState.retry || null}
                   squadPlayersByExt={squadPlayersByExt}
                   href={f.href}
                   t={t}
@@ -1691,19 +1650,21 @@ export default function FantasyClubDashboard() {
           </div>
         )}
 
-        {/* PANE 4: Feature #2 Season Rank Curve & Bench Regret */}
         {mountedTabs.has("history") && (
           <div hidden={activeTab !== "history"}>
-            <FantasyHistoryPane
-              summary={historySummary}
-              loading={historyState.loading}
-              isPulselive={isPulselive}
-              t={t}
-            />
+            {historyState.error ? (
+              <Missing read={historyState} />
+            ) : (
+              <FantasyHistoryPane
+                summary={historySummary}
+                loading={historyState.loading}
+                isPulselive={!!official}
+                t={t}
+              />
+            )}
           </div>
         )}
 
-        {/* PANE 5: Feature #1 Mini-Leagues & Rival Spy */}
         {mountedTabs.has("league") && (
           <div hidden={activeTab !== "league"}>
             <FantasyLeaguePane

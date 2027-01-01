@@ -76,6 +76,54 @@
         ]
       }
     ],
+    "matchday_goals": [
+      {
+        "match": "BUL_1_efbet-liga:2026/2027:2026-07-18|Septemvri Sofia|Arda",
+        "kickoff": "2026-07-18T16:00:00Z",
+        "home": "4c7h8bsug5a4unc8x6eo80kmt",
+        "away": "5y0ugwe1fh4wt4nsen0n47cxl",
+        "score": [1, 1],
+        "halftime": [0, 1],
+        "evidence": "https://bpfl.bg/news/septemvri-i-arda-ne-se-pobedixa-video",
+        "also": ["https://bpfl.bg/schedule/2471", "https://www.fotmob.com/en-GB/matches/septemvri-sofia-vs-arda-kardzhali/a30on3v4"],
+        "clock_note": "The match report and FotMob agree on 17 and 53. The league's tabulated sheet gives 18 and 54.",
+        "scorers": [[1, 17, 0, "Birsent Karagaren", null], [0, 53, 0, "Sebas Wade", null]]
+      },
+      {
+        "match": "BUL_1_efbet-liga:2026/2027:2026-07-18|Ludogorets|Lok. Plovdiv",
+        "kickoff": "2026-07-18T18:15:00Z",
+        "home": "6uhzci0mwrzly1e4trka6k4ea",
+        "away": "3j83f5kj3zeed0f5qg85d3lws",
+        "score": [1, 0],
+        "halftime": [1, 0],
+        "evidence": "https://bpfl.bg/schedule/2472",
+        "also": ["https://bpfl.bg/news/ludogorec-startira-s-pobeda-sreshhu-lokomotiv-plovdiv-video"],
+        "scorers": [[0, 45, 1, "Ivaylo Chochev", null]]
+      },
+      {
+        "match": "BUL_1_efbet-liga:2026/2027:2026-07-19|Botev Vratsa|Cherno More",
+        "kickoff": "2026-07-19T16:30:00Z",
+        "home": "a209967pc0sb0o2gocc4grf5s",
+        "away": "8dvknzmkpm7sdaxjpqoawxis",
+        "score": [1, 1],
+        "halftime": [0, 0],
+        "evidence": "https://bpfl.bg/schedule/2473",
+        "also": ["https://bpfl.bg/news/kiesen-gol-viev-vraca-i-ravenstvo-mezdu-botev-i-cerno-more-video"],
+        "scorers": [[1, 70, 0, "Vasil Panayotov", null], [0, 90, 4, "Martin Petkov", null]]
+      },
+      {
+        "match": "BUL_1_efbet-liga:2026/2027:2026-07-21|Botev Plovdiv|Lok. Sofia",
+        "kickoff": "2026-07-21T18:30:00Z",
+        "home": "4410w9r2fza5ruwgcv0b2kz3",
+        "away": "aq7e6kamphe8xgeacluqpll28",
+        "score": [1, 1],
+        "halftime": [0, 0],
+        "evidence": "https://bpfl.bg/schedule/2475",
+        "also": ["https://bpfl.bg/news/botev-plovdiv-i-lokomotiv-sofiia-ne-se-pobedixa-v-doigravaneto-video"],
+        "clock_note": "The fixture interrupted on 20 July was completed on 21 July. The later offside goal did not count.",
+        "scorers": [[1, 49, 0, "Dimitar Kostadinov", null], [0, 79, 0, "Carlos Meotti", null]]
+      }
+    ],
     "order": {
       "evidence": "https://bpfl.bg/ranking",
       "clubs": [

@@ -241,12 +241,7 @@ class SourceIdentityTest(unittest.TestCase):
         x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, home_score, away_score, match_date)
              VALUES (1, 2, 2026, 'pitchapi', 'finished', 2, 3, 5, 1, '2026-06-14')""")
         x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('match','pitchapi','m_aaaaa1',1)")
-        # UEFA ranking rows (a club and an association).
-        x("INSERT INTO core.ranking_editions(id, kind, provider, label) VALUES (1, 'uefa_clubs', 'uefa', '2025/2026'), (2, 'uefa_associations', 'uefa', '2025/2026')")
-        x("INSERT INTO core.ranking_rows(edition_id, row_no, team_id, position, entity_name, provider_key) VALUES (1, 1, 4, 1, 'FC Bayern München', '50037')")
-        x("INSERT INTO core.ranking_rows(edition_id, row_no, country_code, position, entity_name, provider_key) VALUES (2, 1, 'ENG', 1, 'England', '1')")
-        x("SELECT setval(pg_get_serial_sequence('core.teams', 'id'), 1000)")
-        for table in ("matches", "competitions", "competition_seasons", "ranking_editions"):
+        for table in ("teams", "matches", "competitions", "competition_seasons"):
             x(f"SELECT setval(pg_get_serial_sequence('core.{table}', 'id'), 1000)")
 
     @classmethod
@@ -260,6 +255,7 @@ class SourceIdentityTest(unittest.TestCase):
         from vega import sources
         from vega.sources import SourceError
 
+        self.enterContext(self.db.transaction(force_rollback=True))
         def unavailable(url, **kwargs):
             raise SourceError("HTTP_503")
 
@@ -321,6 +317,7 @@ class SourceIdentityTest(unittest.TestCase):
             self.assertEqual(x(query).fetchone(), before)
 
     def test_shared_site_data_as_rows(self):
+        self.enterContext(self.db.transaction(force_rollback=True))
         with self.db.transaction():
             curated.league_zones(self.db)
             curated.cup_logos(self.db)
@@ -371,28 +368,37 @@ class SourceIdentityTest(unittest.TestCase):
                 self.assertEqual(x("SELECT entity_id,is_current FROM core.provider_ids WHERE provider_key='test-serie-a'").fetchall(),
                                  [(owner, current)])
 
-    def test_standings_retry_only_attempts_the_selected_failed_scope_once(self):
+    def worker_command(self, flag, *args, fetch):
         import io
         import json
         from contextlib import redirect_stdout
-        from vega import sources, worker
+        from vega import worker
 
-        flag = "--retry-standings"
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"V2_DATABASE_URL": DSN}), \
+                mock.patch.object(worker, "Worker", side_effect=AssertionError("full worker started")), \
+                mock.patch("vega.sources.http.json_getter", return_value=fetch) as getter, \
+                redirect_stdout(buf):
+            rc = worker.main([flag, *args])
+        output = buf.getvalue()
+        self.assertNotIn("postgresql", output)
+        return rc, json.loads(output), getter
+
+    def test_standings_retry_only_attempts_the_selected_failed_scope_once(self):
+        from vega import sources
+
         def run(*args, fetch=None):
-            buf = io.StringIO()
-            with mock.patch.dict(os.environ, {"V2_DATABASE_URL": DSN}), \
-                    mock.patch.object(worker, "Worker", side_effect=AssertionError("full worker started")), \
-                    mock.patch("vega.sources.http.json_getter", return_value=fetch or mock.Mock(side_effect=AssertionError("unexpected network"))), \
-                    redirect_stdout(buf):
-                rc = worker.main([flag, *args])
-            self.assertNotIn("postgresql", buf.getvalue())
-            self.assertNotIn("l_0ALvwF", buf.getvalue())
-            return rc, json.loads(buf.getvalue())["status"]
+            if fetch is None:
+                fetch = mock.Mock(side_effect=AssertionError("unexpected network"))
+            rc, said, _ = self.worker_command("--retry-standings", *args, fetch=fetch)
+            self.assertNotIn("l_0ALvwF", str(said))
+            return rc, said["status"]
 
         x = self.db.execute
         other_scopes = "SELECT scope,updated_at FROM ops.source_runs WHERE source='vega' AND scope<>'sportscore_ids' ORDER BY 1"
         untouched = x(other_scopes).fetchall()
-        x("DELETE FROM ops.source_runs WHERE source='vega' AND scope='sportscore_ids'")
+        # The command commits on a separate connection.
+        self.addCleanup(x, "DELETE FROM core.provider_ids WHERE provider='sportscore' AND entity_type='competition'")
         self.addCleanup(x, "DELETE FROM ops.source_runs WHERE source='vega' AND scope='sportscore_ids'")
         for args in ((), ("all",), ("player_aliases",), ("sportscore_ids", "--migrate")):
             self.assertEqual(run(*args), (1, "error"))
@@ -406,6 +412,7 @@ class SourceIdentityTest(unittest.TestCase):
         self.assertEqual(x("SELECT status FROM ops.source_runs WHERE source='vega' AND scope='sportscore_ids'").fetchone(), ("ok",))
         # A refused widget stays an error, and no unrelated widget is requested.
         scope = "standings:l_0ALvwF"
+        self.addCleanup(x, "DELETE FROM ops.source_runs WHERE source='sportscore' AND scope=%s", (scope,))
         sources.record_run(self.db, "sportscore", scope, datetime.now(timezone.utc) - timedelta(hours=4), "HTTP_404", 0, 0)
         refused = mock.Mock(side_effect=sources.SourceError("HTTP_503"))
         self.assertEqual(run(scope, fetch=refused), (1, "error"))
@@ -417,23 +424,14 @@ class SourceIdentityTest(unittest.TestCase):
 
     def test_one_source_is_read_at_once_whatever_its_period_and_the_hour(self):
         # The cups are read once a night, in a window: `--read-source` reads one source now, and nothing else.
-        import io
-        import json
-        from contextlib import redirect_stdout
         from vega import sources, worker
 
         def run(*args):
-            buf = io.StringIO()
-            with mock.patch.dict(os.environ, {"V2_DATABASE_URL": DSN, "VEGA_SCHEDULE_WINDOWS": "1"}), \
-                    mock.patch.object(worker, "Worker", side_effect=AssertionError("full worker started")), \
-                    mock.patch("vega.sources.http.json_getter", return_value=mock.Mock(side_effect=sources.SourceError("HTTP_503"))) as getter, \
-                    redirect_stdout(buf):
-                rc = worker.main(["--read-source", *args])
-            self.assertNotIn("postgresql", buf.getvalue())
-            return rc, json.loads(buf.getvalue()), getter
+            with mock.patch.dict(os.environ, {"VEGA_SCHEDULE_WINDOWS": "1"}):
+                return self.worker_command("--read-source", *args, fetch=mock.Mock(side_effect=sources.SourceError("HTTP_503")))
 
         x = self.db.execute
-        x("DELETE FROM ops.source_runs WHERE source IN ('vega', 'open_matchday')")
+        self.addCleanup(x, "DELETE FROM core.editorial_lists")
         self.addCleanup(x, "DELETE FROM ops.source_runs WHERE source IN ('vega', 'open_matchday')")
         for args in ((), ("",), ("unknown",), ("vega:unknown",), ("vega:",), ("vega", "--migrate"), ("vega", "open_matchday")):
             with self.subTest(args=args):
@@ -462,6 +460,7 @@ class SourceIdentityTest(unittest.TestCase):
     def test_editorial_lists_as_rows(self):
         # Serie A is the only listed entity the seed knows: twelfth league of the title
         # race, fourth of the Top 7; the other entries wait for PitchAPI.
+        self.enterContext(self.db.transaction(force_rollback=True))
         with self.db.transaction():
             written, unmatched = curated.editorial_lists(self.db)
         self.assertEqual((written, unmatched), (2, 29 + 17 + 6))
@@ -476,6 +475,7 @@ class SourceIdentityTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.editorial_lists WHERE list_kind = 'featured_clubs'").fetchone()[0], 0)
 
     def test_archive_teams_merge_into_the_club_of_their_country(self):
+        self.enterContext(self.db.transaction(force_rollback=True))
         x = self.db.execute
         x("INSERT INTO core.countries(code) VALUES ('NED'), ('FRA')")
         # PitchAPI clubs.
@@ -583,23 +583,19 @@ class SourceIdentityTest(unittest.TestCase):
                                   AND entity_id=321 ORDER BY normalized""").fetchall(), [("bodofc",)])
 
     def test_national_teams_come_from_the_world_cup(self):
+        self.enterContext(self.db.transaction(force_rollback=True))
         x = self.db.execute
         x("INSERT INTO core.teams(id, name) VALUES (60, 'Atlantis'), (61, 'Lemuria')")
         x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team','pitchapi','t_aaaa60',60), ('team','pitchapi','t_aaaa61',61)")
         x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, match_date)
              VALUES (60, 2, 2026, 'pitchapi', 'not_started', 60, 61, '2026-06-20')""")
         x("UPDATE core.competitions SET kind = NULL WHERE id = 2")  # as PitchAPI leaves it
-        # A team another test's World Cup archive left unflagged is a national team too.
-        left = x("""SELECT count(*) FROM core.teams t WHERE t.is_national IS NOT TRUE AND EXISTS (
-                      SELECT 1 FROM core.matches m JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-                      WHERE split_part(cs.cup_key, ':', 2) = ANY(%s) AND t.id IN (m.home_team_id, m.away_team_id))""",
-                 (list(curated.NATIONAL_CUPS),)).fetchone()[0]
         with self.db.transaction():
             # The competition, and the two teams not flagged yet (Germany and Scotland are).
-            self.assertEqual(curated.run(self.db, None, "national_teams", NOW), (3 + left, 0))
+            self.assertEqual(curated.run(self.db, None, "national_teams", NOW), (3, 0))
         self.assertEqual(self.db.execute("SELECT kind::text FROM core.competitions WHERE id = 2").fetchone()[0], "international")
-        self.assertEqual(self.db.execute("SELECT count(*) FROM core.teams WHERE is_national").fetchone()[0], 5 + left)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM core.teams WHERE id > 100 AND is_national").fetchone()[0], left)  # no Serie A club
+        self.assertEqual(self.db.execute("SELECT count(*) FROM core.teams WHERE is_national").fetchone()[0], 5)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM core.teams WHERE id > 100 AND is_national").fetchone()[0], 0)  # no Serie A club
         with self.db.transaction():
             self.assertEqual(curated.run(self.db, None, "national_teams", NOW), (0, 0))
         # National teams a cup source holds and PitchAPI does not: flagged from their competition. A cup of clubs flags nobody.
@@ -617,6 +613,7 @@ class SourceIdentityTest(unittest.TestCase):
         from vega.sources import cups
 
         # Agonetic knows Germany under another name too; the source writes both.
+        self.enterContext(self.db.transaction(force_rollback=True))
         self.db.execute("""INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
                            VALUES ('team', 2, 'Deutschland', 'deutschland', 'alias', 'vega')""")
         body = {"name": "World Cup 2026", "season": "2026", "source": {"name": "OpenFootball", "url": "https://github.com/openfootball/worldcup.json"},
@@ -673,6 +670,7 @@ class SourceIdentityTest(unittest.TestCase):
     def test_world_cup_of_clubs_teams_merge_into_their_clubs(self):
         from vega.sources import cups
 
+        self.enterContext(self.db.transaction(force_rollback=True))
         x = self.db.execute
         x("INSERT INTO core.countries(code) VALUES ('KSA'), ('UAE'), ('BRA'), ('AUS'), ('ESP'), ('ENG') ON CONFLICT DO NOTHING")
         # PitchAPI clubs: two Al Hilal (the club and its women's team), two Al Ain, two Botafogo.
@@ -730,9 +728,8 @@ class SourceIdentityTest(unittest.TestCase):
         # and a historic archive's match (the user's decision).
         from vega import power
 
+        self.enterContext(self.db.transaction(force_rollback=True))
         x = self.db.execute
-        self.addCleanup(lambda: [x(q) for q in ("DELETE FROM core.matches WHERE id BETWEEN 960 AND 965", "DELETE FROM core.competition_seasons WHERE id IN (960, 961, 962)",
-                                                "DELETE FROM core.competitions WHERE id IN (960, 961, 962)", "DELETE FROM core.teams WHERE id BETWEEN 960 AND 965")])
         x("""INSERT INTO core.teams(id, name, is_national) VALUES (960, 'Simba SC (TAN)', false), (961, 'Al Hilal Omdurman (SUD)', false),
              (962, 'Tanzania', true), (963, 'Sudan', true), (964, 'West Germany', false), (965, 'Zaire', false)""")
         x("INSERT INTO core.competitions(id, name) VALUES (960, 'caf-champions-league'), (961, 'Old league'), (962, 'world-cup-history')")
@@ -753,10 +750,9 @@ class SourceIdentityTest(unittest.TestCase):
         from vega import power
         from vega.sources import cups
 
+        self.enterContext(self.db.transaction(force_rollback=True))
         self.assertIn(("nations-results", "internationals", "2026/2027"), cups.EDITIONS)
         x = self.db.execute
-        self.addCleanup(lambda: [x(q) for q in ("DELETE FROM core.matches WHERE id IN (9970, 9971, 9972)", "DELETE FROM core.competition_seasons WHERE id IN (9970, 9971)",
-                                                "DELETE FROM core.competitions WHERE id IN (9970, 9971)", "DELETE FROM core.teams WHERE id IN (9970, 9971, 9972)")])
         x("INSERT INTO core.teams(id, name, is_national) VALUES (9970, 'Argentina', true), (9971, 'Costa Rica', true), (9972, 'Zanzibar', false)")
         x("INSERT INTO core.competitions(id, name) VALUES (9970, 'internationals'), (9971, 'nations-league')")
         x("""INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, cup_key) VALUES
@@ -769,13 +765,9 @@ class SourceIdentityTest(unittest.TestCase):
         self.assertEqual(read & {9970, 9971, 9972}, {9970, 9971})  # red before §51: {9971}
 
     def test_52a_52b_a_fifa_member_of_the_internationals_is_a_national_team(self):
-        from vega.sources import curated
-
+        self.enterContext(self.db.transaction(force_rollback=True))
         x = self.db.execute
         ids = (9980, 9981, 9982, 9983, 9984)
-        self.addCleanup(lambda: [x(q, (list(ids),)) for q in (
-            "DELETE FROM core.ranking_editions WHERE label='2099-01-01' AND 0 <> all(%s)", "DELETE FROM core.provider_ids WHERE entity_type='team' AND entity_id = ANY(%s)",
-            "UPDATE core.teams SET merged_into = NULL WHERE id = ANY(%s)", "DELETE FROM core.teams WHERE id = ANY(%s)")])
         x("""INSERT INTO core.teams(id, name, is_national) VALUES (9980, 'Kenya', false), (9981, 'South Korea', false), (9982, 'Zanzibar', false),
              (9984, 'USA', true), (9983, 'United States', false)""")
         x("UPDATE core.teams SET merged_into = 9984 WHERE id = 9983")
@@ -799,11 +791,9 @@ class SourceIdentityTest(unittest.TestCase):
         # each pass; each spelling stays a name of its source. A team one source alone holds still takes its spelling.
         from vega.sources import cups
 
+        self.enterContext(self.db.transaction(force_rollback=True))
         x = self.db.execute
         x("INSERT INTO core.teams(id, name, is_national) VALUES (950, 'Italien', true), (951, 'Malte', true)")
-        self.addCleanup(lambda: [x(q) for q in ("DELETE FROM core.entity_names WHERE entity_type='team' AND entity_id IN (950, 951)",
-                                                "DELETE FROM core.provider_ids WHERE entity_type='team' AND entity_id IN (950, 951)",
-                                                "DELETE FROM core.teams WHERE id IN (950, 951)")])
         x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team','openligadb','name:Italien',950),
              ('team','international_results','name:Italy',950), ('team','international_results','name:Malte',951)""")
         with self.db.transaction():
@@ -817,14 +807,8 @@ class SourceIdentityTest(unittest.TestCase):
 
     def test_55a_a_merge_keeps_the_national_flag_but_never_makes_a_club_a_nation(self):
         # §55 (55a): « Italie » (national, OpenLigaDB) merged into « Italy » (International Results, not marked yet).
+        self.enterContext(self.db.transaction(force_rollback=True))
         x = self.db.execute
-        ids = [960, 961, 962, 963, 964]
-        self.addCleanup(lambda: [x(q, (ids,)) for q in (
-            "DELETE FROM core.entity_names WHERE entity_type='team' AND entity_id = ANY(%s)",
-            "DELETE FROM core.provider_ids WHERE entity_type='team' AND entity_id = ANY(%s)",
-            "UPDATE core.teams SET merged_into = NULL WHERE id = ANY(%s)",
-            "DELETE FROM core.teams WHERE id = ANY(%s)")])
-        self.addCleanup(x, "UPDATE core.teams SET is_national = false WHERE id = 101")
         x("""INSERT INTO core.teams(id, name, is_national) VALUES (960, 'Italie', true), (961, 'Italy', NULL), (962, 'Narnia A', false),
              (963, 'Narnia B', NULL), (964, 'Nationland', true)""")
         x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team','openligadb','name:Italie',960),
@@ -844,13 +828,8 @@ class SourceIdentityTest(unittest.TestCase):
 
     def test_55b_the_marking_repairs_a_merge_that_lost_the_flag(self):
         # §55 (55b): production's « Italy » after the merge of 24 Nov 2026, and a national row merged into a PitchAPI club.
-        from vega.sources import curated
-
+        self.enterContext(self.db.transaction(force_rollback=True))
         x = self.db.execute
-        ids = [970, 971, 972]
-        self.addCleanup(lambda: [x(q, (ids,)) for q in (
-            "UPDATE core.teams SET merged_into = NULL WHERE id = ANY(%s)", "DELETE FROM core.teams WHERE id = ANY(%s)")])
-        self.addCleanup(x, "UPDATE core.teams SET is_national = false WHERE id = 102")
         x("INSERT INTO core.teams(id, name, is_national) VALUES (970, 'Italy', NULL), (971, 'Italie', true), (972, 'Nationland', true)")
         x("UPDATE core.teams SET merged_into = 970 WHERE id = 971")
         x("UPDATE core.teams SET merged_into = 102 WHERE id = 972")
@@ -864,10 +843,8 @@ class SourceIdentityTest(unittest.TestCase):
     def test_55c_a_new_team_re_arms_the_marking_and_the_identity_pass(self):
         from vega.sources import cups
 
+        self.enterContext(self.db.transaction(force_rollback=True))
         x = self.db.execute
-        self.addCleanup(lambda: [x("DELETE FROM core.provider_ids WHERE entity_type='team' AND provider='international_results' AND provider_key='Freedonia'"),
-                                 x("DELETE FROM core.teams WHERE name = 'Freedonia'"),
-                                 x("DELETE FROM ops.source_runs WHERE source='vega' AND scope IN ('national_teams', 'team_identity')")])
         armed = "SELECT scope, last_success_at IS NULL FROM ops.source_runs WHERE source='vega' AND scope IN ('national_teams', 'team_identity') ORDER BY 1"
 
         def ran():

@@ -59,6 +59,10 @@ async function analysis(page, open, scenario, parts, topic) {
   );
   shots[2].period = "ExtraSecondHalf";
   parts.shots.periods = shots;
+  parts.heatmaps = {
+    grid: { length: 16, width: 12, frame: "acting_ltr" },
+    teams: ["home", "away"].map((side) => ({ side, cells: [[12, 6, 2]] })),
+  };
   parts.stats = {
     periods: [
       {
@@ -85,6 +89,29 @@ async function analysis(page, open, scenario, parts, topic) {
     markers: [],
     surface: Array.from({ length: 96 }, (_, i) => (i % 12) / 100),
   };
+  if (
+    topic === "zones" &&
+    ["team", "fallback", "oneTeam", "unmeasured", "unreliable"].includes(
+      scenario,
+    )
+  ) {
+    await open("/matchs/#zones", { id, view: "analyses", layer: "danger" });
+    // The chosen cell only changes the first figure. The attempts row
+    // alongside the other team statistics covers the entire time range.
+    const row = page
+      .locator(".vx-pairs > div")
+      .filter({ has: page.locator("span", { hasText: /^xG/ }) });
+    await row.waitFor({ timeout: 5000 });
+    const model = scenario === "oneTeam";
+    assert.equal(
+      await row.locator("span").innerText(),
+      model ? "xG Agonetic" : "xG",
+    );
+    const expected = model ? alternate : scenario === "unreliable" ? raw : team;
+    assert.deepEqual(await row.locator("b").allTextContents(), expected);
+    await page.locator(".vx-grid button").first().click();
+    assert.deepEqual(await row.locator("b").allTextContents(), expected);
+  }
   if (
     topic === "chances" &&
     ["team", "threshold", "fallback"].includes(scenario)
@@ -153,10 +180,6 @@ async function shotLabels(page, open, name, parts) {
     expected_goals_vega: 0.09,
   });
   parts.stats.periods[0].groups[0].items[0].home = "3";
-  parts.heatmaps = {
-    grid: { length: 16, width: 12, frame: "acting_ltr" },
-    teams: ["home", "away"].map((side) => ({ side, cells: [[12, 6, 2]] })),
-  };
   parts["advanced/actions"].actions = [
     { ...a, id: "6", kind: "recovery", goal: false, ok: true, at: a.at - 8 },
     { ...a, id: "7", goal: false, at: a.at - 2 },
@@ -197,7 +220,7 @@ async function shotLabels(page, open, name, parts) {
       { period: "custom", lo: 1, hi: 6 },
     ],
     ["pressing", ["[data-press-xg]"]],
-    ["zones", [".vx-pairs"], { layer: "danger" }],
+    ["zones", [".vx-pairs"], { layer: "danger", period: "first" }],
     ["turns", [".mt-panel", "[data-people]"]],
   ])
     try {
@@ -352,7 +375,7 @@ await onScreens(root, out, async ({ page, open, name }) => {
     } catch (error) {
       failures.push([name, scenario, error.message.slice(0, 320)]);
     }
-    for (const topic of ["chances", "threat"])
+    for (const topic of ["chances", "threat", "zones"])
       try {
         await analysis(page, open, scenario, parts, topic);
       } catch (error) {

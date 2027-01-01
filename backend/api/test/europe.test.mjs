@@ -15,7 +15,6 @@ test("the pool: Top 7 leagues, UEFA cups, clubs with coefficient and Elo level",
   assert.equal(pool.season, "2025/2026");
   assert.equal(pool.generation, body.meta.generation);
   assert.equal(pool.level.kind, "elo");
-  assert.deepEqual(pool.clubs.map((c) => c.id).sort(), CLUBS);
   assert.ok(pool.clubs.every((c) => c.leagueId === "l_3FJFUl"));
   assert.deepEqual(pool.clubs.map((c) => [c.id, c.country]).sort(), [["t_aaaaa1", "FRA"], ["t_aaaaa2", "FRA"], ["t_aaaaa3", null], ["t_aaaaa4", "FRA"]]);
   const one = pool.clubs.find((c) => c.id === "t_aaaaa1");

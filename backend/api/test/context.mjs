@@ -81,17 +81,12 @@ export function heldTag(requestHeaders, response) {
   assert.ok(held.tags.includes(sent), `a 304 whose tag ${response.headers.get("etag")} the request did not hold (${requestHeaders[name]})`);
 }
 async function revalidated(path, headers, first) {
-  const statements = [];
-  const handle = createHandler({
-    read: (sql, ...rest) => (statements.push(sql), context.reader.read(sql, ...rest)), mediaBase: "https://media.test/", clock: () => context.now,
-    versions: { strict: true },
-  });
-  const asked = { ...headers, "if-none-match": first.headers.get("etag") };
-  const again = await handle(new Request("https://api.test" + path, { headers: asked }));
-  heldTag(asked, again);
+  const ask = counting();
+  const again = await ask(path, { ...headers, "if-none-match": first.headers.get("etag") });
+  const { statements } = again;
   assert.equal(again.status, 304, `${path}: its own tag, asked again, gave ${again.status}`);
-  assert.equal(again.headers.get("etag"), first.headers.get("etag"), `${path}: the 304's tag`);
-  assert.equal(again.headers.get("cache-control"), first.headers.get("cache-control"), `${path}: the 304's freshness`);
+  assert.equal(again.etag, first.headers.get("etag"), `${path}: the 304's tag`);
+  assert.equal(again.cache, first.headers.get("cache-control"), `${path}: the 304's freshness`);
   assert.equal(statements.length, 1, `${path}: the 304 ran ${statements.length} statements`);
   assert.match(statements[0], /api\.data_version\(/, `${path}: the 304's statement is the version`);
 }

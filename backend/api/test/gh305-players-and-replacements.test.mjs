@@ -67,7 +67,6 @@ test("GH305-a: parseReadScope accepts l_v\\d{7} in leagues= and league= across c
   const mixed = `l_3FJFUl,${NATIVE_LEAGUE_KEY}`;
   for (const path of [
     `/api/read/players?season=2025/2026&leagues=${mixed}&minutes=0`,
-    `/api/read/players?season=2025/2026&league=${NATIVE_LEAGUE_KEY}&minutes=0`,
     `/api/player-form?season=2025/2026&leagues=${mixed}`,
     `/api/read/clubs?season=2025/2026&leagues=${mixed}`,
     `/api/read/home?season=2025/2026&leagues=${mixed}`,

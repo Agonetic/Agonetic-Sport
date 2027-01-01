@@ -64,8 +64,7 @@ test("search: players by name, alias and context; clubs by name and initials", {
   const sud = (await search("sud")).body;
   // A whole word of his name (rank 1), wherever it stands.
   assert.deepEqual(found(sud, "players"), [["p_aaaab3", 1]]);
-  assert.deepEqual(found(sud, "clubs"), [["t_aaaaa4", 2]]);
-  assert.deepEqual(sud.clubs[0], { kind: "clubs", id: "t_aaaaa4", name: "Union Sud", imageUrl: null, meta: "Ligue 1", outside: false, rank: 2 });
+  assert.deepEqual(sud.clubs, [{ kind: "clubs", id: "t_aaaaa4", name: "Union Sud", imageUrl: null, meta: "Ligue 1", outside: false, rank: 2 }]);
   assert.deepEqual(found((await search("us")).body, "clubs"), [["t_aaaaa4", 0]]); // Union Sud's initials
   assert.deepEqual(found((await search("olympique")).body, "clubs"), [["t_aaaaa1", 1]]);
 });

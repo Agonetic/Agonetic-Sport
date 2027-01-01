@@ -77,29 +77,24 @@ test("92n–92o: without a published forecast, or with expected goals that are n
   assert.equal((await live({ forecast_home_goals: 1.3, forecast_away_goals: 1.2, terms_rho: null, kept_rho: -0.05 })).rho, -0.05);
 });
 
+async function matchForecast(row, detail = "") {
+  const read = async (sql) => (sql.includes("FROM api.match_forecasts f") ? [{
+    match_key: 1, season_id: 2026, home_win: 0.5, draw: 0.26, away_win: 0.24, home_goals: 1.5234, away_goals: 0.8712, likely_home: 1, likely_away: 0,
+    model_version: "forecast-v4", fitted_at: new Date("2026-12-09T01:24:57Z"), model_matches: 113988, home_form: 0, away_form: 0, lineup_row: null, ...row,
+  }] : [{ v: "1" }]);
+  const res = await createHandler({ read })(new Request("https://api.test/api/forecasts/match?match=m_aaaaa1" + detail));
+  assert.equal(res.status, 200);
+  return res.json();
+}
+
 test("a match's forecast says that a probable eleven already counts in it, and nothing otherwise (273)", async () => {
-  const match = async (eleven) => {
-    const read = async (sql) => (sql.includes("FROM api.match_forecasts f") ? [{
-      match_key: 1, season_id: 2026, home_win: 0.5, draw: 0.26, away_win: 0.24, home_goals: 1.5234, away_goals: 0.8712, likely_home: 1, likely_away: 0,
-      model_version: "forecast-v4", fitted_at: new Date("2026-12-09T01:24:57Z"), model_matches: 113988, home_form: 0, away_form: 0, lineup_row: null,
-      model_rho: -0.03, terms_rho: -0.08, terms_eleven: eleven,
-    }] : [{ v: "1" }]);
-    return (await createHandler({ read })(new Request("https://api.test/api/forecasts/match?match=m_aaaaa1"))).json();
-  };
+  const match = (eleven) => matchForecast({ model_rho: -0.03, terms_rho: -0.08, terms_eleven: eleven });
   assert.equal((await match(true)).probableEleven, true);
   for (const without of [false, null]) assert.ok(!("probableEleven" in (await match(without))));
 });
 
 test("92p: a match's grid is drawn with the rho its forecast was published with", async () => {
-  const match = async (row) => {
-    const read = async (sql) => (sql.includes("FROM api.match_forecasts f") ? [{
-      match_key: 1, season_id: 2026, home_win: 0.5, draw: 0.26, away_win: 0.24, home_goals: 1.5234, away_goals: 0.8712, likely_home: 1, likely_away: 0,
-      model_version: "forecast-v4", fitted_at: new Date("2026-12-09T01:24:57Z"), model_matches: 113988, home_form: 0, away_form: 0, lineup_row: null, ...row,
-    }] : [{ v: "1" }]);
-    const res = await createHandler({ read })(new Request("https://api.test/api/forecasts/match?match=m_aaaaa1&depth=full"));
-    assert.equal(res.status, 200);
-    return (await res.json()).forecast.grid;
-  };
+  const match = async (row) => (await matchForecast(row, "&depth=full")).forecast.grid;
   const drawn = (rho) => scoreGrid(1.5234, 0.8712, rho).map((r) => r.map((v) => Math.round(v * 1e4) / 1e4));
   assert.deepEqual(await match({ model_rho: -0.03, terms_rho: -0.08 }), drawn(-0.08));
   assert.deepEqual(await match({ model_rho: -0.03, terms_rho: null }), drawn(-0.03));

@@ -293,14 +293,13 @@ test("GH140-k: a count that throws takes no statement with it", async (t) => {
 
 /** A base that says nothing from some point on: to the connection itself, or to the statements after it. */
 async function silentBase(t, { connects }) {
-  const base = { connections: 0, statements: 0 }, sockets = new Set();
+  const base = { connections: 0 }, sockets = new Set();
   const server = net.createServer((socket) => {
     base.connections++;
     sockets.add(socket);
     socket.on("error", () => {});
     socket.once("data", () => {
       if (!connects) return;
-      socket.on("data", () => base.statements++);
       // AuthenticationOk, ReadyForQuery.
       socket.write(Buffer.from([82, 0, 0, 0, 8, 0, 0, 0, 0, 90, 0, 0, 0, 5, 73]));
     });

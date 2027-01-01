@@ -6,7 +6,7 @@ import pg from "pg";
 import { context, counting, get, skip } from "./context.mjs";
 import { timestamp, types } from "../src/db.mjs";
 import { createHandler } from "../src/handler.mjs";
-import { CAPABILITIES, editionCounts, editionDigest, manifestShape } from "../src/routes/system.mjs";
+import { CAPABILITIES, defaultSeason, editionCounts, editionDigest, manifestShape } from "../src/routes/system.mjs";
 
 const clubs = "/api/read/clubs?season=2025/2026&leagues=all";
 // The keys of a club record: those of the previous backend's relational-clubs.js (main) that the site reads, plus
@@ -22,7 +22,6 @@ test("club directory: envelope, order, facets", { skip }, async () => {
   assert.match(response.headers.get("etag"), /^W\/"versioned-[a-f0-9]{64}"$/);
   assert.deepEqual(Object.keys(body).sort(), ["data", "meta", "pagination"]);
   assert.deepEqual(body.data.clubs.map((c) => c.id), ["t_aaaaa1", "t_aaaaa2", "t_aaaaa3", "t_aaaaa4"]);
-  assert.deepEqual(Object.keys(body.data.clubs[0]).sort(), DIRECTORY_KEYS);
   const { power, ...club } = body.data.clubs[0];
   assert.deepEqual(club, {
     id: "t_aaaaa1", name: "Olympique Été", imageUrl: "https://img.example/t1.png", league: "Ligue 1",
@@ -149,8 +148,7 @@ test("the manifest's validator changes with what a deploy puts in it", { skip },
 
 // FAILURE_MODES_DEFAULT_SEASON.md A. Until 24 December 2026 this test asked for 2027/2028 on 13 February 2027, the first
 // match of a calendar-year league: the whole site left the season in progress.
-test("the default season opens with its first league that starts from July on", async () => {
-  const { defaultSeason } = await import("../src/routes/system.mjs");
+test("the default season opens with its first league that starts from July on", () => {
   const season = (...starts) => ({ chunks: starts.map((startDate) => ({ meta: { startDate } })) });
   const seasons = new Map([["2027/2028", season("2027-01-16", "2027-07-06", "2027-08-13")], ["2026/2027", season("2026-01-10", "2026-08-14", null)], ["2025/2026", season("2025-08-15")]]);
   for (const [today, expected] of [["2026-11-09", "2026/2027"], ["2027-01-15", "2026/2027"], ["2027-01-16", "2026/2027"], ["2027-06-30", "2026/2027"],

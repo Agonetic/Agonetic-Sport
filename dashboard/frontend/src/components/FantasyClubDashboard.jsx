@@ -1053,13 +1053,15 @@ export default function FantasyClubDashboard() {
                   </span>
                 )}
               </dd>
-              <span className="fantasy-club-kpi-note">
-                {summary.teamDelta != null && summary.teamDelta < -0.5
-                  ? t("fantasyClub.deltaDue")
-                  : summary.teamDelta != null && summary.teamDelta > 0.5
-                    ? t("fantasyClub.deltaHot")
-                    : t("fantasyClub.deltaOnPar")}
-              </span>
+              {summary.teamDelta != null && (
+                <span className="fantasy-club-kpi-note">
+                  {summary.teamDelta < -0.5
+                    ? t("fantasyClub.deltaDue")
+                    : summary.teamDelta > 0.5
+                      ? t("fantasyClub.deltaHot")
+                      : t("fantasyClub.deltaOnPar")}
+                </span>
+              )}
             </div>
 
             <div className="fc-fig">

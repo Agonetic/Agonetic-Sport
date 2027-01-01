@@ -164,6 +164,15 @@
 
 ---
 
+# The points expected in Fantasy where some matches have no xG (30 December 2026, `claude/fantasy-attendu-20261230`)
+
+- The season's xG and xA were divided by every match played, cups without either included. In UEFA Champions League Fantasy, 2.7 points were expected of Dembélé instead of 3.5: « running hot » when he was « due a haul ».
+- A match without an xG now counts as the mean of those that have one and, while they are few, as what the player did himself (ten matches' worth). Measured on 22,386 player seasons (2023/24 to 2025/26), hiding the xG or the xA of some matches in 30 trials: the mix came closest in all 30, from eight to twelve matches alike. The mean alone, tried first, is further off than the old figure in 20 trials of 24 for the players with three measured matches or fewer.
+- The xG is set beside the goals over the matches whose goals are known, the only ones the points scored count. Filling every match played said « due a haul » for no reason: with a quarter of the matches hidden on 6,481 real player seasons, the gap came out 17 thousandths of a goal a match too low, against 0.6 this way. An xG where the goals are unknown is a 0 nobody measured (164 of 164 are exactly 0 for the players of three Scottish clubs, 163 of them in the European qualifiers): it takes nothing off the sum.
+- Where a whole championship has no xG (Allsvenskan), what he did is what was expected, and nothing is said of his luck. The sums on show (« xG + xA ») do not change; they read « — » where nobody measured.
+- Left: a match whose goals are unknown counts as none in the points scored, as in those expected (246 of the 1,492 matches of the players of three Scottish clubs, 29 of 5,609 for Ligue 1 clubs).
+- Site only, no Deploy.
+
 # The choices of « Attaquer ou défendre » on a phone (29 December 2026, `claude/selecteurs-telephone`)
 
 - Seen by hugo on his iPhone: « ce design ça va pas c'est degeulasse ». Two bars as wide as the screen, one above the other, their choices packed on the left and the rest empty.

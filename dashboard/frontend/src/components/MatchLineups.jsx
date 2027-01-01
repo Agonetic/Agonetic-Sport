@@ -519,6 +519,13 @@ function SideBench({
       )}
     </div>
   );
+  if (data.archived)
+    return (
+      <section className={o.bench}>
+        {head}
+        <Unplaced data={data} />
+      </section>
+    );
   // Our probable XI: its absents in place of the bench.
   if (data.state === "probable")
     return (
@@ -733,8 +740,29 @@ export default function MatchLineups({
         lines={4}
       />
     );
-  if (!sides.home && !sides.away)
-    return <Empty>{td("match.lineupsEmpty")}</Empty>;
+  if (!sides.home && !sides.away) {
+    const starters = !before && match.archive?.starters;
+    if (!starters) return <Empty>{td("match.lineupsEmpty")}</Empty>;
+    return (
+      <section className={`card ${s.panel}`} data-lineups="played">
+        <div className={o.benches}>
+          {["home", "away"].map((side) => (
+            <SideBench
+              key={side}
+              side={side}
+              team={match[side]}
+              data={
+                starters[side] && {
+                  archived: true,
+                  starters: starters[side].map((name) => ({ name })),
+                }
+              }
+            />
+          ))}
+        </div>
+      </section>
+    );
+  }
   const open = (id) => f.setPlayer(`${match.id}:${id}`);
   // One list per match: the clubs' own absents, as « Avant-match » shows them. The probable eleven's list only holds
   // the players it weighed (a long injury is not one); it stands in for a club that was not read.

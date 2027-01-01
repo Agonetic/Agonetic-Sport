@@ -3152,5 +3152,6 @@
   "match.network.estimated": "Empfänger aus Spielaktionen geschätzt.",
   "match.network.traces": "Passkarte",
   "match.network.passer": "Alle Passgeber",
-  "match.network.success": "{successful} von {total} angekommen · Punkte zeigen Fehlpässe"
+  "match.network.success": "{successful} von {total} angekommen · Punkte zeigen Fehlpässe",
+  "match.goalTimesMissing": "Die Spielminuten der Tore sind nicht verfügbar."
 }

@@ -491,6 +491,7 @@ const detailsFr = {
   "match.allMetricsTitle": "{name} · toutes les métriques",
   "match.xgVega": "xG Agonetic",
   "match.noEvents": "Aucun événement renseigné.",
+  "match.goalTimesMissing": "Les minutes des buts sont indisponibles.",
   "match.actionsCount": "{count} actions",
   "match.networkUnavailable": "Réseau indisponible.",
   "match.networkAria": "Réseau de passes de {name}",

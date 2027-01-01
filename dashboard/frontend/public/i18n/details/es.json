@@ -3152,5 +3152,6 @@
   "match.network.estimated": "Destinatarios estimados a partir de las acciones del partido.",
   "match.network.traces": "Mapa de pases",
   "match.network.passer": "Todos los pasadores",
-  "match.network.success": "{successful} de {total} completados · Los puntos indican pases fallidos"
+  "match.network.success": "{successful} de {total} completados · Los puntos indican pases fallidos",
+  "match.goalTimesMissing": "No se conocen los minutos de los goles."
 }

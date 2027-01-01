@@ -10,7 +10,7 @@ from typing import NamedTuple
 from .halves import (EXTRA_ACTION, Row, _by_season, _events, _last_shots, _own_goal_evidence, _without_raw, credit_own_goals, event_rank, facts_of,
                      seat_events, went_to_extra_time)
 from .own_goals import _by_figures, _named
-from .shoot_outs import kicks_by_match, played_extra_time, score_from_kicks
+from .shoot_outs import first_kick_minute, kicks_by_match, played_extra_time, score_from_kicks
 
 LATE_PLAY = 112  # from this minute, a row of a cup match proves extra time by itself (PN-194)
 
@@ -118,6 +118,13 @@ def goalless_extra_time(rows, facts, evidence, shoot_out: ShootOut, last: int, r
 # Opta's own finished matches whose rows may say more than the score: as the file gave it, or with scores deduced already.
 _ALONE = """m.source = 'opta' AND NOT EXISTS (
            SELECT 1 FROM core.provider_ids o WHERE o.entity_type = 'match' AND o.provider = 'pitchapi' AND o.entity_id = m.id)"""
+# An Opta 0-0 may have no events whatsoever. Check the kicks, including withdrawal of a computed decision.
+_EVENTS = f"""(p.provider = 'opta' OR (
+       p.match_id IS NULL AND m.home_score = 0 AND m.away_score = 0 AND {_ALONE}
+       AND EXISTS (SELECT 1 FROM ops.family_provenance s WHERE s.match_id = m.id AND s.family = 'shots' AND s.provider = 'opta')
+       AND (m.computed_shootout IS NOT NULL OR EXISTS (
+         SELECT 1 FROM core.shots s WHERE s.season_id = %(sid)s AND s.match_id = m.id AND s.period = 'penalties'))
+       AND NOT EXISTS (SELECT 1 FROM core.match_events e WHERE e.season_id = %(sid)s AND e.match_id = m.id)))"""
 # The 90-minute score alone does not establish who supplied the shoot-out (PN-192).
 _TO_READ = f"""SELECT m.id, m.home_score, m.away_score, m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et,
      m.home_penalty_score, m.away_penalty_score,
@@ -127,13 +134,14 @@ _TO_READ = f"""SELECT m.id, m.home_score, m.away_score, m.home_score_90, m.away_
      m.computed_extra_time = ARRAY[m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et] AS inferred,
      m.computed_shootout = ARRAY[m.home_penalty_score, m.away_penalty_score] AS still_computed, raw.extra
    FROM core.matches m
-   JOIN ops.family_provenance p ON p.match_id = m.id AND p.family = 'events' AND p.provider = 'opta'
+   LEFT JOIN ops.family_provenance p ON p.match_id = m.id AND p.family = 'events'
    LEFT JOIN LATERAL (
      SELECT true AS extra FROM core.match_actions a
      WHERE m.home_score = m.away_score AND a.season_id = %(sid)s AND a.match_id = m.id AND {EXTRA_ACTION}
      LIMIT 1
    ) raw ON true
    WHERE m.id = ANY(%(mids)s) AND m.season_id = %(sid)s AND m.status = 'finished' AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
+     AND {_EVENTS}
      AND NOT EXISTS (SELECT 1 FROM ops.family_provenance s WHERE s.match_id = m.id AND s.family = 'summary' AND s.provider <> 'opta')
      AND NOT EXISTS (SELECT 1 FROM core.archive_match_attestations a WHERE a.match_id = m.id)
      AND CASE WHEN num_nulls(m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et) = 4 THEN
@@ -159,12 +167,11 @@ def _shoot_outs(conn, sid: int, mids, facts) -> dict[int, ShootOut]:
     out = {}
     for mid in mids:
         taken = kicks.get(mid, [])
-        minutes = [row.minute for row in taken]
         out[mid] = ShootOut(
             frozenset((row.player, row.minute) for row in taken if row.player is not None and row.minute is not None),
             bool(taken) or facts[mid].shoot_out,
             score_from_kicks(taken, facts[mid].home, facts[mid].away),
-            None if None in minutes else min(minutes, default=None))
+            first_kick_minute([row.minute for row in taken]))
     return out
 
 
@@ -330,9 +337,10 @@ def repair_opta_extra_time(conn, *, dry_run: bool = False, chunk_size: int = 500
     try:
         for (sid,) in conn.execute("SELECT id FROM core.seasons ORDER BY id").fetchall():
             season = [mid for mid, in conn.execute(
-                """SELECT m.id FROM core.matches m
-                   JOIN ops.family_provenance p ON p.match_id = m.id AND p.family = 'events' AND p.provider = 'opta'
-                   WHERE m.season_id = %s AND m.status = 'finished' ORDER BY m.id""", (sid,)).fetchall()]
+                f"""SELECT m.id FROM core.matches m
+                    LEFT JOIN ops.family_provenance p ON p.match_id = m.id AND p.family = 'events'
+                    WHERE m.season_id = %(sid)s AND m.status = 'finished' AND {_EVENTS}
+                    ORDER BY m.id""", {"sid": sid}).fetchall()]
             total["matches_read"] += len(season)
             for start in range(0, len(season), chunk_size):
                 chunk = season[start:start + chunk_size]

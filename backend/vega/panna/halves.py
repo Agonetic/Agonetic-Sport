@@ -16,7 +16,7 @@ from .catalog import normalize_opta_shot_coords, safe_bigint, safe_real, safe_sm
 from .own_goals import Evidence, other_side, own_goals
 from .shot_evidence import (PERIODS, has_review, recheck_taker, reviewed_fixtures, reviewed_goal_keys,
                             reviewed_goal_period, reviewed_period, shot_outcome, supported_period)
-from .shoot_outs import (confirmed_conversions, confirmed_periods, conversion_owners,
+from .shoot_outs import (confirmed_conversions, confirmed_periods, conversion_owners, first_kick_minute,
                         played_extra_time, rebound_periods)
 
 ACTIONS = {13: "shot", 14: "shot", 15: "shot", 16: "goal", 17: "card", 18: "substitution", 19: "substitution"}
@@ -58,7 +58,7 @@ FACTS = """m.home_team_id, m.away_team_id, m.home_score_ht, m.away_score_ht,
   (SELECT co.kind = 'league' FROM core.competition_seasons cs JOIN core.competitions co ON co.id = cs.competition_id
    WHERE cs.id = m.competition_season_id),
   CASE WHEN m.status = 'finished' THEN m.home_score END, CASE WHEN m.status = 'finished' THEN m.away_score END,
-  (SELECT CASE WHEN count(*) = count(s.minute) THEN min(s.minute) END FROM core.shots s
+  (SELECT CASE WHEN min(s.shot_no) = min(s.shot_no) FILTER (WHERE s.minute IS NOT NULL) THEN min(s.minute) END FROM core.shots s
    WHERE s.season_id = m.season_id AND s.match_id = m.id AND s.period = 'penalties'),
   m.home_penalty_score, m.away_penalty_score"""
 
@@ -269,7 +269,7 @@ def settle_shots(rows: list[Row], facts: Facts, goals: dict, extra: bool | None 
     halves = [phases.get(i, row.period) for i, row in enumerate(rows)]
     if facts.first_kick is None and "penalties" in halves:  # the kicks of a file not stored yet
         first = [row.minute for row, half in zip(rows, halves) if half == "penalties"]
-        facts = facts._replace(first_kick=None if None in first else min(first))
+        facts = facts._replace(first_kick=first_kick_minute(first))
     if extra is None:
         minutes = [row.minute for row, half in zip(rows, halves) if half != "penalties"]
         extra = "extra_time" in halves or went_to_extra_time([*minutes, last], facts)

@@ -9,15 +9,19 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
-from vega import transfermarkt as tm
-from vega.sources import player_facts
+from prerequisites import available, required
 from template_base import fresh
+
+HAS_PSYCOPG = available("psycopg")
+if HAS_PSYCOPG:
+    from vega import transfermarkt as tm
+    from vega.sources import player_facts
 
 DSN = os.environ.get("VEGA_V2_SOURCES_TEST_DSN")
 FORMER, HIS = date(1983, 10, 13), date(2004, 3, 24)
 
 
-@unittest.skipUnless(DSN, "VEGA_V2_SOURCES_TEST_DSN is not set")
+@required(DSN and HAS_PSYCOPG, "requires VEGA_V2_SOURCES_TEST_DSN and psycopg")
 class NamesakeBirthDatesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -40,12 +44,8 @@ class NamesakeBirthDatesTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.db.close()
 
-    def run(self, result=None):
-        # Every test writes on the same clubs, and leaves them as they were.
-        with self.db.transaction(force_rollback=True):
-            return super().run(result)
-
     def setUp(self):
+        self.enterContext(self.db.transaction(force_rollback=True))
         self.said = []
         self.reader = tm.Reader(self.db, lambda *a: self.fail("a request"), log=lambda line, **k: self.said.append(line))
 

@@ -89,7 +89,7 @@ def cut():
     raise OSError("connection reset")
 
 
-@unittest.skipUnless(required(psycopg is not None and DSN, "psycopg, VEGA_V2_WORKER_TEST_DSN"), "PG18 required")
+@required(psycopg is not None and DSN, "psycopg, VEGA_V2_WORKER_TEST_DSN")
 class ReadAheadTest(unittest.TestCase):
     def setUp(self):
         from test_worker import AWAY, HOME, PLAYER, details, match
@@ -681,11 +681,12 @@ class ReadAheadTest(unittest.TestCase):
         self.queue("events", "lineups", "player_stats", "shots")
         self.quiet(self.worker.step)
         held = [job["id"] for job, _ in self.worker._held]
+        self.assertGreater(len(held), 1)
         self.db.execute("UPDATE ops.fetch_jobs SET lease_until = now() - interval '1 second' WHERE id = ANY(%s)", (held,))
         taken = []
         while len(taken) < len(held):
             taken.append(claim(self.db, "details", now=datetime.now(timezone.utc)))
-        self.assertLessEqual(set(held) - {job["id"] for job in taken}, set())
+        self.assertCountEqual(held, [job["id"] for job in taken])
         ran = []
         with unittest.mock.patch.object(self.worker, "details", lambda job, real=self.worker.details: (ran.append(job["id"]), real(job))):
             self.drain()

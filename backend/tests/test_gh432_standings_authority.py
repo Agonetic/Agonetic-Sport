@@ -92,9 +92,7 @@ class GH432StandingsDatabaseTests(unittest.TestCase):
         cls.db.close()
 
     def setUp(self):
-        self.tx = self.db.transaction()
-        self.tx.__enter__()
-        self.addCleanup(self.tx.__exit__, psycopg.Rollback, psycopg.Rollback(), None)
+        self.enterContext(self.db.transaction(force_rollback=True))
 
     def _seed_league(self, cs_id, comp_id, comp_key, comp_name, country, team_specs):
         self.db.execute("INSERT INTO core.countries(code) VALUES (%s) ON CONFLICT DO NOTHING", (country,))

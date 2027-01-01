@@ -18,8 +18,7 @@ import unittest
 from unittest.mock import patch
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlparse
-from template_base import fresh
+from audit_base import open_audit_database
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -30,23 +29,15 @@ except ImportError:
 DSN = os.environ.get("VEGA_V2_MODELS_TEST_DSN")
 
 
-def _connect():
-    target = urlparse(DSN)
-    if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_models_test":
-        raise RuntimeError("dedicated local models DB required")
+def _connect(add_cleanup):
     from vega.store import Store
 
-    db = fresh(DSN)
+    db = open_audit_database(DSN, "models", add_cleanup)
     with db.transaction():
         Store(db).season("2025/2026")
     db.execute("INSERT INTO core.competitions(id,name,kind) VALUES(1,'League','league')")
     db.execute("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(1,1,2025,'2025/2026')")
     return db
-
-
-def _drop(db):
-    db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-    db.close()
 
 
 START = date(2026, 1, 3)
@@ -59,8 +50,7 @@ class ReturnsClubStreamTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         x("""INSERT INTO core.teams(id,name,is_national) VALUES (501,'Club Hebdo',false),(502,'Adversaire',NULL),(503,'Autre Club',false),
              (599,'Sélection',true),(598,'Sélection Adverse',true)""")
@@ -298,8 +288,7 @@ class EmbeddingRefreshTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         forward = [0.5, 0.2, 3, 1.2, 20, 40, 0.5, 0.3, 0.2, 2, 3, 4, 2.5, 1.5]
         defender = [0.05, 0.05, 0.4, 0.1, 55, 70, 2.5, 2, 4.5, 6, 5, 3, 0.3, 0.3]
@@ -345,8 +334,7 @@ class EmbeddingNonFiniteRefreshTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         forward = [0.5, 0.2, 3, 1.2, 20, 40, 0.5, 0.3, 0.2, 2, 3, 4, 2.5, 1.5]
         defender = [0.05, 0.05, 0.4, 0.1, 55, 70, 2.5, 2, 4.5, 6, 5, 3, 0.3, 0.3]
@@ -394,8 +382,7 @@ class XgVersionTest(unittest.TestCase):
     def setUpClass(cls):
         from vega import xg
 
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         x("INSERT INTO core.teams(id,name) VALUES (1,'Home'),(2,'Away')")
         x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
@@ -481,8 +468,7 @@ class XgSeasonTest(unittest.TestCase):
         from vega import xg
         from vega.store import Store, connect_local
 
-        self.db = _connect()
-        self.addCleanup(_drop, self.db)
+        self.db = _connect(self.addCleanup)
         self.calc = connect_local(DSN)
         self.addCleanup(self.calc.close)
         self.calc.execute("SET ROLE vega_calc; SET work_mem = '32MB'; SET random_page_cost = 1.1; SET max_parallel_workers_per_gather=0")
@@ -636,8 +622,7 @@ class XgFailedFitTest(unittest.TestCase):
         from vega import xg
         from vega.store import Store
 
-        cls.db = _connect()
-        cls.addClassCleanup(_drop, cls.db)
+        cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         with cls.db.transaction():
             Store(cls.db).season("2026/2027")
@@ -768,8 +753,7 @@ class DailyPassXgRejectionTest(unittest.TestCase):
         from vega.store import Store
         from vega.worker import Worker
 
-        self.db = _connect()
-        self.addCleanup(_drop, self.db)
+        self.db = _connect(self.addCleanup)
         x = self.db.execute
         with self.db.transaction():
             Store(self.db).season("2026/2027")

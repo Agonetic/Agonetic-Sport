@@ -918,6 +918,147 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
                 self.assertEqual(self.state(folder), accepted)
 
 
+class SharedCupSheetTest(SnapshotDatabase):
+    # openfootball/south-america, copa-libertadores/2024_copas.txt (CC0).
+    KEY = "copa-sudamericana:2024"
+    TEXT = """= Copa Sudamericana 2024
+# Matches 3
+▪ Preliminary round
+  Tue Mar 5 2024
+    19:00  Real Tomayapo (BOL)     v Jorge Wilstermann (BOL)  4-3 pen. (0-0)
+    21:30  Deportivo Garcilaso (PER) v AD Tarma (PER)           4-3 pen. (0-0)
+  Wed Mar 6
+    21:30  Deportivo Cuenca (ECU)  v Delfín SC (ECU)          2-5 (0-3)
+"""
+    MORE = """▪ Group A
+  Tue Apr 2
+    23:00  Universidad Cesar Vallejo (PER) v Defensa y Justicia (ARG)  0-1 (0-0)
+"""
+
+    def stage(self):
+        self.assertEqual(self.read_cup(self.KEY, self.TEXT, NOW), "ok")
+        # Two matches have active bindings from both sources. The owner gives its own
+        # date and repeats the regulation score on shoot-outs without extra time.
+        self.edition_id = self.edition(self.KEY)[0]
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  SELECT 'match','opta','shared-'||id,id FROM core.matches
+                  WHERE competition_season_id=%s AND archive_position<2""", (self.edition_id,))
+        self.x("""UPDATE core.matches SET source='opta',match_date=match_date+archive_position::int,
+                  home_score_90=home_score,away_score_90=away_score,revision=revision+1
+                  WHERE competition_season_id=%s AND archive_position<2""", (self.edition_id,))
+        self.x("UPDATE core.competition_seasons SET cup_digest='earlier-projection' WHERE id=%s", (self.edition_id,))
+
+    def read_shared(self, text, day):
+        if self.MORE in text:
+            text = text.replace("# Matches 3", "# Matches 4")
+        self.x("SET ROLE vega_collect")
+        try:
+            return self.read_cup(self.KEY, text, NOW + timedelta(days=day))
+        finally:
+            self.x("RESET ROLE")
+
+    def public(self):
+        competition, = self.x("""SELECT competition_id FROM api.cup_editions
+                                 WHERE competition='copa-sudamericana' AND season='2024'""").fetchone()
+        answer = self.api(f"/api/cups/edition?competition={competition}&season=2024")
+        self.assertEqual(answer["status"], 200)
+        return answer["body"]["matches"]
+
+    def test_existing_keys_keep_the_owners_day_and_shootout_without_touching_a_parent(self):
+        self.stage()
+        before, visible = self.matches(self.KEY), self.public()
+        self.assertEqual([m["date"] for m in visible], ["2024-03-05", "2024-03-06", "2024-03-06"])
+        self.assertEqual(self.read_shared(self.TEXT, 1), "ok")
+        self.assertEqual(self.matches(self.KEY), before)
+        self.assertEqual(self.public(), visible)
+        self.assertEqual(self.read_shared(self.TEXT + self.MORE, 2), "ok")
+        after = self.matches(self.KEY)
+        self.assertEqual({k: after[k] for k in before}, before)
+        self.assertEqual(len(after), len(before) + 1)
+        self.assertEqual(self.public()[:3], visible)
+        self.assertEqual(self.read_shared(self.TEXT + self.MORE, 3), "ok")
+        self.assertEqual(self.matches(self.KEY), after)
+
+    def test_a_real_change_or_a_retired_key_is_still_refused(self):
+        self.stage()
+        before = self.matches(self.KEY), self.edition(self.KEY)
+        for day, (old, new) in enumerate((
+                ("4-3 pen.", "3-4 pen."), ("(0-0)", "(1-1)"), ("Tue Mar 5", "Mon Mar 4"),
+                ("Preliminary round", "Other round"), ("AD Tarma", "Other team")), 1):
+            with self.subTest(new=new):
+                self.assertIn(self.read_shared(self.TEXT.replace(old, new) + self.MORE, day),
+                              ("SHARED_MATCH", "SNAPSHOT_DROPS_RESULT", "PERIODS_CONFLICT"))
+                self.assertEqual((self.matches(self.KEY), self.edition(self.KEY)), before)
+        self.x("UPDATE core.provider_ids SET is_current=false WHERE entity_type='match' AND provider='opta'")
+        self.assertEqual(self.read_shared(self.TEXT, 6), "SHARED_MATCH")
+        self.assertEqual((self.matches(self.KEY), self.edition(self.KEY)), before)
+
+    def test_disagreeing_stored_facts_cannot_be_excused_by_the_date(self):
+        self.stage()
+        for day, alteration in enumerate(("match_date=match_date+1", "match_date=match_date-2",
+                                           "home_score_90=NULL,away_score_90=NULL,home_score=1,away_score=1",
+                                           "home_team_id=away_team_id,away_team_id=home_team_id"), 1):
+            with self.subTest(alteration=alteration), self.db.transaction(force_rollback=True):
+                self.x(f"UPDATE core.matches SET {alteration} WHERE competition_season_id=%s AND archive_position=1", (self.edition_id,))
+                before = self.matches(self.KEY), self.edition(self.KEY)
+                self.assertEqual(self.read_shared(self.TEXT + self.MORE, day), "SHARED_MATCH")
+                self.assertEqual((self.matches(self.KEY), self.edition(self.KEY)), before)
+
+    def test_only_a_late_kickoff_can_confirm_the_owners_next_day(self):
+        self.stage()
+        before = self.matches(self.KEY), self.edition(self.KEY)
+        for day, slot in enumerate(("19:00", "20:59", "25:00", ""), 1):
+            with self.subTest(slot=slot):
+                self.assertEqual(self.read_shared(self.TEXT.replace("21:30", slot, 1), day), "SHARED_MATCH")
+                self.assertEqual((self.matches(self.KEY), self.edition(self.KEY)), before)
+        # A previous day's last time is never carried to a new date.
+        self.x("""UPDATE core.matches SET source='opta',match_date=match_date+1
+                  WHERE competition_season_id=%s AND archive_position=2""", (self.edition_id,))
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  SELECT 'match','opta','third',id FROM core.matches
+                  WHERE competition_season_id=%s AND archive_position=2""", (self.edition_id,))
+        self.assertEqual(self.read_shared(self.TEXT.replace("21:30  Deportivo Cuenca", "       Deportivo Cuenca"), 5), "SHARED_MATCH")
+
+    def test_one_time_slot_can_cover_several_matches_on_the_same_day(self):
+        self.stage()
+        self.x("""UPDATE core.matches SET match_date=match_date+1
+                  WHERE competition_season_id=%s AND archive_position=0""", (self.edition_id,))
+        before = self.matches(self.KEY)
+        same_time = self.TEXT.replace("21:30  Deportivo Garcilaso", "       Deportivo Garcilaso").replace("19:00", "21:00")
+        self.assertEqual(self.read_shared(same_time, 1), "ok")
+        self.assertEqual(self.matches(self.KEY), before)
+        # A clock change on the next read must not be hidden by yesterday's digest.
+        self.assertEqual(self.read_shared(same_time.replace("21:00", "19:00"), 2), "SHARED_MATCH")
+        self.assertEqual(self.matches(self.KEY), before)
+
+    def test_an_extra_listing_on_the_owners_day_cannot_duplicate_a_shared_game(self):
+        self.stage()
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                  SELECT 'team','openfootball','name:AD Tarma',away_team_id,false FROM core.matches
+                  WHERE competition_season_id=%s AND archive_position=1""", (self.edition_id,))
+        before = self.matches(self.KEY), self.edition(self.KEY)
+        for day, (team, result) in enumerate((("AD Tarma (PER)", "4-3 pen. (0-0)"), ("AD Tarma", "3-0 (0-0)")), 1):
+            with self.subTest(team=team):
+                duplicate = f"    21:30  Deportivo Garcilaso (PER) v {team}      {result}\n"
+                text = self.TEXT.replace("# Matches 3", "# Matches 4") + duplicate
+                self.assertEqual(self.read_shared(text, day), "SHARED_MATCH")
+                self.assertEqual((self.matches(self.KEY), self.edition(self.KEY)), before)
+
+    def test_the_original_sheet_day_is_also_reserved_for_both_clubs(self):
+        self.stage()
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                  SELECT 'team','openfootball','name:AD Tarma',away_team_id,false FROM core.matches
+                  WHERE competition_season_id=%s AND archive_position=1""", (self.edition_id,))
+        before = self.matches(self.KEY), self.edition(self.KEY)
+        for day, sides in enumerate(("Deportivo Garcilaso (PER) v AD Tarma", "AD Tarma v Deportivo Garcilaso (PER)"), 1):
+            with self.subTest(sides=sides), self.db.transaction(force_rollback=True):
+                local = self.TEXT.replace("# Matches 3", "# Matches 4")
+                extra = f"    21:30  {sides}     4-3 pen. (0-0)\n"
+                text = local.replace("  Wed Mar 6", extra + "  Wed Mar 6")
+                self.assertEqual(self.read_shared(text, day), "SHARED_MATCH")
+                self.assertEqual((self.matches(self.KEY), self.edition(self.KEY)), before)
+
+
 class CupApiScoreTest(SnapshotDatabase):
     """22c: the 90-minute score is never invented: source -> cups.save -> PostgreSQL -> the real /api/cups/edition."""
 
@@ -1055,6 +1196,100 @@ class CupPublishedPhasesTest(SnapshotDatabase):
         self.assertEqual(self.matches(key), before)
         self.assertEqual(match(), approved)
 
+    def legacy_club_final(self):
+        key = "club-world-cup:2021"
+        text = (ROOT / "tests/fixtures/openfootball/openfootball-2021.txt").read_text()
+        self.assertEqual(self.read_cup(key, text, NOW), "ok")
+        # The previous reader copied the aet total twice and never read half times.
+        edition = self.edition(key)[0]
+        self.x("""UPDATE core.matches SET home_score_90=home_score_et,away_score_90=away_score_et,
+                  home_score_ht=NULL,away_score_ht=NULL WHERE competition_season_id=%s""", (edition,))
+        with self.serving({key: text}):
+            body = cups.bridge("projection", "open-cups", "competition=club-world-cup&season=2021")["body"]
+        for game in body["matches"]:
+            game["score"].pop("ht")
+            if "et" in game["score"]:
+                game["score"]["ft"] = game["score"]["et"]
+        # 85567cb42 used [name, matches, reader version] for the check on a later pass.
+        old = json.dumps([body["name"], body["matches"], 2], sort_keys=True, ensure_ascii=False)
+        self.x("UPDATE core.competition_seasons SET cup_digest=%s WHERE id=%s", (hashlib.sha256(old.encode()).hexdigest(), edition))
+        return key, text, edition
+
+    def test_restore_the_regulation_draw_on_a_previously_imported_club_final(self):
+        from vega.worker import publish
+
+        key, text, edition = self.legacy_club_final()
+        # Source spellings can outlive a change of display name. Changing a period must never rename a club.
+        self.x("UPDATE core.teams SET name='Chelsea' WHERE name='Chelsea FC (ENG)'")
+        teams = self.x("SELECT id,name,xmin::text FROM core.teams ORDER BY id").fetchall()
+        before = self.matches(key)
+        self.assertEqual(len(before), 8)
+        self.assertIsNotNone(publish(self.db, NOW, force=True))
+        self.assertEqual(self.collect_edition(key, text, NOW + timedelta(days=1)), "ok")
+        self.assertEqual(self.edition(key)[0], edition)
+        self.assertEqual(teams, self.x("SELECT id,name,xmin::text FROM core.teams ORDER BY id").fetchall())
+        self.assertIsNotNone(publish(self.db, NOW + timedelta(days=1), force=True))
+        after = self.matches(key)
+        self.assertEqual(list(before), list(after))
+        for ref, row in after.items():
+            self.assertEqual(row[:5], before[ref][:5])  # parent, order, status, result
+            if row[9] is None:
+                self.assertEqual(row[5:7], before[ref][5:7])
+            self.assertEqual(row[9:13], before[ref][9:13])  # extra time and shoot-out
+            self.assertEqual(row[-3], before[ref][-3] + 1)
+        published = self.edition_response("club-world-cup", "2021")["matches"]
+        self.assertEqual([m["score"]["ht"] for m in published],
+                         [[3, 0], [0, 0], [2, 1], [3, 0], [1, 0], [0, 1], [0, 3], [0, 0]])
+        self.assertEqual(published[-1]["score"], {"ft": [1, 1], "ht": [0, 0], "et": [2, 1]})
+        self.assertEqual(self.read_cup(key, text, NOW + timedelta(days=2)), "ok")
+        self.assertEqual(self.matches(key), after)
+        self.assertIsNone(publish(self.db, NOW + timedelta(days=2), force=True))
+        self.assertEqual(self.read_cup(key, text.replace("(1-1, 0-0)", "(2-1, 0-0)"),
+                                      NOW + timedelta(days=3)), "PERIODS_CONFLICT")
+        self.assertEqual(self.matches(key), after)
+
+    def test_club_final_review_rejects_an_extra_parent_without_an_active_openfootball_key(self):
+        key, text, edition = self.legacy_club_final()
+        self.x("""INSERT INTO core.matches(competition_season_id,season_id,status,source,match_date)
+                  SELECT id,season_id,'not_started','opta',DATE '2022-02-13' FROM core.competition_seasons WHERE id=%s""",
+               (edition,))
+        before = self.matches(key), self.edition(key)
+        self.assertEqual(self.collect_edition(key, text, NOW + timedelta(days=1)), "PERIODS_CONFLICT")
+        self.assertEqual((self.matches(key), self.edition(key)), before)
+
+    def test_club_final_review_cannot_authorize_another_change(self):
+        key, text, edition = self.legacy_club_final()
+        before = self.matches(key)
+        for day, (old, new) in enumerate((
+                ("(1-1, 0-0)", "(0-0, 0-0)"), ("2-1 a.e.t.", "3-1 a.e.t."),
+                ("4-1 (3-0)", "4-1 (2-0)"), ("2-1 a.e.t. (1-1, 0-0)", "2-1 a.e.t."),
+                ("(1-1, 0-0)", "(1-1, 1-0)")), 1):
+            with self.subTest(new=new):
+                self.assertIn(old, text)
+                self.assertEqual(self.read_cup(key, text.replace(old, new), NOW + timedelta(days=day)), "PERIODS_CONFLICT")
+                self.assertEqual(self.matches(key), before)
+        self.x("""UPDATE core.matches SET home_score_90=0,away_score_90=0 WHERE
+                  competition_season_id=%s AND home_score_et IS NOT NULL""", (edition,))
+        changed = self.matches(key)
+        self.assertEqual(self.read_cup(key, text, NOW + timedelta(days=6)), "PERIODS_CONFLICT")
+        self.assertEqual(self.matches(key), changed)
+
+    def test_club_final_review_stops_on_a_changed_team_or_another_source(self):
+        key, text, edition = self.legacy_club_final()
+        self.x("""UPDATE core.provider_ids SET is_current=false
+                  WHERE entity_type='team' AND provider='openfootball' AND provider_key='name:Chelsea FC (ENG)'""")
+        before = self.matches(key)
+        self.assertEqual(self.read_cup(key, text, NOW + timedelta(days=1)), "PERIODS_CONFLICT")
+        self.assertEqual(self.matches(key), before)
+        self.x("""UPDATE core.provider_ids SET is_current=true
+                  WHERE entity_type='team' AND provider='openfootball' AND provider_key='name:Chelsea FC (ENG)'""")
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  SELECT 'match','opta','shared',id FROM core.matches
+                  WHERE competition_season_id=%s AND home_score_et IS NOT NULL""", (edition,))
+        shared = self.matches(key)
+        self.assertIn(self.read_cup(key, text, NOW + timedelta(days=2)), ("SHARED_MATCH", "PERIODS_CONFLICT"))
+        self.assertEqual(self.matches(key), shared)
+
     def test_club_world_cup_22_halves_and_edition_notification(self):
         from vega.worker import publish
 
@@ -1098,7 +1333,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
             body = cups.bridge("projection", "open-cups", f"competition=euro&season={year}")["body"]
         return text, body
 
-    def read_euro(self, key, text, at):
+    def collect_edition(self, key, text, at):
         self.x("SET ROLE vega_collect")
         try:
             return self.read_cup(key, text, at)
@@ -1112,7 +1347,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
         for year, regular in self.EURO_90.items():
             key = f"euro:{year}"
             text, body = self.euro(year)
-            self.assertEqual(self.read_euro(key, text, NOW), "ok")
+            self.assertEqual(self.collect_edition(key, text, NOW), "ok")
             fresh = self.matches(key)
             native = cups.match_rows("open-cups", "euro", year, body)
             edition = self.edition(key)[0]
@@ -1123,7 +1358,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
             self.x("UPDATE core.teams SET name='Czechia' WHERE name='Czech Republic'")
             self.x("UPDATE core.teams SET name='Türkiye' WHERE name='Turkey'")
             teams = self.x("SELECT id,name,xmin::text FROM core.teams ORDER BY id").fetchall()
-            self.assertEqual(self.read_euro(key, text, NOW + timedelta(days=1)), "ok")
+            self.assertEqual(self.collect_edition(key, text, NOW + timedelta(days=1)), "ok")
             after = self.matches(key)
             self.assertEqual(list(after), list(before))
             self.assertEqual(self.x("SELECT id,name,xmin::text FROM core.teams ORDER BY id").fetchall(), teams)
@@ -1152,7 +1387,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
             self.assertEqual(self.run_record("openfootball", f"open-cups:{key}")[2], len(regular))
             version = self.x("SELECT version FROM ops.resource_versions WHERE resource_kind='competition_season' AND resource_id=%s", (edition,)).fetchone()
             self.assertIsNotNone(version)
-            self.assertEqual(self.read_euro(key, text, NOW + timedelta(days=2)), "ok")
+            self.assertEqual(self.collect_edition(key, text, NOW + timedelta(days=2)), "ok")
             self.assertEqual(self.matches(key), after)
             self.assertEqual(self.run_record("openfootball", f"open-cups:{key}")[2], 0)
             self.assertEqual(self.x("SELECT version FROM ops.resource_versions WHERE resource_kind='competition_season' AND resource_id=%s",
@@ -1166,7 +1401,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
         year = "1976"
         key = f"euro:{year}"
         text, body = self.euro(year)
-        self.assertEqual(self.read_euro(key, text, NOW), "ok")
+        self.assertEqual(self.collect_edition(key, text, NOW), "ok")
         edition = self.edition(key)[0]
         self.x("UPDATE core.matches SET home_score_90=NULL,away_score_90=NULL WHERE competition_season_id=%s", (edition,))
         self.x("UPDATE core.competition_seasons SET cup_digest=%s WHERE id=%s",
@@ -1175,7 +1410,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
                                         ("2-2 a.e.t.", "2-2 a.e.t. (1-1)"), ("4-2 a.e.t.", "3-2 a.e.t.")), 1):
             with self.subTest(changed=old):
                 before = self.matches(key), self.edition(key)
-                self.assertEqual(self.read_euro(key, text.replace(old, new), NOW + timedelta(days=i)), "PERIODS_CONFLICT")
+                self.assertEqual(self.collect_edition(key, text.replace(old, new), NOW + timedelta(days=i)), "PERIODS_CONFLICT")
                 self.assertEqual((self.matches(key), self.edition(key)), before)
         last = self.x("SELECT id FROM core.matches WHERE competition_season_id=%s ORDER BY archive_position DESC LIMIT 1", (edition,)).fetchone()[0]
         for field in ("home_team_name='Other'", "match_date=match_date+1", "home_team_id=away_team_id",
@@ -1209,7 +1444,7 @@ class CupPublishedPhasesTest(SnapshotDatabase):
         other = ("world-cup-history:1976", "euro:1980")
         controls = [self.matches(k) for k in other]
         self.assertTrue(all(row[5:7] == (None, None) for rows in controls for row in rows.values()))
-        self.assertEqual(self.read_euro("euro:1976", text, NOW), "ok")
+        self.assertEqual(self.collect_edition("euro:1976", text, NOW), "ok")
         self.assertEqual([self.matches(k) for k in other], controls)
         self.assertEqual([m[5:7] for m in self.matches("euro:1976").values()], self.EURO_90["1976"])
 

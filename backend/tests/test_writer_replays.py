@@ -29,15 +29,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from vega import sources, transfermarkt as tm  # noqa: E402
-from vega.sources import SourceError, fifa, honours, uefa, wikidata  # noqa: E402
-from prerequisites import required  # noqa: E402
+from prerequisites import available, required  # noqa: E402
 from template_base import fresh  # noqa: E402
 
-try:
-    import psycopg
-except ImportError:
-    psycopg = None
+HAS_PSYCOPG = available("psycopg")
+if HAS_PSYCOPG:
+    from vega import sources, transfermarkt as tm
+    from vega.sources import SourceError, fifa, honours, uefa, wikidata
 
 DSN = os.environ.get("VEGA_V2_WRITER_REPLAYS_TEST_DSN")
 STRICT = os.environ.get("WRITER_REPLAY_STRICT", "").strip().lower() in ("1", "true")
@@ -78,7 +76,7 @@ CLUBS = [{"id": 583, "name": "Paris Saint-Germain", "baseDetails": {"countryId":
           "squadDetails": {"currentMarketValue": {"value": 900000000}, "averageAge": 25.1, "squadSize": 26}}]
 
 
-@required(DSN and psycopg, "requires a disposable local writer replays DB (VEGA_V2_WRITER_REPLAYS_TEST_DSN) and psycopg")
+@required(DSN and HAS_PSYCOPG, "requires a disposable local writer replays DB (VEGA_V2_WRITER_REPLAYS_TEST_DSN) and psycopg")
 class WriterReplay(unittest.TestCase):
     """The base every replay starts from: one league edition in progress, two clubs, four players who played it."""
 
@@ -119,9 +117,7 @@ class WriterReplay(unittest.TestCase):
 
     def setUp(self):
         # Each replay in one transaction rolled back at its end; the writer's own transactions are savepoints in it.
-        transaction = self.db.transaction(force_rollback=True)
-        transaction.__enter__()
-        self.addCleanup(transaction.__exit__, None, None, None)
+        self.enterContext(self.db.transaction(force_rollback=True))
         self.x = self.db.execute
         self.observed = {}
 
@@ -593,6 +589,20 @@ class RankingReplayTest(WriterReplay):
             self.assertEqual(sources.run_due(self.db, get, NOW + timedelta(days=week), names={"fifa"}), {("fifa", "fifa_men:editions"): "ok"})
         failures = self.x("SELECT error_code FROM ops.parse_failures WHERE error_code = 'EDITION_SHORTER'").fetchall()
         self.assertEqual((self.rows("core.ranking_rows", where), version(), failures), (after, second_version, [("EDITION_SHORTER",)]))
+        # The number of rows which can actually be published is what protects the edition.
+        self.x("INSERT INTO core.teams(name, is_national) VALUES ('New nation', true)")
+        new = {"rankingItem": {"idTeam": "45000", "name": "New nation", "rank": 3, "totalPoints": 1550}}
+        no_country = [{"rankingItem": {"idTeam": str(n), "name": f"No link {n}", "rank": n}} for n in range(1, 4)]
+        same_id = {"rankingItem": {**full[2]["rankingItem"], "idTeam": full[1]["rankingItem"]["idTeam"]}}
+        for week, rows in ((40, [full[0], new, new]), (48, no_country), (56, [*full[:2], same_id])):
+            with self.subTest(week=week):
+                listed = {"rankings": rows}
+                self.assertEqual(sources.run_due(self.db, get, NOW + timedelta(days=week), names={"fifa"}),
+                                 {("fifa", "fifa_men:editions"): "ok"})
+                self.assertEqual((self.rows("core.ranking_rows", where), version()), (after, second_version))
+                self.assertIsNone(self.x("SELECT 1 FROM core.provider_ids WHERE provider='fifa' AND provider_key='45000'").fetchone())
+                self.assertEqual(self.x("SELECT checked_at FROM core.ranking_editions WHERE kind='fifa_men'").fetchone(),
+                                 (NOW + timedelta(days=week),))
 
 
 class HonoursReplayTest(WriterReplay):
@@ -722,7 +732,7 @@ class WikidataReplayTest(WriterReplay):
     """40r–40w: Wikidata clubs, stadiums and player facts, by sources.run_due under vega_collect."""
 
     CLUB = {"sourceUrl": "https://www.wikidata.org/entity/Q483020", "fetchedAt": "2026-11-19T08:00:00.000Z", "stadium": "Parc des Princes",
-            "stadiumId": "Q172287", "stadiumAlias": "Parc", "coach": {"name": "Luis Enrique", "photo": None}, "founded": "1970"}
+            "stadiumId": "Q172287", "stadiumAlias": "Parc", "coach": {"sourceUrl": "http://www.wikidata.org/entity/Q9001", "name": "Luis Enrique", "photo": None}, "founded": "1970"}
     STADIUM = {"id": "Q172287", "sourceUrl": "https://www.wikidata.org/wiki/Q172287", "fetchedAt": "2026-11-19T08:00:00.000Z",
                "capacity": 47929, "capacityAsOf": "2019", "opened": "1897-07-18", "created": None, "coordinates": {"lat": 48.84, "lon": 2.25}}
 
@@ -780,7 +790,7 @@ class WikidataReplayTest(WriterReplay):
         self.assertEqual((founded, open_tenures), (1970, 1))
         # 44s: a later answer naming another coach closes the open tenure that day and opens his.
         succeeded = later + wikidata.CLUB_PERIOD + timedelta(days=1)
-        self.run_with(self.answers(club=dict(self.CLUB, founded="1970", coach={"name": "Arne Slot", "photo": None})), succeeded)
+        self.run_with(self.answers(club=dict(self.CLUB, founded="1970", coach={"sourceUrl": "http://www.wikidata.org/entity/Q9002", "name": "Arne Slot", "photo": None})), succeeded)
         tenures = self.x("""SELECT c.name, t.start_date, t.end_date FROM core.team_coach_tenures t JOIN core.coaches c ON c.id = t.coach_id
                             WHERE t.team_id = 1 ORDER BY t.start_date, c.name""").fetchall()
         self.assertEqual(tenures, [("Luis Enrique", NOW.date(), succeeded.date()), ("Arne Slot", succeeded.date(), None)])

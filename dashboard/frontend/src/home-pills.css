@@ -21,9 +21,18 @@
   border-radius: 999px;
 }
 :root .home-page .home-tick-club {
+  align-self: stretch;
   margin: 0 -2px 0 -6px;
-  padding: 1px 4px 1px 6px;
+  padding: 0 4px 0 6px;
   border-radius: 999px;
+}
+/* A finger's 24px for each link of a match (phone-density.css for the rows of a phone). The space comes from the card's
+   padding and the gaps, so nothing moves; its border is clear, so the pill under the pointer keeps the row's height. */
+:root .home-page .home-tick-top {
+  margin-block-start: -8px;
+  border-block: solid transparent;
+  border-block-width: 8px 1px;
+  margin-block-end: -1px;
 }
 
 /* ----------------------------------------------------------------- the page's pills */

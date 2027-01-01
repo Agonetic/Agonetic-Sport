@@ -260,27 +260,26 @@ async function nationLines(read, params) {
 
 /** The answer of a path of this route, read with `read`. */
 async function nationAnswer(read, path, params) {
-  {
-    if (path === "/api/nations") {
-      const season = seasonParam(params);
-      // Single batched query joining api.nation_list with provisional flags from lean api.power_clubs_keys (PERF-API-3).
-      const listed = await read(
-        `WITH sk AS MATERIALIZED (SELECT season_id FROM api.season_keys WHERE season=$1)
+  if (path === "/api/nations") {
+    const season = seasonParam(params);
+    // Single batched query joining api.nation_list with provisional flags from lean api.power_clubs_keys (PERF-API-3).
+    const listed = await read(
+      `WITH sk AS MATERIALIZED (SELECT season_id FROM api.season_keys WHERE season=$1)
          SELECT n.*, coalesce(p.provisional, false) AS provisional
          FROM api.nation_list((SELECT season_id FROM sk)) n
          LEFT JOIN api.power_clubs_keys p
            ON p.season_id=(SELECT season_id FROM sk) AND p.scope='nations' AND p.team_key=n.team_key`,
-        [season],
-      );
-      const rows = listed.filter((r) => !placeholderTeam(r.name));
-      const nations = rows.map(nationOf).sort((a, b) => (a.ranking?.rank ?? Infinity) - (b.ranking?.rank ?? Infinity) || (b.elo ?? -Infinity) - (a.elo ?? -Infinity) || a.name.localeCompare(b.name));
-      return { season, ranked: nations.filter((n) => n.ranking).length, nations };
-    }
-    const nation = path.match(NATION);
-    const season = seasonParam(params);
-    // Single-nation api.nation_summary + lateral batch eliminates full 200-nation scan and 7 serial queries (PERF-API-3).
-    const [snap] = await read(
-      `WITH sk AS MATERIALIZED (SELECT season_id FROM api.season_keys WHERE season=$1),
+      [season],
+    );
+    const rows = listed.filter((r) => !placeholderTeam(r.name));
+    const nations = rows.map(nationOf).sort((a, b) => (a.ranking?.rank ?? Infinity) - (b.ranking?.rank ?? Infinity) || (b.elo ?? -Infinity) - (a.elo ?? -Infinity) || a.name.localeCompare(b.name));
+    return { season, ranked: nations.filter((n) => n.ranking).length, nations };
+  }
+  const nation = path.match(NATION);
+  const season = seasonParam(params);
+  // Single-nation api.nation_summary + lateral batch eliminates full 200-nation scan and 7 serial queries (PERF-API-3).
+  const [snap] = await read(
+    `WITH sk AS MATERIALIZED (SELECT season_id FROM api.season_keys WHERE season=$1),
        tk AS MATERIALIZED (SELECT api.internal_id('team',$2) AS key),
        own AS MATERIALIZED (
          SELECT * FROM api.nation_summary((SELECT season_id FROM sk), (SELECT key FROM tk))
@@ -297,38 +296,37 @@ async function nationAnswer(read, path, params) {
            FROM own o CROSS JOIN LATERAL api.nation_players(o.team_key) WITH ORDINALITY p), '[]'::jsonb) AS players,
          coalesce((SELECT jsonb_agg(to_jsonb(g))
            FROM own o JOIN api.international_goals g ON g.home_key=o.team_key OR g.away_key=o.team_key), '[]'::jsonb) AS goals`,
-      [season, nation[1]],
-    );
-    const own = snap?.own && !placeholderTeam(snap.own.name) ? snap.own : null;
-    if (!own) reject(404, "Ressource introuvable.");
-    const matchRows = snap.matches || [], eloRows = snap.elo || [], playerRows = snap.players || [], goalRows = snap.goals || [];
-    const scorers = scorersBy(goalRows, (r) => r.match_id);
-    const matches = matchRows.map((r) => withScorers(matchOf(r), scorers.get(r.match_id)));
-    const keyed = keyedEditions(matches);
-    const data = {
-      ...nationOf(own),
-      season,
-      ranked: (snap.ranked_names || []).filter((name) => !placeholderTeam(name)).length,
-      record: seasonRecord(matches, own.team_id, season),
-      elo: eloRows.map((r) => ({ date: r.match_date ? String(r.match_date).slice(0, 10) : null, elo: num(r.elo), result: num(r.result) })),
-      matches,
-      tournaments: tournamentRuns(matches, own.team_id, keyed),
+    [season, nation[1]],
+  );
+  const own = snap?.own && !placeholderTeam(snap.own.name) ? snap.own : null;
+  if (!own) reject(404, "Ressource introuvable.");
+  const matchRows = snap.matches || [], eloRows = snap.elo || [], playerRows = snap.players || [], goalRows = snap.goals || [];
+  const scorers = scorersBy(goalRows, (r) => r.match_id);
+  const matches = matchRows.map((r) => withScorers(matchOf(r), scorers.get(r.match_id)));
+  const keyed = keyedEditions(matches);
+  const data = {
+    ...nationOf(own),
+    season,
+    ranked: (snap.ranked_names || []).filter((name) => !placeholderTeam(name)).length,
+    record: seasonRecord(matches, own.team_id, season),
+    elo: eloRows.map((r) => ({ date: r.match_date ? String(r.match_date).slice(0, 10) : null, elo: num(r.elo), result: num(r.result) })),
+    matches,
+    tournaments: tournamentRuns(matches, own.team_id, keyed),
+  };
+  if (playerRows.length) {
+    const first = playerRows[0];
+    const of = editionOf({
+      competition: first.competition, edition: first.edition, date: first.last_date ? String(first.last_date).slice(0, 10) : null,
+    }, keyed);
+    data.players = {
+      competition: of ? `${of.tournament.label} ${of.year}` : first.competition,
+      rows: playerRows.map((r) => {
+        const p = { id: r.player_id, name: r.name, imageUrl: r.image_url ?? null, matches: r.matches, minutes: r.minutes, goals: r.goals, assists: r.assists };
+        put(p, "xg", r.xg == null ? null : Math.round(Number(r.xg) * 100) / 100);
+        if (r.club_id) p.club = { id: r.club_id, name: r.club_name, imageUrl: r.club_image ?? null };
+        return p;
+      }),
     };
-    if (playerRows.length) {
-      const first = playerRows[0];
-      const of = editionOf({
-        competition: first.competition, edition: first.edition, date: first.last_date ? String(first.last_date).slice(0, 10) : null,
-      }, keyed);
-      data.players = {
-        competition: of ? `${of.tournament.label} ${of.year}` : first.competition,
-        rows: playerRows.map((r) => {
-          const p = { id: r.player_id, name: r.name, imageUrl: r.image_url ?? null, matches: r.matches, minutes: r.minutes, goals: r.goals, assists: r.assists };
-          put(p, "xg", r.xg == null ? null : Math.round(Number(r.xg) * 100) / 100);
-          if (r.club_id) p.club = { id: r.club_id, name: r.club_name, imageUrl: r.club_image ?? null };
-          return p;
-        }),
-      };
-    }
-    return data;
   }
+  return data;
 }

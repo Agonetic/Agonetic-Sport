@@ -6,7 +6,8 @@
 > attendent en plus la connexion par compte (Neon Auth). La section 2 est la marche à suivre du propriétaire.
 
 Status (31 December 2026): both functions exist since Deploy 398, for the private beta alone (beta.agonetic.com: the two site
-variables are set for the branch `beta`). The public site shows neither. No OAuth: the MCP server takes personal keys.
+variables are set for the branch `beta`). The public site shows neither. Since Deploy 409 the MCP server takes
+the tokens of Neon Auth's OAuth server too, on with the private beta's settings (section 2, the sign-in of the applications).
 
 ## 1. What there is
 
@@ -72,6 +73,11 @@ curl -i -X POST -H 'content-type: application/json' --data '{}' <the address>ass
 
 **6. The site** (owner; Vercel, Production, server-side): `ASSISTANT_API_ORIGIN` = that address without its final slash,
 then a new deployment of the site. Without the variable, the page and its entries do not exist.
+
+The alerts' e-mails point to « Mon compte », Assistants IA: `ALERTS_PAGE` in `backend/account/src/alert-mails.mjs` holds the private
+beta's address, to change for `https://app.agonetic.com/compte#assistants` in the Deploy that opens Agon to the public.
+Their picture is drawn by the public site (`/api/alert-image`): `main` must have that route when the check starts to send, or the
+e-mails leave without it (`plain` in the check's line). The beta cannot serve it, for it asks an e-mail program to sign in.
 
 **On the private beta**, the same variable goes to the Preview environment, for the branch `beta` alone. So does
 `VEGA_MCP_ORIGIN`; Vercel's sign-in stops an application at beta.agonetic.com/mcp, so « Mon compte » and `/plugins` give
@@ -211,5 +217,6 @@ Seen at Deploy 398 (31 December 2026): AWS creates the stack at the first try; w
 on its own address and through the site's relay, and the MCP server 401 without a key. Still to be seen:
 
 - The stream through the Function URL and the site's relay.
-- That a real client (Claude Code, claude.ai, ChatGPT, Gemini) connects through the site's `/mcp`.
-- Neon Auth's OAuth server itself: the rehearsal (`tests/e2e/accounts/plugin.e2e.mjs`) runs Better Auth's, which Neon manages.
+- That a real client connects through the site's `/mcp`: Claude does at the function's own address (31 December 2026, a sign-in
+  then five calls, the slowest 1.3 s). ChatGPT and Gemini: not tried.
+- Our logo on the chart in Claude (FAILURE_MODES.md, M34). The chart itself shows there since Deploy 411 (31 December 2026).

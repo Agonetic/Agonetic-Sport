@@ -174,10 +174,10 @@ class Draws {
 }
 
 /** The published club projection's season uncertainty, before scaling by matches left. */
-const LEVEL_SPREAD = clubProjections.eloSpread;
+export const LEVEL_SPREAD = clubProjections.eloSpread;
 /** Goals per 400 Elo points, in the logarithm: the slope over all leagues. One league's own
  * slope (fitRates) moves too much with its clubs to spread a season. */
-const LEVEL_SLOPE = 0.655;
+export const LEVEL_SLOPE = 0.655;
 const RUNS = 4000;
 
 /** What a club still plays for: {key, share, reaches(place)}, the most open goal of the league. */
@@ -234,7 +234,7 @@ export function leaguePhaseMatches(matches) {
 
 /** The table today and the matches to come with their published goal rates, or null when one of
  * them has none. */
-function seasonStart(matches, official = []) {
+export function seasonStart(matches, official = []) {
   const index = new Map(),
     points = [],
     margin = [],

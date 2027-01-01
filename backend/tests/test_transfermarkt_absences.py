@@ -22,17 +22,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from vega import transfermarkt as tm  # noqa: E402
-from prerequisites import required  # noqa: E402
+from prerequisites import available, required  # noqa: E402
 from template_base import fresh  # noqa: E402
 
-try:
-    import psycopg
-except ImportError:
-    psycopg = None
+HAS_PSYCOPG = available("psycopg")
+if HAS_PSYCOPG:
+    from vega import transfermarkt as tm
+    from vega.transfermarkt import parse_suspensions as PARSE
 
 DSN = os.environ.get("VEGA_V2_ABSENCES_TEST_DSN")
-PARSE = tm.parse_suspensions  # the real parse, kept before a test replaces it (59aq)
 NODE = shutil.which("node")
 HTTP_READY = bool(NODE) and (ROOT / "api" / "node_modules" / "pg").is_dir()
 
@@ -60,6 +58,7 @@ ABSENCES = {"playerId": "342229", "competitionIds": ["FR1", "CL"], "absences": [
 ]}
 
 
+@required(HAS_PSYCOPG, "vega.transfermarkt requires psycopg")
 class PureTest(unittest.TestCase):
     def test_59a_only_suspensions_are_kept(self):
         self.assertTrue(tm.is_suspension("Yellow card suspension"))
@@ -99,8 +98,19 @@ class PureTest(unittest.TestCase):
         daily = 86400 / (tm.INTERVAL + tm.JITTER / 2)
         self.assertLessEqual(tm.FOCUS_CLUBS_MAX * tm.FOCUS_PLAYERS * len(tm.FOCUS_KINDS), 0.25 * daily)
 
+    def test_suspension_length_is_bounded_in_days_independently_of_match_counts(self):
+        start = date(2026, 1, 1)
+        for days, expected in ((0, 1), (1000, 1001), (1001, 1002), (32766, 32767), (32767, None),
+                               (-1, None), (True, None), ("1001", None)):
+            with self.subTest(days=days):
+                [ongoing] = tm.parse_suspensions({"absences": [absence(str(start), None, missed=1000, possible=1001, days=days)]})
+                self.assertEqual((ongoing["days"], ongoing["games"], ongoing["possible"]), (expected, 1000, None))
+                if expected is not None:
+                    [dated] = tm.parse_suspensions({"absences": [absence(str(start), str(start + timedelta(days=days)))]})
+                    self.assertEqual(ongoing["days"], dated["days"])
 
-@required(DSN and psycopg, "requires a disposable local absences DB (VEGA_V2_ABSENCES_TEST_DSN) and psycopg")
+
+@required(DSN and HAS_PSYCOPG, "requires a disposable local absences DB (VEGA_V2_ABSENCES_TEST_DSN) and psycopg")
 class AbsencesBase(unittest.TestCase):
     """One league edition in progress (2026/2027), Ligue 1 known as FR1 (tm_history.LEAGUES), two clubs, four players."""
 
@@ -145,9 +155,7 @@ class SuspensionsReplayTest(AbsencesBase):
     INJURIES_PATH = "/player/342229/injury"
 
     def setUp(self):
-        transaction = self.db.transaction(force_rollback=True)
-        transaction.__enter__()
-        self.addCleanup(transaction.__exit__, None, None, None)
+        self.enterContext(self.db.transaction(force_rollback=True))
         x = self.x = self.db.execute
         x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
              VALUES ('player', 'transfermarkt', '342229', 10), ('player', 'transfermarkt', '288230', 11), ('team', 'transfermarkt', '583', 1)""")
@@ -210,6 +218,14 @@ class SuspensionsReplayTest(AbsencesBase):
         self.assertEqual(self.read({"absences": [absence("2026-11-22", None, missed=0, possible=None, competition="CL"),
                                                  absence("2026-10-01", "2026-10-04", missed=None, possible=0, competition="GB1")]}), "ok")
         self.assertEqual([f[4:8] for f in self.facts()], [(None, 0, "GB1", None), (0, None, "CL", None)])
+
+    def test_a_long_ongoing_suspension_keeps_its_duration_on_replay(self):
+        answer = {"absences": [absence("2026-03-01", None, missed=2, possible=4, days=1460)]}
+        self.assertEqual(self.read(answer), "ok")
+        self.assertEqual(self.facts()[0][2:6], (None, 1461, 2, 4))
+        accepted = self.rows()
+        self.assertEqual(self.read(answer), "ok")
+        self.assertEqual((self.rows(), self.unit()[3]), (accepted, 0))
 
     def test_59e_an_omitted_suspension_is_kept_and_marked_then_listed_again(self):
         self.assertEqual(self.read(ABSENCES), "ok")
@@ -416,9 +432,7 @@ class FocusTest(AbsencesBase):
     """59o–59v: the daily read of the players who count for a match close at hand."""
 
     def setUp(self):
-        transaction = self.db.transaction(force_rollback=True)
-        transaction.__enter__()
-        self.addCleanup(transaction.__exit__, None, None, None)
+        self.enterContext(self.db.transaction(force_rollback=True))
         x = self.x = self.db.execute
         self.now = x("SELECT now()").fetchone()[0]
         x("""INSERT INTO core.teams(id, name, country_code) VALUES (3, 'Lens', 'FRA'), (4, 'Lorient', 'FRA'), (5, 'Nantes', 'FRA'),
@@ -722,9 +736,7 @@ class ManyClubsFocusTest(AbsencesBase):
             x(f"ANALYZE {table}")
 
     def setUp(self):
-        transaction = self.db.transaction(force_rollback=True)
-        transaction.__enter__()
-        self.addCleanup(transaction.__exit__, None, None, None)
+        self.enterContext(self.db.transaction(force_rollback=True))
         self.x = self.db.execute
         self.now = self.x("SELECT now()").fetchone()[0]
 
@@ -795,9 +807,7 @@ class SquadSeasonTest(AbsencesBase):
     killed the reader eleven times)."""
 
     def setUp(self):
-        transaction = self.db.transaction(force_rollback=True)
-        transaction.__enter__()
-        self.addCleanup(transaction.__exit__, None, None, None)
+        self.enterContext(self.db.transaction(force_rollback=True))
         x = self.x = self.db.execute
         self.now = x("SELECT now()").fetchone()[0]
         x("INSERT INTO core.seasons(id, label) VALUES (1900, '1900/1901') ON CONFLICT DO NOTHING")
@@ -835,7 +845,7 @@ class SquadSeasonTest(AbsencesBase):
         self.assertEqual(self.x("SELECT count(*) FROM core.provider_squads").fetchone()[0], 0)
 
 
-@required(DSN and psycopg and HTTP_READY, "requires the absences DB, psycopg, node and backend/api/node_modules")
+@required(DSN and HAS_PSYCOPG and HTTP_READY, "requires the absences DB, psycopg, node and backend/api/node_modules")
 class ServedAbsencesTest(AbsencesBase):
     """59w–59ag end to end: the reader writes, then the read API serves under vega_read (committed rows, cleaned after)."""
 
@@ -888,7 +898,6 @@ class ServedAbsencesTest(AbsencesBase):
                     self.assertEqual(reader.read(kind, [(key, 1)]), "ok", (kind, key))
         finally:
             x("RESET ROLE")
-        # 11's suspensions read 50 days ago: no longer fresh, so 11 is not « read » (his dated episode still shows).
         x("UPDATE ops.transfermarkt_reads SET read_at = now() - interval '50 days' WHERE kind = 'suspensions' AND provider_key = '288230'")
         self.read_day = x("SELECT min(read_at)::date::text FROM ops.transfermarkt_reads WHERE provider_key = '342229'").fetchone()[0]
 

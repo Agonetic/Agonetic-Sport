@@ -19,6 +19,8 @@ test("added time stays in its half, and the second half starts after the first",
   assert.equal(at(null, "FirstHalf"), null);
   assert.ok(at(45, "FirstHalf", 3) > 45 && at(45, "FirstHalf", 12) < at(46, "SecondHalf"));
   assert.equal(at(48, "FirstHalf"), at(45, "FirstHalf", 3), "a source that counts on");
+  assert.equal(at(48, "FIRST_HALF"), at(45, "FirstHalf", 3));
+  assert.ok(at(107, "extra_first_half") < at(105, "extra_second_half"));
   assert.ok(at(90, "SecondHalf", 10) > at(90, "SecondHalf", 1));
   assert.ok(at(44, "SecondHalf") < 46 && at(44, "SecondHalf") > at(45, "FirstHalf", 5));
 });
@@ -26,6 +28,39 @@ test("added time stays in its half, and the second half starts after the first",
 const match = { home: { id: "h" }, away: { id: "a" } };
 const shot = (id, over) => ({ id, side: "home", minute: 10, period: "FirstHalf", playerId: "p1", player: "One", shotXg: 0.2, onTarget: true, ...over });
 const review = (rows, spots = {}) => ({ rows, sources: new Map(rows.map((r) => [r.id, spots[r.id] || { x: 95, y: 34 }])) });
+
+test("SH-25: the restart substitute is on the pitch for his first shot, even when the second half starts at 45", () => {
+  const player = { id: "p1", name: "One", x: 0.1, y: 0.5 };
+  const lineup = { starters: [player] };
+  const change = { team_id: "h", event_type: "substitution", minute: 46, player, sub_in_player: { id: "p2", name: "Two" } };
+  const last = boardClock({ period: "FirstHalf", minute: 45, minuteAdded: 15 });
+  for (const minute of [45, 46]) {
+    const goal = shot("2", { minute, period: "SecondHalf", goal: true, playerId: "p2", score: "1–0" });
+    const moments = boardMoments(match, review([goal]), [change]);
+    const at = (time) => elevenAt(lineup, moments, "home", time).map(p => [p.player.id, p.goals]);
+    assert.deepEqual(at(last), [["p1", 0]]);
+    assert.deepEqual(at(boardClock(goal)), [["p2", 1]]);
+    assert.deepEqual(moments.map(m => m.kind), ["change", "goal"]);
+  }
+  assert.ok(boardClock({ ...change, period: "first_half" }) < last);
+  assert.ok(boardClock({ ...change, minute_added: 2 }) < last);
+});
+
+test("the board awards the earlier goal first across both added-time encodings", () => {
+  const finished = { home: { id: "h", score: 1 }, away: { id: "a", score: 1 } };
+  for (const [period, end] of [["first_half", 45], ["second_half", 90], ["extra_first_half", 105], ["extra_second_half", 120]]) {
+    const early = { event_type: "goal", period, minute: end + 2, team_id: "h" };
+    for (const field of ["minute_added", "minuteAdded"]) {
+      const late = { event_type: "goal", period, minute: end, [field]: 6, team_id: "a" };
+      for (const events of [[early, late], [late, early]]) {
+        const [first, last] = boardMoments(finished, null, events);
+        assert.deepEqual([first.score, last.score], ["1–0", "1–1"], period);
+        assert.equal(first.side, "home");
+        assert.ok(first.at < last.at, field);
+      }
+    }
+  }
+});
 
 test("an own goal counts for the other side, a second yellow card is one dismissal, a card to the bench is left out", () => {
   const card = (event_type, player, minute = 60) => ({ event_type, minute, period: "SecondHalf", team_id: "a", player });
@@ -57,6 +92,20 @@ test("the two sides face each other: each attacks the other's goal", () => {
   assert.deepEqual([onBoard({ x: 100, y: 30 }, "home"), onBoard({ x: 100, y: 30 }, "away")], [{ x: 100, y: 38 }, { x: 5, y: 30 }]);
   const keeper = { x: 0.1, y: 0.5 };
   assert.deepEqual([onHalf(keeper, "home"), onHalf(keeper, "away")], [{ x: 5.5, y: 34 }, { x: 99.5, y: 34 }]);
+});
+
+test("shot places stay on the pitch without inventing half a blocked endpoint or changing the box count", () => {
+  const spots = {
+    1: { x: 87, y: 72.2, isBlocked: true, blockedX: 92, goalY: 23 },
+    2: { x: 108, y: 32, isBlocked: true, blockedX: 112, blockedY: -2, insideBox: false },
+  };
+  const moments = boardMoments(match, review([shot("1"), shot("2")], spots), []);
+  assert.deepEqual(onBoard(moments[0].from, "home"), { x: 87, y: 0 });
+  assert.equal(moments[0].to, null);
+  assert.deepEqual(onBoard(moments[1].to, "away"), { x: 0, y: 0 });
+  assert.equal(boardTotals(moments, 90).home.box, 0);
+  const blocked = boardMoments(match, review([shot("1")], { 1: { type: "BlockedShot", goalY: 23 } }), []);
+  assert.equal(blocked[0].to, null);
 });
 
 test("the figures so far: own goals and shots without a player are not a side's shots", () => {

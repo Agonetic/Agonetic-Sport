@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from urllib.parse import urlparse
 
-from template_base import fresh
+from template_base import fresh, role_dsn
 from vega.store import Store
 
 DSN = os.getenv("VEGA_V2_SOURCES_TEST_DSN")
@@ -88,14 +88,12 @@ class LeagueSheets(unittest.TestCase):
         return [self.x(f"SELECT xmin::text,* FROM {t} ORDER BY 1,2").fetchall() for t in
                 ("core.matches", "core.provider_ids", "core.match_coverage", "ops.resource_versions", "ops.dirty_scopes")]
 
-    def command(self, *args, status="ok", published=False):
+    def command(self, *args, status="ok", published=False, mode="repair-league-results"):
         path = "vega/sources/data/historical_league_results.json"
         (self.base / path).write_text((ROOT / path).read_text() if published else json.dumps([self.review]))
-        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
+        env = dict(os.environ, V2_DATABASE_URL=role_dsn(DSN, dry_run="--dry-run" in args),
                    PYTHONPATH=os.pathsep.join((str(self.base), str(ROOT))))
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
-        result = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-league-results", *args],
+        result = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", mode, *args],
                                 cwd=self.base, env=env, capture_output=True, text=True, timeout=30)
         self.assertNotIn(DSN, result.stdout + result.stderr)
         self.assertEqual(result.returncode, 0 if status == "ok" else 1,
@@ -157,6 +155,49 @@ class LeagueSheets(unittest.TestCase):
                     if old is not None:
                         self.assertEqual(mid, old)
                 self.assertFalse(expected)
+                if s["league"] == "l_1TTHxD":
+                    self.check_historical_scorers(cid, ed, year)
+
+    def check_historical_scorers(self, cid, ed, year):
+        self.x("INSERT INTO core.countries(code) VALUES ('ISL') ON CONFLICT DO NOTHING")
+        self.x("UPDATE core.competitions SET name='Besta deild',country_code='ISL' WHERE id=%s", (cid,))
+        self.link("competition", "Icelandic_Premier", cid)
+
+        def goals(*args, status="ok"):
+            return self.command("--season", str(year), *args, status=status, published=True,
+                                mode="restore-league-goals")
+
+        m, = self.x("""SELECT id FROM core.matches WHERE season_id=%s AND competition_season_id=%s
+                       AND source='vega' AND status='finished'""", (year, ed)).fetchone()
+        before = self.state()
+        plan = goals("--dry-run")
+        self.assertEqual((plan["matches"], plan["goals"]), (1, 4))
+        self.assertEqual(before, self.state())
+        apply = ("--at-most", "1", "--plan-sha256", plan["plan_sha256"])
+        # A change elsewhere in the sealed calendar blocks even a matching sheet.
+        other, = self.x("""SELECT id FROM core.matches WHERE season_id=%s AND competition_season_id=%s
+                           AND source='pitchapi' AND home_score IS NOT NULL ORDER BY id LIMIT 1""",
+                        (year, ed)).fetchone()
+        self.x("UPDATE core.matches SET home_score=home_score+1 WHERE id=%s", (other,))
+        goals(*apply, status="conflict")
+        self.x("UPDATE core.matches SET home_score=home_score-1 WHERE id=%s", (other,))
+        self.x("UPDATE core.matches SET home_score_ht=0 WHERE id=%s", (m,))
+        goals("--dry-run", status="conflict")
+        self.x("UPDATE core.matches SET home_score_ht=1 WHERE id=%s", (m,))
+        self.assertEqual(goals(*apply)["updated"], 1)
+        events = self.x("""SELECT minute,player_name,is_own_goal,is_penalty,score_home,score_away
+                           FROM core.match_events WHERE match_id=%s AND season_id=%s ORDER BY seq""",
+                        (m, year)).fetchall()
+        self.assertEqual(events, [
+            (1, "Asgeir Sigurgeirsson", False, False, 0, 1),
+            (44, "Kari Gautason", True, False, 1, 1),
+            (67, "Hallgrimur Mar Steingrimsson", False, True, 1, 2),
+            (78, "Vidar Orn Kjartansson", False, False, 1, 3),
+        ])
+        done = self.state()
+        self.assertEqual(goals("--dry-run")["matches"], 0)
+        self.assertEqual(goals(*apply)["updated"], 0)
+        self.assertEqual(done, self.state())
 
     def test_complete_calendar_read_only_bound_apply_and_replay(self):
         before = self.state()
@@ -565,6 +606,34 @@ with psycopg.connect(os.environ["VEGA_V2_SOURCES_TEST_DSN"]) as db:
             self.pitch_page([("m_dddddd", "07-22", "A", "B", 2, 1)])
         self.assertEqual(self.x("""SELECT provider_key FROM core.provider_ids WHERE provider='pitchapi'
                                 AND entity_type='match' AND entity_id=%s""", (mid,)).fetchall(), [("m_cccccc",)])
+
+    def test_a_matching_calendar_after_a_summary_can_complete_a_reviewed_round_only(self):
+        from datetime import datetime, timezone
+        from vega.normalize import normalize_family
+        from vega.worker import Worker
+
+        self.command("--at-most", "5")
+        self.pitch_teams()
+        key = "m_aaaaaa"
+        mid, = self.pitch_page([(key, "07-22", "A", "B", 2, 1)])
+        self.x("""INSERT INTO ops.family_state(match_id,family,status,last_success_at) VALUES(%s,'summary','ok',now())
+                  ON CONFLICT (match_id,family) DO UPDATE SET status='ok', last_success_at=now()""", (mid,))
+        worker = Worker(Store(self.db), None)
+        def replay(away_score, day="22", away="B"):
+            batch = normalize_family("summary", {
+                "id": key, "status": "finished", "score_home": 2, "score_away": away_score, "round_name": "12",
+                "date": f"{self.year}-07-{day}", "home_team": {"id": "t_00000A", "name": "Club A"},
+                "away_team": {"id": "t_00000" + away, "name": "Club " + away},
+            }, match_id=key)
+            with self.db.transaction():
+                worker._save_group(None, None, batch.rows["core.matches"], "calendar", datetime.now(timezone.utc))
+            return self.x("SELECT round_name,score_home,score_away FROM api.fixtures WHERE match_id=%s", (mid,)).fetchone()
+        self.assertEqual(replay(0), (None, 2, 1))
+        self.assertEqual(replay(1, day="23"), (None, 2, 1))
+        self.assertEqual(replay(1, away="C"), (None, 2, 1))
+        self.assertEqual(replay(1), ("12", 2, 1))
+        self.assertEqual(replay(1), ("12", 2, 1))
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
 
     def test_a_fresh_summary_cannot_remove_a_league_win_from_the_table(self):
         from vega import calculator

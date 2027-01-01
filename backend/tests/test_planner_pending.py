@@ -73,9 +73,22 @@ class PendingJobsTest(unittest.TestCase):
             self.assertEqual(job["entity_id"], 8)
             jobs.ack(self.db, job["id"], job["lease_token"], now=when)
 
+        def check_details(when):
+            pending = self.x("""SELECT family::text, priority FROM ops.fetch_jobs
+                                WHERE lane='details' AND entity_id=8 AND state='pending' ORDER BY id""").fetchall()
+            self.assertEqual(pending, [
+                (family, planner.PRIORITY["details" if family in jobs.FIRST_FAMILIES else "details_rest"])
+                for family in jobs.DETAIL_FAMILIES if family != "h2h"
+            ])
+            for family, _priority in pending:
+                job = jobs.claim(self.db, "details", family=family, now=when)
+                self.assertEqual(job["entity_id"], 8)
+                jobs.ack(self.db, job["id"], job["lease_token"], now=when)
+
         with self.db.transaction():
             self.x("SET LOCAL ROLE vega_collect")
             self.assertEqual(finished(self.now), "final")
+            check_details(self.now)
             due = self.now + planner.CORRECTION_DELAY
             for n, changed in enumerate((False, True), 1):
                 early = self.now + timedelta(minutes=n)
@@ -83,10 +96,15 @@ class PendingJobsTest(unittest.TestCase):
                 self.assertEqual(webhooks.process_event(self.db, event, now=early), "woke_summary")
                 acknowledge(early)
                 self.assertEqual(finished(early, changed), "final")
+                if changed:
+                    check_details(early)
+                else:
+                    self.assertIsNone(jobs.claim(self.db, "details", now=early))
                 self.assertEqual(self.x("SELECT next_check_at FROM ops.match_watch WHERE match_id=8").fetchone()[0], due)
             self.assertIsNone(jobs.claim(self.db, "score", now=due - timedelta(seconds=1)))
             acknowledge(due)
             self.assertEqual(finished(due, True), "corrected")
+            check_details(due)
             self.assertIsNone(jobs.claim(self.db, "score", now=due + timedelta(days=1)))
 
     def test_only_due_jobs_reach_enqueue_and_a_failed_lineup_is_revived(self):

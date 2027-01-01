@@ -10,11 +10,13 @@ from pathlib import Path
 import re
 import sys
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from vega.sources import SourceError, open_matchday
+from vega import sources
+from vega.sources import SourceError, open_matchday, wikidata
 from template_base import fresh
 
 try:
@@ -69,6 +71,11 @@ class PureTest(unittest.TestCase):
         with self.assertRaises(SourceError):
             open_matchday.season_label("26/27")
 
+    def test_an_impossible_fixture_day_is_skipped_like_an_undated_fixture(self):
+        games = [{"date": d, "home": "A", "away": "B"} for d in ("", "2027-02-29", "2028-02-29")]
+        rows = open_matchday.candidate("ENG_1_premier-league", "2027/2028", [], games, "fixture")
+        self.assertEqual([r["date"] for r in rows.values()], ["2028-02-29"])
+
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
 class OpenMatchdayTest(unittest.TestCase):
@@ -83,6 +90,137 @@ class OpenMatchdayTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
         cls.db.close()
+
+    def test_a_null_manifest_member_records_an_error_before_the_next_source_runs(self):
+        def malformed(url, **kwargs):
+            manifest = fake_get(url, **kwargs)
+            manifest["leagues"].insert(1, None)
+            return manifest
+
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("DELETE FROM ops.source_runs WHERE source IN ('wikidata', 'open_matchday')")
+            with patch.object(sources, "adapters", return_value={"open_matchday": open_matchday, "wikidata": wikidata}), \
+                    patch.object(wikidata, "scopes", return_value={"players": timedelta(hours=1)}):
+                result = sources.run_due(self.db, malformed, NOW)
+            self.assertEqual(result, {("open_matchday", "europe"): "INVALID_RESPONSE", ("wikidata", "players"): "ok"})
+            self.assertEqual(self.db.execute("SELECT status, error_code FROM ops.source_runs WHERE source='open_matchday'").fetchone(),
+                             ("error", "INVALID_RESPONSE"))
+
+    def calendar(self, *fixtures, results=(), code="2627", folder="WAL_CUP_calendar"):
+        def get(url, as_text=False):
+            if url.endswith("/build_summary.json"):
+                return {"season": code, "leagues": [{"folder": folder, "results": len(results), "fixtures": len(fixtures)}]}
+            if url.endswith(f"/{folder}/fixtures_{code}.csv"):
+                return "date,home,away,gw\n" + "\n".join(fixtures)
+            if url.endswith(f"/{folder}/results_{code}.csv"):
+                return "date,home,away,gw,ft_home,ft_away\n" + "\n".join(results)
+            self.fail(url)
+
+        with self.db.transaction():
+            self.db.execute("SET LOCAL ROLE vega_collect")
+            return open_matchday.run(self.db, get, "europe", NOW)
+
+    def scheduled(self, folder="WAL_CUP_calendar"):
+        return self.db.execute(
+            """SELECT m.id,m.match_date::text,m.home_team_name,m.away_team_name,m.status::text,m.revision,
+                      p.provider_key,p.is_current
+               FROM core.matches m JOIN core.provider_ids p ON p.entity_type='match' AND p.entity_id=m.id
+               WHERE p.provider='open_matchday' AND split_part(p.provider_key,':',1)=%s
+               ORDER BY m.match_date,m.id,p.provider_key""", (folder,)).fetchall()
+
+    def test_a_bad_replacement_day_does_not_withdraw_the_match_or_its_key(self):
+        with self.db.transaction(force_rollback=True):
+            self.assertEqual(self.calendar("2027-02-28,A,B,1"), (1, 0))
+            before, = self.scheduled()
+            for day in ("2027-02-29", "2027-04-31", "2027-13-01", "2027-02-00", "20270228", "TBC", " ", ""):
+                with self.subTest(day=day):
+                    outcome = self.calendar(f"{day},A,B,1")
+                    self.assertEqual(self.scheduled(), [before])
+                    self.assertEqual(outcome, (1, 1))
+            self.assertEqual(self.db.execute(
+                "SELECT count(*) FROM ops.parse_failures WHERE error_code='INVALID_FIXTURE_DATE'").fetchone(), (1,))
+            self.assertEqual(self.calendar(), (0, 0))  # a genuine withdrawal
+            self.assertFalse(self.scheduled())
+
+    def test_bad_days_do_not_block_other_clubs_or_create_matches(self):
+        with self.db.transaction(force_rollback=True):
+            self.calendar("2027-02-28,Ayr,Raith,1", "2027-03-10,Raith,Ayr,2")
+            first, _ = self.scheduled()
+            self.assertEqual(self.calendar("2027-02-29,Ayr United,Raith Rovers,1", "2027-11-31,C,D,3", ",E,F,4",
+                                           "2027-03-12,G,H,5", results=("2027-02-18,I,J,1,2,1",)), (3, 1))
+            final, kept, new = self.scheduled()
+            self.assertEqual(kept, first)
+            self.assertEqual(final[1:5], ("2027-02-18", "I", "J", "finished"))
+            self.assertEqual(new[1:5], ("2027-03-12", "G", "H", "not_started"))
+            self.assertEqual(self.db.execute(
+                "SELECT count(DISTINCT archive_position) FROM core.matches WHERE id=ANY(%s)",
+                ([final[0], kept[0], new[0]],)).fetchone(), (3,))
+
+    def test_undated_fixtures_use_only_renames_established_by_the_dated_rows(self):
+        with self.db.transaction(force_rollback=True):
+            final = "2027-01-15,Cambridge Utd,Arsenal,1,1,3"
+            self.calendar("2027-02-28,Cambridge Utd,Bradford City,2", "2027-03-10,Cambridge City,Bradford City,3",
+                          results=(final,))
+            played, kept, _ = self.scheduled()
+            outcome = self.calendar("2027-02-29,Cambridge United,Bradford City,2", "2027-03-15,Cambridge United,Everton,4",
+                                    results=(final.replace("Utd", "United"),))
+            found = self.scheduled()
+            self.assertEqual(found[-1][1:4], ("2027-03-15", "Cambridge Utd", "Everton"))
+            self.assertEqual(found[:-1], [played, kept])
+            self.assertEqual(outcome, (3, 1))
+
+    def test_a_valid_reschedule_then_a_result_win_over_an_invalid_copy(self):
+        folder = "BUL_1_efbet-liga"  # the path for leagues also covered by Opta
+        with self.db.transaction(force_rollback=True):
+            def read(*rows, results=()):
+                return self.calendar(*rows, results=results, folder=folder, code="2728")
+
+            bad = "2028-02-30,A,B,8"
+            self.assertEqual(read(bad, ",A,B,8"), (0, 0))
+            self.assertEqual(read("2028-02-29,A,B,8"), (1, 0))
+            initial, = self.scheduled(folder)
+            self.assertEqual(read(bad), (1, 1))
+            self.assertEqual(self.scheduled(folder), [initial])
+            self.assertEqual(read(bad, "2028-03-02,A,B,8"), (1, 0))
+            moved, = self.scheduled(folder)
+            self.assertEqual(moved[:2], (initial[0], "2028-03-02"))
+            self.assertEqual(read(bad, results=("2028-03-02,A,B,8,2,1",)), (1, 0))
+            final, = self.scheduled(folder)
+            self.assertEqual((final[0], final[4]), (initial[0], "finished"))
+
+    def test_an_invalid_leg_cannot_take_the_other_legs_new_date(self):
+        with self.db.transaction(force_rollback=True):
+            self.calendar("2027-02-28,A,B,1", "2027-03-12,A,B,2")
+            first, second = self.scheduled()
+            rows = ("2027-03-14,A,B,2", "2027-02-29,A,B,1")
+            for fixtures in (rows, rows[::-1]):
+                self.assertEqual(self.calendar(*fixtures), (2, 1))
+                kept, moved = self.scheduled()
+                self.assertEqual(kept, first)
+                self.assertEqual(moved[:2], (second[0], "2027-03-14"))
+            # A different new, undated round is not evidence that round one is still scheduled.
+            self.assertEqual(self.calendar(rows[0], ",A,B,3"), (1, 0))
+            self.assertEqual(self.scheduled(), [moved])
+
+    def test_an_ambiguous_reschedule_with_an_undated_tie_neither_drops_nor_duplicates(self):
+        with self.db.transaction(force_rollback=True):
+            self.calendar("2027-02-28,A,B,", "2027-03-12,A,B,")
+            before = self.scheduled()
+            self.assertEqual(len(before), 2)
+            self.assertEqual(self.calendar(",A,B,", "2027-03-14,A,B,")[1], 1)
+            self.assertEqual(self.scheduled(), before)
+
+    def test_an_impossible_result_day_refuses_only_its_competition(self):
+        def bad_day(url, **kwargs):
+            data = fake_get(url, **kwargs)
+            if "AUT_CUP_ofb-cup/results" in url:
+                return data.replace("2026-07-24", "2026-09-31", 1)
+            return data
+
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("DELETE FROM ops.source_runs WHERE source='open_matchday'")
+            self.assertEqual(sources.run_due(self.db, bad_day, NOW, names={"open_matchday"}), {("open_matchday", "europe"): "ok"})
+            self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches WHERE source='open_matchday'").fetchone(), (8,))
 
     def test_zz_a_club_the_source_writes_two_ways_is_one_club(self):
         # open-matchday writes some Scottish clubs one way in its results and another in its fixtures and cups
@@ -115,7 +253,8 @@ class OpenMatchdayTest(unittest.TestCase):
         editions = self.db.execute("SELECT split_part(cup_key, ':', 2), native_label, cup_name FROM core.competition_seasons ORDER BY 1").fetchall()
         self.assertEqual(editions, [("AUT_CUP_ofb-cup", "2026/2027", "OFB Cup"), ("ENG_1_premier-league", "2026/2027", "Premier League")])
         for folder in ("ENG_1_premier-league", "AUT_CUP_ofb-cup"):
-            source = list(csv.DictReader(open(FIXTURES / f"{folder}.results_2627.csv", newline="")))
+            with (FIXTURES / f"{folder}.results_2627.csv").open(newline="") as file:
+                source = list(csv.DictReader(file))
             rows = self.db.execute(
                 "SELECT * FROM api.cup_table_rows WHERE competition=%s AND status='finished' ORDER BY position", (folder,)
             ).fetchall()

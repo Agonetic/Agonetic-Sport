@@ -180,6 +180,51 @@ test("the two-player board has no table medians to calculate", async (t) => {
   assert.equal(rank(0, "fouls"), 98);
 });
 
+test("the leader and gap follow the same decimal rounding as the displayed comparison", async (t) => {
+  const profiles = group("M", 0);
+  profiles[0].stats.xg = { sum: 1.005, count: 5, minutes: 450 };
+  profiles[1].stats.xg = { sum: 1, count: 5, minutes: 450 };
+  profiles[0].stats.goals = { sum: 3, count: 40, minutes: 3600 };
+  profiles[1].stats.goals = { sum: 2, count: 29, minutes: 2610 };
+  const { board, draw } = await comparison(t, [sample(profiles, 0), sample(profiles, 1)]);
+  const check = (key) => {
+    const row = board.find(({ props }) => props.rows).props.rows.find(row => row.key === key);
+    assert.equal(row.best, 0);
+    assert.ok(Math.abs(row.gap - 0.01) < 1e-10);
+  };
+  check("xg");
+  await draw({ basis: "perMatch" });
+  check("goals");
+});
+
+test("reference differences use the same visible precision as the leader gap", async t => {
+  const players = group("M", 0);
+  [27, 40, 30].forEach((count, i) => { players[i].stats.goals = { sum: [2, 3, 0][i], count, minutes: count * 90 }; });
+  const { board, draw } = await comparison(t, [0, 1, 2].map(i => sample(players, i)));
+  await draw({ basis: "perMatch", keys: ["goals"], reference: 0 });
+  const deltas = () => board.all(({ type, props }) =>
+    type === "span" && ["+", "−"].includes(props.children?.[0])
+  ).map(({ props }) => props.children.join("").replace(",", "."));
+  assert.deepEqual(deltas(), ["+0.01", "−0.07"]);
+  await draw({ reference: 1 });
+  assert.deepEqual(deltas(), ["−0.01", "−0.08"]);
+});
+
+test("signed goals prevented keep bars and measured medians inside the scale", async (t) => {
+  const profiles = group("G", 0);
+  profiles.forEach((p, i) => { p.stats.goalsPrevented = { sum: i ? -2 : -3, count: 5, minutes: 450 }; });
+  const { board, draw } = await comparison(t, [0,1,2].map(i => sample(profiles, i)));
+  await draw({ keys:["goalsPrevented"] });
+  const bars = board.all(({ props }) => props.style?.["--m"]).map(({ props }) => props.style);
+  assert.equal(bars.length, 3);
+  for (const style of bars) for (const prop of ["--w", "--m"]) {
+    const value = parseFloat(style[prop]);
+    assert.ok(0 <= value && value <= 100, String(value));
+  }
+  assert.ok(parseFloat(bars[0]["--w"]) < parseFloat(bars[1]["--w"]));
+  assert.equal(bars[1]["--w"], bars[0]["--m"]);
+});
+
 test("choosing a radar axis reuses the visible players’ ranks, but a new group changes them", async (t) => {
   const profiles = group("M", 10);
   const { board, ranks, draw } = await comparison(

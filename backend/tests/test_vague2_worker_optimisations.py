@@ -227,6 +227,16 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             "INSERT INTO agg.level_runs(season_id,version,status,started_at,finished_at,players,settings,prev_digest) VALUES(%s,%s,'published',now() - interval '1 hour',now() - interval '1 hour',1,%s,%s)",
             (s25, level.LEVEL_VERSION, Jsonb(level.SETTINGS), digest24),
         )
+        # A repair changes the previous year's inputs without starting a new run.
+        self.assertEqual(level.stale(self.db), [])
+        self.x("UPDATE agg.player_level_cells SET defence_sum = 99 WHERE run_id = %s", (r24,))
+        self.assertEqual(level.stale(self.db), [s25])
+        self.x("UPDATE agg.player_level_cells SET defence_sum = 4 WHERE run_id = %s", (r24,))
+        self.assertEqual(level.stale(self.db), [])
+        with self.db.transaction(force_rollback=True):
+            self.x("DELETE FROM agg.player_level_cells WHERE run_id = %s", (r24,))
+            self.x("UPDATE agg.level_runs SET players = 0 WHERE id = %s", (r24,))
+            self.assertEqual(level.stale(self.db), [s25])
         # Recompute 2024 later with IDENTICAL cells -> 2025 must NOT become stale
         self.x("UPDATE agg.level_runs SET started_at = now() WHERE id = %s", (r24,))
         self.assertEqual(level.stale(self.db), [], "unchanged S-1 cells must not cascade staleness to S")

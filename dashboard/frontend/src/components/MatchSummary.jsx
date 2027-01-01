@@ -30,6 +30,20 @@ import { summaryStyles } from "./match-summary-styles.js";
 const sides = ["home", "away"];
 const show = (v, digits = 0) => (Number.isFinite(v) ? number(v, digits) : "—");
 
+function reviewedInterval(match) {
+  const score = match.halfTime;
+  if (
+    match.coverage?.notice === "result" &&
+    Array.isArray(score) &&
+    score.length === 2 &&
+    score.every(
+      (n, i) => Number.isInteger(n) && n >= 0 && n <= match[sides[i]].score,
+    )
+  )
+    return score.join("–");
+  return null;
+}
+
 export function useSummaryReview(match, enabled) {
   const { t, td } = useI18n();
   const resource = useMatchSection(
@@ -59,13 +73,16 @@ export function useSummaryReview(match, enabled) {
     const timeline = reading
       ? null
       : matchTimeline(events.data?.events, match, playerRows(players.data));
+    const archived =
+      timeline && !timeline.rows.length ? match.archive?.goals : null;
     return {
       ...review,
       loadingShots,
       bare,
+      archived,
       timeline,
       goals: timeline?.rows.filter((row) => row.kind === "goal") || [],
-      halfTime: timeline?.halfTime || null,
+      halfTime: timeline?.halfTime ?? reviewedInterval(match),
     };
   }, [
     enabled,
@@ -87,12 +104,16 @@ function scorers(goals, side, td) {
     if (scoringSide(goal) !== side) continue;
     const key = goal.playerId || goal.player || goal.id;
     if (!groups.has(key))
-      groups.set(key, { name: goal.player?.split(" ").at(-1), minutes: [] });
+      groups.set(key, {
+        name: goal.archived ? goal.player : goal.player?.split(" ").at(-1),
+        minutes: [],
+      });
     groups
       .get(key)
       .minutes.push(
         [
-          minute(goal),
+          goal.archived && goal.minute == null ? null : minute(goal),
+          goal.penalty && goal.archived && td("chart.sit.penalty"),
           goal.ownGoal && td("match.wcm.ownGoal"),
           goal.extra && td("match.extraTimeShort"),
         ]
@@ -102,7 +123,10 @@ function scorers(goals, side, td) {
   }
   return Array.from(groups, ([id, group]) => (
     <span key={id}>
-      {group.name} {group.minutes.join(", ")}
+      {group.name}{" "}
+      {group.minutes.length > 1 && group.minutes.every((value) => !value)
+        ? `×${group.minutes.length}`
+        : group.minutes.join(", ")}
     </span>
   ));
 }
@@ -111,11 +135,16 @@ export function SummaryBanner({ review, afterNote, phoneTitle, href, picker }) {
   const { t, td, locale } = useI18n();
   const timeZone = useVisitorTimeZone();
   const { match, halfTime } = review;
+  const notice =
+    match.archive || reviewedInterval(match)
+      ? "partial"
+      : match.coverage?.notice;
+  const goals = review.archived?.length ? review.archived : review.goals;
   const stadium =
     typeof match.stadium === "string" ? match.stadium : match.stadium?.name;
   const date = match.timeUtc || match.date;
   const byClub = Object.fromEntries(
-    sides.map((side) => [side, scorers(review.goals, side, td)]),
+    sides.map((side) => [side, scorers(goals, side, td)]),
   );
   return (
     <section
@@ -177,7 +206,7 @@ export function SummaryBanner({ review, afterNote, phoneTitle, href, picker }) {
           )}
         </span>
       </div>
-      {review.goals.length > 0 && (
+      {goals.length > 0 && (
         <div className="ms-mobile-scorers">
           {sides.map((side) => (
             <small key={side}>{byClub[side]}</small>
@@ -193,9 +222,9 @@ export function SummaryBanner({ review, afterNote, phoneTitle, href, picker }) {
           .filter(Boolean)
           .join(" · ")}
       </div>
-      {match.status === "finished" && match.coverage?.notice && (
+      {match.status === "finished" && notice && (
         <p className="ms-coverage" role="status">
-          {td(`match.coverage.${match.coverage.notice}`)}
+          {td(`match.coverage.${notice}`)}
         </p>
       )}
     </section>
@@ -282,7 +311,11 @@ export default function MatchSummary({
         )}
       </div>
       {review.bare && (
-        <MatchSummaryTimeline match={match} timeline={review.timeline} />
+        <MatchSummaryTimeline
+          match={match}
+          timeline={review.timeline}
+          archived={review.archived}
+        />
       )}
       <MatchReading
         review={review}

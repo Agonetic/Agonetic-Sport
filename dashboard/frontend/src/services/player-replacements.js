@@ -82,8 +82,8 @@ export function usePlayerReplacements(id, season, filters) {
   const resource = useResource(
     `player-replacements:${url}`,
     // A player without a profile of the season (too few minutes) has no neighbours: null.
-    () =>
-      json(url)
+    ({ signal } = {}) =>
+      json(url, { signal })
         .then((body) => body.data || null)
         .catch((error) =>
           /\bHTTP 404\b/.test(error?.message || "")

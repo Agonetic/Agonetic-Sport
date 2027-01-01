@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from urllib.parse import urlparse
 
-from template_base import fresh
+from template_base import fresh, role_dsn
 from vega.store import Store
 
 DSN = os.getenv("VEGA_V2_SOURCES_TEST_DSN")
@@ -105,11 +105,9 @@ class SeasonResults(unittest.TestCase):
         (self.base / "vega/sources/data/season_results.json").write_text(json.dumps([self.review]))
         env = dict(
             os.environ,
-            V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
+            V2_DATABASE_URL=role_dsn(DSN, dry_run="--dry-run" in args),
             PYTHONPATH=os.pathsep.join((str(self.base), str(ROOT))),
         )
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
         scope = [] if mode == "resolve-item" else ["--season", str(self.year)]
         res = subprocess.run(
             [sys.executable, "-m", "vega.panna", "--mode", mode, *scope, *args],
@@ -133,6 +131,8 @@ class SeasonResults(unittest.TestCase):
             (data / "season_results.json").read_text()
         )}
         packs = json.loads((data / "league_goals.json").read_text())
+        # Individual historical sheets have their own calendar replay in test_historical_league_results.
+        packs = [v for v in packs if "historical_league" not in v]
         # Include the case where a whole Icelandic season disappears.
         self.assertCountEqual(
             [v["year"] for v in packs if v["competition"] == "Icelandic_Premier"],
@@ -224,6 +224,81 @@ class SeasonResults(unittest.TestCase):
                                        mode="restore-league-goals")
                 self.assertEqual(written["updated"], plan["matches"])
                 self.assertEqual(self.command("--dry-run", mode="restore-league-goals")["matches"], 0)
+
+    def test_fill_only_bare_results_with_reviewed_halves_and_named_goals(self):
+        # A reviewed season may contain a final and ordinary scores. The
+        # report must never settle the missing shot, lineup or player feeds.
+        self.review["results"][2][3:5] = [1, 0]
+        self.review["results"][2][6] = {"playoff": True}
+        token = self.command("--dry-run")["plan_sha256"]
+        self.command("--at-most", "3", "--plan-sha256", token)
+        path = self.base / "vega/sources/data/missing_league_details.json"
+        def item(n):
+            row = self.review["results"][n]
+            return dict(year=self.year, competition=self.review["competition"], sheet=row[5],
+                        fixture=sha256(json.dumps(row, sort_keys=True, separators=(",", ":")).encode()).hexdigest())
+        first = item(0) | dict(half=[1, 1], interval_source="https://github.com/openfootball/europe/blob/" + "a"*40 + "/croatia/test.txt#L8")
+        final = item(2) | dict(goals=[[0, 90, 2, "Winner", "pen"]],
+                               article="https://en.wikipedia.org/w/index.php?oldid=12345678",
+                               check="https://example.net/report")
+        sheets = [first, final]
+        def run(*args, **kw):
+            path.write_text(json.dumps(sheets))
+            return self.command(*args, mode="restore-missing-details", **kw)
+        mids = [self.x("SELECT entity_id FROM core.provider_ids WHERE provider_key=%s",
+                       ("league-sheet:" + s["sheet"],)).fetchone()[0] for s in sheets]
+        def current():
+            return self.x("""SELECT home_score,away_score,home_score_ht,away_score_ht,xmin::text
+                              FROM core.matches WHERE id=ANY(%s) ORDER BY match_date""", (mids,)).fetchall()
+
+        before = current()
+        preview = run("--dry-run")
+        self.assertEqual((preview["matches"], preview["goals"], preview["halves"]), (2, 1, 1))
+        self.assertEqual(current(), before)
+        token = preview["plan_sha256"]
+        accept = ("--at-most", "2", "--plan-sha256", token)
+        run("--at-most", "1", "--plan-sha256", token, status="over_limit")
+        first["half"] = [3, 0]
+        run("--dry-run", status="conflict")
+        first["half"] = [0, 0]
+        run(*accept, status="changed_plan")
+        first["half"] = [1, 1]
+        final["goals"][0][0] = 1
+        run("--dry-run", status="conflict")
+        final["goals"][0][0] = 0
+        final["article"] = "https://example.net/index.php?oldid=12345678"
+        run("--dry-run", status="conflict")
+        final["article"] = "https://en.wikipedia.org/w/index.php?oldid=12345678"
+        sheets.append(first)
+        run("--dry-run", status="conflict")
+        sheets.pop()
+        self.assertEqual(current(), before)
+        self.x("INSERT INTO core.match_coverage(season_id,match_id,lineups) VALUES(%s,%s,'ok') ON CONFLICT (season_id,match_id) DO UPDATE SET lineups='ok'", (self.year,mids[0]))
+        run(*accept, status="conflict")
+        self.x("UPDATE core.match_coverage SET lineups='pending' WHERE match_id=%s", (mids[0],))
+        self.x("UPDATE core.matches SET home_score_ht=2,away_score_ht=1 WHERE id=%s", (mids[0],))
+        run(*accept, status="conflict")
+        self.x("UPDATE core.matches SET home_score_ht=NULL,away_score_ht=NULL WHERE id=%s", (mids[0],))
+        self.x("INSERT INTO core.match_events(season_id,match_id,seq,minute,event_type,team_id) VALUES(%s,%s,1,7,'goal',%s)",
+               (self.year,mids[1],self.clubs[3]))
+        run("--dry-run", status="conflict")
+        self.x("DELETE FROM core.match_events WHERE match_id=%s AND season_id=%s", (mids[1],self.year))
+        final.update(half=[1, 0], interval_source=first["interval_source"])
+        run("--dry-run", status="conflict")
+        final["half"] = [0, 0]
+        both = run("--dry-run")
+        self.assertEqual(both["halves"], 2)
+        token = both["plan_sha256"]
+        accept = ("--at-most", "2", "--plan-sha256", token)
+        self.assertEqual(run(*accept)["updated"], 2)
+        after = current()
+        self.assertEqual([x[:4] for x in after], [(2,2,1,1),(1,0,0,0)])
+        self.assertEqual(self.x("""SELECT player_name,minute,minute_added,is_penalty,player_id
+                                   FROM core.match_events WHERE match_id=ANY(%s) AND season_id=%s""",
+                                (mids,self.year)).fetchall(), [("Winner",90,2,True,None)])
+        self.assertEqual(run("--dry-run")["matches"], 0)
+        self.assertEqual(run(*accept)["updated"], 0)
+        self.assertEqual(after, current())
 
     def test_publish_reviewed_goals_only_for_an_unchanged_result(self):
         token = self.command("--dry-run")["plan_sha256"]

@@ -64,10 +64,10 @@ def _value(row, key):
 def _height(row):
     try:
         amount = float(_value(row, "height"))
-    except (TypeError, ValueError):
+        unit = (_value(row, "unit") or "").rsplit("/", 1)[-1]
+        centimetres = round(amount * 100) if unit == METRE else round(amount) if unit == CENTIMETRE else None
+    except (TypeError, ValueError, OverflowError):
         return None
-    unit = (_value(row, "unit") or "").rsplit("/", 1)[-1]
-    centimetres = round(amount * 100) if unit == METRE else round(amount) if unit == CENTIMETRE else None
     return centimetres if centimetres is not None and MIN_HEIGHT <= centimetres <= MAX_HEIGHT else None
 
 
@@ -78,29 +78,32 @@ def people(bindings):
     statements agree on one value. Two different values are not averaged: none is kept.
     """
     found = {}
-    for row in bindings if isinstance(bindings, list) else []:
+    if not isinstance(bindings, list):
+        raise SourceError("INVALID_RESPONSE")
+    for row in bindings:
+        if (not isinstance(row, dict) or "p" not in row or "names" not in row
+                or any(not isinstance(_value(row, key), str) for key in row)):
+            raise SourceError("INVALID_RESPONSE")
         entity = ENTITY.match(_value(row, "p") or "")
         if not entity:
             continue
-        person = found.setdefault(entity.group(1), (set(), set(), set(), set()))
-        names, days, other_dates, heights = person
+        names, days, heights = found.setdefault(entity.group(1), (set(), set(), set()))
         for name in (_value(row, "names") or "").split("|"):
             key = normalize(name)
             if len(key) >= MIN_NAME:
                 names.add(key)
         birth = _value(row, "birth")
-        if birth:
+        if birth and _value(row, "prec") == "11":
             try:
-                day = date.fromisoformat(birth[:10])
+                days.add(date.fromisoformat(birth[:10]))
             except ValueError:
-                day = None
-            (days if day and _value(row, "prec") == "11" else other_dates).add(day)
+                pass
         height = _height(row)
         if height:
             heights.add(height)
     return {
         qid: (names, next(iter(days)) if len(days) == 1 else None, next(iter(heights)) if len(heights) == 1 else None)
-        for qid, (names, days, _, heights) in found.items()
+        for qid, (names, days, heights) in found.items()
     }
 
 
@@ -192,24 +195,49 @@ def squad_of(conn, team):
 
 def save(conn, squad, found):
     """Link and write one club's players; returns (players written, players left without a link)."""
+    return _save_clubs(conn, [(None, squad, found)], None)
+
+
+def _save_clubs(conn, clubs, now):
+    proposed = []
+    players = set()
+    for team, squad, found in clubs:
+        pairs = pair({player: names for player, (names, _, _) in squad.items()}, found)
+        proposed.append((team, squad, found, pairs))
+        players.update(pairs)
+    written = unmatched = 0
+    with conn.transaction():
+        # Transfermarkt settles namesakes in player order. Lock in that order across
+        # the whole batch, then read dates and key ownership afresh after any wait.
+        if players:
+            conn.execute("SELECT id FROM core.players WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (sorted(players),))
+        for team, squad, found, pairs in proposed:
+            done, left = _save_players(conn, squad, found, pairs)
+            if team is not None:
+                conn.execute("UPDATE core.teams SET wikidata_players_at=%s WHERE id=%s", (now, team))
+            written += done
+            unmatched += left
+    return written, unmatched
+
+
+def _save_players(conn, squad, found, pairs):
     held = {player: (birth, url, dated) for player, birth, url, dated in conn.execute(
         """SELECT p.id, p.birth_date, p.birth_date_source_url, t.birth_date FROM core.players p
            LEFT JOIN core.provider_ids i ON i.entity_type='player' AND i.provider='transfermarkt' AND i.entity_id=p.id AND i.is_current
            LEFT JOIN core.provider_players t ON t.provider=i.provider AND t.provider_key=i.provider_key
-           WHERE p.id = ANY(%s)""", (list(squad),)).fetchall()}
+           WHERE p.id = ANY(%s)""", (list(pairs),)).fetchall()}
     linked = dict(conn.execute(
         "SELECT entity_id, provider_key FROM core.provider_ids WHERE entity_type='player' AND provider='wikidata' AND is_current AND entity_id = ANY(%s)",
         (list(squad),),
     ).fetchall())
     written = 0
-    pairs = pair({player: names for player, (names, _, _) in squad.items()}, found)
     careers = career_dates(conn, pairs)
     for player, qid in sorted(pairs.items()):
         _, birth, height = found[qid]
         first, last = careers.get(player, squad[player][1:])
-        if linked.get(player) not in (None, qid) or not plausible(birth, first, last):
+        if player not in held or linked.get(player) not in (None, qid) or not plausible(birth, first, last):
             continue
-        stored, url, dated = held.get(player, (None, None, None))
+        stored, url, dated = held[player]
         conflict = next((day for day in (stored, dated) if day is not None and two_people(day, birth)), None)
         if conflict is not None:
             failure_once(conn, "BIRTH_DATE_CONFLICT", f"player {player}: {conflict}; wikidata {qid}: {birth}, a namesake's")
@@ -241,31 +269,28 @@ def prepare(conn, get, now):
     """Fetch Wikidata SPARQL player bindings outside any DB transaction (#169 B6)."""
     clubs = _due(conn, now)
     fetched = []
-    failed_teams = []
+    failed_teams = {}
     for team, qid in clubs:
         try:
             answer = get(ENDPOINT + quote(query(qid)), headers=AGENT)
-            bindings = answer["results"]["bindings"]
-        except SourceError:
-            failed_teams.append(team)
+            results = answer.get("results") if isinstance(answer, dict) else None
+            found = people(results.get("bindings") if isinstance(results, dict) else None)
+        except SourceError as error:
+            failed_teams[team] = error.code
             continue
-        fetched.append((team, bindings))
-    return {"total": len(clubs), "fetched": fetched, "failed_teams": failed_teams}
+        fetched.append((team, found))
+    return {"fetched": fetched, "failed_teams": failed_teams}
 
 
 def run(conn, get, now, prepared=None):
     data = prepared if prepared is not None else prepare(conn, get, now)
-    written = unmatched = 0
     for team in data["failed_teams"]:
         # A club the service fails on (a time-out on a very large squad) is tried again
         # tomorrow, and does not stop the others.
         conn.execute("UPDATE core.teams SET wikidata_players_at=%s WHERE id=%s", (now - PERIOD + RETRY, team))
-    for team, bindings in data["fetched"]:
-        with conn.transaction():
-            done, left = save(conn, squad_of(conn, team), people(bindings))
-            conn.execute("UPDATE core.teams SET wikidata_players_at=%s WHERE id=%s", (now, team))
-        written += done
-        unmatched += left
-    if data["failed_teams"] and len(data["failed_teams"]) == data["total"]:
-        raise SourceError("TRANSPORT_ERROR")
+    clubs = ((team, squad_of(conn, team), found) for team, found in data["fetched"])
+    written, unmatched = _save_clubs(conn, clubs, now)
+    if data["failed_teams"] and not data["fetched"]:
+        # Return the scope error so run_due commits the per-club retry stamps.
+        return written, unmatched, SourceError(next(iter(data["failed_teams"].values())))
     return written, unmatched

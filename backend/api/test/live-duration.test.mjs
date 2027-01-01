@@ -95,6 +95,36 @@ const cases = [
   }],
 ];
 
+test("the banner keeps scoreless extra time without mistaking added minutes or kicks for it", { skip }, async (t) => {
+  const ask = counting();
+  for (const [name, evidence, wentOn] of [
+    ["a card with a complete goal list", { events: [...base, card(101, "extra_time")] }, true],
+    ["a card and no goals listed", { events: [card(101, "extra_time")] }, true],
+    ["a shot and no goals listed", { shots: [[99, "extra_time"]] }, true],
+    ["a stoppage-time card", { events: [card(102, "second_half")] }, false],
+    ["a direct shoot-out", { shots: [[121, "penalties"]], kicks: [4, 3] }, false],
+  ]) {
+    await t.test(name, async () => {
+      const id = await play({ final: [1, 1], regular: [1, 1], ...evidence });
+      const answer = await ask("/api/matches/" + id + "/summary");
+      assert.equal(answer.status, 200);
+      assert.deepEqual([answer.body.data.match.extraTime, answer.body.data.match.penalties],
+        [wentOn, evidence.kicks ?? null]);
+    });
+  }
+});
+
+test("a tied or incomplete kick count is not a finished decision on either route", { skip }, async () => {
+  const ask = counting();
+  for (const kicks of [[0, 0], [3, 3], [2, null]]) {
+    const id = await play({ final: [1, 1], regular: [1, 1], events: base, kicks });
+    const curve = await ask("/api/forecasts/live?match=" + id);
+    const page = await ask("/api/matches/" + id + "/summary");
+    assert.deepEqual([page.status, curve.status], [200, 200]);
+    assert.deepEqual([page.body.data.match.penalties, curve.body.penalties], [null, undefined]);
+  }
+});
+
 test("single and grouped curves distinguish regulation, extra time and shoot-outs", { skip }, async (t) => {
   const ask = counting();
   const ids = [];

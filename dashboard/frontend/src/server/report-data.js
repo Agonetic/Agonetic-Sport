@@ -13,6 +13,13 @@ import { clubLeagues } from "../services/club-league.js";
 import { clubMatchIndex } from "../services/club-competitions.js";
 import { withoutResult } from "../services/fixtures.js";
 import {
+  previewChances,
+  percentageLabel,
+  lineupForecast,
+  matchForecast,
+} from "../services/cup-matches.js";
+import { regulationMinute } from "../../../shared/inplay.js";
+import {
   GRADE_SEASON_MINUTES,
   gradeOf as gradeFromZ,
   seasonGrade,
@@ -314,8 +321,15 @@ export function buildClubReport(
   const own = rows.find((r) => r.id === id) || null;
   let outlook = null;
   if (own) {
+    // The projection has no result tiebreakers. Name orders tied rows for display only.
     const table = [...rows].sort(
-      (a, b) => b.points - a.points || b.projectedPoints - a.projectedPoints,
+      (a, b) =>
+        b.points - a.points ||
+        (a.name || a.id).localeCompare(b.name || b.id, "fr"),
+    );
+    const rankedByPoints = table.every(
+      (r) =>
+        Number.isFinite(r.points) && (r === own || r.points !== own.points),
     );
     // The season ends the projection simulated: its own count, unknown where a response does not give it.
     const replays = projection.model?.replays;
@@ -325,7 +339,7 @@ export function buildClubReport(
       played: own.played,
       points: own.points,
       projectedPoints: round(own.projectedPoints, 1),
-      position: table.findIndex((r) => r.id === id) + 1,
+      position: rankedByPoints ? table.indexOf(own) + 1 : null,
       teams: rows.length,
       // The page is open to all: the chances of each place are the plan's (public-half.js).
       place: own.place ?? null,
@@ -353,6 +367,7 @@ export function buildClubReport(
       const home = f.home_team?.id === id,
         // The club read gives each match to come its forecast, null without one (GH139).
         forecast = f.forecast || null;
+      const labels = reportPercentages(forecast);
       const p = (side) =>
         num(forecast?.[side]) == null ? null : round(forecast[side] * 100, 0);
       return {
@@ -363,6 +378,11 @@ export function buildClubReport(
         opponent: home ? f.away_team?.name : f.home_team?.name,
         opponentImageUrl:
           (home ? f.away_team?.image_url : f.home_team?.image_url) || null,
+        labels: labels && {
+          win: home ? labels.home : labels.away,
+          draw: labels.draw,
+          loss: home ? labels.away : labels.home,
+        },
         win: p(home ? "home" : "away"),
         draw: p("draw"),
         loss: p(home ? "away" : "home"),
@@ -419,6 +439,14 @@ const STAT_KEYS = [
 function statValue(text) {
   const match = String(text ?? "").match(/^-?\d+(?:\.\d+)?/);
   return match ? Number(match[0]) : null;
+}
+
+// Keep the report's numeric percentages for data clients. Round the three labels together before losing precision.
+function reportPercentages(input) {
+  const chances = matchForecast(input);
+  if (!chances) return null;
+  const [home, draw, away] = previewChances(chances).map(percentageLabel);
+  return { home, draw, away };
 }
 
 export function buildMatchReport(
@@ -484,10 +512,14 @@ export function buildMatchReport(
     draw: num(p.draw),
     away: num(p.away),
   }));
-  const before =
-    points[0] ||
-    (forecast?.forecast ? { minute: 0, ...forecast.forecast } : null);
+  const before = points[0] || lineupForecast(forecast) || forecast?.forecast;
+  const running =
+    (live?.status || m.status) === "in_play" &&
+    !live?.extraTime &&
+    !live?.shootout;
   const pct = (x) => (x == null ? null : round(x * 100, 0));
+  const hasScore =
+    Number.isFinite(m.score_home) && Number.isFinite(m.score_away);
   const homeId = m.home_team?.id,
     awayId = m.away_team?.id;
   const xg = table.find((s) => s.key === "expected_goals");
@@ -508,13 +540,13 @@ export function buildMatchReport(
         id: homeId,
         name: m.home_team?.name || null,
         imageUrl: m.home_team?.image_url || null,
-        score: num(m.score_home),
+        score: hasScore ? m.score_home : null,
       },
       away: {
         id: awayId,
         name: m.away_team?.name || null,
         imageUrl: m.away_team?.image_url || null,
-        score: num(m.score_away),
+        score: hasScore ? m.score_away : null,
       },
     },
     stats: table,
@@ -525,6 +557,7 @@ export function buildMatchReport(
       [...rows]
         .filter((r) => r.grade != null)
         .sort((a, b) => b.grade - a.grade)[0] || null,
+    labels: reportPercentages(before),
     before: before
       ? {
           home: pct(before.home),
@@ -536,6 +569,7 @@ export function buildMatchReport(
     events: (live?.events || []).map((e) => ({
       minute: e.minute,
       added: e.added || 0,
+      plotMinute: running ? regulationMinute(e.minute, e.added) : e.minute,
       kind: e.kind,
       side: e.side,
     })),

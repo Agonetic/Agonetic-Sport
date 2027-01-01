@@ -62,7 +62,6 @@ test("GH150-a/b: transport negotiates Brotli (q=5) over gzip, falls back per q-v
 });
 
 test("GH144-a: over-limit base64 payload triggers 502", async () => {
-  // Over-limit base64 payload still triggers 502.
   const huge = Buffer.alloc(5 * 1024 * 1024, 0x41); // 5 MB raw -> ~6.67 MB base64 (> 6 MiB limit)
   const app = adapt(async () => new Response(huge, { status: 200, headers: { "Content-Type": "application/octet-stream" } }));
   const over = await app(event("/api/big"));
@@ -144,6 +143,9 @@ test("GH142-a/b/c: resolveEditions and resolveActor cache non-null ids per read 
   const second = await resolveEditions(readA, { season: "2025/2026", leagueIds: null }, { now: () => now + 10_000 });
   assert.deepEqual(first, { seasonId: 2025, ids: [1, 2] });
   assert.deepEqual(second, first);
+  second.ids.push(3);
+  assert.deepEqual(await resolveEditions(readA, { season: "2025/2026", leagueIds: null }, { now: () => now + 59_999 }),
+    { seasonId: 2025, ids: [1, 2] });
   assert.equal(calls, 1, "second resolveEditions within 60s must hit cache");
 
   // Different read handler never shares cache.
@@ -152,7 +154,7 @@ test("GH142-a/b/c: resolveEditions and resolveActor cache non-null ids per read 
   assert.equal(calls, 2);
 
   // After 60s TTL expires, re-queries DB.
-  await resolveEditions(readA, { season: "2025/2026", leagueIds: null }, { now: () => now + 61_000 });
+  await resolveEditions(readA, { season: "2025/2026", leagueIds: null }, { now: () => now + 60_000 });
   assert.equal(calls, 3, "expired entry must re-query");
 
   // Null seasonId is never cached.

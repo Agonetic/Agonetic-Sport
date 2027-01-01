@@ -58,6 +58,62 @@ test("Recruter keeps the simulator's order, repeats, gaps and reasons, and the s
   assert.ok(!roles.statements.some((sql) => sql.includes("api.team_league_matches")));
 });
 
+test("swaps resolve retired ids without dropping peers when a candidate resolves to the outgoing player", { skip }, async (t) => {
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  try {
+    await db.query(`INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+      VALUES ('player','pitchapi','p_old52a',101,false),('player','pitchapi','p_old52b',102,false)`);
+    const ask = counting(), alias = swap.replace("p_aaaab2", "p_old52b");
+    const live = (await ask(swap + "in=p_aaaab1")).body;
+    await t.test("single", async () => {
+      const single = await ask(alias + "in=p_old52a");
+      assert.equal(single.status, 200);
+      assert.deepEqual(single.body, { ...live, out: { ...live.out, id: "p_old52b" }, in: { ...live.in, id: "p_old52a" } });
+    });
+    await t.test("shortlist", async () => {
+      const { swaps, sheets } = (await ask(alias + "candidates=p_aaaab1,p_old52a,p_zzzzzz,p_old52a")).body;
+      assert.deepEqual(swaps.map(s => s?.in.id), ["p_aaaab1", "p_old52a", undefined, "p_old52a"]);
+      assert.deepEqual(sheets.map(s => s.id), ["p_aaaab1", "p_old52a", "p_old52a"]);
+      assert.deepEqual(swaps[1].estimate, { pointsPerSeason: live.estimate.pointsPerSeason });
+      assert.deepEqual(swaps[3], swaps[1]);
+    });
+    for (const [path, retired] of [[swap, "p_old52b"], [alias, "p_aaaab2"]]) {
+      await t.test("same player via " + retired, async () => {
+        const reply = await ask(path + "candidates=p_aaaab1," + retired);
+        assert.equal(reply.status, 200);
+        assert.equal(reply.body.swaps.length, 2);
+        assert.deepEqual(reply.body.swaps[0].estimate, { pointsPerSeason: live.estimate.pointsPerSeason });
+        assert.equal(reply.body.swaps[1], null);
+        assert.equal((await ask(path + "in=" + retired)).status, 404);
+      });
+    }
+    assert.equal((await ask(swap + "in=p_aaaab2")).status, 400);
+  } finally { await db.end(); }
+});
+
+test("a canceled fixture cannot add a game or an opponent to a swap, a scheduled game still counts", { skip }, async () => {
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  try {
+    const path = swap + "in=p_aaaab1";
+    const before = (await get(path)).body;
+    const inserted = await db.query(`INSERT INTO core.matches(id,competition_season_id,season_id,source,status,
+        home_team_id,away_team_id,match_date,kickoff_at)
+      SELECT 97600 + n,1,2025,'pitchapi','canceled',2,p.team_id,DATE '2025-11-01' + n,
+        TIMESTAMPTZ '2025-11-01 15:00Z' + n * INTERVAL '1 day'
+      FROM (SELECT team_id FROM agg.team_power WHERE season_id=2025 AND scope='clubs' AND team_id>4 LIMIT 1) p,
+        generate_series(1,10) n`);
+    assert.equal(inserted.rowCount, 10);
+    assert.deepEqual((await get(path)).body, before);
+    await db.query("UPDATE core.matches SET status='not_started' WHERE id=97601");
+    assert.equal((await get(path)).body.club.league.matches, before.club.league.matches + 1);
+  } finally {
+    await db.query("DELETE FROM core.matches WHERE id BETWEEN 97601 AND 97610");
+    await db.end();
+  }
+});
+
 test("a corrected price invalidates the group but leaves a single swap's tag alone", { skip }, async () => {
   const base = swap.replace("p_aaaab2", "p_aaaab1");
   const path = base + "candidates=p_aaaab2,p_aaaab3", one = base + "in=p_aaaab2";
@@ -100,7 +156,8 @@ test("twenty candidates read only their profiles and two seasons of totals, with
     const picks = Array.from({ length: 20 }, (_, i) => "p_v00" + (40000 + i * 137));
     const queries = [];
     const read = (sql, args, opts) => {
-      if (sql.includes("api.player_profiles") || sql.includes("api.player_own_totals")) queries.push([sql, args]);
+      if (sql.includes("api.player_profiles") || sql.includes("api.player_own_totals") || sql.includes("api.team_league_matches"))
+        queries.push([sql, args, opts]);
       return context.reader.read(sql, args, opts);
     };
     const handler = createHandler({ read, versions: { strict: true } });
@@ -113,9 +170,9 @@ test("twenty candidates read only their profiles and two seasons of totals, with
     assert.ok(Math.min(...points) < 0 && Math.max(...points) > 0);
     assert.ok(new Set(points).size < points.length);
     assert.equal(sheets.length, 20);
-    assert.equal(queries.length, 2);
-    for (const [sql, args] of queries) {
-      const [report] = await context.reader.read("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, args);
+    assert.equal(queries.length, 3);
+    for (const [sql, args, opts] of queries) {
+      const [report] = await context.reader.read("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, args, opts);
       const root = report["QUERY PLAN"][0].Plan;
       assert.equal(root["Temp Written Blocks"], 0);
       const walk = (n) => [n, ...(n.Plans || []).flatMap(walk)];

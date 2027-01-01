@@ -177,6 +177,22 @@ class NormalizeTest(unittest.TestCase):
         self.assertEqual(out_walk.unknown_paths, set())
         self.assertEqual((row_walk["walking_m"], row_walk["distance_m"]), (4012.0, 12102.0))
 
+    def test_player_distance_uses_explicit_value_then_consistent_component_totals(self):
+        for explicit, running, walking, expected in (
+            (9010, None, None, 9010), (9010, 9020, 9020, 9010), (0, 9020, None, 0),
+            (None, 9010, None, 9010), (None, 9010, 9020, None),
+        ):
+            stats = {
+                "Distance": {"key": "physical_metrics_distance_covered", "stat": {"type": "distance", "value": explicit}},
+                "Running": {"key": "physical_metrics_running", "stat": {"type": "distanceWithPercentage", "value": 3200, "total": running}},
+                "Walking": {"key": "physical_metrics_walking", "stat": {"type": "distanceWithPercentage", "value": 1200, "total": walking}},
+            }
+            for fields in (stats, dict(reversed(stats.items()))):
+                with self.subTest(stats=fields):
+                    player = {"player": P, "team_id": T["id"], "stats": [{"stats": fields}]}
+                    row, = normalize_family("players", [player]).rows["core.player_match_stats"]
+                    self.assertEqual((row["distance_m"], row["running_m"], row["walking_m"]), (expected, 3200, 1200))
+
     def test_official_shot_enums_and_both_team_stat_percentages(self):
         shot = {
             "team_id": T["id"],
@@ -525,10 +541,11 @@ class NewProviderCodesTest(unittest.TestCase):
     def test_own_goal_shot(self):
         from vega.normalize import normalize_family
 
-        batch = normalize_family(
-            "shots",
-            {"periods": [{"period": "SecondHalf", "shots": [{"id": "s_222222", "team_id": "t_111111", "minute": 70, "event_type": "OwnGoal"}]}]},
-        )
-        shot = batch.rows["core.shots"][0]
-        self.assertEqual((shot["outcome"], shot["is_own_goal"]), ("goal", True))
-        self.assertEqual(batch.unknown_paths, set())
+        event = {"id": "s_222222", "team_id": "t_111111", "minute": 70, "event_type": "OwnGoal"}
+        for flags, own in (({}, True), ({"is_own_goal": None}, True), ({"is_own_goal": True}, True),
+                           ({"is_own_goal": False}, False), ({"event_type": "Goal", "is_own_goal": None}, None)):
+            with self.subTest(flags=flags):
+                batch = normalize_family("shots", {"periods": [{"period": "SecondHalf", "shots": [event | flags]}]})
+                shot = batch.rows["core.shots"][0]
+                self.assertEqual((shot["outcome"], shot["is_own_goal"]), ("goal", own))
+                self.assertEqual(batch.unknown_paths, set())

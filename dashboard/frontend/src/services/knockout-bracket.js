@@ -10,14 +10,7 @@ const STAGES = [
   { key: "final", label: "Finale" },
 ];
 
-const STAGE_ORDER = [
-  "round64",
-  "round32",
-  "round16",
-  "quarter",
-  "semi",
-  "final",
-];
+const STAGE_ORDER = STAGES.map((stage) => stage.key);
 const STAGE_ROUND_NAME = {
   round64: "1/32",
   round32: "1/16",
@@ -51,63 +44,26 @@ function matchExactKnockoutStage(name) {
 const KNOWN_BRACKET_PREFIX =
   /^(?:apertura|clausura|(?:(?:eastern|western)\s+)?conference|promotion(?: play ?offs?)?|relegation(?: play ?outs?| play ?offs?)?|play ?offs?|play ?outs?|championship|finals?)$/i;
 
+const BRACKET_PREFIXES = [
+  /^(.+?)(?:\s+[-–—]\s+|\s*:\s*)(.+)$/, // "Promotion Play-offs - Semi-final", "Play-offs: Final"
+  /^(.+?)\s+(1\/32|1\/16|1\/8|1\/4|1\/2|round of (?:64|32|16)|quarter[- ]?finals?|semi[- ]?finals?|grand[- ]?final|final|finale)$/i, // "Apertura Final"
+  /^([a-zA-Z ]+?)[-–—](.+)$/, // Compact dash after a name, never "1/4-final".
+];
+
+const roundWords = (value) =>
+  normalizeText(value).replace(/[-–—]/g, " ").replace(/\s+/g, " ").trim();
+
 function parsePrefixedKnockout(value) {
   const raw = String(value ?? "").trim();
   if (!raw) return null;
-  const full = normalizeText(raw)
-    .replace(/[-–—]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  // Ordinary hyphenated round names like "Semi-final" or "Quarter-final" are unprefixed stages.
-  const exact = matchExactKnockoutStage(full);
+  // Ordinary hyphenated round names like "Semi-final" are unprefixed stages.
+  const exact = matchExactKnockoutStage(roundWords(raw));
   if (exact) return { stage: exact, prefix: "" };
-  // Spaced separator or colon ("Apertura - Quarter-finals", "Promotion Play-offs - Semi-final", "Play-offs: Final").
-  const sep = /^(.+?)(?:\s+[-–—]\s+|\s*:\s*)(.+)$/.exec(raw);
-  if (sep) {
-    const normPrefix = normalizeText(sep[1])
-      .replace(/[-–—]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    const suffix = normalizeText(sep[2])
-      .replace(/[-–—]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    const stage = KNOWN_BRACKET_PREFIX.test(normPrefix)
-      ? matchExactKnockoutStage(suffix)
-      : null;
-    if (stage) return { stage, prefix: sep[1].trim() };
-  }
-  // Space-separated known prefix + stage ("Apertura Final", "Apertura Semi-final", "Promotion Play-offs Final").
-  const spaced =
-    /^(.+?)\s+(1\/32|1\/16|1\/8|1\/4|1\/2|round of (?:64|32|16)|quarter[- ]?finals?|semi[- ]?finals?|grand[- ]?final|final|finale)$/i.exec(
-      raw,
-    );
-  if (spaced) {
-    const normPrefix = normalizeText(spaced[1])
-      .replace(/[-–—]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    const suffix = normalizeText(spaced[2])
-      .replace(/[-–—]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    const stage = KNOWN_BRACKET_PREFIX.test(normPrefix)
-      ? matchExactKnockoutStage(suffix)
-      : null;
-    if (stage) return { stage, prefix: spaced[1].trim() };
-  }
-  // Unspaced dash separator only when the left side is a known bracket prefix (rejects "1/4-final", "Qualifying-Final").
-  const compactSep = /^([a-zA-Z ]+?)[-–—](.+)$/.exec(raw);
-  if (compactSep) {
-    const normPrefix = normalizeText(compactSep[1]).replace(/\s+/g, " ").trim();
-    const suffix = normalizeText(compactSep[2])
-      .replace(/[-–—]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    const stage = KNOWN_BRACKET_PREFIX.test(normPrefix)
-      ? matchExactKnockoutStage(suffix)
-      : null;
-    if (stage) return { stage, prefix: compactSep[1].trim() };
+  for (const pattern of BRACKET_PREFIXES) {
+    const parts = pattern.exec(raw);
+    if (!parts || !KNOWN_BRACKET_PREFIX.test(roundWords(parts[1]))) continue;
+    const stage = matchExactKnockoutStage(roundWords(parts[2]));
+    if (stage) return { stage, prefix: parts[1].trim() };
   }
   return null;
 }
@@ -146,6 +102,7 @@ export function attachNativeMatches(
   matches,
   nativeMatches,
   sameTeam = (a, b) => teamName(a) === teamName(b),
+  { exactDay = false } = {},
 ) {
   const collected = (nativeMatches || []).flatMap((match) => {
     const home = match.home_team || match.home,
@@ -175,7 +132,7 @@ export function attachNativeMatches(
       stage = fixtureStage(match.roundName);
     const found = collected.filter(
       (row) =>
-        Math.abs(row.at - at) <= DAY &&
+        Math.abs(row.at - at) <= (exactDay ? 0 : DAY) &&
         (!stage || !row.stage || stage === row.stage) &&
         ((sameTeam(row.home.name, match.home) &&
           sameTeam(row.away.name, match.away)) ||
@@ -204,98 +161,102 @@ export function attachNativeMatches(
   });
 }
 
+const fixtureOrder = (a, b) =>
+  dateOrder({ date: a.date, key: a.id }, { date: b.date, key: b.id });
+const gameOrder = (a, b) => fixtureOrder(a.match, b.match);
+const nativeRound = (match, rounds) =>
+  rounds?.[match.id]?.name ?? String(match.round_name ?? "").trim();
+function nativeGame(match) {
+  const home = match.home_team || match.home,
+    away = match.away_team || match.away;
+  return { match, home, away, a: teamKey(home), b: teamKey(away) };
+}
+const images = ({ home, away }) => ({
+  homeImage: home.image_url || home.imageUrl,
+  awayImage: away.image_url || away.imageUrl,
+});
+const turn = (pair, swap) => (pair && swap ? [pair[1], pair[0]] : pair);
+const shootout = ({ match, a }, firstHome) =>
+  turn(
+    scorePair(match.score_penalty_home, match.score_penalty_away),
+    a !== firstHome,
+  );
+
+function nativeLeg(game, firstHome = game.a, showPenalties = true) {
+  const { match, home, away, a } = game;
+  const finished = match.status === "finished" || match.finished === true;
+  return {
+    id: match.id,
+    date: match.date || "",
+    home: home.name,
+    away: away.name,
+    score: finished
+      ? turn(
+          scorePair(
+            match.score_home ?? home.score,
+            match.score_away ?? away.score,
+          ),
+          a !== firstHome,
+        )
+      : null,
+    ...(showPenalties && {
+      penalties: finished ? shootout(game, firstHome) : null,
+    }),
+    status: finished ? "finished" : "scheduled",
+  };
+}
+
+function aggregate(legs) {
+  if (!legs.every((leg) => leg.status === "finished" && leg.score)) return null;
+  return legs.reduce(
+    (sum, leg) => [sum[0] + leg.score[0], sum[1] + leg.score[1]],
+    [0, 0],
+  );
+}
+
+const winningPair = ({ score, penalties }) =>
+  penalties && penalties[0] !== penalties[1] ? penalties : score;
+
 /** Combine both legs of a European tie, always scoring in the displayed team order. */
 export function nativeKnockoutMatches(matches, rounds) {
   const ties = new Map();
   for (const match of matches || []) {
-    const roundName =
-      rounds?.[match.id]?.name ??
-      (match.round_name != null ? String(match.round_name).trim() : "");
+    const roundName = nativeRound(match, rounds);
     const stage = knockoutStage(roundName);
-    const home = match.home_team || match.home,
-      away = match.away_team || match.away;
-    if (!stage || !home?.name || !away?.name) continue;
-    const a = teamKey(home),
-      b = teamKey(away);
-    if (!a || !b || a === b) continue;
+    const game = nativeGame(match);
+    const { home, away, a, b } = game;
+    if (!stage || !home?.name || !away?.name || a === b) continue;
     const key = stage + ":" + [a, b].sort().join("|");
     if (!ties.has(key)) ties.set(key, { key, stage, roundName, games: [] });
-    ties.get(key).games.push({ match, home, away, a, b });
+    ties.get(key).games.push(game);
   }
-  return [...ties.values()].flatMap((tie) => {
-    const games = tie.games.sort((a, b) =>
-      dateOrder(
-        { date: a.match.date, key: a.match.id },
-        { date: b.match.date, key: b.match.id },
-      ),
-    );
+  return [...ties.values()].flatMap(({ key, stage, roundName, games }) => {
     if (games.length > 2) return [];
-    const first = games[0],
-      firstHome = first.a;
-    const legs = games.map(({ match, home, away, a }) => {
-      const finished = match.status === "finished" || match.finished === true;
-      const raw = finished
-        ? scorePair(
-            match.score_home ?? home.score,
-            match.score_away ?? away.score,
-          )
-        : null;
-      const score = raw && a !== firstHome ? [raw[1], raw[0]] : raw;
-      return {
-        id: match.id,
-        date: match.date || "",
-        home: home.name,
-        away: away.name,
-        score,
-        status: finished ? "finished" : "scheduled",
-      };
-    });
-    const complete =
-      legs.every((leg) => leg.status === "finished" && leg.score) &&
-      (tie.stage === "final" ? legs.length === 1 : legs.length === 2);
-    const score = complete
-      ? legs.reduce(
-          (sum, leg) => [sum[0] + leg.score[0], sum[1] + leg.score[1]],
-          [0, 0],
-        )
-      : null;
-    const decider = games.at(-1);
-    const rawPen = decider
-      ? scorePair(
-          decider.match.score_penalty_home,
-          decider.match.score_penalty_away,
-        )
-      : null;
-    const penalties =
-      complete && rawPen
-        ? decider.a !== firstHome
-          ? [rawPen[1], rawPen[0]]
-          : rawPen
-        : null;
+    games.sort(gameOrder);
+    const first = games[0];
+    const legs = games.map((game) => nativeLeg(game, first.a, false));
+    const final = stage === "final";
+    const score = legs.length === (final ? 1 : 2) ? aggregate(legs) : null;
     return [
       {
-        key: tie.key,
-        id: tie.stage === "final" && legs.length === 1 ? legs[0].id : null,
-        date: first.match.date || "",
+        key,
+        id: final && legs.length === 1 ? legs[0].id : null,
+        date: legs[0].date,
         home: first.home.name,
         away: first.away.name,
-        homeImage: first.home.image_url || first.home.imageUrl,
-        awayImage: first.away.image_url || first.away.imageUrl,
-        roundName: tie.roundName,
+        ...images(first),
+        roundName,
         score,
-        penalties,
-        status: complete ? "finished" : "scheduled",
-        legs: tie.stage === "final" ? [] : legs,
+        penalties: score ? shootout(games.at(-1), first.a) : null,
+        status: score ? "finished" : "scheduled",
+        legs: final ? [] : legs,
       },
     ];
   });
 }
 
 function winner(match) {
-  const pair =
-    match.penalties && match.penalties[0] !== match.penalties[1]
-      ? match.penalties
-      : match.score;
+  const pair = winningPair(match);
   if (!pair || pair[0] === pair[1]) return null;
   return teamName(pair[0] > pair[1] ? match.home : match.away);
 }
@@ -348,15 +309,14 @@ export function mergeCupReplays(matches) {
     );
     if (!first) continue;
     const swapped = teamName(first.home) !== teamName(match.home);
-    const turn = (pair) => (pair && swapped ? [pair[1], pair[0]] : pair);
     replays.set(first.key, {
       ...first,
       key: match.key,
       id: match.id,
       number: match.number,
       date: match.date,
-      score: turn(match.score),
-      penalties: turn(match.penalties),
+      score: turn(match.score, swapped),
+      penalties: turn(match.penalties, swapped),
       status: match.status,
       notes: [...new Set([...(match.notes || []), "match rejoué"])],
       replayOf: { id: first.id, date: first.date, score: first.score },
@@ -401,7 +361,7 @@ export function buildKnockoutBracket(matches) {
     groups.set(STAGES[firstNamed - 1].key, unnamed);
   let rounds = STAGES.filter((stage) => groups.has(stage.key)).map((stage) => ({
     ...stage,
-    matches: [...groups.get(stage.key)].sort(dateOrder),
+    matches: groups.get(stage.key).sort(dateOrder),
   }));
   let preliminary = null;
   const isUefaPlayoff =
@@ -413,7 +373,6 @@ export function buildKnockoutBracket(matches) {
   const isDomesticPlayIn = (() => {
     if (
       rounds.length <= 1 ||
-      rounds[0].key === "final" ||
       rounds[0].matches.length > rounds[1].matches.length
     ) {
       return false;
@@ -426,7 +385,6 @@ export function buildKnockoutBracket(matches) {
     const r1RawNames = rounds[1].matches
       .flatMap((m) => [m.home, m.away])
       .filter(Boolean);
-    const r1Teams = new Set(r1RawNames.map((n) => teamName(n)).filter(Boolean));
     let advancing = 0,
       realByes = 0;
     for (const raw of r1RawNames) {
@@ -449,10 +407,7 @@ export function buildKnockoutBracket(matches) {
     preliminary = { ...rounds[0], label: "Barrages" };
     rounds = rounds.slice(1);
   }
-  const ordered = rounds.map((round) => ({
-    ...round,
-    matches: [...round.matches],
-  }));
+  const ordered = rounds.map((round) => ({ ...round }));
   let connected = ordered.length > 1;
   for (let index = ordered.length - 1; connected && index > 0; index--) {
     const current = ordered[index].matches,
@@ -485,9 +440,7 @@ export function buildKnockoutBracket(matches) {
   };
 }
 
-export function bracketWinner(match) {
-  return winner(match);
-}
+export { winner as bracketWinner };
 
 /**
  * The bracket as two halves towards its final: per round, its first half on the left and its second on the right, in
@@ -548,7 +501,7 @@ export function combineCupLegs(matches) {
     if (!stage || stage === "final" || stage === "third") continue;
     const names = [teamName(match.home), teamName(match.away)];
     if (!names[0] || !names[1] || names[0] === names[1]) continue;
-    const key = stage + ":" + [...names].sort().join("|");
+    const key = stage + ":" + names.sort().join("|");
     const rows = groups.get(key) || [];
     rows.push(match);
     groups.set(key, rows);
@@ -557,7 +510,7 @@ export function combineCupLegs(matches) {
     omitted = new Set();
   for (const rows of groups.values()) {
     if (rows.length !== 2) continue;
-    const [first, second] = [...rows].sort(dateOrder);
+    const [first, second] = rows.sort(dateOrder);
     if (
       !first.date ||
       !second.date ||
@@ -572,31 +525,17 @@ export function combineCupLegs(matches) {
       home: match.home,
       away: match.away,
       status: match.status,
-      score: match.score
-        ? index === 1
-          ? [match.score[1], match.score[0]]
-          : match.score
-        : null,
+      score: turn(match.score, index === 1) || null,
     }));
-    const complete = legs.every(
-      (leg) => leg.status === "finished" && leg.score,
-    );
-    const score = complete
-      ? legs.reduce(
-          (sum, leg) => [sum[0] + leg.score[0], sum[1] + leg.score[1]],
-          [0, 0],
-        )
-      : null;
-    const penalties = second.penalties
-      ? [second.penalties[1], second.penalties[0]]
-      : null;
+    const score = aggregate(legs);
+    const penalties = turn(second.penalties, true) || null;
     replacements.set(first.key, {
       ...first,
       id: null,
       score,
       penalties,
       legs,
-      status: complete ? "finished" : "scheduled",
+      status: score ? "finished" : "scheduled",
     });
     omitted.add(second.key);
   }
@@ -608,33 +547,16 @@ export function combineCupLegs(matches) {
 /** Preserve individual games when a newly discovered cup has no leg format. */
 export function nativeSingleKnockoutMatches(matches, rounds) {
   return (matches || []).flatMap((match) => {
-    const roundName =
-      rounds?.[match.id]?.name ??
-      (match.round_name != null ? String(match.round_name).trim() : "");
-    const home = match.home_team || match.home,
-      away = match.away_team || match.away;
-    if (!knockoutStage(roundName) || !home?.name || !away?.name) return [];
-    const finished = match.status === "finished" || match.finished === true;
+    const roundName = nativeRound(match, rounds);
+    const game = nativeGame(match);
+    if (!knockoutStage(roundName) || !game.home?.name || !game.away?.name)
+      return [];
     return [
       {
         key: "native:" + match.id,
-        id: match.id,
-        date: match.date || "",
-        home: home.name,
-        away: away.name,
-        homeImage: home.image_url || home.imageUrl,
-        awayImage: away.image_url || away.imageUrl,
+        ...nativeLeg(game),
+        ...images(game),
         roundName,
-        score: finished
-          ? scorePair(
-              match.score_home ?? home.score,
-              match.score_away ?? away.score,
-            )
-          : null,
-        penalties: finished
-          ? scorePair(match.score_penalty_home, match.score_penalty_away)
-          : null,
-        status: finished ? "finished" : "scheduled",
       },
     ];
   });
@@ -648,11 +570,7 @@ const PLACEHOLDER_RE = /^(?:winner|loser|vainqueur|tbd|tbc|bye)\b/i;
 const REGULAR_ROUND_RE =
   /^(?:\d+|(?:round|matchday|journ[eé]e|spieltag|giornata|jornada)\s*\d+)$/i;
 
-const roundOf = (match, rounds) =>
-  String(
-    rounds?.[match.id]?.name ??
-      (match.round_name != null ? match.round_name : ""),
-  ).trim();
+const roundOf = (match, rounds) => String(nativeRound(match, rounds)).trim();
 
 const isPlaceholderName = (name) => {
   const text = String(name ?? "").trim();
@@ -691,7 +609,7 @@ function dedupeDomesticMatches(matches, rounds) {
     if (!home?.name || !away?.name) continue;
     const a = teamKey(home),
       b = teamKey(away);
-    if (!a || !b || a === b) continue;
+    if (a === b) continue;
     const day = String(match.date || "").slice(0, 10);
     const slot = day ? `${day}|${[a, b].sort().join("|")}` : `id:${match.id}`;
     const prev = bySlot.get(slot);
@@ -700,149 +618,60 @@ function dedupeDomesticMatches(matches, rounds) {
   return [...bySlot.values()];
 }
 
-function gameWinnerSide(match, aKey, firstHome) {
-  const finished = match.status === "finished" || match.finished === true;
-  if (!finished) return null;
-  const home = match.home_team || match.home,
-    away = match.away_team || match.away;
-  const raw = scorePair(
-    match.score_home ?? home?.score,
-    match.score_away ?? away?.score,
-  );
-  if (!raw) return null;
-  const score = aKey !== firstHome ? [raw[1], raw[0]] : raw;
-  const rawPen = scorePair(match.score_penalty_home, match.score_penalty_away);
-  const pen = rawPen
-    ? aKey !== firstHome
-      ? [rawPen[1], rawPen[0]]
-      : rawPen
-    : null;
-  const pair = pen && pen[0] !== pen[1] ? pen : score;
-  if (pair[0] === pair[1]) return null;
-  return pair[0] > pair[1] ? 0 : 1;
-}
-
-/** Combine 1-leg, 2-leg, or Best-of-3 domestic playoff tie into one KnockoutBracket match record. */
+/** Score in first-leg team order, even when the deciding game or shoot-out has the sides reversed. */
 function buildDomesticTie(
   key,
   stage,
-  roundName,
-  rawGames,
-  { isSeries = false } = {},
+  games,
+  { competitionId, isSeries = false } = {},
 ) {
-  const games = [...rawGames].sort((x, y) =>
-    dateOrder(
-      { date: x.match.date, key: x.match.id },
-      { date: y.match.date, key: y.match.id },
-    ),
-  );
-  if (!games.length || games.length > 3) return null;
-  const first = games[0],
-    firstHome = first.a;
-  const legs = games.map(({ match, home, away, a }) => {
-    const finished = match.status === "finished" || match.finished === true;
-    const raw = finished
-      ? scorePair(
-          match.score_home ?? home.score,
-          match.score_away ?? away.score,
-        )
-      : null;
-    const score = raw && a !== firstHome ? [raw[1], raw[0]] : raw;
-    const rawPen = finished
-      ? scorePair(match.score_penalty_home, match.score_penalty_away)
-      : null;
-    const penalties =
-      rawPen && a !== firstHome ? [rawPen[1], rawPen[0]] : rawPen;
-    return {
-      id: match.id,
-      date: match.date || "",
-      home: home.name,
-      away: away.name,
-      score,
-      penalties,
-      status: finished ? "finished" : "scheduled",
-    };
-  });
-
-  if (games.length === 1 && !isSeries) {
-    const leg = legs[0];
-    return {
-      key,
-      id: leg.id,
-      date: leg.date,
-      home: first.home.name,
-      away: first.away.name,
-      homeImage: first.home.image_url || first.home.imageUrl,
-      awayImage: first.away.image_url || first.away.imageUrl,
-      roundName: STAGE_ROUND_NAME[stage] || roundName,
-      score: leg.score,
-      penalties: leg.penalties,
-      status: leg.status,
-      legs: [],
-    };
-  }
-
-  const series = games.length === 3 || isSeries;
-  if (series) {
-    const wins = [0, 0];
-    for (const g of games) {
-      const side = gameWinnerSide(g.match, g.a, firstHome);
-      if (side === 0) wins[0]++;
-      else if (side === 1) wins[1]++;
-    }
-    const decided = wins[0] >= 2 || wins[1] >= 2;
-    const allFinished = legs.every((l) => l.status === "finished");
-    const complete =
-      decided || (games.length >= 3 && allFinished && wins[0] !== wins[1]);
-    // Drop unplayed Game 3s once a Best-of-3 series is already decided (e.g. 2-0 sweep in MLS Round 1).
-    const shownLegs = decided
-      ? legs.filter((l) => l.status === "finished")
-      : legs;
-    return {
-      key,
-      id: null,
-      date: first.match.date || "",
-      home: first.home.name,
-      away: first.away.name,
-      homeImage: first.home.image_url || first.home.imageUrl,
-      awayImage: first.away.image_url || first.away.imageUrl,
-      roundName: STAGE_ROUND_NAME[stage] || roundName,
-      score: complete ? wins : null,
-      penalties: null,
-      status: complete ? "finished" : "scheduled",
-      legs: shownLegs,
-      seriesFormat: "bo3",
-    };
-  }
-
-  // Standard 2-legged tie (including 2-legged finals like Serie B & Austrian Bundesliga).
-  const complete =
-    legs.length === 2 && legs.every((l) => l.status === "finished" && l.score);
-  const score = complete
-    ? legs.reduce(
-        (sum, l) => [sum[0] + l.score[0], sum[1] + l.score[1]],
-        [0, 0],
-      )
-    : null;
-  const deciderPen = complete ? legs.at(-1)?.penalties || null : null;
-  return {
+  if (games.length > 3) return null;
+  games.sort(gameOrder);
+  const first = games[0];
+  const legs = games.map((game) => nativeLeg(game, first.a));
+  const leg = legs[0];
+  const tie = {
     key,
     id: null,
-    date: first.match.date || "",
-    home: first.home.name,
-    away: first.away.name,
-    homeImage: first.home.image_url || first.home.imageUrl,
-    awayImage: first.away.image_url || first.away.imageUrl,
-    roundName: STAGE_ROUND_NAME[stage] || roundName,
-    score,
-    penalties: deciderPen,
-    status: complete ? "finished" : "scheduled",
+    date: leg.date,
+    home: leg.home,
+    away: leg.away,
+    ...images(first),
+    roundName: STAGE_ROUND_NAME[stage],
     legs,
   };
+  // MLS adopted best-of-three in the first round in 2023.
+  const series =
+    games.length === 3 ||
+    isSeries ||
+    (competitionId === "l_0eg6C9" &&
+      stage === "round16" &&
+      (!leg.date || leg.date >= "2023"));
+  if (!series) {
+    if (legs.length === 1) return { ...tie, ...leg, legs: [] };
+    const score = aggregate(legs);
+    return {
+      ...tie,
+      score,
+      penalties: score ? legs.at(-1).penalties : null,
+      status: score ? "finished" : "scheduled",
+    };
+  }
+  const wins = [0, 0];
+  for (const game of legs) {
+    const pair = game.score && winningPair(game);
+    if (pair && pair[0] !== pair[1]) wins[pair[0] > pair[1] ? 0 : 1]++;
+  }
+  const decided = wins.some((n) => n >= 2);
+  return {
+    ...tie,
+    score: decided ? wins : null,
+    penalties: null,
+    status: decided ? "finished" : "scheduled",
+    legs: decided ? legs.filter((g) => g.status === "finished") : legs,
+    seriesFormat: "bo3",
+  };
 }
-
-// Domestic leagues whose specific knockout stage uses Best-of-3 series (even if all ties finish 2-0 with no Game 3).
-const BEST_OF_THREE_STAGES = { l_0eg6C9: new Set(["round16"]) };
 
 /**
  * Reconstruct a verified post-regular elimination tree when a league's playoffs carry no round_name
@@ -851,11 +680,7 @@ const BEST_OF_THREE_STAGES = { l_0eg6C9: new Set(["round16"]) };
  * at most ONE club from any tie in wave w-1 may advance into wave w.
  */
 function reconstructUnlabelledPlayoffTies(cleanMatches, rounds, options = {}) {
-  const dated = cleanMatches
-    .filter((m) => m.date)
-    .sort((a, b) =>
-      dateOrder({ date: a.date, key: a.id }, { date: b.date, key: b.id }),
-    );
+  const dated = cleanMatches.filter((m) => m.date).sort(fixtureOrder);
   if (!dated.length) return [];
 
   let candidates = [];
@@ -932,9 +757,7 @@ function reconstructUnlabelledPlayoffTies(cleanMatches, rounds, options = {}) {
         const cutoff = noon(placeholders[0].date) - 21 * DAY;
         candidates = dated.filter((m) => noon(m.date) >= cutoff);
       } else if (
-        regularCount != null &&
         regularCount >= 24 &&
-        teamCount >= 4 &&
         dated.length < (teamCount * regularCount) / 2 &&
         dated.every((m) => m.status === "finished" || m.finished === true)
       ) {
@@ -989,7 +812,7 @@ function reconstructUnlabelledPlayoffTies(cleanMatches, rounds, options = {}) {
       lastDate: m.date,
     });
   }
-  if (!ties.length || ties.some((t) => t.games.length > 3)) return [];
+  if (ties.some((t) => t.games.length > 3)) return [];
 
   // 2) Assign topological elimination depth from the end backwards on real-team ties:
   //    depth(T) = 0 if no later tie shares a club with T, else 1 + max(depth(later)).
@@ -1087,15 +910,12 @@ function reconstructUnlabelledPlayoffTies(cleanMatches, rounds, options = {}) {
   }
 
   const waves = byDepth.filter((w) => w.length > 0);
-  if (!waves.length) return [];
-  // Reject a stray single 1-leg unlabelled postponed match after J34; require >= 2 legs or a placeholder tie for 1-wave brackets.
-  if (waves.length === 1) {
-    if (
-      waves[0].length !== 1 ||
-      (waves[0][0].games.length < 2 && !waves[0][0].placeholder)
-    )
-      return [];
-  }
+  // A single postponed fixture after the last regular round cannot prove a playoff.
+  if (
+    waves.length === 1 &&
+    (waves[0].length !== 1 || waves[0][0].games.length < 2)
+  )
+    return [];
 
   // Allow an initial play-in / Wild Card wave (e.g. MLS 2 Wild Card ties feeding into 8 Round-1 ties).
   let playInWave = null;
@@ -1143,29 +963,21 @@ function reconstructUnlabelledPlayoffTies(cleanMatches, rounds, options = {}) {
   if (playInWave && startIdx > 0) {
     const playInStage = STAGE_ORDER[startIdx - 1];
     for (const tie of playInWave) {
-      const built = buildDomesticTie(
-        `dom:playin:${tie.pairKey}`,
-        playInStage,
-        STAGE_ROUND_NAME[playInStage],
-        tie.games,
+      result.push(
+        buildDomesticTie(`dom:playin:${tie.pairKey}`, playInStage, tie.games),
       );
-      if (built) result.push(built);
     }
   }
-  const bo3Stages = BEST_OF_THREE_STAGES[options.competitionId];
   mainWaves.forEach((wave, wi) => {
     const stage = STAGE_ORDER[startIdx + wi];
-    const isSeries =
-      Boolean(bo3Stages?.has(stage)) || wave.some((t) => t.games.length === 3);
+    const isSeries = wave.some((t) => t.games.length === 3);
     for (const tie of wave) {
-      const built = buildDomesticTie(
-        `dom:${stage}:${tie.pairKey}`,
-        stage,
-        STAGE_ROUND_NAME[stage],
-        tie.games,
-        { isSeries },
+      result.push(
+        buildDomesticTie(`dom:${stage}:${tie.pairKey}`, stage, tie.games, {
+          isSeries,
+          competitionId: options.competitionId,
+        }),
       );
-      if (built) result.push(built);
     }
   });
   if (partialPreviewFallback && !buildKnockoutBracket(result).connected)
@@ -1173,49 +985,60 @@ function reconstructUnlabelledPlayoffTies(cleanMatches, rounds, options = {}) {
   return result;
 }
 
+function byPrefix(items) {
+  const groups = new Map();
+  for (const it of items) {
+    if (!groups.has(it.prefix)) groups.set(it.prefix, []);
+    groups.get(it.prefix).push(it);
+  }
+  return groups;
+}
+
+/** Inference keeps undated games with their named run. Assembly separates them at unknown gaps. */
+function chronologicalRuns(items, keepUndated = false) {
+  const runs = [];
+  for (const it of items.sort(gameOrder)) {
+    const current = runs.at(-1);
+    const prev = current?.at(-1).match.date;
+    const date = it.match.date;
+    if (
+      !current ||
+      ((!keepUndated || (prev && date)) && dayDiff(prev, date) >= 45)
+    )
+      runs.push([it]);
+    else current.push(it);
+  }
+  return runs;
+}
+
+/** One tie for each pair of clubs in the same round of this run or named bracket. */
+function namedTies(scope, items, competitionId) {
+  const groups = new Map();
+  for (const it of items) {
+    const key = `dom:${scope}:${it.stage}:${[it.a, it.b].sort().join("|")}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(it);
+  }
+  const ties = [];
+  for (const [key, games] of groups) {
+    const tie = buildDomesticTie(key, games[0].stage, games, { competitionId });
+    if (tie) ties.push(tie);
+  }
+  return ties;
+}
+
 /** Attach unlabelled playoff matches (e.g. Championship 2nd SF, Liga MX 2nd SF & return legs)
  *  locally within each named knockout run (scoped by prefix and chronological window). */
 function attachUnlabelledPlayoffMatches(namedItems, cleanMatches, rounds) {
-  if (!namedItems.length) return namedItems;
-
-  // Group named items into independent runs by (prefix, < 45-day gap) so Apertura & Clausura never interfere.
-  const byPrefix = new Map();
-  for (const it of namedItems) {
-    const pk = it.prefix || "";
-    if (!byPrefix.has(pk)) byPrefix.set(pk, []);
-    byPrefix.get(pk).push(it);
-  }
-  const runs = [];
-  for (const [prefix, items] of byPrefix.entries()) {
-    const sorted = [...items].sort((x, y) =>
-      dateOrder(
-        { date: x.match.date, key: x.match.id },
-        { date: y.match.date, key: y.match.id },
-      ),
-    );
-    let cur = [];
-    for (const it of sorted) {
-      const prev = cur.at(-1);
-      if (
-        prev &&
-        prev.match.date &&
-        it.match.date &&
-        dayDiff(prev.match.date, it.match.date) >= 45
-      ) {
-        runs.push({ prefix, items: cur });
-        cur = [it];
-      } else {
-        cur.push(it);
-      }
-    }
-    if (cur.length) runs.push({ prefix, items: cur });
-  }
-
+  const runs = [...byPrefix(namedItems).values()].flatMap((items) =>
+    chronologicalRuns(items, true),
+  );
   const namedIds = new Set(namedItems.map((it) => it.match.id));
   const usedExtraIds = new Set();
   const allExtra = [];
 
-  for (const { prefix, items } of runs) {
+  for (const items of runs) {
+    const prefix = items[0].prefix;
     const dated = items
       .map((it) => it.match.date)
       .filter(Boolean)
@@ -1226,13 +1049,14 @@ function attachUnlabelledPlayoffMatches(namedItems, cleanMatches, rounds) {
 
     const stageByTeam = new Map();
     const stageWindows = new Map();
-    for (const it of items) {
-      const a = teamKey(it.home),
-        b = teamKey(it.away);
-      for (const tk of [a, b]) {
-        if (!stageByTeam.has(tk)) stageByTeam.set(tk, new Set());
-        stageByTeam.get(tk).add(it.stage);
+    function recordStage({ a, b, stage }) {
+      for (const team of [a, b]) {
+        if (!stageByTeam.has(team)) stageByTeam.set(team, new Set());
+        stageByTeam.get(team).add(stage);
       }
+    }
+    for (const it of items) {
+      recordStage(it);
       const d = it.match.date || "";
       if (d) {
         const w = stageWindows.get(it.stage) || { min: d, max: d };
@@ -1254,39 +1078,30 @@ function attachUnlabelledPlayoffMatches(namedItems, cleanMatches, rounds) {
         const t = noon(m.date);
         return Number.isFinite(t) && t >= minNoon && t <= maxNoon;
       })
-      .sort((a, b) =>
-        dateOrder({ date: a.date, key: a.id }, { date: b.date, key: b.id }),
-      );
+      .sort(fixtureOrder);
 
     const runExtra = [];
     for (const m of unlabelled) {
-      const home = m.home_team || m.home,
-        away = m.away_team || m.away;
-      const a = teamKey(home),
-        b = teamKey(away);
+      const game = nativeGame(m);
+      const { a, b } = game;
+      const attach = (stage) => {
+        const item = { ...game, stage, prefix };
+        runExtra.push(item);
+        usedExtraIds.add(m.id);
+        recordStage(item);
+      };
       const stagesA = stageByTeam.get(a),
         stagesB = stageByTeam.get(b);
       if (!stagesA && !stagesB) continue;
 
       // 1) If this exact pair already exists in a named OR previously inferred stage of this run within <= 14 days, attach as its return leg.
-      const samePair = [...items, ...runExtra].find((it) => {
-        const ia = teamKey(it.home),
-          ib = teamKey(it.away);
-        return (
-          ((ia === a && ib === b) || (ia === b && ib === a)) &&
-          dayDiff(it.match.date, m.date) <= 14
-        );
-      });
+      const samePair = [...items, ...runExtra].find(
+        (it) =>
+          ((it.a === a && it.b === b) || (it.a === b && it.b === a)) &&
+          dayDiff(it.match.date, m.date) <= 14,
+      );
       if (samePair) {
-        runExtra.push({
-          match: m,
-          home,
-          away,
-          stage: samePair.stage,
-          prefix: samePair.prefix,
-          roundName: samePair.roundName,
-        });
-        usedExtraIds.add(m.id);
+        attach(samePair.stage);
         continue;
       }
 
@@ -1304,8 +1119,7 @@ function attachUnlabelledPlayoffMatches(namedItems, cleanMatches, rounds) {
             .filter(
               (it) =>
                 it.stage === STAGE_ORDER[maxSharedIdx] &&
-                ([teamKey(it.home), teamKey(it.away)].includes(a) ||
-                  [teamKey(it.home), teamKey(it.away)].includes(b)),
+                (it.a === a || it.a === b || it.b === a || it.b === b),
             )
             .map((it) => noon(it.match.date)),
         );
@@ -1314,17 +1128,7 @@ function attachUnlabelledPlayoffMatches(namedItems, cleanMatches, rounds) {
           noon(m.date) > latestShared &&
           noon(m.date) - latestShared <= 21 * DAY
         ) {
-          runExtra.push({
-            match: m,
-            home,
-            away,
-            stage: nextStage,
-            prefix,
-            roundName: STAGE_ROUND_NAME[nextStage],
-          });
-          usedExtraIds.add(m.id);
-          stageByTeam.get(a)?.add(nextStage);
-          stageByTeam.get(b)?.add(nextStage);
+          attach(nextStage);
           continue;
         }
       }
@@ -1336,7 +1140,7 @@ function attachUnlabelledPlayoffMatches(namedItems, cleanMatches, rounds) {
           .map((s) => STAGE_ORDER.indexOf(s))
           .filter((i) => i > 0),
       );
-      if (Number.isFinite(laterStageIdx) && laterStageIdx > 0) {
+      if (Number.isFinite(laterStageIdx)) {
         const prevStage = STAGE_ORDER[laterStageIdx - 1];
         const win = stageWindows.get(prevStage);
         if (
@@ -1344,19 +1148,7 @@ function attachUnlabelledPlayoffMatches(namedItems, cleanMatches, rounds) {
           noon(m.date) >= noon(win.min) - 5 * DAY &&
           noon(m.date) <= noon(win.max) + 5 * DAY
         ) {
-          runExtra.push({
-            match: m,
-            home,
-            away,
-            stage: prevStage,
-            prefix,
-            roundName: STAGE_ROUND_NAME[prevStage],
-          });
-          usedExtraIds.add(m.id);
-          if (!stageByTeam.has(a)) stageByTeam.set(a, new Set());
-          if (!stageByTeam.has(b)) stageByTeam.set(b, new Set());
-          stageByTeam.get(a).add(prevStage);
-          stageByTeam.get(b).add(prevStage);
+          attach(prevStage);
         }
       }
     }
@@ -1365,64 +1157,20 @@ function attachUnlabelledPlayoffMatches(namedItems, cleanMatches, rounds) {
   return [...namedItems, ...allExtra];
 }
 
-/** Split an unprefixed set of knockout items into chronological runs (gap >= 45 days with overlapping stages)
- *  and disjoint connected components (e.g. Serie B promotion Play-offs vs relegation Play-out). */
-function splitUnprefixedTies(items) {
-  if (!items.length) return [];
-  const sorted = [...items].sort((x, y) =>
-    dateOrder(
-      { date: x.match.date, key: x.match.id },
-      { date: y.match.date, key: y.match.id },
-    ),
-  );
-  // 1) Chronological split on >= 45 day gap when both sides hold a final or repeating stage
-  const chronoRuns = [[]];
-  for (const item of sorted) {
-    const cur = chronoRuns.at(-1);
-    const prev = cur.at(-1);
-    if (prev && dayDiff(prev.match.date, item.match.date) >= 45) {
-      chronoRuns.push([item]);
-    } else {
-      cur.push(item);
-    }
-  }
-
+/** Split unprefixed brackets by gaps of at least 45 days, then by disjoint team sets. */
+function splitUnprefixedTies(items, competitionId) {
+  const chronoRuns = chronologicalRuns(items);
   const out = [];
   chronoRuns.forEach((run, rIdx) => {
-    // Combine into ties first per (stage, pair) inside this run
-    const tiesMap = new Map();
-    for (const it of run) {
-      const a = teamKey(it.home),
-        b = teamKey(it.away);
-      const k = `${it.stage}:${[a, b].sort().join("|")}`;
-      if (!tiesMap.has(k))
-        tiesMap.set(k, {
-          key: `dom:${rIdx}:${k}`,
-          stage: it.stage,
-          roundName: it.roundName,
-          games: [],
-        });
-      tiesMap
-        .get(k)
-        .games.push({ match: it.match, home: it.home, away: it.away, a, b });
-    }
-    const ties = [];
-    for (const t of tiesMap.values()) {
-      const built = buildDomesticTie(t.key, t.stage, t.roundName, t.games);
-      if (built)
-        ties.push({
-          ...built,
-          _stage: t.stage,
-          _teams: [teamName(built.home), teamName(built.away)],
-        });
-    }
+    const ties = namedTies(rIdx, run, competitionId);
     if (!ties.length) return;
-
-    // 2) Connected components split for disjoint brackets (e.g. Serie B promotion Play-offs + relegation Play-out,
+    // Connected components split for disjoint brackets (e.g. Serie B promotion Play-offs + relegation Play-out,
     //    both once finished and while Promotion is still in 1/4+1/2 before its own final is scheduled).
-    const finals = ties.filter((t) => t._stage === "final");
-    const hasNonFinal = ties.some((t) => t._stage !== "final");
-    if (finals.length > 0 && (finals.length > 1 || hasNonFinal)) {
+    const isFinal = (t) => t.roundName === STAGE_ROUND_NAME.final;
+    if (ties.length > 1 && ties.some(isFinal)) {
+      const clubs = new Map(
+        ties.map((t) => [t, [teamName(t.home), teamName(t.away)]]),
+      );
       const visited = new Set();
       const components = [];
       for (const tie of ties) {
@@ -1435,7 +1183,7 @@ function splitUnprefixedTies(items) {
           comp.push(cur);
           for (const other of ties) {
             if (visited.has(other.key)) continue;
-            if (cur._teams.some((tn) => other._teams.includes(tn))) {
+            if (clubs.get(cur).some((tn) => clubs.get(other).includes(tn))) {
               visited.add(other.key);
               queue.push(other);
             }
@@ -1447,33 +1195,29 @@ function splitUnprefixedTies(items) {
         const isRealFinalOnly = (comp) =>
           comp.every(
             (t) =>
-              t._stage === "final" &&
+              isFinal(t) &&
               !isPlaceholderName(t.home) &&
               !isPlaceholderName(t.away),
           );
+        const otherStage = (t) => !isFinal(t);
         const multiStageWithFinal = components.filter(
-          (c) =>
-            c.some((t) => t._stage === "final") &&
-            c.some((t) => t._stage !== "final"),
+          (c) => c.some(isFinal) && c.some(otherStage),
         );
         const standaloneFinals = components.filter(isRealFinalOnly);
-        const hasOtherStages = components.some((c) =>
-          c.some((t) => t._stage !== "final"),
-        );
         if (multiStageWithFinal.length > 1) {
-          const groups = [...components].sort(
+          const groups = components.sort(
             (a, b) => b.length - a.length || dateOrder(a[0], b[0]),
           );
           groups.forEach((comp, ci) => {
             out.push({
               id: `run-${rIdx}-comp-${ci}`,
               label: ci === 0 ? "Play-offs" : "Barrage",
-              matches: comp.map(({ _stage, _teams, ...rest }) => rest),
+              matches: comp,
             });
           });
           return;
         }
-        if (standaloneFinals.length > 0 && hasOtherStages) {
+        if (standaloneFinals.length > 0 && ties.some(otherStage)) {
           const standaloneSet = new Set(standaloneFinals);
           const mainTies = components
             .filter((c) => !standaloneSet.has(c))
@@ -1481,13 +1225,13 @@ function splitUnprefixedTies(items) {
           out.push({
             id: `run-${rIdx}-comp-0`,
             label: "Play-offs",
-            matches: mainTies.map(({ _stage, _teams, ...rest }) => rest),
+            matches: mainTies,
           });
           standaloneFinals.forEach((comp, si) => {
             out.push({
               id: `run-${rIdx}-comp-${si + 1}`,
               label: "Barrage",
-              matches: comp.map(({ _stage, _teams, ...rest }) => rest),
+              matches: comp,
             });
           });
           return;
@@ -1504,7 +1248,7 @@ function splitUnprefixedTies(items) {
     out.push({
       id: `run-${rIdx}`,
       label,
-      matches: ties.map(({ _stage, _teams, ...rest }) => rest),
+      matches: ties,
     });
   });
   return out;
@@ -1519,65 +1263,24 @@ export function domesticPlayoffBrackets(matches, rounds = {}, options = {}) {
   if (!clean.length) return [];
 
   const namedItems = [];
-  for (const m of clean) {
-    const rn = roundOf(m, rounds);
-    const stage = knockoutStage(rn);
-    if (!stage) continue;
-    const home = m.home_team || m.home,
-      away = m.away_team || m.away;
-    namedItems.push({
-      match: m,
-      home,
-      away,
-      stage,
-      prefix: knockoutBracketPrefix(rn),
-      roundName: rn,
-    });
+  for (const match of clean) {
+    const parsed = parsePrefixedKnockout(roundOf(match, rounds));
+    if (parsed) namedItems.push({ ...nativeGame(match), ...parsed });
   }
-
-  if (namedItems.length > 0) {
+  if (namedItems.length) {
     const enriched = attachUnlabelledPlayoffMatches(namedItems, clean, rounds);
-    const byPrefix = new Map();
-    for (const it of enriched) {
-      const pk = it.prefix || "";
-      if (!byPrefix.has(pk)) byPrefix.set(pk, []);
-      byPrefix.get(pk).push(it);
-    }
     const brackets = [];
-    for (const [prefix, items] of byPrefix.entries()) {
+    for (const [prefix, items] of byPrefix(enriched)) {
       if (prefix) {
-        const tiesMap = new Map();
-        for (const it of items) {
-          const a = teamKey(it.home),
-            b = teamKey(it.away);
-          const k = `${it.stage}:${[a, b].sort().join("|")}`;
-          if (!tiesMap.has(k))
-            tiesMap.set(k, {
-              key: `dom:${prefix}:${k}`,
-              stage: it.stage,
-              roundName: it.roundName,
-              games: [],
-            });
-          tiesMap.get(k).games.push({
-            match: it.match,
-            home: it.home,
-            away: it.away,
-            a,
-            b,
-          });
-        }
-        const ties = [...tiesMap.values()]
-          .map((t) => buildDomesticTie(t.key, t.stage, t.roundName, t.games))
-          .filter(Boolean);
+        const ties = namedTies(prefix, items, options.competitionId);
         if (ties.length)
           brackets.push({
             id: normalizeText(prefix) || "playoffs",
             label: prefix,
             matches: ties,
           });
-      } else {
-        brackets.push(...splitUnprefixedTies(items));
-      }
+      } else
+        brackets.push(...splitUnprefixedTies(items, options.competitionId));
     }
     // When one half of a two-tournament season is unprefixed ("Play-offs") and the other is prefixed
     // ("Clausura" or "Apertura", e.g. Argentina 2026), infer the complementary label cleanly.

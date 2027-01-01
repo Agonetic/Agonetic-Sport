@@ -6,7 +6,12 @@ import { ctmcOutcome, outcome, poisson, rates, remaining, timeline, lateShare, e
 
 const MODEL = { profile: [0.13, 0.14, 0.18, 0.16, 0.16, 0.16, 0.07], down: 0.6, up: 1.7 };
 const RHO = -0.03;
-const close = (got, want) => got.forEach((value, i) => assert.ok(Math.abs(value - want[i]) < 5e-7, `${got} != ${want}`));
+function close(got, want) {
+  assert.equal(got.length, want.length);
+  for (const [i, expected] of want.entries()) {
+    assert.ok(Number.isFinite(got[i]) && Math.abs(got[i] - expected) < 5e-7, `[${i}] ${got[i]} != ${expected}`);
+  }
+}
 
 test("the share of goals still to come", () => {
   close([[0, 0], [15, 0], [37.5, 0], [60, 0], [89, 0], [90, 0], [90, 4], [90, 12]].map(([m, a]) => remaining(MODEL.profile, m, a)),

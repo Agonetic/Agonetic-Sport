@@ -61,6 +61,7 @@ test("a complete balanced home-and-away schedule can support a derived table", (
   ];
   assert.equal(hasCompleteHomeAwaySchedule(games), true);
   assert.equal(hasCompleteHomeAwaySchedule([...games, games[0]]), true);
+  assert.equal(hasCompleteHomeAwaySchedule([...games, { ...games[0], home_team: null }]), false);
   assert.equal(hasCompleteHomeAwaySchedule(games.slice(0, 5)), false);
   assert.equal(
     hasCompleteHomeAwaySchedule([...games, game("7", "A", "B", 2, 0)]),
@@ -107,17 +108,15 @@ test("form counts each club's newest valid results independently, ignoring postp
 
 test("D1-D3 a match decided by a ruling counts as its score; one that was not decided does not", () => {
   // Kosovo, 24 December 2026: FC Vushtrria 0-3 KF Ballkani was awarded on 24 October.
-  const club = (id) => ({ id, name: id });
-  const game = (id, home, away, status, score = [null, null]) => ({
-    id, date: "2026-10-24", status, home_team: club(home), away_team: club(away), score_home: score[0], score_away: score[1],
-  });
+  const ruling = (id, home, away, status, [hs, as] = [null, null]) =>
+    game(id, home, away, hs, as, status, "2026-10-24");
   const table = standingsFromFixtures([
-    game("m1", "Vushtrria", "Ballkani", "awarded", [0, 3]),
-    game("m2", "Drita", "Vushtrria", "finished", [1, 0]),
-    game("m3", "Ballkani", "Drita", "awarded"),
-    game("m4", "Ballkani", "Drita", "canceled", [1, 0]),
-    game("m5", "Drita", "Ballkani", "suspended", [1, 1]),
-    game("m1", "Vushtrria", "Ballkani", "not_started"),
+    ruling("m1", "Vushtrria", "Ballkani", "awarded", [0, 3]),
+    ruling("m2", "Drita", "Vushtrria", "finished", [1, 0]),
+    ruling("m3", "Ballkani", "Drita", "awarded"),
+    ruling("m4", "Ballkani", "Drita", "canceled", [1, 0]),
+    ruling("m5", "Drita", "Ballkani", "suspended", [1, 1]),
+    ruling("m1", "Vushtrria", "Ballkani", "not_started"),
   ], { keepLog: true });
   const of = (id) => { const row = table.rows.find((r) => r.id === id); return [row.played, row.wins, row.losses, row.goalsFor, row.goalsAgainst, row.points]; };
   assert.deepEqual(of("Ballkani"), [1, 1, 0, 3, 0, 3]);

@@ -420,15 +420,17 @@ def fit(matches, rho=0.0, state=None):
 # The finished club matches of the PitchAPI editions (forecast.FITTED's), with the home club and the competition: the
 # fit keeps the leagues', as the forecast's coefficients do (FAILURE_MODES.md §97).
 # Uses 90-minute regulation score when available and deterministic ORDER BY m.id for fit_state sampling.
-MATCHES = """
-SELECT m.id, eh.elo_before, ea.elo_before, coalesce(m.is_neutral, false),
-  coalesce(m.home_score_90, m.home_score), coalesce(m.away_score_90, m.away_score), m.home_team_id, cs.competition_id
+_FIT_MATCHES = """
 FROM core.matches m
 JOIN agg.team_elo eh ON eh.match_id = m.id AND eh.team_id = m.home_team_id
 JOIN agg.team_elo ea ON ea.match_id = m.id AND ea.team_id = m.away_team_id
 JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
 JOIN core.teams th ON th.id = m.home_team_id AND th.is_national IS NOT TRUE
-WHERE m.status = 'finished' AND coalesce(m.home_score_90, m.home_score) IS NOT NULL AND coalesce(m.away_score_90, m.away_score) IS NOT NULL
+WHERE m.status = 'finished' AND coalesce(m.home_score_90, m.home_score) IS NOT NULL AND coalesce(m.away_score_90, m.away_score) IS NOT NULL"""
+MATCHES = f"""
+SELECT m.id, eh.elo_before, ea.elo_before, coalesce(m.is_neutral, false),
+  coalesce(m.home_score_90, m.home_score), coalesce(m.away_score_90, m.away_score), m.home_team_id, cs.competition_id
+{_FIT_MATCHES}
 ORDER BY m.id"""
 EVENTS = """
 SELECT e.match_id, e.minute, coalesce(e.minute_added, 0), e.event_type::text, e.team_id, e.player_id, e.period::text
@@ -436,6 +438,32 @@ FROM core.match_events e
 WHERE e.event_type IN ('goal', 'red_card', 'second_yellow') AND e.minute IS NOT NULL
   AND e.period IS DISTINCT FROM 'penalties' AND e.period IS DISTINCT FROM 'extra_time'
 ORDER BY e.match_id, e.seq"""
+
+
+# Both probes can stop early, even when the first MIN_FIT eligible matches are scoreless.
+_FIT_READY = f"""
+WITH eligible AS NOT MATERIALIZED (
+    SELECT coalesce(m.home_score_90,m.home_score) + coalesce(m.away_score_90,m.away_score) AS goals
+    {_FIT_MATCHES}
+      AND cs.competition_id <> ALL(%(cups)s::int[])
+      AND (coalesce(m.home_score_90,m.home_score),coalesce(m.away_score_90,m.away_score)) = (
+          SELECT count(*) FILTER (WHERE e.team_id=m.home_team_id),
+                 count(*) FILTER (WHERE e.team_id IS DISTINCT FROM m.home_team_id)
+          FROM core.match_events e
+          WHERE e.season_id=m.season_id AND e.match_id=m.id AND e.event_type='goal'
+            AND e.minute IS NOT NULL AND e.period IS DISTINCT FROM 'penalties' AND e.period IS DISTINCT FROM 'extra_time'
+      )
+)
+SELECT EXISTS (SELECT 1 FROM eligible OFFSET %(offset)s LIMIT 1)
+   AND EXISTS (SELECT 1 FROM eligible WHERE goals>0)"""
+
+
+def first_fit_ready(conn):
+    """Match the fit's samples without reading every goal and dismissal into memory."""
+    if not conn.execute("""SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM agg.inplay_models)
+                           AND EXISTS (SELECT 1 FROM agg.forecast_models)""").fetchone():
+        return False
+    return conn.execute(_FIT_READY, {"cups": sorted(cup_competitions(conn)), "offset": max(0, MIN_FIT - 1)}).fetchone()[0]
 
 
 def match_events(rows, home, home_score, away_score):

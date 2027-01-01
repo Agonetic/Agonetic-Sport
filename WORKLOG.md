@@ -1,3 +1,40 @@
+# The alert's e-mail becomes a poster (31 December 2026, `claude/affiche-alertes`)
+
+- Question (owner): the aired e-mail was « un peu trop basique et simplette ». Two directions drawn on a real player, « l'affiche » chosen.
+- It opens on one player: his face in the dots of our symbol behind his ten last matches, his club's colour on the last five, his two averages, and what changed the most in his play (« gagne maintenant 55 % de ses duels, contre 41 % avant »), counted on the same ten matches. The others come under him.
+- The four kinds of alert and the eight languages have it. Without a photo, without a picture, the same e-mail with its figures.
+- The site draws the picture (`/api/alert-image`): its address holds file names and ten numbers, nothing somebody could forge a text with. No new table, no migration, no model.
+- Tried on tonight's real players in Ligue 2, and on the crests of its 18 clubs. Not seen yet: a real e-mail in a mailbox, and how each e-mail program draws it.
+- To put online: the site's part on `main` first or together, since e-mail programs cannot read a picture on the beta, then a Deploy.
+
+# Agon goes further, the server half (31 December 2026, `claude/agon-serveur-5-points`)
+
+- Question (owner): « permettre à Agon de faire des trucs sympas et poussés », then « lance les 5 points alors ». The pages stay on `claude/agent-ia-et-mcp` (#654), shown on the private beta alone.
+- Find a player: a new read of the API (`/api/read/players/scout`), several statistics at once, each placed among the players of the same position. Reserved to Plus, like the figures it reads. Who looks like him, and a comparison of two to six.
+- Why a club concedes, scores or wins less: its figures against its championship and its season before, the gap in goals shared out among its causes.
+- « Et si… ? »: the end of a season played again 10,000 times with the results asked, and a transfer by the site's own two reads. Nothing new in the base.
+- A match prepared: a page under a drawn address, open to whoever has it. It holds only what everybody reads for free; having one written asks for Plus. $0.045 to $0.050 each. Account migration 013.
+- Alerts: « préviens-moi quand… », looked at every hour, 5 in Plus and 20 in Pro, three e-mails a day at most. The reader's address is kept enciphered while one alert lives. Account migration 014, a new hourly rule on AWS.
+- Also: match hours in the reader's time zone; a long list starts over when the data moves on between two pages, where it failed for up to a minute; a birth date taken from the linked profile when ours is missing (migration 341, a view).
+- Agon's own tools are in a file the MCP server never loads: its package had gone past its limit.
+- To put online: a whole Deploy, then the pages on the beta. Nothing changes on the public site.
+
+# Our logo in Claude and ChatGPT (31 December 2026, `claude/logo-plugins`)
+
+- Question (owner): « on met logo de agonetic » in place of the « M » beside the tool's name in Claude.
+- That place is not ours to fill: Claude asks Google's favicon service for the domain of the server's address (claude.com/docs names that service; its two last names are what the reports of others show). Read there: our logo for `agonetic.com`, nothing for AWS's domain, where the private beta's server lives. So it comes with our own address, at the opening.
+- What the server can give, it gives now: its logo, written in its own card, which Claude shows on our chart in the side panel and in full screen. It is the small drawing of the favicon, readable at 24 pixels.
+- ChatGPT takes a picture in the form that adds a server by hand (PNG, 10 KB at most), and the listing's logo from its store.
+- Not seen yet in either application. To put online: a Deploy.
+
+# The plugin's first real try: Claude drew its own chart (31 December 2026, `claude/graphique-annonce`)
+
+- Question (owner): the plugin is connected in Claude on the beta, check it. Sign-in and five calls went through, no error. « Montre-moi les meilleurs buteurs de Ligue 1 en graphique » gave the right figures in a chart drawn by Claude, not ours.
+- The log: after the call Claude asked for the tools, then for the list of resources, and never for the chart's page. The list was empty, since the specification lets a server leave such a page out of it.
+- Now the list names the page, the server says that it draws, and each result names the page again. The site's address leaves the server's own card: nothing read it, and the author of another connector saw Claude stop drawing with it (modelcontextprotocol/ext-apps, issue 671).
+- Not seen yet: that Claude then opens the page. A `resources/read` in the log after a `tools/call` tells.
+- To put online: a Deploy; nothing of the site.
+
 # Agon, the server half: names linked, favourites known, questions to go on with (31 December 2026, `claude/assistant-outils`)
 
 - Question (owner): the assistant, now « Agon », knows the favourite clubs and players, proposes two or three questions after an answer, opens the page of what it names, and shows its reads as it goes. The page is on `claude/agent-ia-et-mcp` (PR 654); a Deploy runs from main alone.

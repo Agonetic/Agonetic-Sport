@@ -8,6 +8,7 @@ import {
 } from "./HomePreferences.jsx";
 import { CompetitionsPane } from "./CompetitionPicker.jsx";
 import { SeasonChoices } from "./SeasonSelect.jsx";
+import { useFootball } from "../hooks/FootballContext.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
 // The home page's settings bar (FAILURE_MODES § 77, piste B of https://claude.ai/artifact/DPfYC6jW2ooKwPGzmaGsdD):
@@ -30,8 +31,9 @@ function SeasonPane({ f, close }) {
   );
 }
 
-export default function HomeSettings({ f }) {
-  const { t } = useI18n();
+export default function HomeSettings() {
+  const f = useFootball(),
+    { t } = useI18n();
   const { competitions, ids, label } = useHomeCompetitions(f);
   const [open, setOpen] = useState(null);
   const [from, setFrom] = useState(null);

@@ -2,8 +2,7 @@
 // names).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import path from "node:path";
+import { requireLocal as local } from "./support/compile.mjs";
 import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
 import { prepareEntityBootstrap } from "../dashboard/frontend/src/server/entity-bootstrap.js";
 import { preparePlayerMatches } from "../dashboard/frontend/src/server/player-matches-bootstrap.js";
@@ -12,11 +11,10 @@ import * as playerMatchesPage from "../dashboard/frontend/src/services/player-ma
 import { publicPathname } from "../dashboard/frontend/src/services/route-data.js";
 import * as relay from "../dashboard/frontend/src/services/relay.js";
 import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
-import { compile, React, renderToStaticMarkup, root } from "./support/render-component.mjs";
+import { compile, React, renderToStaticMarkup } from "./support/render-component.mjs";
 import { tree } from "./support/render-tree.mjs";
 
 const { playerMatchesKey, playerMatchesQuery, playerMatchesSegment } = playerMatchesPage;
-const local = createRequire(path.join(root, "dashboard/package.json"));
 const { NextRequest, NextResponse } = local("next/server");
 const { proxy } = await compile("../proxy.js", {
   "next/server": { NextResponse },

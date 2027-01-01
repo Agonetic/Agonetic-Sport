@@ -175,7 +175,6 @@ test("the base closes a session left idle, when asked to; a statement that found
 // GH140 (docs/audits/2026-12-01/wave2-api-failure-modes.md FM-9): the connections a statement's checkouts open, told
 // to the statement that asked (`opened(first)`), on pg-pool's own pool over a stand-in for pg's client (pg-stand-in.mjs).
 const DSN = "postgresql://reader@localhost/base";
-const reset = () => Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
 const refusedStatement = () => Object.assign(new Error("canceling statement due to statement timeout"), { severity: "ERROR", code: "57014" });
 const PLANNED = ["BEGIN", "SET LOCAL enable_nestloop = off"];
 /** One reader of the stand-in, ended after the test (pg-pool keeps an idle connection's timer until then). */
@@ -204,14 +203,14 @@ test("GH140-a, b, d, e: the pool's first connection, a kept one, one the base cl
   base.clients[0].lose(Object.assign(new Error("terminating connection due to idle-session timeout"), { severity: "FATAL", code: "57P05" }));
   assert.deepEqual(await read("SELECT 3"), { rows: [{ n: 1 }], told: [false] }, "d: a later connection");
   // e: the connection dies under the statement, which is sent once more on a new one.
-  next = lose(reset());
+  next = lose(lost("ECONNRESET"));
   assert.deepEqual(await read("SELECT 4"), { rows: [{ n: 1 }], told: [false] }, "e: the retry's connection");
   assert.deepEqual(base.sent, [[1, "SELECT 1"], [1, "SELECT 2"], [2, "SELECT 3"], [2, "SELECT 4"], [3, "SELECT 4"]]);
 });
 
 test("GH140-e: the copy's first statement, lost under it or ended by the base (57P05): both connections its own", async (t) => {
   const idle = Object.assign(new Error("terminating connection due to idle-session timeout"), { severity: "FATAL", code: "57P05" });
-  for (const failure of [lose(reset()), idle]) {
+  for (const failure of [lose(lost("ECONNRESET")), idle]) {
     let first = true;
     const { base, read } = reading(t, () => (first ? ((first = false), failure) : [{ n: 1 }]));
     assert.deepEqual(await read("SELECT 1"), { rows: [{ n: 1 }], told: [true, false] });
@@ -254,8 +253,8 @@ test("GH140-f, g: a statement waiting behind another's is told of the connection
 
 test("GH140-h, i: a connection lost under a statement while another waits: heard, dropped once, the retry's opening its own", async (t) => {
   for (const plan of [["hashJoins"], []]) {
-    let lost = false;
-    const { reader, base } = reading(t, (sql) => (sql === "SELECT 'a'" && !lost ? ((lost = true), lose(reset())) : [{ n: 3 }]));
+    let dropped = false;
+    const { reader, base } = reading(t, (sql) => (sql === "SELECT 'a'" && !dropped ? ((dropped = true), lose(lost("ECONNRESET"))) : [{ n: 3 }]));
     const a = [], b = [];
     const first = reader.read("SELECT 'a'", [], { plan, opened: (x) => a.push(x) });
     const second = reader.read("SELECT 'b'", [], { opened: (x) => b.push(x) });

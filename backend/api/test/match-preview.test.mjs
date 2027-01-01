@@ -7,7 +7,9 @@ import {
   buildMatchup,
   buildPlayerInsights,
   buildPreviewPayload,
+  buildStyleAndTraits,
   buildXPos,
+  percentileMap,
 } from "../src/routes/match-preview.mjs";
 
 function makeFixtureBundle(overrides = {}) {
@@ -187,6 +189,84 @@ test("buildMatchup exposes xT only when both sides have >= 3 xT matches", () => 
   const m = buildMatchup(bundle);
   assert.deepEqual(m.availableMetrics, ["gi", "xg", "xt"]);
   assert.ok(m.defensive.home.xt.LW > 0);
+});
+
+test("each tactical rate identifies the defensive appearances in its denominator", () => {
+  const bundle = makeFixtureBundle();
+  for (const r of bundle.defensive_weak_spots) {
+    r.xt = 0.85;
+    r.xt_matches = r.side === "away" ? 6 : 8;
+    r.xg_matches = r.side === "away" ? 9 : 12;
+  }
+  const { defensive, sampleMatches } = buildMatchup(bundle);
+  assert.equal(sampleMatches, 14);
+  assert.equal(defensive.away.xt.LW, 0.14);
+  assert.deepEqual(defensive.home.samples, { gi: 14, xg: 12, xt: 8 });
+  assert.deepEqual(defensive.away.samples, { gi: 14, xg: 9, xt: 6 });
+  for (const row of bundle.defensive_weak_spots) row.xt_matches = 2;
+  assert.equal(buildMatchup(bundle).defensive.home.samples.xt, undefined);
+});
+
+test("inverting a league rank complements its rounded percentile", () => {
+  const values = Array.from({ length: 20 }, (_, i) => [i, i]);
+  const ranks = percentileMap(values);
+  const inverse = percentileMap(values, { invert: true });
+  assert.equal(ranks.get(0), 3);
+  assert.equal(inverse.get(0), 97);
+  for (const [club, pct] of ranks) assert.equal(inverse.get(club) + pct, 100);
+});
+
+test("blended style axes are midrank percentiles of the league scores, including ties", () => {
+  const bundle = makeFixtureBundle();
+  for (const r of bundle.style_percentiles) {
+    const rank = r.team_key - 101;
+    if (r.metric_key === "pass_accuracy_pct") r.percentile = 95 - 10 * rank;
+    if (r.metric_key === "possession_pct") r.percentile = 5 + 10 * rank;
+    if (r.metric_key === "duels_pct" || r.metric_key === "aerials_pct") r.percentile = rank < 2 ? 80 : 35;
+  }
+  const axes = buildStyleAndTraits(bundle).style.axes;
+  assert.deepEqual(axes.find((r) => r.key === "control"), { key: "control", homePct: 95, awayPct: 85 });
+  assert.deepEqual(axes.find((r) => r.key === "physicality"), { key: "physicality", homePct: 90, awayPct: 90 });
+});
+
+test("the style badge follows the weakest displayed input, not xG, cards or a discarded fallback", () => {
+  const bundle = makeFixtureBundle();
+  const metrics = ["ppda_approx", "duels_pct", "field_tilt_pct", "crosses_pm"];
+  bundle.style_percentiles = bundle.style_percentiles.filter((r) => metrics.includes(r.metric_key));
+  for (const r of bundle.style_percentiles) r.covered_matches = 5;
+  const before = buildStyleAndTraits(bundle).style;
+  for (const team_key of [101, 102]) {
+    for (const metric_key of ["xg_pm", "yellow_pm", "red_pm"]) {
+      bundle.style_percentiles.push({ team_key, metric_key, percentile: 87, covered_matches: 9 });
+    }
+  }
+  assert.equal(before.coveredMatches, 5);
+  assert.deepEqual(buildStyleAndTraits(bundle).style, before);
+  for (const r of bundle.style_percentiles) r.covered_matches = r.metric_key === "ppda_approx" ? 5 : 12;
+  bundle.style_advanced = Array.from({ length: 10 }, (_, i) => ({
+    team_id: i + 101, counterpress_5s: i, counterpress_n: i === 1 ? 6 : 10,
+  }));
+  const advanced = buildStyleAndTraits(bundle).style;
+  assert.deepEqual([advanced.coveredMatches, advanced.settled], [6, false]);
+  bundle.style_advanced[1].counterpress_n = 10;
+  const settled = buildStyleAndTraits(bundle).style;
+  assert.deepEqual([settled.coveredMatches, settled.settled], [10, true]);
+  bundle.style_advanced.length = 5;
+  assert.equal(buildStyleAndTraits(bundle).style.coveredMatches, 5);
+});
+
+test("the rival must itself qualify for its high-trait peers, ties at the cutoff included", () => {
+  const bundle = makeFixtureBundle();
+  bundle.style_percentiles = bundle.style_percentiles.filter((r) => r.metric_key === "crosses_pm");
+  for (const r of bundle.style_percentiles) r.percentile = 5 + (r.team_key - 101) * 10;
+  // 15 cannot describe wide clubs, nor can 55 when four other rivals rank higher.
+  const rival = bundle.style_percentiles.find((r) => r.team_key === 102);
+  const wide = () => buildStyleAndTraits(bundle).similarSides?.home.find((r) => r.trait === "wide");
+  assert.equal(wide(), undefined);
+  rival.percentile = 55;
+  assert.equal(wide(), undefined);
+  rival.percentile = 65;
+  assert.equal(wide().matches, 5);
 });
 
 test("buildPlayerInsights computes rotation, EB probabilities, and excludes absent/departed players", () => {

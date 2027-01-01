@@ -48,18 +48,7 @@ export function CompetitionsPane({
   const f = useFootballData();
   const { lang, t } = useI18n();
   const resolvedAllLabel = allLabel === undefined ? t("ui.all") : allLabel;
-  const detailedCompetitions = useMemo(() => {
-    const catalog = f?.allCatalog || [];
-    const byId = new Map(catalog.map((item) => [item.id, item]));
-    const byName = new Map();
-    for (const item of catalog)
-      byName.set(item.name, byName.has(item.name) ? null : item);
-    return competitions.map((competition) => {
-      const metadata = byId.get(competition.id) || byName.get(competition.name);
-      return metadata ? { ...metadata, ...competition } : competition;
-    });
-  }, [competitions, f?.allCatalog]);
-  const draft = useCompetitionDraft(detailedCompetitions, ids);
+  const draft = useCompetitionDraft(competitions, ids, f?.allCatalog);
   const current = competitions.find((competition) =>
     draft.selected.has(competition.id),
   );

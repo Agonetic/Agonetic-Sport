@@ -13,6 +13,7 @@ const stubs = {
   "./UI.jsx": { Media: () => null, Segments: () => null },
   "../hooks/FootballContext.jsx": { useFootballData: () => ({ season: "2026/2027", href: (path, query) => `${path}?${new URLSearchParams(query)}` }) },
   "../hooks/usePointsTaken.js": { usePointsTaken: () => new Map() },
+  "../services/home-race.js": await src("services/home-race.js"),
   "../services/home-insights.js": await src("services/home-insights.js"),
   "../services/format.js": await src("services/format.js"),
   "../services/player-leaderboard.js": { playerLeaderboardHref: () => "#" },

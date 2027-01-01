@@ -45,11 +45,7 @@ def part_files(name, start=API_TESTS, weights=None):
     wanted, _, number = name.partition("-")
     if wanted != "api" or not number.isdigit() or not (1 <= int(number) <= PARTS["api"]):
         raise ValueError(f"unknown api part {name!r}")
-    if weights is None:
-        weights = json.loads(DURATIONS.read_text())
-    units = [f"api/{p.name}" for p in found]
-    where = assign(units, PARTS["api"], weights)
-    return [p for p in found if where[f"api/{p.name}"] == int(number)]
+    return lane_files(found, (int(number), PARTS["api"]), weights)
 
 
 def lane_files(files, which, weights=None):

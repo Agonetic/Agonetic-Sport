@@ -296,7 +296,12 @@ if [ "$COMPONENTS" = all ]; then load_pitchapi_key; fi
 # The pinned archive sources live in the stack's own release bucket (data/sources/), next to
 # the function packages: nothing of the stack reads another bucket.
 [ -z "$ARCHIVES" ] && ARCHIVES=$RELEASES
-output() { aws cloudformation describe-stacks --stack-name "$1" --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue" --output text 2>/dev/null || true; }
+output() {
+  local value
+  if value=$(aws cloudformation describe-stacks --stack-name "$1" --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue" --output text 2>/dev/null); then
+    printf '%s' "$value"
+  fi
+}
 # A stack's operation, awaited to its end: read every STACK_PAUSE seconds (5; `aws cloudformation wait` and `deploy` look
 # every 30, 22 to 101 s lost in a full Deploy: docs/audits/2026-12-25/FAILURE_MODES_MIGRATION_WAITS.md). 0 once it is
 # created or updated; 1 once it has rolled back or failed, after an hour, or when five reads in a row fail.
@@ -343,17 +348,30 @@ run_task() {
   local family=$1 sg task
   shift
   sg=$(output vega-v2-database WorkerSecurityGroup)
+  if [ -z "$sg" ] || [ "$sg" = None ]; then
+    echo "deploy: cannot launch $family without WorkerSecurityGroup" >&2
+    return 1
+  fi
   task=$(aws ecs run-task --cluster vega-v2 --task-definition "$family" --launch-type FARGATE \
     --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$sg],assignPublicIp=ENABLED}" \
-    "$@" --query 'tasks[0].taskArn' --output text)
+    "$@" --query 'tasks[0].taskArn' --output text) || return 1
+  if [ -z "$task" ] || [ "$task" = None ]; then
+    echo "deploy: no $family task confirmed. Check ECS before retrying." >&2
+    return 1
+  fi
   echo "$task"
 }
 ssm_value() { aws ssm get-parameter --name "$1" ${2:+--with-decryption} --query Parameter.Value --output text 2>/dev/null || true; }
 # Only an absent parameter may disable a feature. Never print the response body for a failed secret lookup.
 ssm_optional() {
-  local decrypt=
+  local decrypt= field=Parameter.Value
   [ "${2:-}" = SecureString ] && decrypt=--with-decryption
-  if call ssm get-parameter --name "$1" $decrypt --query Parameter.Value --output text; then
+  [ "${2:-}" = Name ] && field=Parameter.Name
+  if call ssm get-parameter --name "$1" $decrypt --query "$field" --output text; then
+    if [ "$field" = Parameter.Name ] && [ "$AWS_OUT" != "$1" ]; then
+      echo "$1 returned an unexpected parameter name" >&2
+      return 1
+    fi
     printf '%s' "$AWS_OUT"
   elif [ "$AWS_CODE" != ParameterNotFound ]; then
     echo "$1 cannot be read ($AWS_CODE)" >&2
@@ -1527,11 +1545,11 @@ stack vega-v2-database database.yaml ${database[@]+"${database[@]}"}
 echo "== 2. Secrets"
 hold_state
 VEGA_ACCOUNT=$ACCOUNT VEGA_PANNA=$PANNA bash infra/aws/ci/secrets.sh
-ODDS=$(aws ssm get-parameter --name /vega/v2/odds-api-key --query Parameter.Name --output text 2>/dev/null || true)
-YOUTUBE=$(aws ssm get-parameter --name /vega/v2/youtube-api-key --query Parameter.Name --output text 2>/dev/null || true)
-VK=$(aws ssm get-parameter --name /vega/v2/vk-api-token --query Parameter.Name --output text 2>/dev/null || true)
-CHINA_HL=$(aws ssm get-parameter --name /vega/v2/china-highlights-api-key --query Parameter.Name --output text 2>/dev/null || true)
-CHINA_HL_BASE=$(aws ssm get-parameter --name /vega/v2/china-highlights-api-base --query Parameter.Name --output text 2>/dev/null || true)
+ODDS=$(ssm_optional /vega/v2/odds-api-key Name)
+YOUTUBE=$(ssm_optional /vega/v2/youtube-api-key Name)
+VK=$(ssm_optional /vega/v2/vk-api-token Name)
+CHINA_HL=$(ssm_optional /vega/v2/china-highlights-api-key Name)
+CHINA_HL_BASE=$(ssm_optional /vega/v2/china-highlights-api-base Name)
 TZ=UTC secrets_revision /vega/v2/collect-database-url /vega/v2/calc-database-url /vega/v2/pitchapi-key /vega/v2/ops-key ${ODDS:+"$ODDS"} ${YOUTUBE:+"$YOUTUBE"} ${VK:+"$VK"} ${CHINA_HL:+"$CHINA_HL"} ${CHINA_HL_BASE:+"$CHINA_HL_BASE"}
 desired_account=${CUR_ACCOUNT:-false}
 [ ${#account_on[@]} -gt 0 ] && desired_account=true
@@ -2507,13 +2525,18 @@ if [ "$COMPONENTS" = all ] || [ "$COMPONENTS" = api ]; then
   [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$url"
   ops=$(aws ssm get-parameter --name /vega/v2/ops-key --with-decryption --query Parameter.Value --output text)
   [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$ops"
-  media=$(output vega-v2-api ApiOrigin)
   api() { stack vega-v2-api api.yaml --capabilities CAPABILITY_IAM --parameter-overrides ReleaseKey="$key" ReadDatabaseUrl="$url" OpsKey="$ops" MediaBaseUrl="$1" ReservedConcurrency="$API_COPIES" WebAclArn="$web_acl" PassKeys="$PAYWALL_KEYS"; }
-  if [ -n "$media" ] && [ "$media" != None ]; then api "$media/"; else
+  stack_status vega-v2-api "$AWS_REGION"
+  if [ "$COMPONENTS" = all ] && { [ -z "$STATUS" ] || [ "$STATUS" = REVIEW_IN_PROGRESS ]; }; then
+    # Only the initial stack creation precedes the distribution's domain.
     api ""
-    media=$(output vega-v2-api ApiOrigin)
-    api "$media/"  # the distribution's domain is known now: serve the media map
   fi
+  media=$(output vega-v2-api ApiOrigin)
+  if [ -z "$media" ] || [ "$media" = None ]; then
+    echo "deploy: cannot update the media map without ApiOrigin" >&2
+    exit 1
+  fi
+  api "$media/"
   echo "read API: $media"
 fi
 deploy_edge_logs_stack() {
@@ -2538,11 +2561,8 @@ hold_state
 watch_worker=true; [ "$COUNT" = 0 ] && watch_worker=false
 watch_backfill=true; [ "$BACKFILL" = 0 ] && watch_backfill=false
 watch_live=false; [ -n "${LIVE_PROVIDER:-}" ] && watch_live=true
+# A retry must also turn off the alarm if the previous run stopped after disabling the schedule.
 watch_panna_sync=false; [ "${PANNA_SCHEDULE:-DISABLED}" = ENABLED ] && watch_panna_sync=true
-panna_sync_on=()
-if [ -n "${PANNA_SCHEDULE_STATE:-}" ] || [ "${CUR_PANNA_SCHEDULE:-}" = ENABLED ] || [ "$watch_panna_sync" = true ]; then
-  panna_sync_on=(WatchPannaSync="$watch_panna_sync")
-fi
 dist_id=$(output vega-v2-api DistributionId)
 # Wave 2: deploy independent post-API stacks in parallel (edge-logs + alerts + alerts-edge; hold_state done in parent).
 wave2_dir=$(mktemp -d)
@@ -2561,7 +2581,7 @@ fi
   trap - EXIT INT TERM HUP
   echo "== 10. Alerts: topic vega-v2-alerts and its alarms (here and in us-east-1)"
 stack vega-v2-alerts alerts.yaml --parameter-overrides AlertEmail="$alert_email" AlertEmail2="$alert_email2" WatchWorker="$watch_worker" WatchBackfill="$watch_backfill" WatchLive="$watch_live" \
-  ${account_on[@]+"${account_on[@]}"} ${panna_on[@]+"${panna_on[@]}"} ${panna_sync_on[@]+"${panna_sync_on[@]}"}
+  ${account_on[@]+"${account_on[@]}"} ${panna_on[@]+"${panna_on[@]}"} WatchPannaSync="$watch_panna_sync"
 ) >"$wave2_dir/alerts.out" 2>"$wave2_dir/alerts.err" &
 pid_alerts=$!
 BG_PIDS+=("$pid_alerts")
@@ -2635,7 +2655,7 @@ if [ "$COMPONENTS" = all ] && [ "$ACCOUNT" = on ]; then
     AccountDatabaseUrl="$account_url" NeonAuthUrl="$neon_auth_url" SiteOrigins="$site_origins" \
     PassKeys="k1:$pass_key" PassKeyCurrent=k1 NeonApiKey="$neon_key" NeonProjectId="$neon_project_id" \
     NeonBranchId="$neon_branch_id" StripeSecretKey="$stripe_key" StripeWebhookSecret="$stripe_hook" \
-    ResendApiKey="$resend_key" MailFrom="$mail_from"
+    ResendApiKey="$resend_key" MailFrom="$mail_from" ReadOrigin="$(output vega-v2-api ApiOrigin)"
   # Read by the owner for Vercel (ACCOUNT_API_ORIGIN), from a terminal or the stack's outputs; masked in the workflow's log.
   front_url=$(output vega-v2-account FrontUrl)
   [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$front_url"

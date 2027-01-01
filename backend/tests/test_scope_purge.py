@@ -50,7 +50,7 @@ class PurgeUnderRolesTest(unittest.TestCase):
 
         self.x = self.db.execute
         self.x("""TRUNCATE core.matches, core.rounds, core.competition_seasons, core.competitions, core.provider_ids, core.teams,
-                  core.assets, ops.provider_games, ops.family_provenance, core.match_actions,
+                  core.assets, ops.provider_games, ops.family_provenance, core.match_actions, ops.fetch_jobs, ops.reference_state,
                   ops.independent_fixture_results, ops.native_squad_snapshots, ops.archive_removals, agg.team_season_stats, agg.power_runs RESTART IDENTITY CASCADE""")
         self.collect, self.calc = connect_local(DSN), connect_local(DSN)
         self.addCleanup(self.collect.close)
@@ -94,6 +94,177 @@ class PurgeUnderRolesTest(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), patch.object(scope, "REMOVED", {KEPT: "test", NAMED: "test"}):
             return scope.purge(self.collect, self.calc), out.getvalue()
+
+    def test_removed_profiles_retire_outstanding_jobs_and_restart_on_a_real_fixture(self):
+        from vega import jobs, profiles
+        from vega.normalize import normalize_family
+        from vega.store import Store, StoreError
+
+        x, store = self.x, Store(self.collect)
+        _, gone, year = self.league(NAMED, "2025/2026")
+        _, kept, _ = self.league("l_steady", "2026/2027")
+        x("UPDATE core.competition_seasons SET native_label='2026/2027' WHERE id=%s", (kept,))
+        home, away, third = (team for team, in x("SELECT id FROM core.teams ORDER BY id LIMIT 3"))
+        jobs.enqueue(self.collect, "reference", "team", entity_type="team", entity_id=away)
+        done = jobs.claim(self.collect, "reference", family="team")
+        jobs.ack(self.collect, done["id"], done["lease_token"])
+        for key, team in (("t_000001", home), ("t_000003", third), ("t_000002", away)):
+            x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES('team','pitchapi',%s,%s)", (key, team))
+            profiles.queue_first_seen(self.collect, "team", team)
+        played = x("SELECT min(id) FROM core.matches WHERE competition_season_id=%s", (gone,)).fetchone()[0]
+        x("UPDATE core.matches SET away_team_id=%s WHERE competition_season_id=%s AND id<>%s", (third, gone, played))
+        with self.collect.transaction():
+            player = store.entity("player", "p_000004", {"name": "Absent"})
+        x("INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id) VALUES (%s,%s,%s,%s)", (year, played, home, player))
+        job = jobs.claim(self.collect, "reference", family="team")
+        self.assertEqual(job["entity_id"], home)
+        lease = (job["id"], job["lease_token"])
+        shared = jobs.claim(self.collect, "reference", family="team")
+        self.assertEqual(shared["entity_id"], third)
+        existing = "SELECT id, state, lease_token, xmin::text FROM ops.fetch_jobs WHERE id = ANY(%s) ORDER BY id"
+        retained = ([done["id"], shared["id"]],)
+        before = x(existing, retained).fetchall()
+        self.assertEqual(self.purge()[0]["matches"], 2)
+        jobs_left = """SELECT entity_type, entity_id FROM ops.fetch_jobs WHERE lane='reference' AND state<>'done' ORDER BY 1, 2"""
+        states = "SELECT entity_type, entity_id FROM ops.reference_state WHERE provider='pitchapi' ORDER BY 1, 2"
+        with self.subTest("retire pending and leased profiles"):
+            self.assertEqual(x(jobs_left).fetchall(), [("team", third)])
+            self.assertEqual(x(existing, retained).fetchall(), before)
+        with self.subTest("restart team and player only once"):
+            fixture = {"id": "m_123456", "season": "2026/2027", "date": "2026-09-11", "league": {"id": "l_steady"},
+                       "status": "finished", "score_home": 2, "score_away": 0,
+                       "home_team": {"id": "t_000001", "name": f"{NAMED} 1"},
+                       "away_team": {"id": "t_000003", "name": "l_steady 1"}}
+            lineup = {"home_team": fixture["home_team"], "away_team": fixture["away_team"],
+                      "home": {"starters": [{"player_id": "p_000004", "name": "Absent"}], "subs": []},
+                      "away": {"starters": [], "subs": []}}
+            for _ in range(2):
+                mid, = store.save_matches(normalize_family("summary", fixture), kept)
+                store.save_family(mid, "lineups", normalize_family("lineups", lineup, match_id="m_123456"))
+                expected = [("player", player), ("team", home), ("team", third)]
+                self.assertEqual(sorted(x(states)), sorted(expected))
+                self.assertEqual(sorted(x(jobs_left)), sorted(expected))
+                self.assertEqual(x(existing, retained).fetchall(), before)
+        with self.subTest("a delayed write cannot take over the new job"):
+            payload = normalize_family("team", {"id": "t_000001", "name": "Stale profile"})
+            with self.assertRaisesRegex(StoreError, "LEASE_LOST"):
+                profiles.save_profile(store, "team", "t_000001", payload, lease=lease)
+
+    def test_partial_match_players_keep_exactly_the_profiles_still_in_coverage(self):
+        from vega import jobs
+        from vega.normalize import normalize_family
+        from vega.store import Store
+
+        x, store = self.x, Store(self.collect)
+        _, gone, year = self.league(NAMED, "2025/2026")
+        _, kept, later = self.league("l_steady", "2026/2027")
+
+        def partial(edition):
+            mid, home = x("""SELECT id, home_team_id FROM core.matches
+                             WHERE competition_season_id=%s ORDER BY id LIMIT 1""", (edition,)).fetchone()
+            match, team = f"m_{mid:06}", f"t_{home:06}"
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                 VALUES ('match','pitchapi',%s,%s), ('team','pitchapi',%s,%s)""", (match, mid, team, home))
+
+            def player(n):
+                return {"id": f"p_{mid * 100 + n:06}", "name": f"Player {mid}-{n}"}
+
+            for family, data in (
+                ("events", {"events": [
+                    {"team_id": team, "event_type": "Goal", "player": player(1)},
+                    {"team_id": team, "event_type": "YellowCard", "player": player(2)},
+                    {"team_id": team, "event_type": "Substitution", "player": player(3), "sub_in_player": player(4)},
+                ]}),
+                ("shots", {"periods": [{"period": "FirstHalf", "shots": [
+                    {"team_id": team, "player": player(5), "keeper": player(6), "event_type": "AttemptSaved"},
+                ]}]}),
+            ):
+                store.save_family(mid, family, normalize_family(family, data, match_id=match))
+            return mid, home, [store.resolve("player", player(i)["id"]) for i in range(1, 7)]
+
+        # A retained fixture with no team sheet or player stats is still a sighting.
+        _, _, shared = partial(kept)
+        old, team, retired = partial(gone)
+        x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+             SELECT %s,%s,%s,p,false FROM unnest(%s::integer[]) p""", (year, old, team, shared))
+        claimed = jobs.claim(self.collect, "reference", family="player")
+        self.assertIn(claimed["entity_id"], shared)
+
+        def profiles():
+            return x("""SELECT r.entity_id, r.xmin::text, r.updated_at, j.id, j.state, j.lease_token, j.xmin::text
+                        FROM ops.reference_state r JOIN ops.fetch_jobs j USING (entity_type, entity_id)
+                        WHERE r.provider='pitchapi' AND r.entity_type='player' AND j.lane='reference'
+                        ORDER BY r.entity_id""").fetchall()
+
+        before = profiles()
+        self.assertCountEqual([row[0] for row in before], shared + retired)
+        self.assertEqual(self.purge()[0]["matches"], 2)
+        self.assertEqual(self.purge()[0], {})
+        self.assertEqual(profiles(), [row for row in before if row[0] in shared])
+        self.assertCountEqual([pid for pid, in x("SELECT entity_id FROM ops.reference_state WHERE entity_type='player'")], shared)
+        self.assertCountEqual([pid for pid, in x("SELECT entity_id FROM ops.fetch_jobs WHERE entity_type='player'")], shared)
+        self.assertEqual(x("SELECT count(*) FROM core.match_events WHERE season_id=%s", (later,)).fetchone(), (3,))
+
+    def test_country_withdrawal_checks_every_match_role_before_removing_details(self):
+        from vega.store import Store
+
+        x, store = self.x, Store(self.collect)
+        _, gone, year = self.league("l_gone01", "2024/2025")
+        _, kept, later = self.league("l_steady", "2026/2027")
+        x("UPDATE core.competition_seasons SET archive_country='Suède' WHERE id=%s", (gone,))
+        # Each player has just one role in the match. The two ends of a pass
+        # or a substitution need not have their own line-up or statistics.
+        def partial(edition, season):
+            mid = x("SELECT min(id) FROM core.matches WHERE competition_season_id=%s", (edition,)).fetchone()[0]
+            people = []
+
+            def player():
+                key = f"p_{mid * 100 + len(people):06}"
+                people.append(store.entity("player", key, {"name": key}))
+                return people[-1]
+
+            for table, fields in (
+                ("lineup_players", {"is_starter": False}),
+                ("player_match_stats", {}),
+                ("player_match_half_stats", {"period": "second_half"}),
+                ("player_match_advanced", {}),
+                ("player_heatmaps", {}),
+                ("player_physical_match", {"source": "pitchapi", "as_of": "2026-11-01"}),
+                ("pass_network_nodes", {}),
+                ("match_actions", {"ordinal": 1}),
+                ("opta_lineup_details", {}),
+                ("opta_player_match_extra", {}),
+                ("opta_player_xmetrics", {}),
+                ("opta_shot_aggregates", {}),
+                ("fbref_player_match_stats", {"fbref_match_key": "test"}),
+                ("fbref_shots", {"fbref_match_key": "test", "shot_no": 1}),
+                ("understat_player_match_stats", {"understat_match_key": "test"}),
+                ("understat_shots", {"shot_no": 1}),
+            ):
+                row = dict(season_id=season, match_id=mid, player_id=player(), **fields)
+                x(f"INSERT INTO core.{table} ({','.join(row)}) VALUES ({','.join(['%s'] * len(row))})", list(row.values()))
+                # Native details do not cascade with the reset of core.matches.
+                self.addCleanup(x, f"DELETE FROM core.{table} WHERE season_id=%s AND match_id=%s", (season, mid))
+            x("""INSERT INTO core.pass_network_edges(season_id, match_id, from_player_id, to_player_id)
+                 VALUES (%s,%s,%s,%s)""", (season, mid, player(), player()))
+            x("""INSERT INTO core.international_goals(match_id, position, side, own_goal, penalty, player_id)
+                 VALUES (%s,1,'home',false,false,%s)""", (mid, player()))
+            return mid, people
+
+        old, retired = partial(gone, year)
+        _, shared = partial(kept, later)
+        x("""INSERT INTO core.player_match_stats(season_id, match_id, player_id)
+             SELECT %s,%s,p FROM unnest(%s::integer[]) p""", (year, old, shared))
+        # A detached row outside any live fixture cannot keep a profile alive.
+        x("INSERT INTO core.opta_lineup_details(season_id, match_id, player_id) VALUES (%s,999999,%s)", (later, retired[0]))
+        self.addCleanup(x, "DELETE FROM core.opta_lineup_details WHERE season_id=%s AND match_id=999999", (later,))
+        removed = scope.purge(self.collect, self.calc, country_plan=scope.country_plan(self.collect))
+        self.assertEqual(removed, {"matches": 2, "editions": 1, "competitions": 1})
+        for table in ("ops.reference_state", "ops.fetch_jobs"):
+            self.assertEqual(x(f"""WITH expected AS (SELECT unnest(%s::integer[]) AS player),
+                                        actual AS (SELECT entity_id FROM {table} WHERE entity_type='player')
+                                   (TABLE actual EXCEPT ALL TABLE expected)
+                                   UNION ALL (TABLE expected EXCEPT ALL TABLE actual)""", (shared,)).fetchall(), [], table)
 
     def test_international_host_is_not_the_owner_and_unlinked_native_score_is_withdrawn(self):
         old = self.league("l_aaabbc", "2024/2025")
@@ -355,41 +526,50 @@ class PurgeUnderRolesTest(unittest.TestCase):
         # lineup_players lookup filters by season_id so Postgres scans only the target season's partition.
         from vega.store import Store
 
-        Store(self.db).season("2024/2025")
+        _, kept, previous = self.league("l_steady", "2024/2025")
         comp, edition, season_id = self.league(NAMED, "2025/2026")
         match = self.x("SELECT id FROM core.matches WHERE competition_season_id = %s ORDER BY id LIMIT 1", (edition,)).fetchone()[0]
         team = self.x("SELECT home_team_id FROM core.matches WHERE id = %s", (match,)).fetchone()[0]
-        player = self.x("INSERT INTO core.players(name) VALUES ('Prune Player') RETURNING id").fetchone()[0]
+        player = Store(self.collect).entity("player", "p_090001", {"name": "Prune Player"})
         self.x("INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played) VALUES (%s, %s, %s, %s, 90)",
                (season_id, match, team, player))
         self.x("INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter) VALUES (%s, %s, %s, %s, true)",
                (season_id, match, team, player))
+        # A nonempty season with unrelated rows and one second actor. A
+        # lookup per player or an unconstrained join would repeat these reads.
+        other = self.x("SELECT min(id) FROM core.matches WHERE competition_season_id=%s", (kept,)).fetchone()[0]
+        self.x("""INSERT INTO core.match_events(season_id, match_id, seq, related_player_id)
+                  SELECT %s,%s,n,CASE WHEN n=1 THEN %s::integer END FROM generate_series(1,5000) n""", (previous, other, player))
+        self.x("ANALYZE core.match_events")
         captured = []
         orig_execute = self.collect.execute
 
         def spy(sql, params=None, *args, **kwargs):
             text = str(sql)
-            if "core.player_match_stats" in text and "core.lineup_players" in text and "SELECT player_id" in text:
-                captured.append((text, params))
+            if text.lstrip().startswith("SELECT") and ("FROM core.player_match_stats" in text or "FROM core.match_events" in text):
+                plan = orig_execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + text, params).fetchone()[0][0]["Plan"]
+                captured.append(plan)
             return orig_execute(sql, params, *args, **kwargs)
 
         with patch.object(self.collect, "execute", side_effect=spy):
             removed, _ = self.purge()
         self.assertEqual(removed, {"competitions": 1, "editions": 1, "matches": 2})
-        self.assertEqual(len(captured), 1)
-        sql, params = captured[0]
-        self.assertIn("season_id = ANY(%s)", sql)
-        plan = self.db.execute("EXPLAIN (FORMAT JSON) " + sql, params).fetchone()[0][0]["Plan"]
-
-        def relations(node):
-            out = [node["Relation Name"]] if "Relation Name" in node else []
-            for child in node.get("Plans", []):
-                out.extend(relations(child))
-            return out
-
-        scanned = set(relations(plan))
-        self.assertTrue(any("s2025" in r for r in scanned), scanned)
-        self.assertFalse(any("s2024" in r for r in scanned), scanned)
+        examined = set()
+        for plan in captured:
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            nodes = [plan]
+            partitions = set()
+            for node in nodes:
+                nodes.extend(node.get("Plans", []))
+                name = node.get("Relation Name", "")
+                if "_s20" in name:
+                    partitions.add(name.rsplit("_s", 1)[1])
+                    self.assertLessEqual(node["Actual Loops"], 1, name)
+                    self.assertLessEqual(node["Actual Rows"] + node.get("Rows Removed by Filter", 0), 5000, name)
+                    examined.add(name)
+            self.assertEqual(len(partitions), 1, partitions)
+        self.assertTrue({"lineup_players_s2025", "player_match_stats_s2025", "match_events_s2025", "match_events_s2024"} <= examined, examined)
+        self.assertEqual(self.x("SELECT entity_id FROM ops.reference_state WHERE entity_type='player'").fetchall(), [(player,)])
 
 
 if __name__ == "__main__":

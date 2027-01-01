@@ -14,6 +14,7 @@ import {
   stakeOf,
 } from "../services/analysis-models.js";
 import { usePlayerPower } from "../services/ballon-dor.js";
+import { SIGNING_MINUTES } from "../services/signing.js";
 import { useSeasonProjection } from "../services/forecasts.js";
 import { projectionZones } from "../services/standings-zones.js";
 import { clubLabel } from "./HomeCommon.jsx";
@@ -317,7 +318,11 @@ function Swaps({ dossier, pending, onView }) {
     [dossier.squad],
   );
   const [chosen, setChosen] = useState(null);
-  const out = squad.find((p) => p.id === chosen)?.id ?? squad[0]?.id ?? null;
+  const selected = squad.find((p) => p.id === chosen) ?? squad[0],
+    out = selected?.id ?? null,
+    keeper = [...(selected?.positions?.values() ?? [])].find(
+      (p) => p.line.group === "G",
+    );
   const level = usePlayerPower(dossier.season, out);
   const own = useMemo(
     () =>
@@ -365,18 +370,19 @@ function Swaps({ dossier, pending, onView }) {
           />
         )}
         <p className="an-note">{td("analysis.swap.note")}</p>
-        {out && (
-          <ToolButton
-            onClick={() => {
-              const url = new URL(window.location.href);
-              url.searchParams.set("joueur", out);
-              window.history.replaceState(null, "", url);
-              onView("signing");
-            }}
-          >
-            {td("analysis.signing.tab")}
-          </ToolButton>
-        )}
+        {selected &&
+          selected.minutes - (keeper?.minutes ?? 0) >= SIGNING_MINUTES && (
+            <ToolButton
+              onClick={() => {
+                const url = new URL(window.location.href);
+                url.searchParams.set("joueur", out);
+                window.history.replaceState(null, "", url);
+                onView("signing");
+              }}
+            >
+              {td("analysis.signing.tab")}
+            </ToolButton>
+          )}
       </Block>
     </PlanGate>
   );

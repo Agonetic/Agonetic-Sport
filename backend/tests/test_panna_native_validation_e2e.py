@@ -240,6 +240,39 @@ class NativeValidation(unittest.TestCase):
         self.assertFalse(wrong["ok"])
         self.assertEqual(before, self.sql("SELECT xmin::text,* FROM core.provider_ids ORDER BY 2,3,4").fetchall())
 
+    def test_padding_lineup_and_biography_keys_cannot_hide_a_mismatch_or_a_name_veto(self):
+        import pyarrow.parquet as pq
+
+        self.seal()
+        self.files(swapped=True)
+        expected = self.validate()["players"]
+        self.assertEqual(expected["wrong"], 2)
+        lineup = pq.read_table(self.paths["lineups_path"]).to_pydict()
+        for field in ("match_id", "team_id"):
+            with self.subTest(field=field):
+                first, second = lineup[field]
+                _write_parquet(self.root, "opta_lineups.parquet", {**lineup, field: [first, f" {second} "]})
+                self.assertEqual(self.validate()["players"], expected)
+        self.files()
+        for key in ("private_b", " private_b "):
+            with self.subTest(biography=key):
+                _write_parquet(self.root, "opta_players.parquet", {
+                    "player_id": ["private_a", key], "player_name": ["Alice First", "George North"],
+                })
+                self.assertEqual(self.validate()["players"]["tested"], 1)
+
+    def test_biographies_with_a_shared_normalized_key_cannot_win_by_file_order(self):
+        self.seal()
+        self.files()
+        disputed = [("private_a", "George North"), (" private_a ", "Alice First")]
+        for rows, tested in ((disputed, 1), (disputed[::-1], 1), ([disputed[1], disputed[1]], 2)):
+            with self.subTest(rows=rows):
+                _write_parquet(self.root, "opta_players.parquet", {
+                    "player_id": [key for key, _ in rows], "player_name": [name for _, name in rows],
+                })
+                players = self.validate()["players"]
+                self.assertEqual((players["tested"], players["correct"]), (tested, tested))
+
     def test_disputed_participation_is_not_counted_as_an_independent_success(self):
         # A player with zero independent minutes must be withheld when the file
         # says they played. Ignore disputed minutes attributed to Opta itself.
@@ -435,9 +468,9 @@ class NativeValidation(unittest.TestCase):
 
         self.historical_files()
         autumn = date(self.year-1, 10, 4)
+        self.sql("DELETE FROM core.match_h2h_meetings WHERE match_id=%s", (self.nw,))
         self.sql("UPDATE core.matches SET match_date=%s,season_id=%s,competition_season_id=%s WHERE id=%s",
                  (autumn, self.year-1, self.edition(self.year-1), self.nw))
-        self.sql("DELETE FROM core.match_h2h_meetings WHERE match_id=%s", (self.nw,))
         self.sql("""INSERT INTO core.match_h2h_meetings
                  (season_id,match_id,seq,kickoff_at,home_team_id,away_team_id,finished,home_score,away_score)
                  VALUES (%s,%s,0,%s,31001,31003,true,1,0)""",
@@ -454,6 +487,8 @@ class NativeValidation(unittest.TestCase):
         from vega.panna.native_identity import _lineups
 
         spring, may = date(self.year+1,4,10), date(self.year+1,5,23)
+        # Keep the unrelated lineup from setUp outside every spring and summer window.
+        self.sql("UPDATE core.matches SET match_date=%s WHERE id=%s", (spring-timedelta(days=90), self.game))
         self.lined_up(self.year+1, spring)
         self.lined_up(self.year, spring)
         self.lined_up(self.year, may)
@@ -640,13 +675,24 @@ class NativeValidation(unittest.TestCase):
 
         self.calendar_files()
         self.seal()
+
+        def check_excluded(statement, params=()):
+            with self.subTest(statement=statement, params=params), self.db.transaction(force_rollback=True):
+                self.sql(statement, params)
+                names = {}
+                rows = history.historical_schedule(self.db,self.day,spellings=names)
+                self.assertEqual(tuple(rows),((self.day,31001,31002,2,1),))
+                self.assertNotIn(31003,names)
+                self.assertEqual(self.engine.validate_native(self.engine._snapshot(self.db), **self.paths)["teams"]["tested"],0)
+
+        for offset in (-540, 1):
+            check_excluded("UPDATE ops.independent_fixture_results SET match_date=%s WHERE away_key='t_CCCCCC'",
+                           (self.day + timedelta(days=offset),))
         for statement in (
             "UPDATE core.provider_ids SET is_current=false WHERE provider_key='t_CCCCCC'",
             "UPDATE core.provider_ids SET is_current=false WHERE provider_key IN ('m_BBBBBB','m_CCCCCC')",
             "UPDATE ops.independent_fixture_results SET away_key='t_DDDDDD' WHERE away_key='t_CCCCCC'",
             "UPDATE ops.independent_fixture_results SET status='withdrawn' WHERE away_key='t_CCCCCC'",
-            "UPDATE ops.independent_fixture_results SET match_date=(now() AT TIME ZONE 'UTC')::date-540 WHERE away_key='t_CCCCCC'",
-            "UPDATE ops.independent_fixture_results SET match_date=(now() AT TIME ZONE 'UTC')::date+1 WHERE away_key='t_CCCCCC'",
             """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
                 VALUES ('team','pitchapi','t_CCCCCC','N','AMBIGUOUS','ignored')""",
             """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
@@ -655,13 +701,7 @@ class NativeValidation(unittest.TestCase):
             """INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule)
                 VALUES ('team','opta','private_w',31003,'reep_bridge')""",
         ):
-            with self.subTest(statement=statement), self.db.transaction(force_rollback=True):
-                self.sql(statement)
-                names = {}
-                rows = history.historical_schedule(self.db,self.day,spellings=names)
-                self.assertEqual(tuple(rows),((self.day,31001,31002,2,1),))
-                self.assertNotIn(31003,names)
-                self.assertEqual(self.engine.validate_native(self.engine._snapshot(self.db), **self.paths)["teams"]["tested"],0)
+            check_excluded(statement)
 
     def test_calendar_and_h2h_cannot_repeat_or_outvote_a_conflicting_result(self):
         # A conflicting H2H score with the same day and participants discredits

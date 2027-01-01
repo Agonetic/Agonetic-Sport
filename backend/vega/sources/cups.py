@@ -14,9 +14,9 @@ import json
 import re
 from urllib.parse import urlencode
 
-from . import SourceError, cup_periods, euro_regulation, international_goals, snapshot
+from . import SourceError, cup_periods, euro_regulation, international_goals, reviewed_cup_phases, snapshot
 from ..period_scores import SCORE_FIELDS, consistent
-from ..seasons import sporting_season
+from ..seasons import season_id as season_start, sporting_season
 from ..store import Store
 
 WORLD_CUP_YEARS = ("1930", "1934", "1938", "1950", "1954", "1958", "1962", "1966", "1970", "1974", "1978", "1982",
@@ -286,6 +286,15 @@ def known_phases(before, rows):
         if old is None or old["status"] != "finished":
             out.append((key, m))
             continue
+        # A shoot-out can follow regulation directly. OpenFootball stores the
+        # draw as ft alone in that case. Retain the owner's duplicate 90 pair
+        # only when both the played result and the shoot-out still agree.
+        if (m["home_score_et"] is None and old["home_score_et"] is None
+                and m["home_score_90"] is None and m["away_score_90"] is None
+                and m["home_penalty_score"] is not None
+                and all(old[s + "_score_90"] == old[s + "_score"] == m[s + "_score"]
+                        and old[s + "_penalty_score"] == m[s + "_penalty_score"] for s in ("home", "away"))):
+            m = dict(m, home_score_90=old["home_score_90"], away_score_90=old["away_score_90"])
         # With an extra-time total, ft is a separate, optional score. An omitted ft
         # cannot wipe the published pair or be reconstructed from the later total.
         if m["home_score_et"] is not None and _full_time(m) == (None, None) and None not in _full_time(old):
@@ -410,6 +419,9 @@ def save(conn, kind, competition, season, body, now):
     # unchanged are those this import writes against, for every cup and its first edition (FAILURE_MODES.md §35).
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (cup_key,))
     source_rows = match_rows(kind, competition, season, body)
+    if kind == "nations-results":
+        from . import international_decisions
+        international_decisions.check_source(cup_key, body.get("matches") or [], source_rows)
     rows = unique_rows(source_rows)
     if typed_dfb and len(source_rows) != len(rows):
         raise SourceError("INVALID_PERIODS", f"{cup_key}: duplicate match keys")
@@ -421,24 +433,36 @@ def save(conn, kind, competition, season, body, now):
                                                     f"{', '.join(numbers)}" + (f" (and {len(twice) - 1} more)" if len(twice) > 1 else ""))
     digest = rows_digest(body.get("name"), rows)
     stored = conn.execute("SELECT id, cup_digest, cup_name FROM core.competition_seasons WHERE cup_key=%s", (cup_key,)).fetchone()
+    # Keep untouched editions on their existing digest. For a new observation
+    # bind the late slots too, so a change of time has to pass the guard again.
+    if (kind == "open-cups" and (body.get("source") or {}).get("url") == "https://github.com/openfootball/south-america"
+            and (not stored or stored[1] != digest)):
+        for _, row in rows:
+            slot = body["matches"][row["position"]].get("slot")
+            if isinstance(slot, str) and re.fullmatch(r"2[1-3]:[0-5]\d", slot):
+                row["late_slot"] = True
+        digest = rows_digest(body.get("name"), rows)
     # Only the historical OpenFootball projection can supply the native edition behind this review.
     review = (euro_regulation.reviews().get(season) if kind == "open-cups" and competition == "euro"
               and season in EURO_HISTORY_YEARS and (stored or "source" in body) else None)
     if review:
         rows = euro_regulation.supplement(season, body, rows, digest, review)
         digest = rows_digest(body["name"], rows)
-        if stored:
-            changes = euro_regulation.replay(conn, season, rows, stored, digest, review)
-            updated = conn.execute(
-                """UPDATE core.competition_seasons SET cup_checked_at=%s,
-                       cup_updated_at=CASE WHEN %s THEN %s ELSE cup_updated_at END, cup_digest=%s, updated_at=now()
-                   WHERE id=%s AND cup_key=%s AND season_id=%s AND native_label=%s AND cup_digest=%s AND cup_name=%s""",
-                (now, bool(changes), now, digest, stored[0], cup_key, int(season) - 1, season, stored[1], stored[2]),
-            )
-            euro_regulation.require(updated.rowcount == 1, cup_key)
-            if changes:
-                _notify_edition(conn, stored[0])
-            return changes
+    if stored and (review or (cup_key, stored[1]) == reviewed_cup_phases.LEGACY_EDITION):
+        reviewed_cup_phases.require(len(source_rows) == len(rows), cup_key)
+        sid = season_start(label)
+        changes = (euro_regulation.replay(conn, season, rows, stored, digest, review) if review else
+                   reviewed_cup_phases.repair_legacy(conn, stored, sid, body, rows, digest))
+        updated = conn.execute(
+            """UPDATE core.competition_seasons SET cup_checked_at=%s,
+                   cup_updated_at=CASE WHEN %s THEN %s ELSE cup_updated_at END, cup_digest=%s, updated_at=now()
+               WHERE id=%s AND cup_key=%s AND season_id=%s AND native_label=%s AND cup_digest=%s AND cup_name=%s""",
+            (now, bool(changes), now, digest, stored[0], cup_key, sid, season, stored[1], stored[2]),
+        )
+        reviewed_cup_phases.require(updated.rowcount == 1, cup_key)
+        if changes:
+            _notify_edition(conn, stored[0])
+        return changes
     before, renumbered = {}, {}
     if stored is None or stored[1] != digest:
         before = snapshot.stored(conn, provider, stored and stored[0])
@@ -478,6 +502,8 @@ def save(conn, kind, competition, season, body, now):
     if stored is not None and stored[1] == digest:
         return 0  # the same rows: nothing written again
     elsewhere = snapshot.elsewhere(conn, provider, edition, [key for key, _ in rows if key not in before])
+    if kind == "nations-results":
+        new_decisions = international_decisions.preserve(conn, cup_key, before, rows, season_id, elsewhere)
     if (typed_dfb or review) and elsewhere:
         raise SourceError("PERIODS_CONFLICT", f"match keys already bound to another edition: {', '.join(sorted(elsewhere))}")
     snapshot.guard(provider, elsewhere, {key: m["status"] for key, m in rows}, cup_key)
@@ -486,6 +512,18 @@ def save(conn, kind, competition, season, body, now):
         before[key] = snapshot.rekey(conn, provider, before[key], former, key)
     if kind == "open-cups" and before:
         _reviewed_sides(conn, before, rows, edition)
+    # Reserve both already bound dates before processing a new listing.
+    # An alternative spelling or reversed sides can resolve to the same clubs.
+    shared = {}
+    if kind in ("open-cups", "nations-results") and before:
+        for key, row in rows:
+            old = before.get(key)
+            if (old and old["status"] == "finished" and old["source"] == "opta"
+                    and any(owner == "opta" and active for owner, _, active in old["keys"])):
+                sides = frozenset((old["home_team_id"], old["away_team_id"]))
+                for day in (old["match_date"], row.get("source_date", row["date"])):
+                    if shared.setdefault((day, sides), key) != key:
+                        raise SourceError("SHARED_MATCH", f"{key}: overlapping shared fixtures")
     changes, keep = 0, set()
     # The internationals rename no side (§50): the Nations League edition names the same keys in French.
     rename = (kind, competition) != ("nations-results", "internationals")
@@ -505,10 +543,21 @@ def save(conn, kind, competition, season, body, now):
         if (previous and previous["status"] == "finished" and previous["source"] != provider
                 and any(owner == previous["source"] and active for owner, _, active in previous["keys"])):
             values["source"] = previous["source"]
+            # The exact OpenFootball key already contains its original day
+            # and both clubs. Late games may have the next UTC date in Opta.
+            # Never match by proximity, move a fixture or excuse a changed key.
+            if (m.get("late_slot") and previous["source"] == "opta" and m["date"]
+                    and ["openfootball", key, True] in previous["keys"]
+                    and previous["match_date"] == (date.fromisoformat(m["date"]) + timedelta(days=1)).isoformat()):
+                values["match_date"] = previous["match_date"]
+        if shared and shared.get((values["match_date"], frozenset((home, away))), key) != key:
+            raise SourceError("SHARED_MATCH", f"{key}: a second key names the owner's fixture")
         _, outcome = snapshot.write(conn, provider, key, values, previous)
         changes += outcome in ("inserted", "updated")
         keep.add(key)
     changes += snapshot.remove(conn, provider, before, keep)
+    if kind == "nations-results":
+        international_decisions.verify_new(conn, new_decisions)
     renamed = stored is not None and stored[2] != body.get("name")
     conn.execute(
         "UPDATE core.competition_seasons SET cup_digest=%s, cup_updated_at=CASE WHEN %s THEN %s ELSE cup_updated_at END WHERE id=%s",
@@ -533,7 +582,10 @@ def _query(scope):
     kind, competition, season = scope.split(":", 2)
     if (kind, competition, season) not in EDITIONS:
         raise ValueError(scope)
-    return kind, competition, season, urlencode({"competition": competition, "season": season})
+    params = {"competition": competition, "season": season}
+    if kind == "open-cups" and competition in ("copa-libertadores", "copa-sudamericana"):
+        params["slots"] = "1"
+    return kind, competition, season, urlencode(params)
 
 
 # The sources whose editions read one file: International Results' editions all read results.csv (3.76 MB), and its

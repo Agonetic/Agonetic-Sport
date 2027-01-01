@@ -23,6 +23,7 @@ import {
   localizePeriodLabel,
 } from "../i18n/details-client.js";
 import s from "./MatchTabs.module.css";
+import tip from "./HoverCard.module.css";
 
 const HALVES = [
   ["FirstHalf", "1re mi-temps"],
@@ -31,7 +32,7 @@ const HALVES = [
 
 function Row({ label, home, away }) {
   return (
-    <div className={s.bubbleRow}>
+    <div className={tip.bubbleRow}>
       <span>{label}</span>
       <b className={s.homeText}>{home}</b>
       <b className={s.awayText}>{away}</b>
@@ -70,7 +71,7 @@ function Shooters({ match, by }) {
         {by === "xg" ? td("match.clearestChances") : td("match.whoShot")}
       </p>
       {rows.map((r) => (
-        <div className={s.bubbleLine} key={`${r.side}:${r.id || r.name}`}>
+        <div className={tip.bubbleLine} key={`${r.side}:${r.id || r.name}`}>
           <span>{r.name}</span>
           <b className={r.side === "home" ? s.homeText : s.awayText}>
             {by === "xg"
@@ -192,7 +193,7 @@ function Detail({ statKey, label, canonicalLabel, match, periods, cards }) {
             </div>
           ))
         ) : (
-          <p className={s.bubbleNote}>{td("match.noCard")}</p>
+          <p className={tip.bubbleNote}>{td("match.noCard")}</p>
         )}
         {all.fouls && (
           <Row
@@ -217,8 +218,8 @@ function Detail({ statKey, label, canonicalLabel, match, periods, cards }) {
   const explained = explain(canonicalLabel || label, glossary);
   return (
     <>
-      <p className={s.bubbleHead}>{label}</p>
-      {explained && <p className={s.bubbleNote}>{explained}</p>}
+      <p className={tip.bubbleHead}>{label}</p>
+      {explained && <p className={tip.bubbleNote}>{explained}</p>}
       <div className={s.bubbleTeams}>
         <span className={s.homeText}>{match.home.name}</span>
         <span className={s.awayText}>{match.away.name}</span>

@@ -92,9 +92,7 @@ function pad2(n) {
 
 function formatIcsUtc(date) {
   return (
-    date.getUTCFullYear() +
-    pad2(date.getUTCMonth() + 1) +
-    pad2(date.getUTCDate()) +
+    formatIcsDate(date) +
     "T" +
     pad2(date.getUTCHours()) +
     pad2(date.getUTCMinutes()) +
@@ -127,14 +125,16 @@ function parseIsoDateOnly(value) {
   return dt;
 }
 
-/** True only when the fixture has a confirmed kickoff timestamp (not a date-only placeholder). */
-export function hasConfirmedKickoff(match) {
+function kickoffMs(match) {
   const raw = match?.timeUtc || match?.time_utc || "";
-  return (
-    typeof raw === "string" &&
-    /T\d{2}:\d{2}/.test(raw) &&
-    Number.isFinite(Date.parse(raw))
-  );
+  if (typeof raw !== "string" || !/T\d{2}:\d{2}/.test(raw)) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** A date without a kickoff time is an all-day event. */
+export function hasConfirmedKickoff(match) {
+  return kickoffMs(match) !== null;
 }
 
 function escapeIcsText(value) {
@@ -156,27 +156,25 @@ export function buildMatchIcs(
   match,
   {
     alarms = null,
+    now = Date.now(),
     alarmLabel = "Compositions officielles (H-1)",
     description = "",
   } = {},
 ) {
-  const confirmed = hasConfirmedKickoff(match);
+  const startMs = kickoffMs(match);
   const home = match?.home?.name || "Home";
   const away = match?.away?.name || "Away";
   const summary = `${home} – ${away}`;
   const location = match?.venue?.name || match?.stadium || "";
 
-  let dtStamp;
   let dtStartLine;
   let dtEndLine;
   let uidFallback;
   let alarmLines = [];
 
-  if (confirmed) {
-    const startMs = Date.parse(match.timeUtc || match.time_utc);
+  if (startMs !== null) {
     const start = new Date(startMs);
     const end = new Date(startMs + 2 * 60 * 60 * 1000);
-    dtStamp = formatIcsUtc(start);
     dtStartLine = `DTSTART:${formatIcsUtc(start)}`;
     dtEndLine = `DTEND:${formatIcsUtc(end)}`;
     uidFallback = startMs;
@@ -198,10 +196,9 @@ export function buildMatchIcs(
     const dayStart = parseIsoDateOnly(match?.date);
     if (!dayStart) return null;
     const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
-    dtStamp = `${formatIcsDate(dayStart)}T000000Z`;
-    dtStartLine = `DTSTART;VALUE=DATE:${formatIcsDate(dayStart)}`;
-    dtEndLine = `DTEND;VALUE=DATE:${formatIcsDate(dayEnd)}`;
     uidFallback = formatIcsDate(dayStart);
+    dtStartLine = `DTSTART;VALUE=DATE:${uidFallback}`;
+    dtEndLine = `DTEND;VALUE=DATE:${formatIcsDate(dayEnd)}`;
   }
 
   const uid = `${match?.id || uidFallback}@vega-sport.app`;
@@ -214,7 +211,7 @@ export function buildMatchIcs(
     "METHOD:PUBLISH",
     "BEGIN:VEVENT",
     `UID:${escapeIcsText(uid)}`,
-    `DTSTAMP:${dtStamp}`,
+    `DTSTAMP:${formatIcsUtc(new Date(now))}`,
     dtStartLine,
     dtEndLine,
     `SUMMARY:${escapeIcsText(summary)}`,

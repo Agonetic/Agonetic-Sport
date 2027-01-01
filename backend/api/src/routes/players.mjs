@@ -24,12 +24,13 @@
  */
 import { createHash } from "node:crypto";
 import { calendarDay, matchesEtag, reject, send, validateParams } from "../http.mjs";
-import { namedPlayers } from "../full-names.mjs";
+import { namedPlayers, usesFullName } from "../full-names.mjs";
 import { isCoreStat } from "../../../../dashboard/shared/core-stats.js";
 import { everyScoreJoinSql, fullDepth, playerScoreJoinSql } from "./rankings.mjs";
 import {
   EDITIONS_SQL,
   bindValue,
+  checkReadVersion,
   finiteSql,
   foldSql,
   idScopeWhere,
@@ -37,6 +38,8 @@ import {
   normalizedSql,
   parseReadScope,
   pinnedGeneration,
+  playerRunColumns,
+  playerRuns,
   publicationSql,
   readPageArgs,
   readResponse,
@@ -293,29 +296,15 @@ const rollupFinishing = `sum(r.finishing_sum)::float8 AS "finishing_sum",sum(r.f
 
 // The same sums read from the season's rows (api.player_list_editions): one row per
 // player and edition, already restricted to the played matches and the finite values.
-const rollupCounts = (keys) =>
+const rollupSums = (keys, suffixes) =>
   keys
     .flatMap((key) => {
       const column = `r.${snake(key)}`;
-      return [
-        `sum(${column}_sum)::float8 AS "${key}_sum"`,
-        `sum(${column}_count)::int AS "${key}_count"`,
-        `sum(${column}_minutes)::float8 AS "${key}_minutes"`,
-      ];
+      return suffixes.map((suffix) => `sum(${column}_${suffix})::${suffix === "count" ? "int" : "float8"} AS "${key}_${suffix}"`);
     })
     .join(",\n");
-const rollupRatios = (keys) =>
-  keys
-    .flatMap((key) => {
-      const column = `r.${snake(key)}`;
-      return [
-        `sum(${column}_numerator)::float8 AS "${key}_numerator"`,
-        `sum(${column}_denominator)::float8 AS "${key}_denominator"`,
-        `sum(${column}_count)::int AS "${key}_count"`,
-        `sum(${column}_minutes)::float8 AS "${key}_minutes"`,
-      ];
-    })
-    .join(",\n");
+const rollupCounts = (keys) => rollupSums(keys, ["sum", "count", "minutes"]);
+const rollupRatios = (keys) => rollupSums(keys, ["numerator", "denominator", "count", "minutes"]);
 
 /**
  * A page's player as the statements give him: four parts side by side, his row of the
@@ -379,13 +368,8 @@ function pageSql(filters, order, limit, offset, source = "filtered") {
 
 function playerSelection(filters, values, nameSort) {
   const b = (value) => bindValue(values, value);
-  const metricValue = (key) => {
-    if (key === "finishingDelta")
-      return filters.basis === "total"
-        ? `a."finishing_sum"`
-        : filters.basis === "per90"
-          ? `90.0*a."finishing_sum"/nullif(a."finishing_minutes",0)`
-          : `a."finishing_sum"/nullif(a."finishing_count",0)`;
+  const metricValue = (metric) => {
+    const key = metric === "finishingDelta" ? "finishing" : metric;
     if (Object.hasOwn(ratioDefinitions, key)) return `100.0*a."${key}_numerator"/nullif(a."${key}_denominator",0)`;
     return filters.basis === "total"
       ? `a."${key}_sum"`
@@ -408,9 +392,6 @@ function playerSelection(filters, values, nameSort) {
     requiredMetrics.add(key);
   const earlyCounts = PLAYER_COUNT_METRICS.filter((key) => requiredMetrics.has(key));
   const earlyRatios = Object.keys(ratioDefinitions).filter((key) => requiredMetrics.has(key));
-  const sourceMetrics = new Set(earlyCounts);
-  if (requiredMetrics.has("passAccuracy")) sourceMetrics.add("passesAccurate").add("passesAttempted");
-  if (requiredMetrics.has("duelRate")) sourceMetrics.add("duelsWon").add("duelsLost");
   const earlyProfile = [
     ...earlyCounts.flatMap((key) => ["sum", "count", "minutes"].map((suffix) => `a."${key}_${suffix}"`)),
     ...earlyRatios.flatMap((key) => ["numerator", "denominator", "count", "minutes"].map((suffix) => `a."${key}_${suffix}"`)),
@@ -482,11 +463,9 @@ function playerSelection(filters, values, nameSort) {
     ? `${numberOrder},${names}`
     : `${nameSort} ${filters.direction},d.name COLLATE "C" ${filters.direction},d.player_id ASC`;
   return {
-    metricValue,
     finishingRequired,
     earlyCounts,
     earlyRatios,
-    sourceMetrics,
     earlyProfile,
     // The page's averages on the asked basis: a profile carries the sums, not them.
     averages: filters.profiles
@@ -526,11 +505,14 @@ export function playerReadQuery(filters, params, editions, { includePower = fals
   const values = [],
     publication = playerPublication(filters.scope, values, params, editions);
   const where = appearanceWhere(filters, params, values, editions);
-  const { finishingRequired, earlyCounts, earlyRatios, sourceMetrics, earlyProfile, averages, thresholds, order, limit, offset } = playerSelection(
+  const { finishingRequired, earlyCounts, earlyRatios, earlyProfile, averages, thresholds, order, limit, offset } = playerSelection(
     filters,
     values,
     normalizedSql("d.name"),
   );
+  const sourceMetrics = new Set(earlyCounts);
+  if (earlyRatios.includes("passAccuracy")) sourceMetrics.add("passesAccurate").add("passesAttempted");
+  if (earlyRatios.includes("duelRate")) sourceMetrics.add("duelsWon").add("duelsLost");
   const decimal = datedTotals(filters);
   const finishing = finishingProjectionFor("p", { decimal });
   const earlyAggregates = [countProjectionFor(earlyCounts, decimal), ratioProjectionFor(earlyRatios), finishingRequired ? finishing : ""]
@@ -987,7 +969,10 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
   // A page ordered by a number needs names, public ids and photos for ties alone: they are read for the players
   // that can be on it, not for every player of the scope (40,000 for every competition of 2026/2027).
   const lateNames = Boolean(numberOrder) && !filters.whole && !(filters.profiles && fromAppearances) && !needsText;
-  const playerFields = `k.public_id player_id,coalesce(nullif(k.name,''),'Joueur') name,k.name raw_name,k.image_url,
+  // Even a list ordered by name can wait for its photos. Text search
+  // and appearances have their own key and identity sources.
+  const pagePhotos = !fromAppearances && !filters.q && !lateNames;
+  const playerFields = `k.public_id player_id,coalesce(nullif(k.name,''),'Joueur') name,k.name raw_name,${pagePhotos ? "" : "k.image_url,"}
  CASE WHEN k.name IS NULL OR k.name='' THEN 'joueur' ELSE k.search_name END sort_name`;
   // This statement is planned without nested loops: joined to it, the names, clubs and scores are read whole (37,000
   // scores and 129,000 photos for twenty players). A page asks for its own by id (257), in a plan of their own.
@@ -1079,25 +1064,20 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
     : `${alias}.player_id=ANY(ARRAY(SELECT internal_id FROM page))`;
   const paged = (alias, early) => (early ? earlyAggFilter(alias) : ` AND ${onPage(alias)}`);
   const edition = (alias) => `JOIN editions e ON e.competition_season_id=${alias}.competition_season_id`;
-  // The most recent row of the player (prefix identity), or the most recent played one
-  // (prefix latest, where he played): one candidate per edition, the first is kept.
-  // Late calls read from page_editions (materialized once after LIMIT, PERF-API-2).
-  const recent = (name, prefix, early) =>
-    early
-      ? `${name} AS (
+  // Before paging, bind the scope as each caller needs it. Later reads reuse the selected editions.
+  const editionRows = (early) => early ? `${rows.editions} r ${edition("r")}` : "page_editions r";
+  const recent = (name, prefix, early) => {
+    const league = early ? "e" : "r";
+    const where = early ? [`${scope("r")}${earlyAggFilter("r")}`] : [];
+    if (prefix === "latest") where.push("r.matches>0");
+    return `${name} AS (
  SELECT DISTINCT ON(r.player_id) r.player_id,r.${prefix}_match_id match_id,r.${prefix}_date date,r.${prefix}_team_id team_id,
- e.league_id,e.league,r.${prefix}_position position_number
- FROM ${rows.editions} r ${edition("r")}
- WHERE ${scope("r")}${earlyAggFilter("r")}${prefix === "latest" ? " AND r.matches>0" : ""}
- ORDER BY r.player_id,r.${prefix}_date DESC NULLS LAST,e.league_id,r.${prefix}_kickoff NULLS LAST,r.${prefix}_match_id
-)`
-      : `${name} AS (
- SELECT DISTINCT ON(r.player_id) r.player_id,r.${prefix}_match_id match_id,r.${prefix}_date date,r.${prefix}_team_id team_id,
- r.league_id,r.league,r.${prefix}_position position_number
- FROM page_editions r
- ${prefix === "latest" ? "WHERE r.matches>0" : ""}
- ORDER BY r.player_id,r.${prefix}_date DESC NULLS LAST,r.league_id,r.${prefix}_kickoff NULLS LAST,r.${prefix}_match_id
+ ${league}.league_id,${league}.league,r.${prefix}_position position_number
+ FROM ${editionRows(early)}
+ ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+ ORDER BY r.player_id,r.${prefix}_date DESC NULLS LAST,${league}.league_id,r.${prefix}_kickoff NULLS LAST,r.${prefix}_match_id
 )`;
+  };
   // Sort-free HashAggregate tie-breaking (PERF-API-2): avoids global WindowAgg sort across all team/position rows.
   // Uses jsonb_agg(...)->0 so both integer first_order (table) and bigint[] first_order (fromAppearances) compare numerically.
   const teamNames = (early) => `team_names AS (
@@ -1111,20 +1091,15 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
    GROUP BY r.player_id,t.name
  ) n GROUP BY player_id
 )`;
-  const leagueNames = (early) =>
-    early
-      ? `league_names AS (
+  const leagueNames = (early) => {
+    const league = early ? "e" : "r";
+    return `league_names AS (
  SELECT player_id,array_agg(league ORDER BY first_league) names FROM (
-   SELECT r.player_id,e.league,min(e.league_id) first_league FROM ${rows.editions} r ${edition("r")}
-   WHERE ${scope("r")}${earlyAggFilter("r")} AND e.league<>'' GROUP BY r.player_id,e.league
- ) l GROUP BY player_id
-)`
-      : `league_names AS (
- SELECT player_id,array_agg(league ORDER BY first_league) names FROM (
-   SELECT r.player_id,r.league,min(r.league_id) first_league FROM page_editions r
-   WHERE r.league<>'' GROUP BY r.player_id,r.league
+   SELECT r.player_id,${league}.league,min(${league}.league_id) first_league FROM ${editionRows(early)}
+   WHERE ${early ? `${scope("r")}${earlyAggFilter("r")} AND ` : ""}${league}.league<>'' GROUP BY r.player_id,${league}.league
  ) l GROUP BY player_id
 )`;
+  };
   const roles = (early) =>
     fromAppearances
       ? `main_role AS ${keepForPosition}(
@@ -1208,16 +1183,13 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
   const teamsSql = `coalesce(t.names,CASE WHEN it.name IS NOT NULL AND it.name<>'' THEN ARRAY[it.name] ELSE '{}'::text[] END)`;
   const leaguesSql = `coalesce(le.names,'{}'::text[])`;
   // Set-based join on api.match_keys (PERF-API-2): replaces 6,000 correlated subqueries on 3,000-profile reads.
-  const identityJson = (alias, team, mk, playerNameExpr = "p.raw_name", imageUrlExpr = "p.image_url") =>
-    `CASE WHEN ${alias}.player_id IS NULL THEN NULL ELSE json_build_object('id',${mk}.public_id||':'||p.player_id,
-     'name',${playerNameExpr},'image_url',${imageUrlExpr},'date',${alias}.date,'team',${team}.name,'team_id',${team}.public_id,
-     'league_id',${alias}.league_id,'league',${alias}.league,'position_number',${alias}.position_number) END`;
-  // A profile alone keeps the club of these rows (playerProfileRecord): their match's public id, two reads each, is for the lists.
-  const prefIdentityJson = (prefix, team, mk) => filters.profiles
-    ? `CASE WHEN ${prefix}_player_id IS NULL THEN NULL ELSE json_build_object('team_id',${team}.public_id) END` :
-    `CASE WHEN ${prefix}_player_id IS NULL THEN NULL ELSE json_build_object('id',${mk}.public_id||':'||p.player_id,
-     'name',p.raw_name,'image_url',p.image_url,'date',${prefix}_date,'team',${team}.name,'team_id',${team}.public_id,
-     'league_id',${prefix}_league_id,'league',${prefix}_league,'position_number',${prefix}_position_number) END`;
+  // Indexed profiles need only a club. Dated reads and lists keep the complete match identity.
+  const identityJson = (prefix, team, mk, compact = false) => compact
+    ? `CASE WHEN ${prefix}player_id IS NULL THEN NULL ELSE json_build_object('team_id',${team}.public_id) END`
+    : `CASE WHEN ${prefix}player_id IS NULL THEN NULL ELSE json_build_object('id',${mk}.public_id||':'||p.player_id,
+     'name',p.raw_name,'image_url',p.image_url,'date',${prefix}date,'team',${team}.name,'team_id',${team}.public_id,
+     'league_id',${prefix}league_id,'league',${prefix}league,'position_number',${prefix}position_number) END`;
+  const prefIdentityJson = (prefix, team, mk) => identityJson(`${prefix}_`, team, mk, filters.profiles);
   const worked = fromAppearances ? appearanceRows(filters, params, values, editions, earlyCounts, earlyRatios, finishingRequired, onPage,
     (needsRole && !rolesAlone) || needsText || filters.teamIds.length > 0,
     { roles: rolesAlone, word: oneWord && { unplayed: !filters.minutes }, search: narrowed ? { names: namedLike(needle, named) } : null }) : null;
@@ -1256,12 +1228,17 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
      WINDOW g AS (PARTITION BY role_group)
    ) r ORDER BY group_minutes DESC,group_first_key,minutes DESC,first_key LIMIT 1
  ) mr ON true`;
-    return `page_records AS (
- SELECT p.result_order,
-   ${recordSql(`json_build_object('image_url',p.image_url,'teams',${teamExpr},'leagues',${leagueExpr},'role_code',${roleExpr},
+    const record = recordSql(`json_build_object('image_url',p.image_url,'teams',${teamExpr},'leagues',${leagueExpr},'role_code',${roleExpr},
      'league_ids',coalesce(a.league_ids,'{}'::text[]),
      'team_ids',coalesce(ti.public_ids,'[]'::jsonb),
-     'identity',${prefIdentityJson(idPrefix, "it", "imk")},'latest',${prefIdentityJson("a.l", "lt", "lmk")})`, averages)} AS record
+     'identity',${prefIdentityJson(idPrefix, "it", "imk")},'latest',${prefIdentityJson("a.l", "lt", "lmk")})`, averages);
+    // Keep the full sort key (including the public id) through LIMIT. Add
+    // the photo only while formatting the record, after the final sort too.
+    const shown = pagePhotos
+      ? `(SELECT ${record} FROM (SELECT p.*,k.image_url FROM api.player_keys k WHERE k.player_id=p.internal_id) p)`
+      : record;
+    return `page_records AS (
+ SELECT p.result_order,${shown} AS record
  FROM page p
  LEFT JOIN LATERAL (
    WITH pe AS MATERIALIZED (
@@ -1362,7 +1339,7 @@ team_ids AS (
  SELECT p.result_order,${recordSql(`json_build_object('image_url',p.image_url,'teams',${needsText ? "p.teams" : teamsSql},'leagues',${needsText ? "p.leagues" : leaguesSql},'role_code',${needsRole ? "p.role_code" : roleSql},
      'league_ids',coalesce(li.ids,'{}'::text[]),
      'team_ids',coalesce(ti.public_ids,'[]'::jsonb),
-     'identity',${identityJson("i", "it", "imk")},'latest',${identityJson("l", "lt", "lmk")})`, averages)} AS record
+     'identity',${identityJson("i.", "it", "imk")},'latest',${identityJson("l.", "lt", "lmk")})`, averages)} AS record
  FROM page p
  LEFT JOIN identities i ON i.player_id=p.internal_id LEFT JOIN ${teamKeys} it ON it.team_id=i.team_id LEFT JOIN ${matchKeys} imk ON imk.match_id=i.match_id
  LEFT JOIN latest l ON l.player_id=p.internal_id LEFT JOIN ${teamKeys} lt ON lt.team_id=l.team_id LEFT JOIN ${matchKeys} lmk ON lmk.match_id=l.match_id
@@ -1506,7 +1483,7 @@ function playerRow({ p, x, a, v }) {
 }
 
 /** A player's profile of the selection: what the site's scouting reads (season-player.js). */
-function playerProfile(row) {
+function playerProfile(row, projectIdentity = identity) {
   const role = roleDefinitions[row.role_code] || null;
   const stats = {},
     ratios = {};
@@ -1548,8 +1525,8 @@ function playerProfile(row) {
     gradeCount: Number(row.grade_count),
     stats,
     ratios,
-    identity: identity(row.identity, row.player_id),
-    latest: identity(row.latest, row.player_id),
+    identity: projectIdentity(row.identity, row.player_id),
+    latest: projectIdentity(row.latest, row.player_id),
     rows: [],
   };
 }
@@ -1585,14 +1562,14 @@ export function playerReadRecord(parts) {
   };
 }
 
+const clubIdentity = (row) => row ? { teamId: row.team_id } : null;
+
 /** `detail=profile`: the profile alone. A player's page compares him with his group's
  * profiles and reads nothing else of a list's record (3.2 kB of it, of which 2.7 kB the
  * profile, on 11 November 2026). Of `identity` and `latest`, only the club is read. */
 export function playerProfileRecord(parts) {
-  const row = playerRow(parts),
-    profile = playerProfile(row),
-    club = (seen) => seen && { teamId: seen.teamId };
-  return { id: row.player_id, profile: { ...profile, identity: club(profile.identity), latest: club(profile.latest) } };
+  const row = playerRow(parts);
+  return { id: row.player_id, profile: playerProfile(row, clubIdentity) };
 }
 
 // What a selection of profiles is made of besides its data; a change of the record
@@ -1605,10 +1582,6 @@ const PROFILE_SHAPE = "profile-4"; // 2: fouls, fouls suffered and balls lost (1
 const DIR_SHAPE = "players-dir-5"; // 3: players found by a fuller name than the stored one (258); 4: no clinical finisher without a measured xG; 5: coreRecord
 const DAY = 86_400_000;
 
-// A daily power run can change grades without changing edition versions or
-// minute totals. Each award year writes grades for its season and the next.
-// A published ID changes even on a run with no eligible ranked players. Read
-// run metadata only, never the player-level tables to validate a response.
 // Aggregate each edition by equality. With an unresolved ANY(ed.ids) the
 // planner can read every player in a season for a single-league validator.
 const stateSql = (scopeSql, season = "ed.season_id", ids = "ed.ids") => `WITH ed AS MATERIALIZED (${scopeSql})
@@ -1620,17 +1593,15 @@ const stateSql = (scopeSql, season = "ed.season_id", ids = "ed.ids") => `WITH ed
         SELECT count(*) players,sum(r.matches) matches,sum(r.total_minutes) minutes,sum(r.unknown_matches) unknown
         FROM api.player_list_editions r WHERE r.season_id=${season} AND r.competition_season_id=e.id
       ) t) AS list,
-   (SELECT json_agg(r.id ORDER BY r.id) FROM api.power_run_times r
-     WHERE r.kind='players' AND r.status='published' AND r.season_id IN(ed.season_id,ed.season_id-1)) AS grade_runs,
-   (SELECT r.id FROM api.level_run_times r WHERE r.status='published' AND r.season_id=ed.season_id) AS level_run
+   ${playerRunColumns}
  FROM ed`;
 const PLAYER_STATE_SQL = stateSql(EDITIONS_SQL);
 
 function playerPublication(scope, values, params, editions) {
   // publicationSql binds season and league IDs first, the same $1/$2 as
   // EDITIONS_SQL. Keep the validator in the snapshot of the selection itself.
+  if (params.has("generation")) return publicationSql(scope, values, playerRuns);
   const publication = publicationSql(scope, values);
-  if (params.has("generation")) return publication;
   // Bind the resolved keys for indexed list totals. The fresh keys from ed
   // are checked against them before returning a version or a page.
   const state = stateSql(EDITIONS_SQL, `${bindValue(values, editions.seasonId)}::smallint`, `${bindValue(values, editions.ids)}::int[]`);
@@ -1687,18 +1658,21 @@ function readSelection(read, filters, params, editions, { includePower = false }
   return read(sql, values, { plan: ["hashJoins"] });
 }
 
-const datedSumKey = filters => datedTotals(filters) ? "decimal-sums" : null;
+function selectionKey(filters) {
+  const shape = datedTotals(filters) ? "decimal-sums" : null;
+  return usesFullName(filters.q) ? JSON.stringify([shape, filters.named]) : shape;
+}
 
 function selectionGate(req, params, filters, version, ttl) {
-  // Retire validators for dated sums only. The scope version still pins
+  // Retire validators for dated sums and changed name matches. The scope version still pins
   // every selection of the same editions, regardless of its filters.
-  const key = datedSumKey(filters);
+  const key = selectionKey(filters);
   if (key) {
     params = new URLSearchParams(params);
     params.set("shape", key);
   }
   if (!filters.profiles) return versionGate(req, params, version, { ttl });
-  if (filters.pin && filters.pin !== version) reject(409, "Les données ont été actualisées. Rechargez la première page.");
+  checkReadVersion(filters.pin, version);
   const signature = [[...params].sort(([a], [b]) => a.localeCompare(b)), version];
   const etag = `W/"players-profile-${createHash("sha256").update(JSON.stringify(signature)).digest("hex")}"`;
   const held = req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag);
@@ -1715,22 +1689,31 @@ export function createPlayerReadRoute(read, { clock = Date.now } = {}) {
     const ttl = Math.max(filters.profiles ? 300 : 0, seasonTtl(filters.scope.season, now));
     const versioned = versionParam(params);
     let editions;
+    const resolveNames = async () => (await namedPlayers(read, filters.q, editions.seasonId)).map((player) => player.player_id);
     if (versioned) {
       const validate = req.method === "HEAD" || req.headers.has("if-none-match") || filters.pin !== null;
       const state = await resolveDirectoryState(read, filters.scope, now, { profiles: filters.profiles, validate });
       editions = state.editions;
       if (validate) {
+        checkReadVersion(filters.pin, state.version);
+        filters.named = await resolveNames();
         const { unchanged } = selectionGate(req, params, filters, state.version, ttl);
         if (unchanged) return unchanged;
       }
     } else {
-      const validated = await readValidator(req, params, filters.scope, read, { ttl, periodKey: datedSumKey(filters) });
+      const validated = await readValidator(req, params, filters.scope, read, { ttl, extra: playerRuns, periodKey: async () => {
+        if (usesFullName(filters.q)) {
+          editions = await resolveEditions(read, filters.scope);
+          filters.named = await resolveNames();
+        }
+        return selectionKey(filters);
+      } });
       if (validated) return validated;
       // Pinned to another publication: refused before the selection is planned (publication.mjs, currentGeneration).
       await pinnedGeneration(req, params, read);
-      editions = await resolveEditions(read, filters.scope);
+      editions ??= await resolveEditions(read, filters.scope);
     }
-    filters.named = (await namedPlayers(read, filters.q, editions.seasonId)).map((player) => player.player_id);
+    filters.named ??= await resolveNames();
     const [snapshot] = await readSelection(read, filters, params, editions, { includePower: !filters.profiles });
     let gate;
     if (versioned) {
@@ -1767,7 +1750,7 @@ export function createPlayerReadRoute(read, { clock = Date.now } = {}) {
         // 3,000; compressed by the transport (about a sixth), within its 6 MB.
         maxBytes: filters.whole ? 16 * 1024 * 1024 : 1024 * 1024,
         ttl,
-        periodKey: datedSumKey(filters),
+        periodKey: selectionKey(filters),
         ...(gate && { version: gate.version, etag: gate.etag }),
       },
     );

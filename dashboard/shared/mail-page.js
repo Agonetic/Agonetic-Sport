@@ -87,6 +87,33 @@ export const rows = (all) =>
     ` class="rows line" style="margin:28px 0;border-bottom:1px solid ${LINE}"`,
   );
 
+/** People or matches between thin lines, each a link, with a figure on the right: [{ name, url, about, value, below }].
+ *  Wide apart and in large: they are what the e-mail is for (the owner found the first ones too tight). */
+export const people = (all) =>
+  table(
+    all
+      .map(({ name, url, about, value, below }) => {
+        const small = (text) =>
+          text
+            ? `<div class="soft" style="padding-top:8px;font-size:15px;line-height:1.5;font-weight:400;color:${SOFT}">${escapeHtml(text)}</div>`
+            : "";
+        return (
+          `<tr><td class="ink line" valign="top" style="padding:30px 24px 30px 0;border-top:1px solid ${LINE};font-size:19px;line-height:1.4;color:${INK}"><a class="ink" href="${escapeHtml(url)}" style="color:${INK};text-decoration:none;font-weight:500">${escapeHtml(name)}</a>${small(about)}</td>` +
+          `<td class="ink line" valign="top" align="right" style="padding:30px 0;border-top:1px solid ${LINE};font-size:19px;line-height:1.4;font-weight:500;white-space:nowrap;color:${INK}">${escapeHtml(value ?? "")}${small(below)}</td></tr>`
+        );
+      })
+      .join(""),
+    ` class="rows line" style="margin:40px 0 32px;border-bottom:1px solid ${LINE}"`,
+  );
+
+/** What the figures of `people` mean, or why the e-mail came. */
+export const note = (text) =>
+  `<p class="soft" style="margin:0 0 24px;font-size:15px;line-height:1.7;text-wrap:pretty;color:${SOFT}">${prose(text)}</p>`;
+
+/** The name of a part of the e-mail, where it has several. */
+export const heading = (text) =>
+  `<p class="ink" style="margin:64px 0 0;font-size:19px;line-height:1.4;font-weight:500;color:${INK}">${prose(text)}</p>`;
+
 /** The one thing to do. */
 export const button = (label, url) =>
   `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:28px 0"><tr><td class="button" bgcolor="${INK}" style="background:${INK};mso-padding-alt:14px 24px"><a href="${escapeHtml(url)}" style="display:inline-block;padding:14px 24px;font-size:15px;line-height:1.2;font-weight:500;color:#ffffff;text-decoration:none">${escapeHtml(label)}</a></td></tr></table>`;

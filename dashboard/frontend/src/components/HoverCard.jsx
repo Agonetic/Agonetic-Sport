@@ -4,7 +4,7 @@
  * so no card or scrolling table cuts it. */
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import s from "./MatchTabs.module.css";
+import s from "./HoverCard.module.css";
 
 /** Where the bubble goes: under its element, or over it near the foot of the window. */
 function place(box, width, point) {

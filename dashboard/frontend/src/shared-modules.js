@@ -21,3 +21,4 @@ export * as award from "./services/ballon-dor.js";
 export * as pageCode from "./services/page-code.js";
 export * as half from "./services/public-half.js";
 export * as cards from "../../shared/player-discipline.js";
+export { default as hoverCard } from "./components/HoverCard.module.css";

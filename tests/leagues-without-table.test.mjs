@@ -32,7 +32,9 @@ test("C2 an old address opens the league", () => {
   assert.equal(open("l_v0000337"), "l_0aEfof");
   assert.equal(open("l_0aEfof"), "l_0aEfof");
   assert.equal(open("l_0aEfof", "2023-2024"), "l_v0000337");
+  assert.equal(open("l_0aEfof", "2023/2024"), "l_v0000337");
   assert.equal(open("l_v0000337", "2025/2026"), "l_0aEfof");
+  assert.equal(open("l_v0000337", "2025-2026"), "l_0aEfof");
   assert.deepEqual(completeCatalogue([UAE], [NORWAY, UAE, TWIN]).map((c) => c.id), ["l_0aEfof", "l_v0000337"]);
   const bulgaria = { id: "l_v0000270", name: "Bulgarian First League", sampleMatches: 175 };
   assert.equal(findCompetition(mergeCupCatalog([bulgaria], index(20, 16)), "open-matchday:BUL_1_efbet-liga")?.id, "l_v0000270");

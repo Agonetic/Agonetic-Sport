@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import { createRequire } from "node:module";
+import { requireLocal } from "./support/compile.mjs";
 import path from "node:path";
 import { compile, React, renderToStaticMarkup, root } from "./support/render-component.mjs";
 import * as clock from "../dashboard/frontend/src/services/match-clock.js";
@@ -12,7 +12,6 @@ import { probabilityLines } from "../dashboard/frontend/src/services/forecasts.j
 import * as summary from "../dashboard/frontend/src/services/match-summary.js";
 import { summaryStyles } from "../dashboard/frontend/src/components/match-summary-styles.js";
 
-const requireLocal = createRequire(path.join(root, "dashboard/package.json"));
 const babel = requireLocal("next/dist/compiled/babel/core"), preset = requireLocal("next/dist/compiled/babel/preset-react");
 const read = (file) => fs.readFile(path.join(root, "dashboard/frontend", file), "utf8");
 

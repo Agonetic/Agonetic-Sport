@@ -89,64 +89,12 @@ export function favouriteOrder(favourites = [], matches = []) {
  * The five upcoming matches, the big card first. `editorial` and `matches` carry
  * { fixture, time, weight?, europe, favourites? }; matches already kicked off leave.
  */
-export function chooseUpcoming({
-  editorial = [],
-  billboard,
-  favourites = [],
-  matches = [],
-  rules,
-  now = Date.now(),
-  local = null,
-  priority = HOME_PRIORITY,
-} = {}) {
-  if (Array.isArray(billboard)) {
-    const picked = chooseBillboard({
-      billboard,
-      favourites,
-      matches,
-      rules,
-      now,
-      local,
-      priority,
-    });
+export function chooseUpcoming(options = {}) {
+  if (Array.isArray(options.billboard)) {
+    const picked = chooseBillboard(options);
     if (picked.length) return picked;
   }
-  const { places, favouritePlaces, bigCardHours } = {
-    ...DEFAULT_RULES,
-    ...(rules || {}),
-  };
-  const isAhead = (m) => Boolean(m && ahead(m, now));
-  const ordered = favouriteOrder(favourites, matches.filter(isAhead));
-  const favouriteIds = new Set(ordered.map((m) => m.fixture.id));
-  const big = editorial
-    .filter((m) => isAhead(m) && !favouriteIds.has(m.fixture.id))
-    .sort(heaviest);
-  // Step 4: three places at most for favourites, the rest to the big matches; a short
-  // side is completed by the other.
-  let mine = ordered.slice(0, favouritePlaces);
-  const theirs = big.slice(0, places - mine.length);
-  if (mine.length + theirs.length < places)
-    mine = ordered.slice(0, places - theirs.length);
-  // A favourite's match keeps its editorial weight when the common read has it.
-  const weights = new Map(editorial.map((m) => [m.fixture.id, m.weight]));
-  const picked = [
-    ...mine.map((m) => ({
-      ...m,
-      weight: m.weight ?? weights.get(m.fixture.id) ?? 0,
-      favourite: true,
-    })),
-    ...theirs,
-  ];
-  if (!picked.length) return [];
-  // Step 5: the big card.
-  const nearest = [...mine].sort(closest)[0];
-  const card =
-    nearest && nearest.time - now <= bigCardHours * 3_600_000
-      ? nearest
-      : [...theirs].sort(heaviest)[0] || nearest;
-  const first = picked.find((m) => m.fixture.id === card.fixture.id);
-  // Step 6: NextMatches orders the others by day, then time.
-  return [first, ...picked.filter((m) => m !== first)];
+  return selectUpcoming(options.editorial || [], { ...options, local: null });
 }
 
 const NOT_UPCOMING = new Set([
@@ -177,15 +125,32 @@ export const ahead = (m, now) =>
  * - "importance": importance only, a local match first at equal importance.
  * The big card: a favourite's match within 48 h, else the most important of the picked.
  */
-export function chooseBillboard({
-  billboard = [],
-  favourites = [],
-  matches = [],
-  rules,
-  now = Date.now(),
-  local = null,
-  priority = HOME_PRIORITY,
-} = {}) {
+export function chooseBillboard(options = {}) {
+  return selectUpcoming(
+    [...(options.billboard || []), ...(options.local || [])],
+    options,
+    true,
+  );
+}
+
+function selectUpcoming(
+  source,
+  {
+    favourites = [],
+    matches = [],
+    rules,
+    now = Date.now(),
+    local = null,
+    priority = HOME_PRIORITY,
+  },
+  featured = false,
+) {
+  // For a shared match use the first eligible common record, then a country candidate.
+  const pool = new Map();
+  for (const m of source)
+    if (m?.fixture && !pool.has(m.fixture.id) && ahead(m, now))
+      pool.set(m.fixture.id, m);
+  if (featured && !pool.size) return [];
   const { places, favouritePlaces, bigCardHours } = {
     ...DEFAULT_RULES,
     ...(rules || {}),
@@ -195,21 +160,13 @@ export function chooseBillboard({
     matches.filter((m) => m && ahead(m, now)),
   );
   const favouriteIds = new Set(ordered.map((m) => m.fixture.id));
-  // One record per match, the billboard's first; home-local's local candidates after it.
-  const pool = [],
-    seen = new Set();
-  for (const m of [...billboard, ...(local || [])])
-    if (m?.fixture && !seen.has(m.fixture.id)) {
-      seen.add(m.fixture.id);
-      pool.push(m);
-    }
   const localIds = new Set((local || []).map((m) => m?.fixture?.id));
   const isLocal = (m) => localIds.has(m.fixture.id);
-  const rest = pool.filter(
-    (m) => ahead(m, now) && !favouriteIds.has(m.fixture.id),
+  const rest = [...pool.values()].filter(
+    (m) => !favouriteIds.has(m.fixture.id),
   );
   const order =
-    priorityOf(priority) === HOME_PRIORITIES.IMPORTANCE
+    local && priorityOf(priority) === HOME_PRIORITIES.IMPORTANCE
       ? (a, b) =>
           (b.weight ?? 0) - (a.weight ?? 0) ||
           Number(isLocal(b)) - Number(isLocal(a)) ||
@@ -233,27 +190,21 @@ export function chooseBillboard({
   } else theirs = [...rest].sort(order).slice(0, free);
   if (mine.length + theirs.length < places)
     mine = ordered.slice(0, places - theirs.length);
-  const nearest = [...mine].sort(closest)[0];
-  const card =
-    (nearest && nearest.time - now <= bigCardHours * 3_600_000
-      ? nearest
-      : null) ||
-    [...theirs].sort(order)[0] ||
-    nearest;
-  if (!card) return [];
-  const weights = new Map(pool.map((m) => [m.fixture.id, m.weight]));
-  const mark = (m, favourite) => ({
+  // A shared favourite keeps the importance assigned in the common read.
+  const personal = mine.map((m) => ({
     ...m,
-    ...(favourite && {
-      weight: weights.get(m.fixture.id) ?? m.weight ?? 0,
-      favourite: true,
-    }),
-    billboard: true,
-  });
-  const picked = [
-    ...mine.map((m) => mark(m, true)),
-    ...theirs.map((m) => mark(m, false)),
-  ];
-  const first = picked.find((m) => m.fixture.id === card.fixture.id);
-  return [first, ...picked.filter((m) => m !== first)];
+    weight: pool.get(m.fixture.id)?.weight ?? m.weight ?? 0,
+    favourite: true,
+  }));
+  const picked = [...personal, ...theirs];
+  if (!picked.length) return [];
+  const nearest = [...personal].sort(closest)[0];
+  const first =
+    nearest &&
+    (nearest.time - now <= bigCardHours * 3_600_000 ||
+      (!theirs.length && !personal.some((m) => m.weight)))
+      ? nearest
+      : [...picked].sort(order)[0];
+  const arranged = [first, ...picked.filter((m) => m !== first)];
+  return featured ? arranged.map((m) => ({ ...m, billboard: true })) : arranged;
 }

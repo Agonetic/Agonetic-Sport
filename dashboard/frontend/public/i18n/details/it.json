@@ -840,10 +840,10 @@
   "comp.proj.winTitle": "Quota che vince la competizione",
   "comp.race.afterRound": "Dopo {round}",
   "comp.race.pagesAria": "Pagine della classifica",
-  "comp.race.rankedNote": "{count} giocatori classificati · voto Agonetic medio per partita, attenuato verso 50 con poche presenze",
+  "comp.race.rankedNote": "{count} giocatori classificati · voto Agonetic medio per partita, attenuato verso 5 con poche presenze",
   "comp.race.tableAria": "Corsa al giocatore della stagione",
   "comp.race.unavailable": "Classifica non disponibile.",
-  "comp.round.afterRoundNote": "Dopo {round} · voto Agonetic medio per partita, attenuato verso 50 con poche presenze",
+  "comp.round.afterRoundNote": "Dopo {round} · voto Agonetic medio per partita, attenuato verso 5 con poche presenze",
   "comp.round.final": "Finale",
   "comp.round.finalPool": "Girone finale",
   "comp.round.group": "Girone {name}",
@@ -3152,5 +3152,6 @@
   "match.network.estimated": "Destinatari stimati dalle azioni della partita.",
   "match.network.traces": "Mappa dei passaggi",
   "match.network.passer": "Tutti i passatori",
-  "match.network.success": "{successful} riusciti su {total} · I punti indicano i passaggi sbagliati"
+  "match.network.success": "{successful} riusciti su {total} · I punti indicano i passaggi sbagliati",
+  "match.goalTimesMissing": "I minuti dei gol non sono disponibili."
 }

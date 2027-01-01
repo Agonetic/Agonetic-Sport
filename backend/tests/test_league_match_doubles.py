@@ -334,6 +334,266 @@ class ReplacedTies(Base):
         self.assertEqual(result["removed"], 0)
         self.assertEqual(self.ids(ed), {wrong, played})
 
+    def test_only_the_draws_own_native_registration_can_follow_a_withdrawal(self):
+        from vega.panna.identity_guard import IdentityChanged, baseline_report, check_snapshot, require_preserved
+        from vega.panna.replaced_ties import settle_replaced_ties
+
+        ed, teams, day, wrong, played = self.draw()
+        baseline_report(self.db, create=True)
+        self.x("SET ROLE vega_collect")
+        try:
+            require_preserved(self.db)
+            drawn = self.match(ed, teams[0], teams[3], day, "not_started", by="opta")
+            canceled = self.match(ed, teams[0], teams[4], day, "canceled", by="opta")
+            self.x("RESET vega.native_identity_batch")
+            registered = "SELECT provider_key, entity_id, batch, retired_at FROM ops.native_identity_additions ORDER BY provider_key"
+            before = self.x(registered).fetchall()
+            self.assertEqual({row[1] for row in before}, {drawn, canceled})
+            dispute = """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason)
+                         VALUES ('match','opta',%s,'Draw','{}','MATCH_LINK_CONFLICT')"""
+            with self.subTest(stage="pending"), self.db.transaction(force_rollback=True):
+                self.x(dispute, before[0][0])
+                held = settle_replaced_ties(self.db)["held"]
+                self.assertEqual([r["match"] for r in held], [before[0][1]])
+            dry = settle_replaced_ties(self.db, dry_run=True)
+            self.assertEqual(self.ids(ed), {drawn, canceled, wrong, played})
+            done = settle_replaced_ties(self.db)
+            self.assertEqual((dry["held"], done["held"], done["removed"]), ([], [], 3))
+            self.assertEqual(self.ids(ed), {played})
+            self.assertEqual(self.x(registered).fetchall(), before)
+            self.assertEqual(self.one("""SELECT count(*) FROM ops.identity_corrections
+                                         WHERE entity_type='match' AND provider='opta' AND actor='replaced-ties'
+                                           AND entity_id IS NULL AND is_current IS NULL"""), 3)
+            self.assertEqual(settle_replaced_ties(self.db)["removed"], 0)
+            report = require_preserved(self.db)
+            self.assertEqual((report["batch_keys_lost"], report["batch_losses"], report["drift"]), (0, 0, False))
+        finally:
+            self.x("RESET ROLE")
+
+        # A later approval changes what is expected. Losing the key without approval also remains an error.
+        self.x("RESET vega.native_identity_batch")
+        with self.subTest(stage="later dispute"), self.db.transaction(force_rollback=True):
+            self.x(dispute, before[0][0])
+            self.assertEqual(check_snapshot(self.db)["batch_losses"], 1)
+        for superseded in (True, False):
+            with self.subTest(superseded=superseded):
+                if superseded:
+                    self.x("""INSERT INTO ops.identity_corrections(entity_type,provider,provider_key,entity_id,is_current,actor)
+                              VALUES ('match','opta',%s,%s,true,'review')""", before[0][0], played)
+                else:
+                    self.x("DELETE FROM ops.identity_corrections WHERE provider_key=%s", before[0][0])
+                with self.assertRaises(IdentityChanged) as stopped:
+                    require_preserved(self.db)
+                lost = stopped.exception.report
+                self.assertEqual((lost["batch_keys_lost"], lost["batch_losses"]), (1, 1))
+
+    def test_a_retired_moved_or_unrelated_registration_still_protects_the_draw(self):
+        from vega.panna.replaced_ties import settle_replaced_ties
+
+        ed, teams, day, wrong, played = self.draw()
+        key = self.one("SELECT provider_key FROM core.provider_ids WHERE entity_type='match' AND entity_id=%s", wrong)
+        for owner, provider, name, retired in ((wrong, "opta", key, True), (played, "opta", key, False),
+                                                (wrong, "opta", "other", False), (wrong, "pitchapi", key, False)):
+            with self.subTest(owner=owner, provider=provider, name=name), self.db.transaction(force_rollback=True):
+                self.x("""INSERT INTO ops.native_identity_additions(entity_type,provider,provider_key,entity_id,batch,retired_at)
+                          VALUES ('match',%s,%s,%s,gen_random_uuid(),CASE WHEN %s THEN now() END)""", provider, name, owner, retired)
+                self.x("SET LOCAL ROLE vega_collect")
+                result = settle_replaced_ties(self.db)
+                self.assertEqual(result["removed"], 0)
+                self.assertEqual([x["match"] for x in result["held"]], [wrong])
+                self.assertEqual(self.ids(ed), {wrong, played})
+
+    def test_the_reverse_result_cannot_move_into_the_draw_after_the_final_check(self):
+        from vega.panna import replaced_ties
+
+        ed, teams, day, wrong, played = self.draw()
+        reverse = self.match(ed, teams[2], teams[0], day + timedelta(days=1))
+        remove = replaced_ties.snapshot.remove
+        moves = []
+        with psycopg.connect(DSN, autocommit=True) as writer:
+            writer.execute("SET ROLE vega_collect")
+            def correct(*args, **kwargs):
+                with writer.transaction():
+                    if writer.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{ed}",)).fetchone()[0]:
+                        writer.execute("UPDATE core.matches SET match_date=%s WHERE id=%s", (day, reverse))
+                        moves.append(reverse)
+                return remove(*args, **kwargs)
+
+            with patch.object(replaced_ties.snapshot, "remove", correct):
+                done = replaced_ties.settle_replaced_ties(self.db)
+            self.assertEqual(moves, [])
+            self.assertTrue(writer.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{ed}",)).fetchone()[0])
+        self.assertEqual(done["removed"], 1)
+        self.assertEqual(self.ids(ed), {played, reverse})
+
+
+class ExternalHolds(Base):
+    """A second source may confirm a result without resolving another source's dispute."""
+
+    def setUp(self):
+        from tempfile import TemporaryDirectory
+
+        super().setUp()
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.edition, teams = self.league("Liga MX", 4)
+        self.teams = teams
+        self.days = [date(SEASON, 10, d) for d in (1, 7)]
+        self.matches = [self.match(self.edition, *teams[i*2:i*2+2], day, by="opta") for i, day in enumerate(self.days)]
+
+    def hold(self, kind, key, *owners, provider="pitchapi", status="pending", db=None):
+        (db or self.db).execute("""
+            INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status,candidate_entity_ids)
+            VALUES (%s,%s,%s,'External claim','ownership',%s,%s)
+        """, (kind, provider, key, status, list(owners)))
+
+    def load(self, provider, *, shots=None, db=None, reports=None):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna import ingest
+
+        fb = provider == "fbref"
+        table = "metadata" if shots is None else "shots"
+        path = self.root / (("" if fb else "understat_") + table + ".parquet")
+        rows = []
+        for i, day in enumerate(self.days):
+            row = {provider + "_id": f"game-{i}"}
+            if shots is None:
+                row.update(season=f"{SEASON}-{SEASON+1}", match_date=day.isoformat(),
+                           home_team=f"Liga MX {2*i}", away_team=f"Liga MX {2*i+1}",
+                           home_team_id=f"h{i}", away_team_id=f"a{i}", home_score=1, away_score=0, home_xg=1.5)
+            else:
+                row.update(minute=shots, x_g=0.1, player="Example", is_home=True,
+                           id=str(shots), outcome="Saved", result="SavedShot")
+            rows.append(row)
+        if reports:
+            rows = reports(rows)
+        pq.write_table(pa.Table.from_pylist(rows), path)
+        conn = db or self.db
+        with conn.transaction():
+            conn.execute("SET LOCAL ROLE vega_collect")
+            conn.execute("SELECT set_config('vega.native_identity_batch',gen_random_uuid()::text,true)")
+            return (ingest.load_fbref_asset if fb else ingest.load_understat_asset)(conn, path.name, path)
+
+    def owners(self, provider, kind="match"):
+        return {mid for mid, in self.x("""SELECT entity_id FROM core.provider_ids
+            WHERE provider=%s AND entity_type=%s AND is_current""", provider, kind)}
+
+    def test_disputed_match_cannot_anchor_new_matches_clubs_or_stats(self):
+        held, clear = self.matches
+        self.hold("match", "review", held)
+        for provider in ("fbref", "understat"):
+            with self.subTest(provider):
+                self.load(provider)
+                self.assertEqual(self.owners(provider), {clear})
+                self.assertEqual(self.owners(provider, "team"), set(self.teams[2:]))
+        self.assertEqual(self.x("SELECT match_id FROM core.understat_match_stats").fetchall(), [(clear,)])
+
+    def test_blocked_club_is_not_claimed_on_an_undisputed_match(self):
+        self.hold("team", "review", self.teams[0])
+        self.hold("team", "a0", provider="fbref", status="ignored")
+        self.load("fbref")
+        self.assertEqual(self.owners("fbref", "team"), set(self.teams[2:]))
+        self.assertEqual(self.owners("fbref"), set(self.matches))
+
+    def test_ignored_match_key_is_local_to_its_source_and_does_not_abort_the_file(self):
+        self.hold("match", "game-0", provider="understat", status="ignored")
+        for provider in ("fbref", "understat"):
+            self.load(provider)
+        self.assertEqual(self.owners("fbref"), set(self.matches))
+        self.assertEqual(self.owners("understat"), {self.matches[1]})
+
+    def test_dispute_after_binding_preserves_prior_shots_and_does_not_refill_stats(self):
+        for provider in ("fbref", "understat"):
+            self.load(provider)
+            self.assertEqual(self.load(provider, shots=12), (2, 2))
+        self.hold("match", "review", self.matches[0])
+        self.x("DELETE FROM core.understat_match_stats")
+        for provider in ("fbref", "understat"):
+            with self.subTest(provider):
+                self.load(provider)
+                result = self.load(provider, shots=77)
+                self.assertEqual(self.owners(provider), set(self.matches))
+                self.assertEqual(self.x(f"SELECT match_id,minute::integer FROM core.{provider}_shots ORDER BY match_id").fetchall(),
+                                 list(zip(self.matches, (12, 77))))
+                self.assertEqual(result, (2, 1))
+        self.assertEqual(self.x("SELECT match_id FROM core.understat_match_stats").fetchall(), [(self.matches[1],)])
+
+    def test_dispute_does_not_make_another_candidate_unique(self):
+        other = self.match(self.edition, *self.teams[:2], self.days[0] + timedelta(days=1))
+        self.hold("match", "review", other)
+        self.load("fbref")
+        self.assertEqual(self.owners("fbref"), {self.matches[1]})
+
+    def test_a_late_dispute_protects_the_old_shots_and_stops_a_new_claim(self):
+        self.load("fbref")
+        self.load("fbref", shots=12)
+        db, hold, matches = self.db, self.hold, self.matches
+        with psycopg.connect(DSN, autocommit=True) as concurrent:
+            class Changed:
+                def __init__(self, lock, owner):
+                    self.lock, self.owner, self.changed = lock, owner, False
+
+                def __getattr__(self, prop):
+                    return getattr(db, prop)
+
+                def execute(self, query, params=None):
+                    if not self.changed and self.lock in str(query):
+                        hold("match", f"late-{self.owner}", self.owner, db=concurrent)
+                        self.changed = True
+                    return db.execute(query, params)
+
+            replacing = Changed("FOR NO KEY UPDATE", matches[0])
+            self.load("fbref", shots=77, db=replacing)
+            claiming = Changed("pg_advisory_xact_lock", matches[1])
+            self.load("understat", db=claiming)
+            self.assertTrue(replacing.changed and claiming.changed)
+            self.assertEqual(self.x("SELECT match_id,minute::integer FROM core.fbref_shots ORDER BY match_id").fetchall(),
+                             list(zip(matches, (12, 77))))
+            self.assertEqual(self.owners("understat"), set())
+
+    def test_a_held_external_alias_is_not_evidence_but_an_equal_key_at_another_source_is(self):
+        for provider in ("fbref", "understat"):
+            self.load(provider)
+        self.hold("match", "game-0", provider="fbref", status="ignored")
+        self.assertEqual(self.load("understat", shots=9), (2, 2))
+        self.assertEqual(self.load("fbref", shots=9), (2, 1))
+        self.assertEqual(self.x("SELECT match_id FROM core.fbref_shots").fetchall(), [(self.matches[1],)])
+
+    def test_contradictory_metadata_never_chooses_an_owner_by_file_order(self):
+        self.hold("match", "review", self.matches[0])
+        for provider in ("fbref", "understat"):
+            for reverse in (False, True):
+                with self.subTest(provider=provider, reverse=reverse):
+                    def reports(rows):
+                        return [dict(row, **{provider + "_id": f"same-{reverse}"})
+                                for row in (reversed(rows) if reverse else rows)]
+
+                    self.load(provider, reports=reports)
+                    self.assertFalse(self.owners(provider))
+        self.assertEqual(self.one("SELECT count(*) FROM core.understat_match_stats"), 0)
+
+    def test_conflicting_repeat_cannot_change_existing_stats_or_block_unrelated_matches(self):
+        self.load("understat")
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                def reports(rows):
+                    first, other = rows
+                    dup = dict(other, understat_id=first["understat_id"], home_xg=4.5)
+                    clear = dict(other, home_xg=2.5)
+                    return ([dup, first] if reverse else [first, dup]) + [clear, clear]
+
+                self.load("understat", reports=reports)
+                self.assertEqual(self.x("SELECT home_xg FROM core.understat_match_stats ORDER BY match_id").fetchall(),
+                                 [(1.5,), (2.5,)])
+
+    def test_conflicting_stats_on_the_same_fixture_are_not_a_last_row_vote(self):
+        self.load("understat")
+        self.load("understat", reports=lambda rows: rows + [dict(rows[0], home_xg=6.5)])
+        self.assertEqual(self.x("SELECT home_xg FROM core.understat_match_stats ORDER BY match_id").fetchall(),
+                         [(1.5,), (1.5,)])
+
 
 class TwoSources(Base):
     """LD-1 to LD-3: one final, from PitchAPI and from Opta."""
@@ -675,6 +935,29 @@ class TwoSources(Base):
             ingest.load_shot_events(self.db, shots)
             self.assertEqual(self.x("""SELECT period, xgot, minute_added FROM core.shots WHERE season_id=%s AND match_id=%s""",
                                     SEASON, match).fetchall(), [(None, None, None)] * 2)
+
+    def test_a_stored_shot_version_is_not_a_change_in_the_file(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import shots_file, SAVED
+        from vega.panna import ingest
+        match, account, home, person, _ = self.reloaded()
+        with TemporaryDirectory() as root:
+            path = Path(root) / "shots.parquet"
+            shots_file(path, [(account, 51, 52, 6, home, person, SAVED)])
+            ingest.load_shot_events(self.db, path)
+            # Exercise the collector before and after the database starts stamping shots.
+            self.x("ALTER TABLE core.shots ADD COLUMN IF NOT EXISTS shot_version uuid")
+            self.x("""UPDATE core.shots SET shot_version=gen_random_uuid()
+                      WHERE season_id=%s AND match_id=%s AND shot_version IS NULL""", SEASON, match)
+            state = "SELECT xmin::text,shot_version,updated_at FROM core.shots WHERE season_id=%s AND match_id=%s"
+            before, = self.x(state, SEASON, match).fetchall()
+            self.assertIsNotNone(before[1])
+            self.assertEqual(ingest.load_shot_events(self.db, path)[1], 0)
+            self.assertEqual(self.x(state, SEASON, match).fetchone(), before)
+            self.assertReloaded(match)
+            shots_file(path, [(account, 51, 53, 6, home, person, SAVED)])
+            self.assertEqual(ingest.load_shot_events(self.db, path)[1], 1)
+            self.assertEqual(self.one("SELECT minute FROM core.shots WHERE season_id=%s AND match_id=%s", SEASON, match), 53)
 
     def test_a_raw_shot_missing_its_period_keeps_the_independent_match_report(self):
         from tempfile import TemporaryDirectory
@@ -1327,7 +1610,7 @@ class TwoSources(Base):
         self.assertEqual((len(preview["unsure"]), done["merged"], len(done["unsure"])), (1, 0, 1))
         self.assertEqual(self.state(), before)
 
-    def test_ld1_ld2_ld3_one_final_two_sources(self):
+    def final_with_grades(self):
         ours, theirs = self.final()
         shared, double = self.players("Alexis Vega", "Paulinho", "Erik Lira", "Kevin Mier"), self.players("K. Mier")
         self.told(ours, shared, 12, saves=3)
@@ -1342,6 +1625,10 @@ class TwoSources(Base):
                        SEASON, match, player, SEASON, z, z, run)
         self.x("""INSERT INTO ops.identity_review(entity_type, provider, provider_key, provider_name, candidate_entity_ids, reason, status)
                   VALUES ('match', 'opta', 'op_final', 'Toluca vs Cruz Azul', %s, 'CROSS_PROVIDER_DUPLICATE_MATCH', 'pending')""", sorted([ours, theirs]))
+        return ours, theirs, shared
+
+    def test_ld1_ld2_ld3_one_final_two_sources(self):
+        ours, theirs, shared = self.final_with_grades()
         from vega.panna.identity_guard import baseline_report, require_preserved
         baseline_report(self.db, create=True)
         done = self.settle()
@@ -1360,6 +1647,96 @@ class TwoSources(Base):
         self.assertEqual(self.x("SELECT player_id, first_z FROM agg.player_match_grades WHERE match_id IN (%s, %s)", ours, theirs).fetchall(), [(shared[0], 1.5)])
         self.assertEqual(self.x("SELECT status::text, resolved_entity_id FROM ops.identity_review WHERE provider_key = 'op_final'").fetchone(), ("linked", ours))
         self.assertNothing(self.edition)
+
+    def pending_transfers(self):
+        return self.x("""SELECT asset_name, checkpoint, xmin::text FROM ops.panna_sync_state
+                         WHERE release_tag='_fixture_agg_pending' ORDER BY asset_name""").fetchall()
+
+    def test_the_limit_also_protects_a_pending_transfer(self):
+        ours, theirs, shared = self.final_with_grades()
+        self.assertEqual(self.settle(dry_run=True)["found"], 1)
+        with patch("vega.panna.reconcile._drain_fixture_agg_pending", side_effect=psycopg.errors.LockNotAvailable):
+            self.assertEqual(self.settle()["status"], "incomplete")
+        self.assertGone(theirs, ours)
+        self.assertEqual(len(self.pending_transfers()), 1)
+        for day in (10, 17):
+            self.final(date(SEASON, 12, day))
+
+        def state():
+            return self.state(), self.pending_transfers(), self.x(
+                "SELECT match_id, player_id, first_z, xmin::text FROM agg.player_match_grades ORDER BY 1, 2").fetchall()
+
+        before = state()
+        with patch("vega.panna.fixture_doubles.AT_MOST", 1):
+            done = self.settle()
+        self.assertEqual((done["status"], done["found"], done["merged"]), ("too_many", 2, 0))
+        self.assertEqual(state(), before)
+        self.assertEqual(self.settle()["merged"], 2)
+        self.assertEqual(self.pending_transfers(), [])
+        self.assertEqual(self.one("SELECT first_z FROM agg.player_match_grades WHERE match_id=%s AND player_id=%s",
+                                  ours, shared[0]), 1.5)
+
+    def test_retry_finishes_grades_and_closes_the_exact_review(self):
+        ours, theirs, shared = self.final_with_grades()
+        with patch("vega.panna.fixture_doubles.leave_unnamed_players", side_effect=psycopg.errors.LockNotAvailable):
+            done = self.settle()
+        self.assertEqual((done["status"], done["merged"]), ("incomplete", 1))
+        self.assertGone(theirs, ours)
+        self.assertEqual(self.one("SELECT count(*) FROM agg.player_match_grades WHERE match_id=%s", ours), 2)
+        self.assertEqual(self.one("SELECT status FROM ops.identity_review WHERE provider_key='op_final'"), "pending")
+        self.assertEqual(len(self.pending_transfers()), 1)
+        for _ in range(2):
+            done = self.settle()
+            self.assertEqual((done["status"], done["merged"]), ("ok", 0))
+            self.assertEqual(self.x("SELECT match_id, player_id, first_z FROM agg.player_match_grades").fetchall(),
+                             [(ours, shared[0], 1.5)])
+            self.assertEqual(self.x("SELECT status, resolved_entity_id FROM ops.identity_review WHERE provider_key='op_final'").fetchone(),
+                             ("linked", ours))
+            self.assertEqual(self.pending_transfers(), [])
+
+    def pending_chain(self, first, middle, final, league_copy=False):
+        from vega.panna.reconcile import _record_fixture_agg_pending_tx
+
+        # The redirects were flattened at the second commit. The journals
+        # still identify the first survivor of the match.
+        self.x("INSERT INTO core.match_redirects(old_match_id, match_id) VALUES (%s,%s),(%s,%s)",
+               first, final, middle, final)
+        for old, kept in ((first, middle), (middle, final)):
+            pairs = [(old, kept, SEASON)]
+            _record_fixture_agg_pending_tx(self.db, f"fixture_merge_{old}_{old}_1", pairs=pairs,
+                                           canon_recent=[], eds=[self.edition], first_z_canon_wins_pairs=pairs,
+                                           league_copies={first} if league_copy and old == first else None)
+
+    def test_a_repeated_redirect_closes_only_the_review_for_the_original_pair(self):
+        final = self.match(self.edition, self.home, self.away, date(SEASON, 12, 1))
+        self.pending_chain(101, 102, final, league_copy=True)
+        for key, candidate in (("original", 102), ("unrelated", final)):
+            self.x("""INSERT INTO ops.identity_review(entity_type, provider, provider_key, provider_name, candidate_entity_ids, reason, status)
+                      VALUES ('match', 'opta', %s, 'Duplicate', %s, 'CROSS_PROVIDER_DUPLICATE_MATCH', 'pending')""",
+                   key, [101, candidate])
+        self.assertEqual(self.settle()["status"], "ok")
+        self.assertEqual(self.x("""SELECT provider_key, status, resolved_entity_id FROM ops.identity_review
+                                   WHERE provider_key IN ('original', 'unrelated') ORDER BY 1""").fetchall(),
+                         [("original", "linked", final), ("unrelated", "pending", None)])
+
+    def test_a_pending_chain_keeps_the_nearest_survivors_grade(self):
+        player, = self.players("Same player")
+        run = self.one("INSERT INTO agg.power_runs(kind, season_id, method_version) VALUES ('elo', %s, 'test') RETURNING id", SEASON)
+        expected = {}
+        for i, (first, middle, existing) in enumerate(((101, 102, None), (202, 201, None), (301, 302, 1.75))):
+            final = self.match(self.edition, self.home, self.away, date(SEASON, 12, 1 + 7*i))
+            expected[final] = 2.4 if existing is None else existing
+            self.pending_chain(first, middle, final)
+            for match, z in ((first, 1.3), (middle, 2.4), (final, existing)):
+                if z is not None:
+                    self.x("""INSERT INTO agg.player_match_grades(season_id, match_id, player_id, award_season, z, first_z, role, minutes, run_id)
+                              VALUES (%s, %s, %s, %s, %s, %s, 'ST', 90, %s)""", SEASON, match, player, SEASON, z, z, run)
+        self.assertEqual(len(self.pending_transfers()), 6)
+        for _ in range(2):
+            self.assertEqual(self.settle()["status"], "ok")
+            grades = {mid: round(z, 2) for mid, z in self.x("SELECT match_id, first_z FROM agg.player_match_grades")}
+            self.assertEqual(grades, expected)
+            self.assertEqual(self.pending_transfers(), [])
 
     def test_an_opta_detail_cannot_place_a_starter_on_the_opposing_team(self):
         ours, theirs = self.final()
@@ -1438,6 +1815,25 @@ class TwoSources(Base):
     def _starter(self, game, team, player, number):
         self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number)
                   VALUES (%s,%s,%s,%s,true,%s)""", SEASON, game, team, player, number)
+
+    def test_a_retired_prediction_does_not_override_another_reports_bench(self):
+        def match(day, **options):
+            return self.match(self.edition, self.home, self.away, date(SEASON, 12, day),
+                              round="12", score=(2, 1), **options)
+
+        report = match(2, by="opta")
+        played = match(3)
+        postponed = match(10, status="postponed")
+        player, = self.players("Bench")
+        for mid, starter in ((report, False), (postponed, True)):
+            self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+                      VALUES (%s,%s,%s,%s,%s)""", SEASON, mid, self.home, player, starter)
+        done = self.settle()
+        self.assertEqual((done["merged"], done["held"]), (2, []))
+        for mid in (report, postponed):
+            self.assertGone(mid, played)
+        self.assertEqual(self.x("SELECT match_id, player_id, is_starter FROM core.lineup_players").fetchall(),
+                         [(played, player, False)])
 
     def test_a_prediction_cannot_make_a_twelfth_starter(self):
         day = date(SEASON, 12, 3)
@@ -2100,6 +2496,73 @@ class MatchRepairs(Base):
             finally:
                 self.x("RESET ROLE")
 
+    def histories(self, earlier, later, *, rounds=(None, None)):
+        edition, (home, away, *_) = self.league("Reports")
+        mids = []
+        for records, label in zip((earlier, later), rounds):
+            mid = self.match(edition, home, away, date(SEASON, 10, 4), round=label)
+            mids.append(mid)
+            self.x("""INSERT INTO core.match_h2h(season_id, match_id, home_wins, draws, away_wins, total_matches)
+                      VALUES (%s,%s,2,0,0,2)""", SEASON, mid)
+            for seq, day, score in records:
+                self.x("""INSERT INTO core.match_h2h_meetings(season_id,match_id,seq,kickoff_at,home_team_id,away_team_id,
+                          home_score,away_score,finished) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                       SEASON, mid, seq, date(SEASON, 1, day), home, away, *(score or (None, None)), score is not None)
+        return mids
+
+    def history(self):
+        return self.x("""SELECT extract(day FROM kickoff_at)::int, home_score, away_score, finished
+                         FROM core.match_h2h_meetings WHERE season_id=%s ORDER BY match_id,seq""", SEASON).fetchall()
+
+    def test_a_corrected_previous_score_needs_review_before_combining_match_histories(self):
+        mids = self.histories([(0, 3, (2, 1))], [(0, 3, (3, 1))])
+        before = self.history()
+        for attempt in range(2):
+            self.assertEqual(self.repair()["pitch_dup_matches_merged"], 0)
+            self.assertEqual(self.history(), before)
+            self.assertEqual(self.x("""SELECT candidate_entity_ids FROM ops.identity_review
+                                       WHERE reason='CONFLICTING_MATCH_H2H_MEETINGS_PAYLOAD'""").fetchall(), [(mids,)])
+
+    def test_different_round_labels_do_not_bypass_the_previous_score_check(self):
+        mids = self.histories([(0, 3, (2, 1))], [(0, 3, (3, 1))], rounds=("1", "2"))
+        # When both reports have match data the correction also requires matching starters.
+        for team in self.x("SELECT home_team_id,away_team_id FROM core.matches WHERE id=%s", mids[0]).fetchone():
+            for n in range(5):
+                player = self.one("INSERT INTO core.players(name) VALUES (%s) RETURNING id", f"Player {team} {n}")
+                for mid in mids:
+                    self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+                              VALUES (%s,%s,%s,%s,true)""", SEASON, mid, team, player)
+        before = self.history()
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 0)
+        self.assertEqual(self.history(), before)
+        self.assertEqual(self.x("""SELECT count(*) FROM ops.identity_review
+                                   WHERE reason='CONFLICTING_MATCH_H2H_MEETINGS_PAYLOAD'""").fetchone()[0], 1)
+
+    def test_match_histories_merge_in_kickoff_order_even_with_a_sparse_last_sequence(self):
+        self.histories([(32767, 3, (2, 1))], [(0, 9, (1, 0)), (1, 3, (2, 1))])
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 1)
+        self.assertEqual(self.history(), [(9, 1, 0, True), (3, 2, 1, True)])
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 0)
+        self.assertEqual(self.history(), [(9, 1, 0, True), (3, 2, 1, True)])
+
+    def test_a_preview_and_its_final_score_are_one_previous_match(self):
+        self.histories([(0, 3, None)], [(0, 3, (2, 1))])
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 1)
+        self.assertEqual(self.history(), [(3, 2, 1, True)])
+
+    def test_an_unknown_completion_flag_cannot_erase_a_different_score(self):
+        mids = self.histories([(0, 3, (3, 1))], [(0, 3, (2, 1))])
+        self.x("UPDATE core.match_h2h_meetings SET finished=NULL WHERE match_id=%s AND season_id=%s", mids[0], SEASON)
+        before = self.history()
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 0)
+        self.assertEqual(self.history(), before)
+
+    def test_two_undated_wins_keep_their_multiplicity(self):
+        self.histories([(0, 3, (2, 1)), (1, 9, (2, 1))], [(0, 3, (2, 1))])
+        self.x("UPDATE core.match_h2h_meetings SET kickoff_at=NULL WHERE season_id=%s", SEASON)
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 1)
+        self.assertEqual(self.history(), [(None, 2, 1, True)] * 2)
+
     def postponed(self, label, later="not_started"):
         edition, (home, away, *_) = self.league(label)
         gone = self.match(edition, home, away, date(SEASON, 9, 1), "postponed", round="6")
@@ -2506,6 +2969,50 @@ class Postponed(Base):
         """(the postponed row, the other). The other is written second, as the provider gives it a new key."""
         gone = self.match(self.edition, self.home, self.away, day, "postponed", round=round)
         return gone, self.match(self.edition, self.home, self.away, day + timedelta(days=moved), new, round=new_round or round, **more)
+
+    def test_a_played_match_survives_the_postponement_it_confirms(self):
+        day = date(SEASON, 12, 1)
+        postponed, replacement = self.pair(day, 7, "8", new="not_started")
+        reported = self.match(self.edition, self.home, self.away, day, by="opta", score=(2, 1), round="8")
+        before = self.state()
+        for dry_run in (True, False):
+            done = self.settle(dry_run)
+            self.assertEqual([(p["gone"], p["stays"]) for p in done["pairs"]], [(reported, postponed)])
+            self.assertEqual((done["status"], done["merged"]), ("ok", int(not dry_run)))
+            if dry_run:
+                self.assertEqual(self.state(), before)
+        self.assertGone(reported, postponed)
+        self.assertEqual(self.ids(self.edition), {postponed, replacement})
+        self.assertEqual(self.x("SELECT status::text,home_score,away_score FROM core.matches WHERE id=%s", postponed).fetchone(),
+                         ("finished", 2, 1))
+        self.assertNothing(self.edition)
+
+    def test_several_postponements_can_still_share_one_replacement(self):
+        first, played = self.pair(date(SEASON, 12, 1), 14, "8")
+        second = self.match(self.edition, self.home, self.away, date(SEASON, 12, 8), "postponed", round="8")
+        self.assertEqual(self.settle()["merged"], 2)
+        self.assertGone(first, played)
+        self.assertGone(second, played)
+        self.assertNothing(self.edition)
+
+    def test_unlabeled_edition_stays_identifiable_in_preview_and_after_merges(self):
+        first = self.pair(date(SEASON, 10, 5), 14, "8")
+        self.edition, (self.home, self.away, *_) = self.league("Other League")
+        self.x("UPDATE core.competition_seasons SET native_label=NULL WHERE id=%s", self.edition)
+        second = self.pair(date(SEASON, 10, 5), 14, "8")
+        before = self.state()
+        labels = {"Liga Profesional 2026/2027": 1, f"Other League (#{self.edition})": 1}
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                report = self.settle(dry_run=dry_run)
+                self.assertEqual(report["leagues"], labels)
+                self.assertEqual({r["league"] for r in report["pairs"]}, set(labels))
+                if dry_run:
+                    self.assertEqual(self.state(), before)
+                else:
+                    self.assertEqual(report["merged"], 2)
+                    for pair in (first, second):
+                        self.assertGone(*pair)
 
     def test_same_round_postponement_cannot_validate_an_impossible_result(self):
         for label, status, change in (

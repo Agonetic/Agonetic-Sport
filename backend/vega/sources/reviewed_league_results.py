@@ -21,10 +21,10 @@ def _owners(conn, edition, review):
     keys.update(row[0] for row in review.get("order", {}).get("clubs", ()))
     return dict(conn.execute("""
         SELECT p.provider_key,p.entity_id FROM core.provider_ids p
+        JOIN ops.identity_live_keys k USING (entity_type,provider,provider_key,entity_id)
         JOIN core.team_seasons ts ON ts.team_id=p.entity_id AND ts.competition_season_id=%s
         WHERE p.entity_type='team' AND p.provider=%s AND p.provider_key=ANY(%s) AND p.is_current
-          AND NOT EXISTS (SELECT 1 FROM ops.identity_blocked_entities b
-                          WHERE b.entity_type='team' AND b.entity_id=p.entity_id)
+          AND NOT k.withheld
         ORDER BY p.entity_id FOR SHARE OF p,ts""", (edition, review["provider"], sorted(keys))).fetchall())
 
 
@@ -35,20 +35,19 @@ def _supports(row, counted, gf, ga):
     return all(row[field] == value + delta for field, value, delta in zip(RESULTS, counted, extra))
 
 
-def _meeting(conn, edition, home, away, day, provider, match):
+def _meeting(conn, edition, home, away, day, provider, match, *, lock=True):
     """Refuse a second copy even if the date or team order differs slightly."""
     return conn.execute("""
         SELECT m.id, m.match_date, m.home_team_id, m.away_team_id, m.status::text,
                m.home_score, m.away_score, m.home_score_ht, m.away_score_ht,
-               EXISTS (SELECT 1 FROM core.provider_ids p
+               EXISTS (SELECT 1 FROM ops.identity_live_keys p
                        WHERE p.entity_type='match' AND p.provider=%s AND p.provider_key=%s AND p.is_current AND p.entity_id=m.id
-                         AND NOT EXISTS (SELECT 1 FROM ops.identity_blocked_entities b
-                                         WHERE b.entity_type='match' AND b.entity_id=m.id)) AS identified
+                         AND NOT p.withheld) AS identified
         FROM core.matches m WHERE m.competition_season_id=%s
           AND ((m.home_team_id=ANY(%s) AND m.away_team_id=ANY(%s)
                 AND (m.match_date IS NULL OR m.match_date BETWEEN %s AND %s))
             OR (m.match_date=%s AND (m.home_team_id=ANY(%s) OR m.away_team_id=ANY(%s))))
-        ORDER BY m.id FOR UPDATE OF m""",
+        ORDER BY m.id""" + (" FOR UPDATE OF m" if lock else ""),
         (provider, match, edition, [home, away], [home, away], day - timedelta(days=45), day + timedelta(days=45),
          day, [home, away], [home, away])).fetchall()
 
@@ -59,9 +58,14 @@ def _record(conn, edition, year, home, away, sheet, now, existing):
     key = "league-sheet:" + sheet["evidence"]
     h, a = sheet["score"]
     hht, aht = sheet["halftime"]
+    # A withheld report may have no binding yet, so it cannot appear in identity_live_keys.
     if kickoff >= now or conn.execute("""
             SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='vega'
-            AND (provider_key=%s OR entity_id=%s)""", (key, existing)).fetchone():
+            AND (provider_key=%s OR entity_id=%s)
+            UNION ALL SELECT 1 FROM ops.identity_guard_blocks WHERE entity_type='match'
+            AND provider='vega' AND provider_key=%s
+            UNION ALL SELECT 1 FROM ops.identity_review WHERE entity_type='match'
+            AND provider='vega' AND provider_key=%s AND status='ignored' LIMIT 1""", (key, existing, key, key)).fetchone():
         return None
     if existing is None:
         values = dict(competition_season_id=edition, season_id=year, source="vega", match_date=kickoff.date(),

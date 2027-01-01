@@ -86,6 +86,11 @@ test("PL-79/PL-80/PL-81: /live/matches/{id} and /live/scores expose suspended, s
   assert.equal(scoreItem(states.m_susp01).suspended, true);
 });
 
+async function requestRoute(route, path, query) {
+  const params = new URLSearchParams(query);
+  return route(new Request(`https://api.test${path}?${params}`), path, params);
+}
+
 test("R1: Read API season validators accept native international & hyphenated labels and still reject junk", async () => {
   const validLabels = [
     "2025",
@@ -100,64 +105,32 @@ test("R1: Read API season validators accept native international & hyphenated la
   const badLabels = ["bad", "2025-26", "2026; DROP TABLE", "   ", "2026/2027\nfoo"];
 
   const noopRead = async (sql) => {
+    if (sql.includes("api.publication")) return [{ version: "1", published_at: "2026-12-05T00:00:00Z", forecast_ver: "", rows: [], rounds: [], navigation: { editions: [], forecast_ver: "" } }];
     if (sql.includes("api.editions")) return [{ editions: [], total_matches: 0 }];
-    if (sql.includes("api.publication")) return [{ version: "1", published_at: "2026-12-05T00:00:00Z", forecast_ver: "", rows: [], rounds: [] }];
     return [];
   };
   const matchRoute = createMatchRoute(noopRead);
   const refRoute = createReferenceRoute(noopRead);
   const cupRoute = createCupRoute(noopRead, { versioned: (_req, _params, _spec, fn) => fn(noopRead) });
 
-  for (const label of validLabels) {
-    const enc = encodeURIComponent(label);
-    // /api/fixtures
-    const rFix = await matchRoute(new Request(`https://api.test/api/fixtures?league=l_v0000180&season=${enc}`), "/api/fixtures", new URLSearchParams(`league=l_v0000180&season=${enc}`));
-    assert.notEqual(rFix.status, 400, `/api/fixtures rejected valid label ${label}`);
-    // /api/fixtures/season
-    const rSeason = await matchRoute(new Request(`https://api.test/api/fixtures/season?league=l_v0000180&season=${enc}&detail=nav`), "/api/fixtures/season", new URLSearchParams(`league=l_v0000180&season=${enc}&detail=nav`));
-    assert.notEqual(rSeason.status, 400, `/api/fixtures/season rejected valid label ${label}`);
-    // /api/standings (404 expected from empty mock, NEVER 400!)
-    let stStand = 200;
-    try {
-      await refRoute(new Request(`https://api.test/api/standings?competition=l_v0000180&season=${enc}`), "/api/standings", new URLSearchParams(`competition=l_v0000180&season=${enc}`));
-    } catch (e) {
-      stStand = e.status || 500;
+  const league = "l_v0000180";
+  const routes = [
+    [matchRoute, "/api/fixtures", { league }, 200],
+    [matchRoute, "/api/fixtures/season", { league, detail: "nav" }, 200],
+    [refRoute, "/api/standings", { competition: league }, 404],
+    [refRoute, "/api/matchdays", { competition: league }, 404],
+    [cupRoute, "/api/cup-snapshot", { competition: league, kind: "native" }, 200],
+  ];
+  for (const [route, path, query, expected] of routes) {
+    for (const season of validLabels) {
+      const result = requestRoute(route, path, { ...query, season });
+      if (expected === 404) await assert.rejects(result, { status: 404 }, `${path} ${season}`);
+      // The cup handler returns the snapshot itself with the version wrapper stubbed out.
+      else if (route === cupRoute) assert.ok(Array.isArray((await result).matches), `${path} ${season}`);
+      else assert.equal((await result).status, expected, `${path} ${season}`);
     }
-    assert.notEqual(stStand, 400, `/api/standings rejected valid label ${label}`);
-    // /api/matchdays
-    let stMd = 200;
-    try {
-      await refRoute(new Request(`https://api.test/api/matchdays?competition=l_v0000180&season=${enc}`), "/api/matchdays", new URLSearchParams(`competition=l_v0000180&season=${enc}`));
-    } catch (e) {
-      stMd = e.status || 500;
-    }
-    assert.notEqual(stMd, 400, `/api/matchdays rejected valid label ${label}`);
-    // /api/cup-snapshot?kind=native
-    let stCup = 200;
-    try {
-      await cupRoute(new Request(`https://api.test/api/cup-snapshot?kind=native&competition=l_v0000180&season=${enc}`), "/api/cup-snapshot", new URLSearchParams(`kind=native&competition=l_v0000180&season=${enc}`));
-    } catch (e) {
-      stCup = e.status || 500;
-    }
-    assert.notEqual(stCup, 400, `/api/cup-snapshot rejected valid label ${label}`);
-  }
-
-  for (const bad of badLabels) {
-    const enc = encodeURIComponent(bad);
-    for (const [label, fn] of [
-      ["fixtures", () => matchRoute(new Request(`https://api.test/api/fixtures?league=l_v0000180&season=${enc}`), "/api/fixtures", new URLSearchParams(`league=l_v0000180&season=${enc}`))],
-      ["standings", () => refRoute(new Request(`https://api.test/api/standings?competition=l_v0000180&season=${enc}`), "/api/standings", new URLSearchParams(`competition=l_v0000180&season=${enc}`))],
-      ["cup-snapshot", () => cupRoute(new Request(`https://api.test/api/cup-snapshot?kind=native&competition=l_v0000180&season=${enc}`), "/api/cup-snapshot", new URLSearchParams(`kind=native&competition=l_v0000180&season=${enc}`))],
-    ]) {
-      let status = 200;
-      try {
-        const res = await fn();
-        status = res?.status ?? 200;
-      } catch (e) {
-        status = e.status || 500;
-      }
-      assert.equal(status, 400, `${label} must reject invalid season ${JSON.stringify(bad)}`);
-    }
+    for (const season of badLabels)
+      await assert.rejects(requestRoute(route, path, { ...query, season }), { status: 400 }, `${path} ${season}`);
   }
 });
 
@@ -215,15 +188,6 @@ test("Round-2 API regressions: unattributed shootout kick returns null penalties
 
   const noopRead = async () => [];
   const matchRoute = createMatchRoute(noopRead);
-  for (const qs of ["league=l_v0000180&season=", "league=l_v0000180&seasons="]) {
-    let status = 200;
-    try {
-      const r = await matchRoute(new Request(`https://api.test/api/fixtures?${qs}`), "/api/fixtures", new URLSearchParams(qs));
-      status = r?.status ?? 200;
-    } catch (e) {
-      status = e.status || 500;
-    }
-    assert.equal(status, 400, `/api/fixtures?${qs} must return HTTP 400`);
-  }
-
+  for (const qs of ["league=l_v0000180&season=", "league=l_v0000180&seasons="])
+    await assert.rejects(requestRoute(matchRoute, "/api/fixtures", qs), { status: 400 }, `/api/fixtures?${qs}`);
 });

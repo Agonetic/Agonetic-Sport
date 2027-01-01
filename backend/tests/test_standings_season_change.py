@@ -7,6 +7,7 @@ Needs VEGA_V2_SOURCES_TEST_DSN on a disposable local base.
 """
 
 from collections import defaultdict
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -69,9 +70,7 @@ class SeasonChangeBase(unittest.TestCase):
         cls.db.close()
 
     def setUp(self):
-        self.tx = self.db.transaction()
-        self.tx.__enter__()
-        self.addCleanup(self.tx.__exit__, psycopg.Rollback, psycopg.Rollback(), None)
+        self.enterContext(self.db.transaction(force_rollback=True))
         self.ids, self.names = {}, {}
 
     # The base ---------------------------------------------------------------------------------------------------------
@@ -236,7 +235,7 @@ class ConferenceTest(SeasonChangeBase):
             self.db.execute("""INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
                                VALUES ('team', %s, %s, %s, 'source_spelling', 'sportscore')""", (club, row["team"], normalize(row["team"])))
 
-    def test_a3_the_single_table_of_24_december_gives_back_the_two_published_tables(self):
+    def prior_conferences(self):
         self.real_league(MLS)
         self.learn_spellings()
         self.play(OLD, OPENING)
@@ -249,9 +248,24 @@ class ConferenceTest(SeasonChangeBase):
             for rank, club in enumerate(reversed(clubs), 1):
                 self.db.execute("INSERT INTO core.standings_official(competition_season_id, group_name, team_id, position, played, points, source, as_of) VALUES (8899, %s, %s, %s, 34, %s, 'sportscore', '2025-12-01Z')",
                                 (name, club, rank, 100 - rank))
+        return published
+
+    def test_a3_the_single_table_of_24_december_gives_back_the_two_published_tables(self):
+        published = self.prior_conferences()
         self.assertEqual(MLS_WIDGET["tables"][0]["group"], "2026")
         self.read(MLS_WIDGET, datetime(2026, 12, 24, 15, 11, tzinfo=timezone.utc))
         self.assertEqual(self.stored(OLD), published)
+
+    def test_a3_mls_ties_use_the_same_available_figures_within_each_conference(self):
+        published = self.prior_conferences()
+        for club, field in (("Portland Timbers", "gf"), ("Orlando City", "ga"),
+                            ("Minnesota United FC", "gf"), ("Portland Timbers", "w")):
+            with self.subTest(club=club, field=field), self.db.transaction(force_rollback=True):
+                body = deepcopy(MLS_WIDGET)
+                row = next(r for r in body["tables"][0]["rows"] if r["team"] == club)
+                del row[field]
+                self.read(body, datetime(2026, 12, 24, 15, 11, tzinfo=timezone.utc))
+                self.assertEqual(self.stored(OLD), published)
 
     def test_a12_today_s_single_table_is_a_repeat_of_the_stored_conferences(self):
         self.real_league(MLS)

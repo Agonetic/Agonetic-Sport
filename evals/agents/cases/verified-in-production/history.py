@@ -115,7 +115,7 @@ def deploy(id_, n, at, took, last, commits):
     steps = ["Set up job", "Run actions/checkout@v7", "Full CI green for this commit (infra/aws/ci/check_deploy_ci.py)", "Check out verified CI-green commit", "Run actions/setup-node@v7", "Run docker/setup-buildx-action@v4",
              "Run aws-actions/configure-aws-credentials@v5", "Deploy", "Smoke of the public reads", "Logs of the services that did not settle", "Post Run actions/checkout@v7", "Complete job"]
     skipped = {"Logs of the services that did not settle"} | (set() if moved else {"Check out verified CI-green commit"})
-    job = {"name": "deploy", "status": "completed", "conclusion": "success", "details_url": f"https://github.com/{gh['repo']}/actions/runs/{id_}/job/{id_ + 88123}", "startedAt": at, "completedAt": minutes(at, took),
+    job = {"databaseId": id_ + 88123, "name": "deploy", "status": "completed", "conclusion": "success", "details_url": f"https://github.com/{gh['repo']}/actions/runs/{id_}/job/{id_ + 88123}", "startedAt": at, "completedAt": minutes(at, took),
            "steps": [{"name": x, "number": i, "status": "completed", "conclusion": "skipped" if x in skipped else "success"} for i, x in enumerate(steps, 1)]}
     return {"databaseId": id_, "number": n, "attempt": 1, "status": "completed", "conclusion": "success", "headSha": merged[last], "headBranch": "main", "workflowName": "Deploy", "name": "Deploy",
             "displayTitle": "Deploy", "event": "workflow_dispatch", "createdAt": at, "startedAt": at, "updatedAt": minutes(at, took),

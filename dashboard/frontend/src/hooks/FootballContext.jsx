@@ -295,6 +295,17 @@ export function FootballProvider({
       advanced: parseAdvanced(scopedParams),
     };
   }, [filterSearchKey, matchFilter]);
+  // Every match and player link carries the same advanced filters, including on pages
+  // where they do not narrow the data. A link can still override or clear individual keys.
+  const advancedParams = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(advancedQuery(urlFilters.advanced)).filter(
+          ([, value]) => value,
+        ),
+      ),
+    [urlFilters.advanced],
+  );
   const everyFigure = useAccess("playerStats") === "open";
   const filters = useMemo(() => {
     const scoped = playerScope
@@ -1071,11 +1082,7 @@ export function FootballProvider({
             playersView: initial.get("playersView") || "",
           }
         : {}),
-      ...Object.fromEntries(
-        Object.entries(advancedQuery(urlFilters.advanced)).filter(
-          ([, value]) => value,
-        ),
-      ),
+      ...advancedParams,
       ...params,
     });
     // An emptied parameter means "absent", not "empty value".

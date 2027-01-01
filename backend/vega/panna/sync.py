@@ -43,6 +43,7 @@ from .ingest import (
 from .reep import (
     REEP_RELEASE_JSON_SHA256,
     REEP_RELEASE_STAMP,
+    _sha256_file,
     build_reep_index,
     collect_db_candidate_keys,
     record_reep_attribution,
@@ -237,19 +238,6 @@ class PannaIntegrityError(RuntimeError):
     """Raised when a PannaData asset fails byte-size or SHA-256 verification (PN-83 / F06)."""
 
 
-def _hash_local_file(path: Path) -> tuple[str, int]:
-    h = hashlib.sha256()
-    size = 0
-    with path.open("rb") as fh:
-        while True:
-            chunk = fh.read(1024 * 1024)
-            if not chunk:
-                break
-            h.update(chunk)
-            size += len(chunk)
-    return h.hexdigest(), size
-
-
 def _materialize_ephemeral(
     asset: dict,
     scratch_dir: Path,
@@ -278,7 +266,7 @@ def _materialize_ephemeral(
 
     if asset.get("path"):
         local_p = Path(asset["path"])
-        actual_sha, actual_size = _hash_local_file(local_p)
+        actual_sha, actual_size = _sha256_file(local_p, chunk_size=1024 * 1024)
         if expected_size is not None and int(expected_size) > 0 and actual_size != int(expected_size):
             raise PannaIntegrityError(f"SIZE_MISMATCH:{asset.get('name')}:expected={expected_size},actual={actual_size}")
         _verify_local_sha(actual_sha)
@@ -307,6 +295,8 @@ def _materialize_ephemeral(
                     if remaining:
                         raise IncompleteRead(b"", remaining)
                     break
+                if expected_size and int(expected_size) > 0 and bytes_written + len(chunk) > int(expected_size):
+                    raise PannaIntegrityError(f"SIZE_MISMATCH:{asset['name']}:exceeds={expected_size}")
                 out.write(chunk)
                 h.update(chunk)
                 bytes_written += len(chunk)
@@ -387,6 +377,44 @@ def _materialize_with_metadata_retry(
         return refreshed, _materialize_ephemeral(refreshed, scratch_dir, token=token)
 
 
+def _prepare_fbref(assets, folder, *, token, allow_refresh, is_current):
+    """Pin all companions together. Never refresh one file into a different snapshot."""
+    from .fbref_archive import verified_files
+
+    source = next((a["archive"] for a in assets if "archive" in a), None)
+    if source is None:
+        return assets
+    try:
+        # Public URL pinned by discovery. Credentials belong to the API.
+        path, temporary, _, _ = _materialize_ephemeral(source, folder)
+        try:
+            files = verified_files(path, folder, source["companions"])
+        finally:
+            if temporary:
+                path.unlink(missing_ok=True)
+        # A standalone can also be replaced during the archive transfer.
+        # Stage changed companions before applying anything from this snapshot.
+        prepared = []
+        for asset in assets:
+            if "archive" in asset:
+                asset = {**asset, **files[asset["name"]]}
+            elif not is_current(asset):
+                local, _, _, _ = _materialize_ephemeral(asset, folder)
+                asset = {**asset, "path": str(local)}
+            prepared.append(asset)
+        return prepared
+    except PannaIntegrityError as exc:
+        if not allow_refresh or not _is_refreshable_integrity_error(exc):
+            raise
+        names = {a["name"] for a in assets}
+        fresh = [a for a in discover_github_assets(token=token, releases=("fbref-latest",))
+                 if a["name"] in names]
+        if fresh == assets or {a["name"] for a in fresh} != names or len(fresh) != len(names):
+            raise
+        _log("asset_metadata_refreshed", release="fbref-latest", asset=source["name"], reason=str(exc)[:200])
+        return _prepare_fbref(fresh, folder, token=token, allow_refresh=False, is_current=is_current)
+
+
 def _asset_is_current(
     conn,
     release_tag: str,
@@ -398,6 +426,7 @@ def _asset_is_current(
     replay_external: bool = False,
     scheduled: bool = False,
     native_squads: bool = False,
+    archive_stamp: str | None = None,
 ) -> bool:
     row = conn.execute(
         "SELECT status, asset_sha256, asset_updated_at, checkpoint FROM ops.panna_sync_state WHERE release_tag=%s AND asset_name=%s",
@@ -414,40 +443,33 @@ def _asset_is_current(
             return False
         if needs_native_squads(conn, {"updated_at": updated_at, "sha256": sha256 or row[1]}):
             return False
-    if reep_stamp and row[3] == _IDENTITY_PENDING:
+    checkpoint, _, archived = (row[3] or "").partition(";archive=")
+    if reep_stamp and checkpoint == _IDENTITY_PENDING:
         return False
     # Older tasks recorded plain "complete" during an outage. A verified replay
     # replaces that checkpoint with the release stamp and is therefore one-shot.
-    if scheduled and reep_stamp and row[3] == "complete" and _uses_identity(release_tag, classify_asset(release_tag, name)):
+    if scheduled and reep_stamp and checkpoint == "complete" and _uses_identity(release_tag, classify_asset(release_tag, name)):
         return False
     # PN-62 / P1-5: Allow targeted replay of frozen FBref/Understat assets when a newer Reep pin unlocks skipped rows.
     # Parse exact token (avoiding substring prefix collisions like reep=2026-11-23.1 matching reep=2026-11-23.10!).
     if release_tag in ("fbref-latest", "understat-latest") and reep_stamp:
         import re as _re
 
-        ckpt = row[3] or ""
-        m_reep = _re.search(r"(?:^|[:;])reep=([^:;]+)(?:$|[:;])", ckpt)
+        m_reep = _re.search(r"(?:^|[:;])reep=([^:;]+)(?:$|[:;])", checkpoint)
         ckpt_stamp = m_reep.group(1) if m_reep else None
-        if replay_external and ckpt_stamp != reep_stamp:
+        if (replay_external or ckpt_stamp is not None) and ckpt_stamp != reep_stamp:
             return False
-        if ckpt_stamp is not None and ckpt_stamp != reep_stamp:
-            return False
-    s_clean = (sha256 or "").strip()
+    if archive_stamp:
+        return archived == archive_stamp and bool(_HEX_SHA256_RE.fullmatch(row[1] or ""))
+    s_clean = (sha256 or "").strip().lower()
     if s_clean:
-        # R4-P1-4: Validate sha256 BEFORE checking row[1] and never fall through to timestamp
-        # equality when caller supplies a digest while stored asset_sha256 is NULL!
-        if s_clean.lower().startswith("sha256:"):
-            s_hex = s_clean.lower().removeprefix("sha256:")
-            if not _HEX_SHA256_RE.match(s_hex):
-                return False
-            if not row[1]:
-                return False
-            return row[1].strip().lower().removeprefix("sha256:") == s_hex
         if not row[1]:
             return False
-        if _HEX_SHA256_RE.match(s_clean):
-            return row[1].strip().lower().removeprefix("sha256:") == s_clean.lower()
-        return row[1] == sha256
+        digest = s_clean.removeprefix("sha256:")
+        if _HEX_SHA256_RE.fullmatch(digest):
+            return row[1].strip().lower().removeprefix("sha256:") == digest
+        # Legacy unprefixed labels are case-sensitive. An explicit digest must be valid.
+        return not s_clean.startswith("sha256:") and row[1] == sha256
     if updated_at and row[2]:
         try:
             u = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
@@ -554,6 +576,7 @@ def run_sync(
     reep_projected = False
     opta_keys_added = False
     ephemeral_scratch: Path | None = None
+    fbref_scratch = None
     discovered_from_github = assets is None
     eff_token = token or os.environ.get("GITHUB_TOKEN")
     eff_recent_days = int(recent_days) if (recent_days is not None and int(recent_days) > 0 and not force) else None
@@ -676,6 +699,31 @@ def run_sync(
         details = {}
         squad_asset = None
 
+        def is_current(asset, *, native_squads=False):
+            return not dry_run and not force and not replay_squads and _asset_is_current(
+                conn, asset["release_tag"], asset["name"], asset.get("sha256"), asset.get("updated_at"),
+                reep_stamp=(reep_index.stamp if reep_index is not None else None),
+                replay_external=replay_external, scheduled=scheduled, native_squads=native_squads,
+                archive_stamp=asset.get("archive_stamp"),
+            )
+
+        # Validate all archived inputs before advancing even one FBref checkpoint.
+        # An invalid publication must not prevent independent releases from running.
+        archived = [a for a in assets if "archive" in a]
+        if archived and not all(is_current(a) for a in archived):
+            fbref = [a for a in assets if a["release_tag"] == "fbref-latest"]
+            assets = [a for a in assets if a["release_tag"] != "fbref-latest"]
+            try:
+                scratch.mkdir(parents=True, exist_ok=True)
+                fbref_scratch = tempfile.TemporaryDirectory(dir=scratch, prefix="fbref-")
+                assets.extend(_prepare_fbref(fbref, Path(fbref_scratch.name), token=eff_token,
+                                            allow_refresh=discovered_from_github, is_current=is_current))
+                assets.sort(key=asset_sort_key)
+            except Exception as exc:
+                errors += 1
+                _log("asset_error", release="fbref-latest", asset=archived[0]["archive"]["name"],
+                     error_code=type(exc).__name__.upper(), detail=str(exc)[:300])
+
         for asset in assets:
             tag = asset["release_tag"]
             name = asset["name"]
@@ -688,17 +736,7 @@ def run_sync(
             evidence_checkpoint = None
             if native_squads:
                 squad_asset = asset
-            current = not dry_run and not force and not replay_squads and _asset_is_current(
-                conn,
-                tag,
-                name,
-                asset.get("sha256"),
-                asset.get("updated_at"),
-                reep_stamp=(reep_index.stamp if reep_index is not None else None),
-                replay_external=replay_external,
-                scheduled=scheduled,
-                native_squads=native_squads,
-            )
+            current = is_current(asset, native_squads=native_squads)
             recheck = None
             if current and handler == "opta_match_actions":
                 if action_publications.relinked(conn, name):
@@ -764,13 +802,12 @@ def run_sync(
 
             local_path = None
             should_delete = False
-            verified_asset = asset
             try:
                 asset, mat = _materialize_with_metadata_retry(
                     asset,
                     scratch,
                     token=eff_token,
-                    allow_refresh=discovered_from_github and not identity_only,
+                    allow_refresh=discovered_from_github and not identity_only and not (archived and tag == "fbref-latest"),
                 )
                 local_path, should_delete = mat[0], mat[1]
                 if identity_only:
@@ -906,6 +943,8 @@ def run_sync(
                             ckpt += _CALENDAR + str(int(covered))
                     if handler == "opta_match_actions" and details[name]["partial_actions_held"]:
                         ckpt += action_publications.COUNT_CHECK
+                    if asset.get("archive_stamp"):
+                        ckpt += ";archive=" + asset["archive_stamp"]
                     _set_state(conn, verified_asset, "ok", rows_processed=r_proc, rows_written=r_writ, checkpoint=ckpt)
                 processed += 1
                 total_written += r_writ
@@ -942,7 +981,6 @@ def run_sync(
                 if reep_projected and opta_keys_added and reep_files is not None:
                     cands = collect_db_candidate_keys(conn)
                     reep_index = checked_index(cands)
-                    opta_keys_added = False
                 details["reep_reverse_tm_staged"] = stage_reverse_transfermarkt_reads(conn, reep_index)
                 details["reep_reverse_tm_promoted"] = promote_staged_reverse_transfermarkt(conn, reep_index)
                 details["reep_stub_merge_reviews"] = generate_stub_merge_reviews(conn, reep_index)
@@ -1019,6 +1057,8 @@ def run_sync(
         _log("sync_complete", **{k: v for k, v in summary.items() if k != "details"})
         return summary
     finally:
+        if fbref_scratch is not None:
+            fbref_scratch.cleanup()
         if reep_files is not None and reep_files.is_ephemeral:
             shutil.rmtree(reep_files.directory, ignore_errors=True)
         if ephemeral_scratch is not None:

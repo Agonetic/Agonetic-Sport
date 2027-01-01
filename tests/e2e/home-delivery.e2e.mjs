@@ -1,0 +1,106 @@
+// PLAYWRIGHT_CORE=... node tests/e2e/home-delivery.e2e.mjs PHONE_URL DESKTOP_URL
+// Use a production build on a week with standings and a featured result.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import test, { after } from "node:test";
+
+const { chromium } = createRequire(import.meta.url)(
+  process.env.PLAYWRIGHT_CORE || "playwright-core",
+);
+const [, , phone, desktop = phone] = process.argv;
+if (!phone) throw new Error("Provide the URL of the production home page");
+const browser = await chromium.launch({
+  executablePath: process.env.CHROME_PATH,
+});
+after(() => browser.close());
+
+for (const [name, url, options] of [
+  [
+    "phone",
+    phone,
+    { viewport: { width: 412, height: 823 }, isMobile: true, hasTouch: true },
+  ],
+  ["desktop", desktop, { viewport: { width: 1350, height: 940 } }],
+]) {
+  test(`cold home page on ${name} only loads route-specific assets when needed`, async (t) => {
+    const page = await browser.newPage(options);
+    t.after(() => page.close());
+    const files = [];
+    const collect = (response) => {
+      if (
+        response.request().resourceType() === "script" &&
+        new URL(response.url()).pathname.includes("/_next/static/")
+      )
+        files.push(response.text());
+    };
+    page.on("response", collect);
+    await page.goto(url, { waitUntil: "networkidle" });
+    await page.locator(".home-season-scorers").waitFor();
+    const tab = page
+      .locator(".home-race button[data-league][aria-pressed=false]")
+      .first();
+    const league = await tab.getAttribute("data-league");
+    await tab.click();
+    await page
+      .locator(`.home-race button[data-league="${league}"][aria-pressed=true]`)
+      .waitFor();
+    const card = page.locator("a.home-number");
+    const color = await card.evaluate((node) => getComputedStyle(node).color);
+    const styles = await page.evaluate(() => {
+      const rules = Array.from(document.styleSheets)
+        .filter(
+          (sheet) =>
+            !sheet.href || new URL(sheet.href).origin === location.origin,
+        )
+        .flatMap((sheet) => Array.from(sheet.cssRules, (rule) => rule.cssText))
+        .join("\n");
+      return {
+        home: rules.includes(".home-bento"),
+        scoreboard: rules.includes(".match-workspace"),
+        lineups: rules.includes("_pitchSvg"),
+      };
+    });
+    page.off("response", collect);
+    const scripts = await Promise.all(files);
+    assert.ok(scripts.length > 0, "expected a production build");
+    const filters = scripts.some((script) =>
+      script.includes("players-filter-body"),
+    );
+    await card.click();
+    const scoreboard = page.locator(".scoreboard-main").first();
+    await scoreboard.waitFor();
+    assert.ok(
+      await scoreboard.evaluate(
+        (node) => node.closest(".match-workspace") && node.clientWidth > 0,
+      ),
+    );
+    // The pointer otherwise stays over the link when history restores the scroll position.
+    if (!options.hasTouch) await page.mouse.move(0, 0);
+    await page.goBack();
+    await card.waitFor();
+    const returnedColor = await card.evaluate(
+      (node) => getComputedStyle(node).color,
+    );
+    await page.goto(new URL("/joueurs/", url).href);
+    const advanced = page.locator(".players-bar .advanced-toggle").first();
+    await advanced.click();
+    await page
+      .locator(".players-bar .advanced-toggle[aria-expanded=true]")
+      .first()
+      .waitFor();
+    await page
+      .locator(".advanced-panel .advanced-position-field button[aria-pressed]")
+      .first()
+      .waitFor();
+    assert.deepEqual(
+      { ...styles, filters, returnedColor },
+      {
+        home: true,
+        scoreboard: false,
+        lineups: false,
+        filters: false,
+        returnedColor: color,
+      },
+    );
+  });
+}

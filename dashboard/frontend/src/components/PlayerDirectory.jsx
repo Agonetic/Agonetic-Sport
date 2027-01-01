@@ -10,6 +10,7 @@ import React, {
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useStaticQuery } from "../hooks/useStaticRender.js";
+import { keptState } from "../hooks/useEntryState.js";
 import { useFootball } from "../hooks/FootballContext.jsx";
 import useCompactRead from "../hooks/useCompactRead.js";
 import { useResearch } from "../hooks/ResearchContext.jsx";
@@ -35,7 +36,7 @@ import {
   positionReport,
   REPORT_MINUTES,
 } from "../services/directory-report.js";
-import { number } from "../services/format.js";
+import { number as fmt } from "../services/format.js";
 import { aggregateSeasonPlayers } from "../services/season-player.js";
 import { Empty, Media, Pager, Segments, Skeleton } from "./UI.jsx";
 import { clubLabel } from "./HomeCommon.jsx";
@@ -75,10 +76,12 @@ const reportKeys = [
   "grade",
   "score",
 ];
+const sortKeys = [
+  ...reportKeys.filter((k) => k !== "finishingDelta"),
+  "finishingDelta",
+];
 const missing = "—";
-const fmt = (n, d = 0) => (Number.isFinite(n) ? number(n, d) : missing);
-const signed = (n) =>
-  Number.isFinite(n) ? (n > 0 ? "+" : "") + number(n, 2) : missing;
+const signed = (n) => (Number.isFinite(n) && n > 0 ? "+" : "") + fmt(n, 2);
 const metric = (key, t) =>
   ({
     name: t("directory.player"),
@@ -499,7 +502,7 @@ function Report({ row, sort, mode, summaryRows, detail, back }) {
           {t("directory.per90")} · {info?.count ?? missing}
         </span>
       </Group>
-      {f.compactMode && cohort.loading ? (
+      {compared && cohort.loading ? (
         <Skeleton lines={6} />
       ) : cohort.error ? (
         <p role="alert">
@@ -679,7 +682,7 @@ export function setForm(value) {
     url.searchParams.delete("playersView");
   if (value === "all") url.searchParams.delete("forme");
   else url.searchParams.set("forme", value);
-  window.history.replaceState(null, "", url);
+  window.history.replaceState(keptState(), "", url);
 }
 
 export function DirectoryFilters({ minimum, fantasyOnly, onFantasyOnly }) {
@@ -780,19 +783,7 @@ export default function PlayerDirectory({
       ...(sort.key !== "name" ? [sort.key] : []),
     ]),
   ];
-  const options = [
-    ...new Set([
-      "goals",
-      "xg",
-      "assists",
-      "xa",
-      "grade",
-      "score",
-      "finishingDelta",
-      ...columns,
-      sort.key,
-    ]),
-  ];
+  const options = [...new Set([...sortKeys, ...columns, sort.key])];
   const showReport = (id) => {
     setChosen(id);
     if (window.matchMedia("(max-width: 1040px)").matches) {
@@ -823,136 +814,134 @@ export default function PlayerDirectory({
           </Suspense>
         </>
       ) : (
-        <>
-          <div className="pd-grid">
-            <section>
-              <div className="pd-heading pd-tools">
-                <SelectPill
-                  controlId="player-ranking-filter"
-                  label={t("home.rankingLabel")}
-                  bare
-                  value={ranking === "all" ? "" : ranking}
-                  options={[
-                    { value: "", label: t("nav.allPlayers") },
-                    ...Object.keys(PLAYER_RANKINGS).map((value) => ({
-                      value,
-                      label: t(`players.ranking.${value}`),
-                    })),
-                  ]}
-                  onChange={onRanking}
-                />
+        <div className="pd-grid">
+          <section>
+            <div className="pd-heading pd-tools">
+              <SelectPill
+                controlId="player-ranking-filter"
+                label={t("home.rankingLabel")}
+                bare
+                value={ranking === "all" ? "" : ranking}
+                options={[
+                  { value: "", label: t("nav.allPlayers") },
+                  ...Object.keys(PLAYER_RANKINGS).map((value) => ({
+                    value,
+                    label: t(`players.ranking.${value}`),
+                  })),
+                ]}
+                onChange={onRanking}
+              />
 
-                <Rates mode={mode} onMode={onMode} compact />
-                <SettingsPicker
-                  pane="directory"
-                  label={t("home.settingsAria")}
-                  triggerClassName="pd-more"
-                  display={<Ellipsis size={19} aria-hidden="true" />}
-                >
-                  {() => (
-                    <div
-                      className="pd-secondary"
-                      onCancel={(event) => event.stopPropagation()}
-                    >
-                      <SelectPill
-                        controlId="pd-sort"
-                        label={t("directory.sort")}
-                        value={sort.key}
-                        options={options.map((value) => ({
-                          value,
-                          label:
-                            metric(value, t) +
-                            (sort.key === value && sort.direction === "asc"
-                              ? " ↑"
-                              : " ↓"),
-                        }))}
-                        onChange={(key) =>
-                          onSort({
-                            key,
-                            direction:
-                              sort.key === key && sort.direction === "desc"
-                                ? "asc"
-                                : "desc",
-                          })
-                        }
-                      />
-                      <SavedViews />
-                      <MetricPicker
-                        label={t("players.columns")}
-                        value={settings}
-                        includeMeta
-                        onChange={(columns) => r.setSettings({ columns })}
-                      />
-                    </div>
-                  )}
-                </SettingsPicker>
-              </div>
-              {selected && (
-                <button
-                  type="button"
-                  className="pd-compact"
-                  onClick={() => showReport(selected.playerId)}
-                >
-                  <Media
-                    kind="player"
-                    name={selected.name}
-                    url={selected.imageUrl}
-                    size={32}
-                  />
-                  <span>
-                    <b>{selected.name}</b>
-                    <small>{clubLabel(selected.team)}</small>
-                  </span>
-                  {["goals", "xg"].map((k) => (
-                    <span key={k}>
-                      <b>{stat(k, selected[k], mode)}</b>
-                      <small>{k === "goals" ? t("metrics.goals") : "xG"}</small>
-                    </span>
-                  ))}
-                </button>
-              )}
-              {visible.length ? (
-                <>
-                  <DirectoryTable
-                    rows={visible}
-                    teams={f.data.teams}
-                    columns={columns}
-                    mode={mode}
-                    sort={sort}
-                    onSort={onSort}
-                    selected={selected.playerId}
-                    pick={showReport}
-                    focus={active}
-                  />
-                  <div className="pd-foot">
-                    <span>
-                      {fmt(first + 1)}–{fmt(first + visible.length)} /{" "}
-                      {fmt(pagination?.total ?? rows.length)}
-                    </span>
-                    <Pager
-                      page={current}
-                      total={pages}
-                      label={t("players.paginationAria")}
-                      onChange={onPage || ((value) => setPage({ rows, value }))}
+              <Rates mode={mode} onMode={onMode} compact />
+              <SettingsPicker
+                pane="directory"
+                label={t("home.settingsAria")}
+                triggerClassName="pd-more"
+                display={<Ellipsis size={19} aria-hidden="true" />}
+              >
+                {() => (
+                  <div
+                    className="pd-secondary"
+                    onCancel={(event) => event.stopPropagation()}
+                  >
+                    <SelectPill
+                      controlId="pd-sort"
+                      label={t("directory.sort")}
+                      value={sort.key}
+                      options={options.map((value) => ({
+                        value,
+                        label:
+                          metric(value, t) +
+                          (sort.key === value && sort.direction === "asc"
+                            ? " ↑"
+                            : " ↓"),
+                      }))}
+                      onChange={(key) =>
+                        onSort({
+                          key,
+                          direction:
+                            sort.key === key && sort.direction === "desc"
+                              ? "asc"
+                              : "desc",
+                        })
+                      }
+                    />
+                    <SavedViews />
+                    <MetricPicker
+                      label={t("players.columns")}
+                      value={settings}
+                      includeMeta
+                      onChange={(columns) => r.setSettings({ columns })}
                     />
                   </div>
-                </>
-              ) : (
-                <Empty>{t("players.emptyFiltered")}</Empty>
-              )}
-            </section>
+                )}
+              </SettingsPicker>
+            </div>
             {selected && (
-              <Report
-                row={selected}
-                summaryRows={summaryRows}
-                detail={detail}
-                back={showPlayer}
-                sort={sort}
-                mode={mode}
-              />
+              <button
+                type="button"
+                className="pd-compact"
+                onClick={() => showReport(selected.playerId)}
+              >
+                <Media
+                  kind="player"
+                  name={selected.name}
+                  url={selected.imageUrl}
+                  size={32}
+                />
+                <span>
+                  <b>{selected.name}</b>
+                  <small>{clubLabel(selected.team)}</small>
+                </span>
+                {["goals", "xg"].map((k) => (
+                  <span key={k}>
+                    <b>{stat(k, selected[k], mode)}</b>
+                    <small>{k === "goals" ? t("metrics.goals") : "xG"}</small>
+                  </span>
+                ))}
+              </button>
             )}
-          </div>
-        </>
+            {visible.length ? (
+              <>
+                <DirectoryTable
+                  rows={visible}
+                  teams={f.data.teams}
+                  columns={columns}
+                  mode={mode}
+                  sort={sort}
+                  onSort={onSort}
+                  selected={selected.playerId}
+                  pick={showReport}
+                  focus={active}
+                />
+                <div className="pd-foot">
+                  <span>
+                    {fmt(first + 1)}–{fmt(first + visible.length)} /{" "}
+                    {fmt(pagination?.total ?? rows.length)}
+                  </span>
+                  <Pager
+                    page={current}
+                    total={pages}
+                    label={t("players.paginationAria")}
+                    onChange={onPage || ((value) => setPage({ rows, value }))}
+                  />
+                </div>
+              </>
+            ) : (
+              <Empty>{t("players.emptyFiltered")}</Empty>
+            )}
+          </section>
+          {selected && (
+            <Report
+              row={selected}
+              summaryRows={summaryRows}
+              detail={detail}
+              back={showPlayer}
+              sort={sort}
+              mode={mode}
+            />
+          )}
+        </div>
       )}
       <Comparison mode={mode} onMode={onMode} rows={rows} />
       {fantasyOnly && fantasy.hasFantasyPlayers && (

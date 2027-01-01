@@ -3,14 +3,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { requireLocal as requireDashboard, root as REPO_ROOT } from "./support/compile.mjs";
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FRONTEND_SRC = path.join(REPO_ROOT, "dashboard/frontend/src");
 const FRONTEND_APP = path.join(REPO_ROOT, "dashboard/frontend/app");
 
-const requireDashboard = createRequire(path.join(REPO_ROOT, "dashboard/package.json"));
 const babel = requireDashboard("next/dist/compiled/babel/core");
 
 // Only the legal terms / licences page may name upstream data providers in visible UI copy.

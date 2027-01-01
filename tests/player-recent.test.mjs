@@ -21,7 +21,7 @@ test("R37 positionLine: the line of a position id", () => {
   for (const id of [1, 30, 34, 39, 51, 59]) assert.equal(positionLine(id), "D");
   for (const id of [2, 50, 66, 75, 79]) assert.equal(positionLine(id), "M");
   for (const id of [3, 81, 89, 91, 105, 106, 119]) assert.equal(positionLine(id), "A");
-  for (const id of [null, undefined, 12, 120, 999]) assert.equal(positionLine(id), null);
+  for (const id of [null, undefined, "11", false, 34.5, 12, 120, 999]) assert.equal(positionLine(id), null);
 });
 
 test("R37 the read: the match's season, every competition, twelve matches", () => {
@@ -50,6 +50,19 @@ test("R37 defender (Zabarnyi): duels, tackles and interceptions, clearances, pas
   assert.deepEqual(tiles(form), { "Duels gagnés": "62 %", "Tacles + interc.": "9", "Dégagements": "16", "Passes réussies": "94 %" });
 });
 
+test("R37 combined defender actions require both figures in the same game", () => {
+  const actions = (...pairs) => {
+    const appearances = pairs.map(([tackles, interceptions], index) => ({
+      matchId: "m_" + index, minutes: 90, tackles, interceptions,
+    }));
+    return tiles(recentForm({ appearances }, { positionId: 34 }))["Tacles + interc."];
+  };
+  assert.equal(actions([3, null]), "–");
+  assert.equal(actions([3, null], [null, 7]), "–");
+  assert.equal(actions([3, null], [1, 1]), "2");
+  assert.equal(actions([0, 0]), "0");
+});
+
 test("R37 midfielder (Vítinha): the bench without minutes is not a match played", () => {
   const form = recentForm(body("p_0QyXN7"), { playerId: "p_0QyXN7", matchId: MATCH, positionId: 75 });
   assert.equal(form.line, "M");
@@ -71,6 +84,10 @@ test("R37 a grade under 20 minutes is not shown; a figure no match carries is «
   const form = recentForm(short, { playerId: "p_x", matchId: MATCH, positionId: 11 });
   assert.equal(form.matches[0].grade, null);
   assert.equal(form.grade, null);
+  assert.equal(recentForm({ appearances: [
+    { matchId: "m_ungraded", minutes: 90, gradeZ: 2 },
+    { matchId: "m_short", minutes: 19, grade: 85, gradeZ: 3 },
+  ] }, { positionId: 34 }).grade, null);
   assert.equal(tiles(form)["Arrêts"], "–");
   const none = recentForm({ appearances: [{ playerId: "p_x", matchId: "m_b", date: "2026-11-02", minutes: null }] }, { playerId: "p_x", matchId: MATCH, positionId: 11 });
   assert.equal(none.matches.length, 0);
@@ -141,10 +158,7 @@ test("R37 the pages after the first are never recovered one by one: a publicatio
   const read = async (p, { recover = true } = {}) => {
     const page = p.page || 1;
     calls.push({ page, generation: p.generation, recover });
-    if (p.generation && p.generation !== current) {
-      if (!recover) throw Object.assign(new Error("409"), { status: 409 });
-      p = { ...p, generation: undefined };
-    }
+    if (p.generation && p.generation !== current && !recover) throw Object.assign(new Error("409"), { status: 409 });
     const rows = (current === "g1" ? g1 : g2);
     const body = { data: { appearances: rows.slice((page - 1) * p.limit, page * p.limit), competitions: [] }, meta: { generation: current }, pagination: { page, limit: p.limit, total: rows.length, pages: Math.ceil(rows.length / p.limit), generation: current } };
     if (page === 1) current = "g2"; // the worker publishes while page 1 travels

@@ -1,19 +1,11 @@
 /**
- * Club profile: real published data, read once per club and generation.
- *
- * The club is read once with its shots and appearances; its domestic league's
- * matches are read once (club by club on an API without that read) so every
- * team indicator below can be ranked against the same twenty clubs. Nothing
- * here is fictitious: values
- * the API does not publish (squad value, age profile) live in the pages and
- * wear a « Données fictives » badge.
+ * Club summary and detail share the league read for each publication. Older
+ * APIs read the league club by club. Detail may split shots and appearances.
  */
+import { pool } from "./pool.js";
 import { clubGround } from "./club-season.js";
-import { shotOnTarget } from "./match-shots.js";
-import {
-  matchChances,
-  rankExpectedPoints,
-} from "../../../shared/match-outcome.js";
+import { shotOnTarget, shotsOf } from "./match-shots.js";
+import { matchChances } from "../../../shared/match-outcome.js";
 import { gameStates } from "./club-game-states.js";
 import { minuteOf } from "./match-clock.js";
 // By its namespace: the site's server ranks leagues with this file too (src/server/kept-list.js), where React has
@@ -28,7 +20,21 @@ import {
   supportsCompactRead,
 } from "./compact-reads.js";
 import { apiUrl } from "../data-url.js";
-import { buildEuropePoolFromSummary } from "../../../shared/europe-pool.js";
+import {
+  CLUB_STATS,
+  POOL_METRICS,
+  POOL_PHASES,
+  SHOT_METRICS,
+  buildEuropePoolFromSummary,
+  centile,
+  coverageOf as clubCoverage,
+  finishedClubMatches,
+  median,
+  pairedFields,
+  rankCohort,
+  recordOf as record,
+  valuesOf as clubValues,
+} from "../../../shared/europe-pool.js";
 import {
   PUBLICATION_UNAVAILABLE,
   isExplicitPublication,
@@ -42,7 +48,7 @@ import {
   shouldFilterUefaLeaguePhase,
 } from "./club-league.js";
 import { deductionsOf } from "./points-deducted.js";
-import { SPORTSCORE_LEAGUES } from "./sportscore-standings.js";
+import { OFFICIAL_LEAGUES } from "../../../shared/competition-scope.js";
 import {
   clubMatchIndex,
   clubSquad,
@@ -54,20 +60,13 @@ import {
 
 export { clubLeagues, deductionsOf, isUefaLeaguePhaseMatch };
 
-function competitionRows(allRows, leagueId) {
-  const rows = (allRows || []).filter(
-    (row) => row.match?.leagueId === leagueId,
-  );
-  if (
-    !rows.length ||
-    !shouldFilterUefaLeaguePhase(
-      leagueId,
-      rows.map((row) => row.match),
-    )
-  ) {
-    return rows;
-  }
-  return rows.filter((row) => isUefaLeaguePhaseMatch(row.match));
+function phaseRows(rows, leagueId) {
+  return shouldFilterUefaLeaguePhase(
+    leagueId,
+    rows.map((row) => row.match),
+  )
+    ? rows.filter((row) => isUefaLeaguePhaseMatch(row.match))
+    : rows;
 }
 
 /* ------------------------------------------------------------------ load */
@@ -94,25 +93,11 @@ function merge(pages) {
   if (Object.keys(playerScores).length) out.playerScores = playerScores;
   return out;
 }
-async function readActor(params, signal) {
+async function readActor(params) {
   const result = await readCompactPages("club", params, {
-    signal,
     parallelPages: true,
   });
   return merge(result.pages);
-}
-async function pool(items, size, task) {
-  const out = new Array(items.length);
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(size, items.length) }, async () => {
-      while (next < items.length) {
-        const index = next++;
-        out[index] = await task(items[index], index);
-      }
-    }),
-  );
-  return out;
 }
 
 // Include the pin in the cache key when the read starts. A link can be gone by
@@ -231,7 +216,7 @@ export function leagueCohort(league, publication) {
 
 /** A missing or unverified answer is distinct from a confirmed absence of sanctions. */
 async function readDeductions(league, season, sanctioned) {
-  if (!SPORTSCORE_LEAGUES[league]) return new Map();
+  if (!OFFICIAL_LEAGUES.has(league)) return new Map();
   try {
     const response = await publicApiFetch(
       apiUrl(
@@ -271,18 +256,16 @@ async function readDeductions(league, season, sanctioned) {
 
 /** A league's cohort at its official points: the totals and the places, not what each match gave. */
 export function officialCohort(cohort, taken) {
-  const short = cohort.clubs.filter((club) => taken.has(club.id));
-  if (!short.length) return cohort;
-  for (const club of short) {
-    const deducted = taken.get(club.id);
-    club.record = {
-      ...club.record,
-      points: club.record.points - deducted,
-      deducted,
-    };
+  if (!taken.size) return cohort;
+  for (const club of cohort.clubs) {
+    if (taken.has(club.id))
+      club.record = withDeduction(club.record, taken.get(club.id));
   }
-  return { ...cohort, ...rankCohort(cohort.clubs) };
+  return { ...cohort, deductions: taken, ...rankCohort(cohort.clubs) };
 }
+
+const withDeduction = (record, deducted) =>
+  deducted ? { ...record, points: record.points - deducted, deducted } : record;
 
 /** The same, read now. `options`: those of readCompactPages. */
 export const readLeagueCohort = async (...asked) =>
@@ -333,40 +316,36 @@ async function readLeague(
   const matches = read && merge(read.pages);
   const cohortClubs = cohort.pages.flatMap((page) => page.clubs || []);
   const summaries = new Map();
-  let done = 0;
-  progress({
-    step: "league",
-    league: league.name,
-    done,
-    total: cohortClubs.length,
-  });
+  const report = (done) =>
+    progress({
+      step: "league",
+      league: league.name,
+      done,
+      total: cohortClubs.length,
+    });
+  report(0);
   if (matches) {
     for (const club of cohortClubs) summaries.set(club.id, matches);
-    progress({
-      step: "league",
-      league: league.name,
-      done: cohortClubs.length,
-      total: cohortClubs.length,
-    });
-    return { league, cohortClubs, summaries, versions };
+    report(cohortClubs.length);
+  } else {
+    let done = 0;
+    await pool(
+      cohortClubs,
+      async (club) => {
+        const read = await readActor({
+          season,
+          team: club.id,
+          leagues: "all",
+          detail: "summary",
+          limit: 100,
+          ...named,
+        });
+        summaries.set(club.id, read);
+        report(++done);
+      },
+      6,
+    );
   }
-  await pool(cohortClubs, 6, async (club) => {
-    const read = await readActor({
-      season,
-      team: club.id,
-      leagues: "all",
-      detail: "summary",
-      limit: 100,
-      ...named,
-    });
-    summaries.set(club.id, read);
-    progress({
-      step: "league",
-      league: league.name,
-      done: ++done,
-      total: cohortClubs.length,
-    });
-  });
   return { league, cohortClubs, summaries, versions };
 }
 
@@ -385,13 +364,12 @@ async function loadClubLeagueCohort(data, publication, onProgress) {
   let cohort = null;
   if (league) {
     const entry = leagueCohort(league, publication);
-    const relay = (progress) => onProgress(progress);
-    entry.listeners.add(relay);
+    entry.listeners.add(onProgress);
     if (entry.progress) onProgress(entry.progress);
     try {
       cohort = await entry.promise;
     } finally {
-      entry.listeners.delete(relay);
+      entry.listeners.delete(onProgress);
     }
   }
   return { competitions, league, cohort };
@@ -501,7 +479,6 @@ function useCachedState(key, start, autoRetry = true) {
       return;
     }
     const entry = start();
-    if (!entry) return;
     if (entry.value) {
       setState({ key, status: "ready", value: entry.value });
       return;
@@ -585,8 +562,7 @@ export function isClubRead(data, clubId) {
 }
 
 const dossierKey = (clubId, publication) => clubKey(publication, clubId);
-const baseDossierKey = (clubId, publication) =>
-  clubKey(publication, clubId && `${clubId}:summary`);
+const summaryKey = (key) => key && `${key}:summary`;
 const dossierLoad = (clubId, key, publication) =>
   cachedLoad(key, (progress) =>
     loadDossier({ ...publication, id: clubId }, progress),
@@ -596,13 +572,13 @@ const baseDossierLoad = (clubId, key, publication, summaryData = null) =>
     loadBaseDossier({ ...publication, id: clubId, summaryData }, progress),
   );
 
-/**
- * What the profile ranks the club against, started as soon as the page holds the club's
- * matches (its summary), which name its league: the league's cohort and the European
- * pool used to start once the club's reads had ended, one after the other. Each is kept
- * by its key: the dossier and the comparison find them started, or read. Nothing is
- * started for a club without match statistics.
- */
+/** The league and European pool can both start as soon as the club read names its league. */
+function startComparison(data, clubId, publication) {
+  const { league } = clubLeagues(data, clubId);
+  if (league) leagueCohort(league, publication).promise.catch(() => {});
+  europeLoad(publication).promise.catch(() => {});
+}
+
 function useComparisonStart(clubId, key, publication) {
   const f = useFootball();
   const ready = React.useMemo(
@@ -610,13 +586,7 @@ function useComparisonStart(clubId, key, publication) {
     [key, f?.data, clubId],
   );
   React.useEffect(() => {
-    if (!ready) return;
-    const quiet = (entry) => entry?.promise.catch(() => {});
-    const { league } = clubLeagues(f.data, clubId);
-    // Both together: the profile's figures wait for the league's cohort and for the European
-    // pool, its default reference (ClubScoutProfile).
-    if (league) quiet(leagueCohort(league, publication));
-    if (europeKey(publication)) quiet(europeLoad(publication));
+    if (ready) startComparison(f.data, clubId, publication);
     // One start per club and publication, once the page's own read of the club is there.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, ready]);
@@ -626,23 +596,10 @@ function useComparisonStart(clubId, key, publication) {
  * The club's own line (record, points, xPts) by the rules of its league's cohort, from its own read, which holds all
  * its matches. Null for a part of its season. Its place among the others is not known.
  */
-function clubLine(data, clubId, season, league) {
+function clubLine(data, clubId, season, league, allRows) {
   if (!isClubSummaryFor(data, clubId, season)) return null;
-  const read = (leaguePhaseOnly) =>
-    buildCohort({
-      league,
-      cohortClubs: [{ id: clubId }],
-      summaries: new Map([[clubId, data]]),
-      leaguePhaseOnly,
-    }).clubs[0];
-  // As buildDossier: without a match of the cohort, all those of the competition.
-  const line = read(true) || read(false);
-  return line
-    ? {
-        record: line.record,
-        ...Object.fromEntries(PAIRED_KEYS.map((key) => [key, line[key]])),
-      }
-    : null;
+  const { rows } = localLeagueRows(allRows, league);
+  return rows.length ? { record: record(rows), ...pairedFields(rows) } : null;
 }
 
 /**
@@ -666,7 +623,7 @@ export function clubEarly(data, clubId, season) {
     stadium: clubGround(allRows, league),
     league,
     allRows,
-    self: clubLine(data, clubId, season, league),
+    self: clubLine(data, clubId, season, league, allRows),
   };
 }
 
@@ -691,7 +648,7 @@ export function clubFirst({ id, season, data, cohort, pool, now }) {
     cohort,
     detailed: false,
   });
-  if (base.coverage.empty) return null;
+  if (base.coverage.empty || base.self.position == null) return null;
   const apart = isWomensClub(pool, id);
   const view = apart ? base : europeReferential(base, pool, { level: true });
   const { self } = base;
@@ -702,6 +659,7 @@ export function clubFirst({ id, season, data, cohort, pool, now }) {
     .filter((opponent) => !inLeague.has(opponent));
   return {
     apart,
+    level: view.referential?.level ?? null,
     self: pick(self, ["position", "record", ...PAIRED_KEYS]),
     clubs: base.clubs.map((club) => [
       club.id,
@@ -760,6 +718,7 @@ export function clubFirstDossiers(sent, data, clubId, season, now) {
   const keys = PHASE_KEYS();
   return {
     apart: sent.apart,
+    level: sent.level,
     base,
     view: {
       ...base,
@@ -786,38 +745,19 @@ export function startClubDossier(clubId, f, { detail = true } = {}) {
   const summaryData = isClubSummaryFor(f?.data, clubId, publication.season)
     ? f.data
     : null;
-  if (summaryData && isClubRead(summaryData, clubId)) {
-    const { league } = clubLeagues(summaryData, clubId);
-    if (league) leagueCohort(league, publication).promise.catch(() => {});
-    if (europeKey(publication)) europeLoad(publication).promise.catch(() => {});
-  }
-  if (!detail) {
-    if (cache.get(fullKey)?.value) return;
-    if (!summaryData && f?.deferSummary) return;
-    const baseKey = baseDossierKey(clubId, publication);
-    if (baseKey)
-      baseDossierLoad(clubId, baseKey, publication, summaryData).promise.catch(
-        () => {},
-      );
-    return;
-  }
-  if (summaryData) {
-    const baseKey = baseDossierKey(clubId, publication);
-    if (baseKey && !cache.get(fullKey)?.value)
-      baseDossierLoad(clubId, baseKey, publication, summaryData).promise.catch(
-        () => {},
-      );
-  }
-  dossierLoad(clubId, fullKey, publication).promise.catch(() => {});
-}
-
-/**
- * What a club is ranked against, started by its page as soon as it holds the club's
- * matches: the profile started it once it had rendered.
- */
-export function useClubStart(clubId) {
-  const publication = usePublication();
-  useComparisonStart(clubId, dossierKey(clubId, publication), publication);
+  if (summaryData && isClubRead(summaryData, clubId))
+    startComparison(summaryData, clubId, publication);
+  if (
+    !cache.get(fullKey)?.value &&
+    (summaryData || (!detail && !f?.deferSummary))
+  )
+    baseDossierLoad(
+      clubId,
+      summaryKey(fullKey),
+      publication,
+      summaryData,
+    ).promise.catch(() => {});
+  if (detail) dossierLoad(clubId, fullKey, publication).promise.catch(() => {});
 }
 
 /**
@@ -830,7 +770,7 @@ export function useClubDossier(clubId, { detail = true } = {}) {
   const f = useFootball();
   const publication = publicationOf(f);
   const fullKey = dossierKey(clubId, publication);
-  const baseKey = baseDossierKey(clubId, publication);
+  const baseKey = summaryKey(fullKey);
   useComparisonStart(clubId, fullKey, publication);
   const fullReady = Boolean(fullKey && cache.get(fullKey)?.value);
   const summaryData =
@@ -848,13 +788,11 @@ export function useClubDossier(clubId, { detail = true } = {}) {
     f?.compactMode &&
     f?.entityId === clubId,
   );
-  const activeKey = !clubId
+  const activeKey = waitingSummary
     ? null
     : detail || fullReady
       ? fullKey
-      : waitingSummary
-        ? null
-        : baseKey;
+      : baseKey;
   const state = useCachedState(activeKey, () =>
     detail || fullReady
       ? dossierLoad(clubId, fullKey, publication)
@@ -925,7 +863,7 @@ export function useLeagueCohort(league) {
 }
 
 function referentialKey(leagues, publication) {
-  const ids = leagues.map((league) => league.id).sort();
+  const ids = leagues.map((league) => league.id);
   return clubKey(publication, `ref:${ids.join(",")}`);
 }
 
@@ -1021,9 +959,7 @@ export function useEuropePool(enabled = true) {
 }
 
 /**
- * The pool's clubs and their levels, without a match: what "niveau comparable" needs on
- * a player's page (levelPeerClubs). The matches are for the club profile's European
- * ranking: ten more reads, 1.6 MB for the season 2026/2027 on 11 November 2026.
+ * The lightweight European club levels used by player pages omit match data.
  */
 export function buildEuropeLevels(head) {
   const leagues = new Map(head.leagues.map((league) => [league.id, league]));
@@ -1138,32 +1074,23 @@ export function levelPeerClubs(pool, clubId) {
  * LEVEL_PEERS clubs whose level is closest to this one.
  */
 export function europeReferential(dossier, pool, { level = false } = {}) {
+  if (!pool.clubs.some((club) => club.id !== dossier.id)) return dossier;
   const score = clubStrength(dossier, pool);
   const own = pool.clubs.find((club) => club.id === dossier.id);
-  let clubs = pool.clubs;
-  const byLevel = level && score != null;
-  if (byLevel) {
-    clubs = nearestClubs(pool, score, dossier.id);
-    if (own) clubs = [...clubs, own];
-  }
-  const levels = clubs.map((club) => club.strength).filter((v) => v != null);
-  const view = rebase(
+  const peers =
+    level && score != null ? nearestClubs(pool, score, dossier.id) : [];
+  const byLevel = peers.length > 0;
+  const clubs = byLevel ? (own ? [...peers, own] : peers) : pool.clubs;
+  return rebase(
     dossier,
     [{ clubs }],
     byLevel ? "Europe · niveau comparable" : "Top 7 Europe + UEFA",
     {
       perMatch: true,
       multi: true,
-      meta: {
-        europe: true,
-        level: byLevel,
-        strength: score,
-        range: [Math.min(...levels), Math.max(...levels)],
-        leagues: new Set(clubs.map((club) => club.league?.id)).size,
-      },
+      meta: { europe: true, level: byLevel },
     },
   );
-  return view;
 }
 
 /** Every competition published for the season, international ones included. */
@@ -1181,118 +1108,54 @@ export function useSeasonCompetitions() {
 
 /** Domestic leagues published for the season, for the competition search. */
 export function useSeasonLeagues() {
-  const { manifest, season } = usePublication();
-  const ids = new Set(
-    (manifest?.seasons || [])
-      .find((item) => item.id === season)
-      ?.chunks?.map((chunk) => chunk.leagueId) || [],
-  );
-  return (manifest?.competitions || [])
-    .filter((c) => ids.has(c.id) && !INTERNATIONAL.has(c.country))
-    .sort((a, b) => a.name.localeCompare(b.name, "fr"));
+  return useSeasonCompetitions().filter((c) => !INTERNATIONAL.has(c.country));
 }
 
 /* --------------------------------------------------------- match reading */
 
-const STATS = {
-  xg: "expected_goals",
-  npxg: "expected_goals_non_penalty",
-  xgOpen: "expected_goals_open_play",
-  xgSet: "expected_goals_set_play",
-  xgot: "expected_goals_on_target",
-  shots: "total_shots",
-  sot: "ShotsOnTarget",
-  shotsIn: "shots_inside_box",
-  shotsOut: "shots_outside_box",
-  bigChances: "big_chance",
-  bigMissed: "big_chance_missed_title",
-  possession: "BallPossesion",
-  passes: "passes",
-  passesAccurate: "accurate_passes",
-  oppHalfPasses: "opposition_half_passes",
-  ownHalfPasses: "own_half_passes",
-  longBalls: "long_balls_accurate",
-  crosses: "accurate_crosses",
-  touchesBox: "touches_opp_box",
-  dribbles: "dribbles_succeeded",
-  duels: "duel_won",
-  groundDuels: "ground_duels_won",
-  aerials: "aerials_won",
-  tackles: "matchstats.headers.tackles",
-  interceptions: "interceptions",
-  clearances: "clearances",
-  blocks: "shot_blocks",
-  fouls: "fouls",
-  yellow: "yellow_cards",
-  red: "red_cards",
-  corners: "corners",
-  offsides: "Offsides",
-  saves: "keeper_saves",
-  distance: "physical_metrics_distance_covered",
-  running: "physical_metrics_running",
-  sprinting: "physical_metrics_sprinting",
-  walking: "physical_metrics_walking",
-  sprints: "physical_metrics_number_of_sprints",
-};
 const STAT_NAMES = new Map(
-  Object.entries(STATS).map(([name, key]) => [key, name]),
+  Object.entries(CLUB_STATS).map(([name, key]) => [key, name]),
 );
 const EMPTY_STATS = Object.fromEntries(
-  Object.keys(STATS).map((name) => [name, null]),
+  Object.keys(CLUB_STATS).map((name) => [name, null]),
 );
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 /** One row per finished match: score, both sides' statistics, timeline. */
 export function teamRows(matches, clubId, leagueId = null) {
-  return matches
-    .filter(
-      (m) =>
-        m.status === "finished" &&
-        (m.home?.id === clubId || m.away?.id === clubId) &&
-        (!leagueId ||
-          (leagueId instanceof Set
-            ? leagueId.has(m.leagueId)
-            : m.leagueId === leagueId)) &&
-        Number.isInteger(m.home.score) &&
-        Number.isInteger(m.away.score),
-    )
-    .sort((a, b) =>
-      String(a.timeUtc || a.date).localeCompare(String(b.timeUtc || b.date)),
-    )
-    .map((m) => {
-      const side = m.home.id === clubId ? "home" : "away",
-        other = side === "home" ? "away" : "home";
-      const reliable =
-        m.coverage?.teamStatsReliable !== false && m.stats?.length;
-      const own = reliable ? { ...EMPTY_STATS } : null,
-        opp = reliable ? { ...EMPTY_STATS } : null;
-      if (reliable) {
-        // Read both sides together, backwards so the first entry wins even when null.
-        for (let i = m.stats.length - 1; i >= 0; i--) {
-          const stat = m.stats[i];
-          const name = STAT_NAMES.get(stat?.key);
-          if (!name) continue;
-          own[name] = num(stat[side]);
-          opp[name] = num(stat[other]);
-        }
+  return finishedClubMatches(matches, clubId, leagueId).map((m) => {
+    const side = m.home.id === clubId ? "home" : "away",
+      other = side === "home" ? "away" : "home";
+    const reliable = m.coverage?.teamStatsReliable !== false && m.stats?.length;
+    const own = reliable ? { ...EMPTY_STATS } : null,
+      opp = reliable ? { ...EMPTY_STATS } : null;
+    if (reliable) {
+      // Read both sides together, backwards so the first entry wins even when null.
+      for (let i = m.stats.length - 1; i >= 0; i--) {
+        const stat = m.stats[i];
+        const name = STAT_NAMES.get(stat?.key);
+        if (!name) continue;
+        own[name] = num(stat[side]);
+        opp[name] = num(stat[other]);
       }
-      const gf = m[side].score,
-        ga = m[other].score;
-      const chances = matchChances(m, side, own?.xg, opp?.xg);
-      return {
-        match: m,
-        side,
-        opponent: m[other],
-        gf,
-        ga,
-        result: gf > ga ? "V" : gf === ga ? "N" : "D",
-        points: gf > ga ? 3 : gf === ga ? 1 : 0,
-        own,
-        opp,
-        chances,
-        xpts: chances?.xpts ?? null,
-      };
-    });
+    }
+    const gf = m[side].score,
+      ga = m[other].score;
+    const chances = matchChances(m, side, own?.xg, opp?.xg);
+    return {
+      match: m,
+      side,
+      opponent: m[other],
+      gf,
+      ga,
+      result: gf > ga ? "V" : gf === ga ? "N" : "D",
+      points: gf > ga ? 3 : gf === ga ? 1 : 0,
+      own,
+      opp,
+      chances,
+      xpts: chances?.xpts ?? null,
+    };
+  });
 }
 
 /* -------------------------------------------------------- expected points */
@@ -1323,30 +1186,9 @@ function sidesOf(row) {
  * and its attempts are in no team statistic, as the server reads them. Null without a list. The
  * reading of a match's shots for shotProfile (VI-23 stage 5, §14.4); the scoring is the server's.
  */
-const SHOOTOUT_PERIODS = new Set(["penalties", "Penalties"]);
 function matchShots(row) {
   const shots = row.match?.shots;
-  return Array.isArray(shots)
-    ? shots.filter((s) => !SHOOTOUT_PERIODS.has(s?.period))
-    : null;
-}
-/**
- * A count the server established: a non-negative integer, else unknown.
- */
-const count = (value) => (Number.isInteger(value) && value >= 0 ? value : null);
-/**
- * The match's own goals, as every match record carries them on each side (`ownGoalsFor`, the
- * opponent's own goals in that side's score: api.match_scoring, VI-23 stage 8, FAILURE_MODES §17):
- * classified by the server from the goal events, whose team is the side credited. Null unless both
- * sides are known: the shot list never classifies a goal (production stores no FALSE on a goal
- * shot), and a « no goal, no own goal » rule would pick matches by their outcome.
- */
-function scoringOf(row) {
-  const ownGoalsFor = count(row.match?.[row.side]?.ownGoalsFor),
-    ownGoalsAgainst = count(row.opponent?.ownGoalsFor);
-  return ownGoalsFor === null || ownGoalsAgainst === null
-    ? null
-    : { ownGoalsFor, ownGoalsAgainst };
+  return Array.isArray(shots) ? shotsOf(shots, "all") : null;
 }
 /**
  * A shot's situation, in the six display buckets of SITUATION_LABELS: the eight normalized codes
@@ -1373,507 +1215,299 @@ const SITUATION_CODES = new Map([
   ["Penalty", "penalty"],
 ]);
 const situationOf = (code) => SITUATION_CODES.get(code) ?? null;
-/**
- * The club's penalty attempts, as the server counts them on the match's complete shot set
- * reconciled with its statistics, its score and its goal events (`penaltyAttempts`, stage 8,
- * §17): null when unknown — equal xG and non-penalty xG establish nothing (finding 15e).
- */
-function penaltiesOf(row) {
-  return count(row.match?.[row.side]?.penaltyAttempts);
-}
 
-const known = (...values) => values.every(finite);
-/** A mean over the matches that know `value`; `count` says on how many it stands. */
-const meanOf = (value) => ({
-  get: (rows) => {
-    let total = 0,
-      count = 0;
-    for (const row of rows) {
-      const v = value(row);
-      if (finite(v)) {
-        total += v;
-        count++;
-      }
-    }
-    return count ? total / count : null;
-  },
-  count: (rows) => rows.filter((row) => finite(value(row))).length,
-});
-/** Σ numerator / Σ denominator over the matches that know both (one support), × scale. */
-const ratioOf = (pair, scale = 100) => {
-  const supported = (row) => {
-    const p = pair(row);
-    return p && finite(p[0]) && finite(p[1]) ? p : null;
-  };
-  return {
-    get: (rows) => {
-      let a = 0,
-        b = 0;
-      for (const row of rows) {
-        const p = supported(row);
-        if (!p) continue;
-        a += p[0];
-        b += p[1];
-      }
-      return b > 0 ? (scale * a) / b : null;
-    },
-    count: (rows) => rows.filter(supported).length,
-  };
-};
-/** A total over the matches that know it; unknown when none does. */
-const totalOf = (value) => ({
-  get: (rows) => {
-    const values = rows.map(value).filter(finite);
-    return values.length ? values.reduce((a, b) => a + b, 0) : null;
-  },
-  count: (rows) => rows.filter((row) => finite(value(row))).length,
-});
-const own = (key) => (row) => row.own?.[key];
-const opp = (key) => (row) => row.opp?.[key];
-/** Both sides' share of a statistic that is the club's (field tilt, duels…). */
-const share = (key) =>
-  ratioOf((x) =>
-    known(x.own?.[key], x.opp?.[key])
-      ? [x.own[key], x.own[key] + x.opp[key]]
-      : null,
-  );
-
-/**
- * Every club indicator. `better`: 1 when higher is better, -1 when lower is better, 0 for a
- * style indicator with no good or bad side. Each reads its own inputs only and stands on the
- * matches that know all of them (`count`): a missing input is never a 0, and an xG the
- * indicator does not read gates nothing (VI-23 B6, finding 8).
- */
-export const METRICS = {
+const display = {
   ppm: {
     label: "Points / match",
     family: "results",
-    better: 1,
     digits: 2,
-    ...meanOf((x) => x.points),
   },
   xpts: {
     label: "xPts / match",
     family: "results",
-    better: 1,
     digits: 2,
-    ...meanOf((x) => x.xpts),
     info: "Points attendus : chaque tir compte pour sa probabilité d’être un but. On en tire les chances de victoire, de nul et de défaite, puis les points qu’elles valent en moyenne.",
   },
   goalsFor: {
     label: "Buts marqués / match",
     family: "attack",
-    better: 1,
     digits: 2,
-    ...meanOf((x) => x.gf),
   },
   goalsAgainst: {
     label: "Buts encaissés / match",
     family: "defence",
-    better: -1,
     digits: 2,
-    ...meanOf((x) => x.ga),
   },
   xg: {
     label: "xG / match",
     family: "attack",
-    better: 1,
     digits: 2,
-    ...meanOf(own("xg")),
   },
   npxg: {
     label: "xG hors penalty / match",
     family: "attack",
-    better: 1,
     digits: 2,
-    ...meanOf(own("npxg")),
   },
   xgOpen: {
     label: "xG en jeu ouvert / match",
     family: "attack",
-    better: 1,
     digits: 2,
-    ...meanOf(own("xgOpen")),
   },
   bigChances: {
     label: "Grosses occasions / match",
     family: "attack",
-    better: 1,
     digits: 1,
-    ...meanOf(own("bigChances")),
   },
   shots: {
     label: "Tirs / match",
     family: "attack",
-    better: 1,
     digits: 1,
-    ...meanOf(own("shots")),
   },
   shotsOnTarget: {
     label: "Tirs cadrés / match",
     family: "attack",
-    better: 1,
     digits: 1,
-    ...meanOf(own("sot")),
   },
   xgPerShot: {
     label: "xG par tir (hors penalty)",
     family: "attack",
-    better: 1,
     digits: 2,
-    // Penalties out of both terms, counted on the match's complete shot set.
-    ...ratioOf((x) => {
-      const penalties = penaltiesOf(x);
-      return penalties === null || !known(x.own?.npxg, x.own?.shots)
-        ? null
-        : [x.own.npxg, x.own.shots - penalties];
-    }, 1),
     info: "Qualité moyenne des tirs : xG hors penalty divisés par le nombre de tirs hors penalty.",
   },
   boxShots: {
     label: "Tirs dans la surface",
     family: "attack",
-    better: 1,
     digits: 0,
     unit: "%",
-    ...ratioOf((x) => [x.own?.shotsIn, x.own?.shots]),
   },
   touchesBox: {
     label: "Ballons dans la surface / match",
     family: "attack",
-    better: 1,
     digits: 1,
-    ...meanOf(own("touchesBox")),
   },
   finishing: {
     label: "Finition (buts − xG) / match",
     family: "finishing",
-    better: 1,
     digits: 2,
     signed: true,
-    // The club's own goals: an opponent's own goal is no finishing.
-    ...meanOf((x) => {
-      const scoring = scoringOf(x);
-      return scoring && finite(x.own?.xg)
-        ? x.gf - scoring.ownGoalsFor - x.own.xg
-        : null;
-    }),
     info: "Écart entre buts marqués et xG : positif, l’équipe convertit mieux que la moyenne des tirs comparables.",
   },
   keeper: {
     label: "Buts évités par le gardien / match",
     family: "finishing",
-    better: 1,
     digits: 2,
     signed: true,
-    // The goals the keeper let in: the club's own goals are not his.
-    ...meanOf((x) => {
-      const scoring = scoringOf(x);
-      return scoring && finite(x.opp?.xgot)
-        ? x.opp.xgot - (x.ga - scoring.ownGoalsAgainst)
-        : null;
-    }),
     info: "xG cadrés concédés (xGOT) moins buts encaissés : ce que les arrêts ont empêché.",
   },
   conversion: {
     label: "Conversion des tirs",
     family: "finishing",
-    better: 1,
     digits: 1,
     unit: "%",
-    ...ratioOf((x) => {
-      const scoring = scoringOf(x);
-      return scoring ? [x.gf - scoring.ownGoalsFor, x.own?.shots] : null;
-    }),
   },
   xga: {
     label: "xG concédés / match",
     family: "defence",
-    better: -1,
     digits: 2,
-    ...meanOf(opp("xg")),
   },
   npxga: {
     label: "xG concédés hors penalty / match",
     family: "defence",
-    better: -1,
     digits: 2,
-    ...meanOf(opp("npxg")),
   },
   shotsAgainst: {
     label: "Tirs concédés / match",
     family: "defence",
-    better: -1,
     digits: 1,
-    ...meanOf(opp("shots")),
   },
   bigChancesAgainst: {
     label: "Grosses occasions concédées / match",
     family: "defence",
-    better: -1,
     digits: 1,
-    ...meanOf(opp("bigChances")),
   },
   touchesBoxAgainst: {
     label: "Ballons adverses dans la surface / match",
     family: "defence",
-    better: -1,
     digits: 1,
-    ...meanOf(opp("touchesBox")),
   },
   shotsOnTargetAgainst: {
     label: "Tirs cadrés concédés / match",
     family: "defence",
-    better: -1,
     digits: 1,
-    ...meanOf(opp("sot")),
   },
   xgOpenAgainst: {
     label: "xG concédés en jeu ouvert / match",
     family: "defence",
-    better: -1,
     digits: 2,
-    ...meanOf(opp("xgOpen")),
   },
   passesAgainst: {
     label: "Passes adverses / match",
     family: "control",
-    better: 0,
     digits: 0,
-    ...meanOf(opp("passes")),
   },
   xgot: {
     label: "xG cadrés (xGOT) / match",
     family: "finishing",
-    better: 1,
     digits: 2,
-    ...meanOf(own("xgot")),
   },
   placement: {
     label: "Qualité de frappe (xGOT − xG) / match",
     family: "finishing",
-    better: 1,
     digits: 2,
     signed: true,
-    ...meanOf((x) =>
-      known(x.own?.xgot, x.own?.xg) ? x.own.xgot - x.own.xg : null,
-    ),
     info: "Ce que la précision des frappes ajoute aux occasions : positif, les tirs sont mieux placés que la moyenne.",
   },
   cleanSheets: {
     label: "Matchs sans encaisser",
     family: "defence",
-    better: 1,
     digits: 0,
     unit: "%",
-    ...ratioOf((x) => (finite(x.ga) ? [x.ga === 0 ? 1 : 0, 1] : null)),
   },
   possession: {
     label: "Possession",
     family: "control",
-    better: 0,
     digits: 1,
     unit: "%",
-    ...meanOf(own("possession")),
   },
   passes: {
     label: "Passes / match",
     family: "control",
-    better: 0,
     digits: 0,
-    ...meanOf(own("passes")),
   },
   passAccuracy: {
     label: "Passes réussies",
     family: "control",
-    better: 1,
     digits: 1,
     unit: "%",
-    ...ratioOf((x) => [x.own?.passesAccurate, x.own?.passes]),
   },
   fieldTilt: {
     label: "Territoire (field tilt)",
     family: "control",
-    better: 1,
     digits: 1,
     unit: "%",
-    ...share("oppHalfPasses"),
     info: "Part des passes jouées dans le camp adverse par les deux équipes qui revient au club : qui joue chez l’autre.",
   },
   boxShare: {
     label: "Part des ballons dans les surfaces",
     family: "control",
-    better: 1,
     digits: 1,
     unit: "%",
-    ...share("touchesBox"),
   },
   directness: {
     label: "Jeu long (part des longs ballons)",
     family: "control",
-    better: 0,
     digits: 1,
     unit: "%",
-    ...ratioOf((x) => [x.own?.longBalls, x.own?.passesAccurate]),
     info: "Longs ballons réussis rapportés aux passes réussies : plus la part est haute, plus le jeu est direct.",
   },
   crosses: {
     label: "Centres réussis / match",
     family: "control",
-    better: 0,
     digits: 1,
-    ...meanOf(own("crosses")),
   },
   ppda: {
     label: "Passes adverses par action défensive",
     family: "pressing",
-    better: -1,
     digits: 1,
-    ...ratioOf(
-      (x) =>
-        known(
-          x.opp?.ownHalfPasses,
-          x.own?.tackles,
-          x.own?.interceptions,
-          x.own?.fouls,
-        )
-          ? [
-              x.opp.ownHalfPasses,
-              x.own.tackles + x.own.interceptions + x.own.fouls,
-            ]
-          : null,
-      1,
-    ),
     info: "Passes adverses dans leur propre moitié par action défensive (tacle, interception, faute). Bas = pressing plus agressif. Approximation : la zone des actions défensives n’est pas publiée.",
   },
   defActions: {
     label: "Tacles + interceptions (ajusté poss.)",
     family: "pressing",
-    better: 0,
     digits: 1,
-    ...meanOf((x) =>
-      known(x.own?.tackles, x.own?.interceptions, x.own?.possession) &&
-      x.own.possession < 100
-        ? ((x.own.tackles + x.own.interceptions) * 50) /
-          (100 - x.own.possession)
-        : null,
-    ),
     info: "Volume défensif ramené à une possession adverse de 50 %.",
   },
   duels: {
     label: "Duels gagnés",
     family: "pressing",
-    better: 1,
     digits: 1,
     unit: "%",
-    ...share("duels"),
   },
   aerials: {
     label: "Duels aériens gagnés",
     family: "pressing",
-    better: 1,
     digits: 1,
     unit: "%",
-    ...share("aerials"),
   },
   fouls: {
     label: "Fautes / match",
     family: "pressing",
-    better: 0,
     digits: 1,
-    ...meanOf(own("fouls")),
   },
   xgSet: {
     label: "xG sur coups de pied arrêtés / match",
     family: "setpieces",
-    better: 1,
     digits: 2,
-    ...meanOf(own("xgSet")),
   },
   xgSetAgainst: {
     label: "xG concédés sur CPA / match",
     family: "setpieces",
-    better: -1,
     digits: 2,
-    ...meanOf(opp("xgSet")),
   },
   setShare: {
     label: "Part des CPA dans les xG",
     family: "setpieces",
-    better: 0,
     digits: 1,
     unit: "%",
-    ...ratioOf((x) => [x.own?.xgSet, x.own?.xg]),
   },
   corners: {
     label: "Corners / match",
     family: "setpieces",
-    better: 1,
     digits: 1,
-    ...meanOf(own("corners")),
   },
   cornersAgainst: {
     label: "Corners concédés / match",
     family: "setpieces",
-    better: -1,
     digits: 1,
-    ...meanOf(opp("corners")),
   },
   yellow: {
     label: "Cartons jaunes / match",
     family: "discipline",
-    better: -1,
     digits: 2,
-    ...meanOf(own("yellow")),
   },
   red: {
     label: "Cartons rouges",
     family: "discipline",
-    better: -1,
     digits: 0,
     total: true,
-    ...totalOf(own("red")),
   },
   distance: {
     label: "Distance parcourue / match",
     family: "physical",
-    better: 0,
     digits: 1,
     unit: "km",
-    ...meanOf((x) => (finite(x.own?.distance) ? x.own.distance / 1000 : null)),
   },
   running: {
     label: "Distance en course / match",
     family: "physical",
-    better: 0,
     digits: 1,
     unit: "km",
-    ...meanOf((x) => (finite(x.own?.running) ? x.own.running / 1000 : null)),
   },
   sprinting: {
     label: "Distance en sprint / match",
     family: "physical",
-    better: 0,
     digits: 0,
     unit: "m",
-    ...meanOf(own("sprinting")),
   },
   walking: {
     label: "Distance en marche / match",
     family: "physical",
-    better: 0,
     digits: 1,
     unit: "km",
-    ...meanOf((x) => (finite(x.own?.walking) ? x.own.walking / 1000 : null)),
   },
   sprints: {
     label: "Sprints / match",
     family: "physical",
-    better: 0,
     digits: 1,
-    ...meanOf(own("sprints")),
   },
 };
+export const METRICS = Object.fromEntries(
+  Object.entries(display).map(([key, details]) => [
+    key,
+    { ...details, ...POOL_METRICS[key] },
+  ]),
+);
+
 export const FAMILIES = {
   results: "Résultats",
   attack: "Attaque",
@@ -1938,63 +1572,21 @@ export const STYLE_AXES = [
   },
 ];
 /** Agonetic club indices: centile means per phase of play. */
-export const PHASES = [
-  {
-    key: "attack",
-    label: "Attaque",
-    keys: ["xg", "bigChances", "touchesBox", "xgPerShot"],
-  },
-  {
-    key: "defence",
-    label: "Défense",
-    keys: ["xga", "bigChancesAgainst", "touchesBoxAgainst", "shotsAgainst"],
-  },
-  {
-    key: "control",
-    label: "Contrôle",
-    keys: ["fieldTilt", "boxShare", "passAccuracy"],
-  },
-  {
-    key: "pressing",
-    label: "Pressing et duels",
-    keys: ["ppda", "duels", "aerials"],
-  },
-  {
-    key: "setpieces",
-    label: "Coups de pied arrêtés",
-    keys: ["xgSet", "xgSetAgainst", "corners"],
-  },
-  {
-    key: "finishing",
-    label: "Finition et gardien",
-    keys: ["finishing", "keeper"],
-  },
-];
+const phaseLabels = {
+  attack: "Attaque",
+  defence: "Défense",
+  control: "Contrôle",
+  pressing: "Pressing et duels",
+  setpieces: "Coups de pied arrêtés",
+  finishing: "Finition et gardien",
+};
+export const PHASES = POOL_PHASES.map(({ key, keys }) => ({
+  key,
+  label: phaseLabels[key],
+  keys,
+}));
 
-/** Share of the cohort below `value`, ties counted half, oriented by `better`. */
-export function centile(values, value, better = 1) {
-  if (value == null || values.length < 5) return null;
-  let below = 0,
-    equal = 0;
-  for (const v of values)
-    if (v < value) below++;
-    else if (v === value) equal++;
-  const raw = Math.round((100 * (below + equal / 2)) / values.length);
-  return better === -1 ? 100 - raw : raw;
-}
-const median = (values) => {
-  if (!values.length) return null;
-  const s = [...values].sort((a, b) => a - b),
-    m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-};
-const quantile = (sorted, q) => {
-  if (!sorted.length) return null;
-  const pos = (sorted.length - 1) * q,
-    lo = Math.floor(pos),
-    hi = Math.ceil(pos);
-  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
-};
+export { centile, median };
 
 /* ----------------------------------------------------- game state, shots */
 
@@ -2019,11 +1611,11 @@ function shotOutcome(shot) {
  * §7.5). A shot is the club's or its opponent's by the match's actual sides; another team's, or
  * none's, counts on neither side, and a shoot-out attempt is none of the match's (matchShots,
  * stage 5). A bucket's xG is known only while each of its shots has one; a
- * shot without a recognized situation is counted in `unclassified` and keeps its map point,
- * labelled « — ». On the map, a known 0 stays 0 and a missing xG stays null: ShotPair draws the
+ * shot without a recognized situation is counted in `unclassified`, labelled « — ». Attempts
+ * without coordinates count in totals but have no mark. A known 0 stays 0 and a missing xG stays null: ShotPair draws the
  * point small, says « xG indisponible » and leaves its header total unknown (VI-22).
  */
-export function shotProfile(rows, clubId) {
+export function shotProfile(rows, clubId, totalMatches = rows.length) {
   const empty = () => ({ shots: 0, xg: 0, goals: 0 });
   const buckets = () =>
     Object.fromEntries(Object.keys(SITUATION_LABELS).map((k) => [k, empty()]));
@@ -2034,13 +1626,16 @@ export function shotProfile(rows, clubId) {
     mapFor: [],
     mapAgainst: [],
     matches: 0,
+    totalMatches,
   };
   for (const row of rows) {
-    const shots = matchShots(row) || [];
+    const shots = matchShots(row);
     const sides = sidesOf(row);
-    if (!shots.length || !sides || sides.us !== clubId) continue;
+    if (!shots || !sides || sides.us !== clubId) continue;
+    // The API also sends [] when there was no feed at all.
+    if (!(row.match.coverage?.shots ?? shots.length)) continue;
     out.matches++;
-    for (const shot of shots) {
+    for (const [index, shot] of shots.entries()) {
       if (shot.isOwnGoal) continue;
       const mine = shot.teamId === sides.us;
       if (!mine && shot.teamId !== sides.them) continue;
@@ -2052,19 +1647,19 @@ export function shotProfile(rows, clubId) {
       bucket.shots++;
       if (bucket.xg !== null) bucket.xg = xg === null ? null : bucket.xg + xg;
       if (shot.isGoal) bucket.goals++;
-      if (num(shot.x) != null && num(shot.y) != null)
-        (mine ? out.mapFor : out.mapAgainst).push({
-          id: shot.id,
-          x: Math.round((105 - shot.x) * 10) / 10,
-          y: shot.y,
-          xg: xg,
-          outcome: shotOutcome(shot),
-          player: shot.playerName,
-          minute: minuteOf(shot),
-          situation: key ? SITUATION_LABELS[key] : "—",
-          opponent: row.opponent.name,
-          date: row.match.date,
-        });
+      (mine ? out.mapFor : out.mapAgainst).push({
+        id: shot.id,
+        markId: `${row.match.id}:${index}`,
+        x: num(shot.x) == null ? null : Math.round((105 - shot.x) * 10) / 10,
+        y: num(shot.y),
+        xg,
+        outcome: shotOutcome(shot),
+        player: shot.playerName,
+        minute: minuteOf(shot),
+        situation: key ? SITUATION_LABELS[key] : "—",
+        opponent: row.opponent.name,
+        date: row.match.date,
+      });
     }
   }
   return out;
@@ -2072,71 +1667,8 @@ export function shotProfile(rows, clubId) {
 
 /* ---------------------------------------------------------------- dossier */
 
-function clubValues(rows) {
-  return Object.fromEntries(
-    Object.entries(METRICS).map(([key, metric]) => [key, metric.get(rows)]),
-  );
-}
-/** On how many matches each indicator stands. */
-function clubCoverage(rows) {
-  return Object.fromEntries(
-    Object.entries(METRICS).map(([key, metric]) => [key, metric.count(rows)]),
-  );
-}
-/**
- * Actual and expected points on the same matches, those whose xPts is known; the xG for and
- * against on the matches that know both (VI-23 B6, finding 9 and N5). Unknown without such a
- * match. A consumer reads these, not record.points − xptsTotal nor values.xg − values.xga, whose
- * terms stand on different matches.
- */
-function pairedFields(rows) {
-  const points = rows.filter((row) => finite(row.xpts)),
-    xg = rows.filter((row) => finite(row.own?.xg) && finite(row.opp?.xg));
-  const actual = points.reduce((t, row) => t + row.points, 0),
-    expected = points.reduce((t, row) => t + row.xpts, 0),
-    xgFor = xg.reduce((t, row) => t + row.own.xg, 0),
-    xgAgainst = xg.reduce((t, row) => t + row.opp.xg, 0),
-    delta = xg.reduce((t, row) => t + (row.own.xg - row.opp.xg), 0);
-  return {
-    pairedMatches: points.length,
-    pairedActualPoints: points.length ? actual : null,
-    pairedExpectedPoints: points.length ? expected : null,
-    pairedPointsDelta: points.length ? actual - expected : null,
-    pairedXgMatches: xg.length,
-    pairedXgFor: xg.length ? xgFor : null,
-    pairedXgAgainst: xg.length ? xgAgainst : null,
-    pairedXgDelta: xg.length ? delta : null,
-    pairedXgDeltaPerMatch: xg.length ? delta / xg.length : null,
-  };
-}
 const PAIRED_KEYS = Object.keys(pairedFields([]));
-function record(rows) {
-  const r = { matches: rows.length, w: 0, d: 0, l: 0, gf: 0, ga: 0, points: 0 };
-  for (const row of rows) {
-    r[row.result === "V" ? "w" : row.result === "N" ? "d" : "l"]++;
-    r.gf += row.gf;
-    r.ga += row.ga;
-    r.points += row.points;
-  }
-  return r;
-}
 
-/**
- * The indicators that read a match's scoring (own goals, penalty attempts). Every match record of
- * the club, league and Europe reads carries it since stage 8 (§17), so a league's clubs are measured
- * from their summaries; a reference that lacks an input (the Europe pool has no xGOT nor non-penalty
- * xG) leaves its clubs unmeasured, and a rank or a reference statistic of these needs MIN_MEASURED
- * measured clubs (rankCohort). VI-23 stage 5, §14.1.
- */
-const SHOT_METRICS = ["xgPerShot", "finishing", "keeper", "conversion"];
-const PHYSICAL_METRICS = [
-  "distance",
-  "running",
-  "sprinting",
-  "walking",
-  "sprints",
-];
-const MIN_MEASURED = 5;
 /**
  * The selected club as a reference's member, with its own shot-backed values and supports read on
  * its full records (`fullRows`, the dossier's allRows) of the matches the member's rows name: a
@@ -2163,19 +1695,10 @@ function measuredSelf(member, fullRows) {
   return { ...member, rows, values, coverage };
 }
 
-function buildCohort({
-  league,
-  cohortClubs,
-  summaries,
-  leaguePhaseOnly = true,
-}) {
+function buildCohort({ league, cohortClubs, summaries }) {
   const singleLeagueId = league?.id;
   let filterUefa = false;
-  if (
-    leaguePhaseOnly &&
-    singleLeagueId &&
-    UEFA_LEAGUE_PHASE_IDS.has(singleLeagueId)
-  ) {
+  if (singleLeagueId && UEFA_LEAGUE_PHASE_IDS.has(singleLeagueId)) {
     for (const read of new Set(summaries.values())) {
       if (shouldFilterUefaLeaguePhase(singleLeagueId, read?.matches || [])) {
         filterUefa = true;
@@ -2217,102 +1740,6 @@ function buildCohort({
     })
     .filter((club) => club.rows.length);
   return { league, ...rankCohort(clubs) };
-}
-
-/**
- * Positions, centiles, ranks and Agonetic indices of a pool of clubs. One league
- * ranks on totals; a mixed pool (several leagues, or a club from another
- * league) ranks per match, since clubs have not played the same games.
- */
-function rankCohort(clubs, { perMatch = false } = {}) {
-  const per = (club, value) =>
-    perMatch ? value / (club.record.matches || 1) : value;
-  clubs.sort(
-    (a, b) =>
-      per(b, b.record.points) - per(a, a.record.points) ||
-      per(b, b.record.gf - b.record.ga) - per(a, a.record.gf - a.record.ga) ||
-      per(b, b.record.gf) - per(a, a.record.gf) ||
-      a.name.localeCompare(b.name, "fr"),
-  );
-  clubs.forEach((club, i) => (club.position = i + 1));
-  rankExpectedPoints(clubs, perMatch);
-  const distributions = Object.fromEntries(
-    Object.keys(METRICS).map((key) => [
-      key,
-      clubs.map((club) => club.values[key]).filter((v) => v != null),
-    ]),
-  );
-  // The shot-backed indicators: below MIN_MEASURED measured clubs, no rank and no reference
-  // statistic (a summary cohort measures the selected club alone: never rank 1 of 1, nor its own
-  // value as the league's median). Every other indicator keeps its rule (VI-23 stage 5, §14.1).
-  const scarce = (key) =>
-    (SHOT_METRICS.includes(key) || PHYSICAL_METRICS.includes(key)) &&
-    distributions[key].length < MIN_MEASURED;
-  for (const club of clubs) {
-    club.centiles = Object.fromEntries(
-      Object.entries(METRICS).map(([key, metric]) => [
-        key,
-        centile(distributions[key], club.values[key], metric.better || 1),
-      ]),
-    );
-    club.ranks = Object.fromEntries(
-      Object.entries(METRICS).map(([key, metric]) => {
-        const v = club.values[key];
-        if (v == null || scarce(key)) return [key, null];
-        const better = metric.better === -1 ? (x) => x < v : (x) => x > v;
-        return [key, 1 + distributions[key].filter(better).length];
-      }),
-    );
-    club.phases = Object.fromEntries(
-      PHASES.map((phase) => {
-        const values = phase.keys
-          .map((k) => club.centiles[k])
-          .filter((v) => v != null);
-        return [
-          phase.key,
-          values.length
-            ? Math.round(values.reduce((a, b) => a + b, 0) / values.length)
-            : null,
-        ];
-      }),
-    );
-    const weights = {
-      attack: 0.3,
-      defence: 0.3,
-      control: 0.15,
-      pressing: 0.1,
-      setpieces: 0.05,
-      finishing: 0.1,
-    };
-    let total = 0,
-      weight = 0;
-    for (const [k, w] of Object.entries(weights))
-      if (club.phases[k] != null) {
-        total += club.phases[k] * w;
-        weight += w;
-      }
-    club.vegaIndex = weight ? Math.round(total / weight) : null;
-  }
-  const stats = Object.fromEntries(
-    Object.keys(METRICS).map((key) => {
-      const sorted = scarce(key)
-        ? []
-        : [...distributions[key]].sort((a, b) => a - b);
-      return [
-        key,
-        {
-          median: median(sorted),
-          dist: [0.1, 0.25, 0.5, 0.75, 0.9].map((q) => quantile(sorted, q)),
-          min: sorted[0],
-          max: sorted[sorted.length - 1],
-        },
-      ];
-    }),
-  );
-  [...clubs]
-    .sort((a, b) => (b.vegaIndex ?? -1) - (a.vegaIndex ?? -1))
-    .forEach((club, i) => (club.vegaRank = i + 1));
-  return { clubs, stats };
 }
 
 /**
@@ -2377,10 +1804,8 @@ export function rebase(dossier, cohorts, label, options = {}) {
     self: ranked.clubs.find((club) => club.id === dossier.id),
     league: { id: `ref:${label}`, name: label },
     referential: {
-      label,
       leagueId: cohorts.length === 1 ? (cohorts[0]?.league?.id ?? null) : null,
       inserted: !own,
-      perMatch: !single,
       multi: options.multi ?? cohorts.length > 1,
       ...options.meta,
     },
@@ -2414,12 +1839,7 @@ export function expectedCompetitions(base, dossier = base) {
   }
   const played = [];
   for (const [id, compRows] of rowsById) {
-    const kept = shouldFilterUefaLeaguePhase(
-      id,
-      compRows.map((row) => row.match),
-    )
-      ? compRows.filter((row) => isUefaLeaguePhaseMatch(row.match))
-      : compRows;
+    const kept = phaseRows(compRows, id);
     if (!kept.length) continue;
     const meta = byId.get(id);
     played.push({
@@ -2430,7 +1850,6 @@ export function expectedCompetitions(base, dossier = base) {
       played: kept.length,
     });
   }
-  if (!played.length) return [];
   const primaryId = source.league?.id;
   return played.sort((a, b) => {
     if (a.id === primaryId) return -1;
@@ -2445,7 +1864,10 @@ export function expectedCompetitions(base, dossier = base) {
  * competition's full cohort table has loaded.
  */
 export function competitionSelf(dossier, leagueId) {
-  const rows = competitionRows(dossier?.allRows, leagueId);
+  const rows = phaseRows(
+    (dossier?.allRows || []).filter((row) => row.match?.leagueId === leagueId),
+    leagueId,
+  );
   return {
     id: dossier.id,
     name: dossier.name,
@@ -2456,6 +1878,34 @@ export function competitionSelf(dossier, leagueId) {
     values: clubValues(rows),
     coverage: clubCoverage(rows),
   };
+}
+
+/** Keep qualifiers and knockouts in the club's season, but only use them for the record if it has no league phase. */
+function localLeagueRows(allRows, league) {
+  const leagueRows = league
+    ? allRows.filter((row) => row.match.leagueId === league.id)
+    : allRows;
+  const counted = phaseRows(leagueRows, league?.id);
+  return { leagueRows, counted, rows: counted.length ? counted : leagueRows };
+}
+
+/** Scores can change without altering either goal total. Compare the actual fixtures before showing any rank. */
+function sameMatches(own, rows) {
+  if (!rows || rows.length !== own.length) return false;
+  const matches = new Map(own.map(({ match }) => [match.id, match]));
+  if (matches.size !== own.length) return false;
+  return rows.every(({ match }) => {
+    const other = matches.get(match.id);
+    return (
+      other &&
+      matches.delete(match.id) &&
+      ["home", "away"].every(
+        (side) =>
+          other[side].id === match[side].id &&
+          other[side].score === match[side].score,
+      )
+    );
+  });
 }
 
 export function buildDossier({
@@ -2469,41 +1919,41 @@ export function buildDossier({
 }) {
   const summary = clubSummary(data, id);
   const allRows = teamRows(data.matches, id);
-  const leagueRows = league ? teamRows(data.matches, id, league.id) : allRows;
+  const { leagueRows, counted, rows } = localLeagueRows(allRows, league);
   const squad = clubSquad(data, summary);
-  const fallback = buildCohort({
-    league,
-    cohortClubs: [{ id, name: summary.name, imageUrl: summary.imageUrl }],
-    summaries: new Map([[id, data]]),
-    leaguePhaseOnly: false,
-  });
-  const ranked = cohort?.clubs.some((club) => club.id === id)
-    ? cohort
-    : fallback;
+  const member = cohort?.clubs.find((club) => club.id === id);
+  const ranked = cohort?.clubs.length > 1 && sameMatches(counted, member?.rows);
   // The club's shot-backed values from its own full records, ranked on copies: the cached cohort
   // is shared by every dossier of its league and is never written (VI-23 stage 5, §14.1).
-  const member = ranked.clubs.find((club) => club.id === id);
-  const { clubs, stats } = member
-    ? rankCohort(
-        ranked.clubs.map((club) =>
+  const { clubs, stats } = rankCohort(
+    ranked
+      ? cohort.clubs.map((club) =>
           club === member ? measuredSelf(member, allRows) : { ...club },
-        ),
-      )
-    : ranked;
-  const self = clubs.find((club) => club.id === id) || {
-    id,
-    name: summary.name,
-    imageUrl: summary.imageUrl,
-    rows: leagueRows,
-    record: record(leagueRows),
-    ...pairedFields(leagueRows),
-    values: clubValues(leagueRows),
-    coverage: clubCoverage(leagueRows),
-    centiles: {},
-    ranks: {},
-    phases: {},
-  };
+        )
+      : [],
+  );
+  let self = clubs.find((club) => club.id === id);
+  if (!self) {
+    const paired = pairedFields(rows);
+    self = {
+      id,
+      name: summary.name,
+      imageUrl: summary.imageUrl,
+      league,
+      rows,
+      record: withDeduction(record(rows), cohort?.deductions?.get(id)),
+      ...paired,
+      xptsTotal: paired.pairedExpectedPoints ?? 0,
+      values: clubValues(rows),
+      coverage: clubCoverage(rows),
+      centiles: {},
+      ranks: Object.fromEntries(Object.keys(METRICS).map((key) => [key, null])),
+      phases: {},
+    };
+    if (rows.length) clubs.push(self);
+  }
   const lastRow = allRows[allRows.length - 1];
+  const coverage = seasonCoverage(summary, allRows);
   return {
     id,
     season,
@@ -2520,7 +1970,7 @@ export function buildDossier({
     summary,
     allRows,
     leagueRows,
-    coverage: seasonCoverage(summary, allRows),
+    coverage,
     allRecord: record(allRows),
     self,
     clubs,
@@ -2528,7 +1978,7 @@ export function buildDossier({
     squad,
     formations: formationRecords(summary),
     upcoming: upcomingClubMatches(summary, Date.now(), 6),
-    shotsAll: shotProfile(allRows, id),
+    shotsAll: shotProfile(allRows, id, coverage.played),
     states: gameStates(allRows, id),
     detailed: Boolean(detailed),
     data,

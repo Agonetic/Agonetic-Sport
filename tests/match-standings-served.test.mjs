@@ -70,16 +70,17 @@ async function standings(table, reads, source = "SportScore", season, more) {
         reads.push({ key, enabled });
         if (!enabled) return { loading: true };
         loader();
+        if (more?.error) return more;
         return { value: { source, ...(season && { season }), tables: table ? [table].flat() : [], ...more } };
       },
       json: (url) => reads.push({ url }),
     },
-    "../services/sportscore-standings.js": await import("../dashboard/frontend/src/services/sportscore-standings.js"),
+    "../../../shared/competition-scope.js": await import("../dashboard/shared/competition-scope.js"),
     "../services/uefa-standings.js": await import("../dashboard/frontend/src/services/uefa-standings.js"),
     "../services/standings-clubs.js": await import("../dashboard/frontend/src/services/standings-clubs.js"),
     "../services/league-fates.js": { useLeagueFates: () => ({ value: null }) },
     "../services/cup-worker-client.js": { cupWorkerSnapshot: async (...args) => reads.push({ cup: args }) },
-    "../services/cup-catalog.js": { WORLD_CUP_ID: "l_1XLtP0" },
+    "../services/cup-catalog.js": await import("../dashboard/frontend/src/services/cup-catalog.js"),
     "../services/catalog-client.js": { associationRanking: async () => [] },
     "../services/competition-selector.js": { FEATURED_EUROPE_IDS: ["l_0bfbkO"], competitionCountry: () => "", isTopFlight: () => false },
     "../hooks/ResearchContext.jsx": { useResearch: () => null },
@@ -113,6 +114,26 @@ test("a past season's table is read from the API, and its rows link to their clu
   assert.match(html, /34 matchs pris en compte/);
   assert.match(html, /Classement calculé à partir des résultats disponibles/);
   assert.doesNotMatch(html, /<h3>/);
+});
+
+test("an explicit published club ID keeps its link and cannot highlight a namesake", async () => {
+  const Standings = await standings({ rows: ROWS }, []);
+  const other = { id: "t_cccccc", name: ROWS[0].name, image_url: "another-crest" };
+  const html = renderToStaticMarkup(e(Standings, {
+    competition: BUNDESLIGA, season: "2026/2027", matches: [{ home_team: other }], highlightTeams: [other], served: true,
+  }));
+  assert.match(html, /id=t_aaaaaa/);
+  assert.doesNotMatch(html, /id=t_cccccc|data-match-team/);
+});
+
+test("unrelated names cannot match on two empty keys", async () => {
+  const rows = [{ name: "Спартак" }, { name: "Зенит" }, { name: "?" }];
+  const Standings = await standings({ rows }, []);
+  const html = renderToStaticMarkup(e(Standings, {
+    competition: BUNDESLIGA, season: "2026/2027", matches: [], highlightTeams: [rows[1], { name: "—" }], served: true,
+  }));
+  assert.equal((html.match(/data-match-team/g) || []).length, 1);
+  assert.match(html, /data-match-team="true"[^>]*>(?:(?!<\/tr>).)*Зенит/s);
 });
 
 test("a result-derived table is kept to plain league formats; an official one is shown as it is", async () => {
@@ -382,19 +403,51 @@ test("a finished USL aggregate retains the server's head-to-head order", async (
   assert.deepEqual(order, ["t_philadelphia", "t_losangeles", "t_montreal"]);
 });
 
-test("club fallback and competition share the past MLS order, preserving the current and official order", async () => {
+async function clubProfile(league, read, loaded = [league]) {
   const { compile, src } = await import("./support/render-component.mjs");
   const wrap = ({ children }) => children;
-  let value;
-  const Profile = (await compile("components/StandingsClubProfile.jsx", {
-    "../hooks/FootballContext.jsx": { useFootballData: () => ({ ...football(), data: { competitions: [MLS] } }) },
+  return (await compile("components/StandingsClubProfile.jsx", {
+    "../hooks/FootballContext.jsx": { useFootballData: () => ({ ...football(), allCatalog: [league], data: { competitions: loaded } }) },
     "./BackLink.jsx": { __esModule: true, default: () => null },
     "./UI.jsx": { Card: wrap, Media: () => null, Empty: wrap, AsyncState: ({ resource, children }) => children(resource.value) },
     "./Hint.jsx": { Term: wrap },
-    "../services/resources.js": { useResource: () => ({ value }) },
-    "../services/cup-worker-client.js": { cupWorkerSnapshot: () => null },
+    "../services/resources.js": { useResource: read },
+    "../services/cup-worker-client.js": await src("services/cup-worker-client.js"),
+    "../services/cup-catalog.js": await src("services/cup-catalog.js"),
     "../services/competition-standings.js": await src("services/competition-standings.js"),
   })).default;
+}
+
+test("the cup profile reads both tables for the linked season and rejects a different year", async (t) => {
+  const league = { id: "l_0bfbkO", name: "Champions League", seasons: ["2026/2027", "2024/2025"] };
+  const season = league.seasons[1];
+  const saved = { season, tables: [{ rows: [{ ...ROWS[0], position: 9, points: 18 }] }] };
+  const updated = { season: league.seasons[0], tables: [{ rows: [{ ...ROWS[0], position: 2, points: 37 }] }] };
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const request = new URL(url, "https://site.test");
+    requests.push(request);
+    return Response.json(request.pathname === "/api/cup-snapshot" ? saved : updated);
+  });
+  let loadTable, value;
+  const Profile = await clubProfile(league, (_, load) => {
+    loadTable = load;
+    return { value };
+  });
+  const render = () => renderToStaticMarkup(e(Profile, { leagueId: league.id, leagueName: league.name, season, name: ROWS[0].name, cup: true }));
+  render();
+  value = await loadTable();
+  assert.match(render(), /<tbody><tr><td>9<\/td><td>18<\/td>/);
+  assert.deepEqual(requests.map((r) => r.pathname).sort(), ["/api/cup-snapshot", "/api/standings"]);
+  for (const r of requests) assert.equal(r.searchParams.get("season"), season);
+  updated.season = "2024-2025";
+  value = await loadTable();
+  assert.match(render(), /<tbody><tr><td>2<\/td><td>37<\/td>/);
+});
+
+test("club fallback and competition share the past MLS order, preserving the current and official order", async () => {
+  let value;
+  const Profile = await clubProfile(MLS, () => ({ value }));
   for (const [season, source, incomplete, expected] of [
     ["2022", "Vega", false, 1], ["2026", "Vega", false, 2], ["2022", "SportScore", false, 2], ["2022", "Vega", true, null],
   ]) {
@@ -405,11 +458,73 @@ test("club fallback and competition share the past MLS order, preserving the cur
   }
 });
 
+test("a past club cannot show an aggregate rank before the season is complete", async () => {
+  const league = { id: "l_3UiOcj", name: "League", seasons: ["2026-2027", "2025"] };
+  const rows = Array.from({ length: 8 }, (_, i) => club("Team " + i, i + 1, 41 - i, 12 - i, 8 - i, i < 2 ? 27 : 28));
+  const value = { season: "2025", source: "Vega", tables: [{ rows }] };
+  const Profile = await clubProfile(league, () => ({ value }), []);
+  const render = () => renderToStaticMarkup(e(Profile, { leagueId: league.id, season: value.season, name: rows[0].name }));
+  assert.doesNotMatch(render(), /<tbody>/);
+  value.format = "split";
+  assert.match(render(), /<tbody>/);
+  delete value.format;
+  value.season = "2026/2027";
+  assert.match(render(), /<tbody>/);
+  value.season = "2025";
+  rows.forEach((row) => row.played = 28);
+  assert.match(render(), /<tbody>/);
+});
+
+test("the historical table can be retried after a failed fixture read", async (t) => {
+  const { openPage } = await import("./support/drive-component.mjs");
+  const Standings = await standings(null, []);
+  const props = { competition: BUNDESLIGA, season: "2025/2026", matches: [], served: true };
+  let retries = 0;
+  const page = await openPage(t).mount(Standings, { ...props, fixturesLoading: true });
+  assert.match(page.html(), /Chargement du classement/);
+  await page.render({ ...props, fixturesError: "Partition unavailable", onRetry: () => retries++ });
+  assert.match(page.html(), /Partition unavailable/);
+  await page.fire((el) => el.type === "button");
+  assert.equal(retries, 1);
+});
+
+test("a split league retries the unavailable table instead of the fixtures", async (t) => {
+  const { openPage } = await import("./support/drive-component.mjs");
+  let retries = 0;
+  const Standings = await standings(null, [], "Vega", undefined, {
+    error: "No table", errorStatus: 503, retry: () => retries++,
+  });
+  const competition = { id: "l_v0000286", name: "Cyprus", seasons: ["2026/2027", "2025/2026"] };
+  const page = await openPage(t).mount(Standings, {
+    competition, season: "2025/2026", matches: [], served: true,
+    fixturesError: "Partition unavailable", onRetry: () => assert.fail("wrong read"),
+  });
+  assert.doesNotMatch(page.html(), /Partition unavailable/);
+  await page.fire((el) => el.type === "button");
+  assert.equal(retries, 1);
+});
+
+const schedule = (date) => SHIELD.flatMap((h) => SHIELD.filter((a) => a !== h).map((a) => ({
+  id: h.id + a.id, date, status: "finished", home_team: h, away_team: a, score_home: 1, score_away: 0,
+})));
+
+test("a league outside the fixed list still needs every historical result for a fallback", async () => {
+  const league = { id: "l_v0000337", name: "UAE", seasons: ["2027-2028", "2026-2027"] };
+  const games = schedule("2027-04-04");
+  const waiting = [...games.slice(1), { ...games[0], status: "not_started", score_home: null, score_away: null }];
+  for (const served of [null, { rows: SHIELD }]) {
+    const Component = await standings(served, [], "Vega", undefined, served ? null : { errorStatus: 404, error: "No table" });
+    const draw = (season, matches) => renderToStaticMarkup(e(Component, { competition: league, season, matches, served: true }));
+    assert.doesNotMatch(draw(league.seasons[1], waiting), /standings-table/);
+    assert.match(draw(league.seasons[1], games), /standings-table/);
+    assert.match(draw(league.seasons[0], waiting), /standings-table/);
+    assert.match(draw("2027/2028", waiting), /standings-table/);
+  }
+});
+
 test("a missing or incomplete historical response cannot fall through to a partial result-based table", async () => {
   const league = { id: "l_1W6idJ", name: "League Two", seasons: ["2028/2029", "2027/2028"] };
-  const games = SHIELD.flatMap((h) => SHIELD.filter((a) => a !== h).map((a) => ({
-    id: h.id + a.id, date: "2027-12-01", status: "finished", home_team: h, away_team: a, score_home: 1, score_away: 0,
-  })));
+  const games = schedule("2027-12-01");
   const Component = await standings(null, [], "Vega");
   const render = (matches, renderLeague) => renderToStaticMarkup(e(Component,
     { competition: league, season: "2027/2028", matches, served: true, renderLeague }));

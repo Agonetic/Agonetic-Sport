@@ -16,6 +16,13 @@ export const ASSISTANT_PLANS = {
   3: { week: 690_000 },
   4: { week: 5_000_000 },
 };
+/**
+ * Countries (ISO-2) where the assistant is never open, whatever the plan: Anthropic does not serve its models to a person
+ * who is there (https://www.anthropic.com/legal/supported-regions). Russia: the owner's choice, 31 December 2026. The
+ * MCP server is not concerned: the model is the reader's own. A country added here needs its line in OFFERS too
+ * (dashboard/frontend/src/services/visitor-offer.js), which is what tells the browser.
+ */
+export const ASSISTANT_CLOSED = ["RU"];
 /** What an open question holds of the week until its cost is known, and keeps if its end is never told: an ordinary one. */
 export const QUESTION_HELD = 10_000;
 
@@ -50,3 +57,10 @@ export const APP_NAME_MAX = 80;
 /** The longest name of a key, and the longest question, in characters. */
 export const KEY_NAME_MAX = 40;
 export const QUESTION_MAX = 1000;
+
+/**
+ * The alerts an account may keep at a time (« préviens-moi quand… »): Agon makes them, so they come with its plans. A check
+ * costs no question; an e-mail takes one of the 100 our sender gives in a day (backend/account/src/alert-store.mjs).
+ */
+export const ALERT_PLANS = { 2: 5, 3: 20, 4: 50 };
+export const ALERT_TITLE_MAX = 120;

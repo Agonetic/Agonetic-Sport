@@ -2,9 +2,6 @@
 // preference render tests). Any import not stubbed fails loudly.
 import fs from "node:fs/promises";
 import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import * as i18nConfig from "../../dashboard/frontend/src/i18n/config.js";
 const { DEFAULT_LANGUAGE, LANGUAGE_META, localeOf } = i18nConfig;
 import * as i18nEngine from "../../dashboard/frontend/src/i18n/engine.js";
@@ -20,15 +17,14 @@ import detailsFr from "../../dashboard/frontend/src/i18n/details-fr.js";
 import * as staticRender from "../../dashboard/frontend/src/hooks/useStaticRender.js";
 import * as partCode from "../../dashboard/frontend/src/services/part-code.js";
 import frMessages from "../../dashboard/frontend/src/i18n/messages/fr.js";
-import { compileSource } from "./compile.mjs";
+import { evaluateSource, requireLocal, root } from "./compile.mjs";
 
 const glossaryClientStub = Object.freeze({
   useGlossary: () => null,
   loadGlossary: async () => null,
 });
 
-export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const requireLocal = createRequire(path.join(root, "dashboard/package.json"));
+export { requireLocal, root };
 export const React = requireLocal("react");
 export const { renderToStaticMarkup } = requireLocal("react-dom/server");
 
@@ -129,9 +125,8 @@ export const DotLoader = children;
 export async function compile(file, stubs) {
   const filename = path.join(root, "dashboard/frontend/src", file);
   const source = await fs.readFile(filename, "utf8");
-  const code = compileSource(source, filename);
-  const mod = { exports: {} };
-  vm.runInThisContext("(function(require,module,exports){" + code + "\n})", { filename })(
+  return evaluateSource(
+    filename,
     (name) => {
       if (name === "react") return "react" in stubs ? stubs.react : React;
       if (name.endsWith(".css")) return {};
@@ -157,9 +152,7 @@ export async function compile(file, stubs) {
       if (/(^|\/)DotLoader\.jsx$/.test(name)) return { __esModule: true, default: DotLoader };
       throw Error("Unexpected import " + name);
     },
-    mod,
-    mod.exports,
+    source,
   );
-  return mod.exports;
 }
 export const src = (file) => import(path.join(root, "dashboard/frontend/src", file));

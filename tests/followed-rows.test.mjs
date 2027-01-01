@@ -41,6 +41,7 @@ const { FollowedOwner, useNear, usePlayerNotes } = await compile("hooks/useFollo
   },
   "../services/account-onboarding.js": {},
   "../services/followed.js": followed,
+  "../services/player-pages.js": await src("services/player-pages.js"),
   "../services/global-search-client.js": {},
   "../services/public-half.js": await src("services/public-half.js"),
   // As the real one, a read not asked for is waiting (resources.js).
@@ -181,7 +182,7 @@ async function expanded(t, players, readNotes, highlights = followed.highlights)
       useClubSeason: () => assert.fail("no club here"),
       useNear,
       usePlayerNotes: readNotes,
-      useSuggestions: () => [],
+      useSuggestions: () => ({ value: [] }),
       useUpcoming: () => ({ matches: [], settled: true }),
     },
     "../../services/followed.js": { ...followed, highlights },

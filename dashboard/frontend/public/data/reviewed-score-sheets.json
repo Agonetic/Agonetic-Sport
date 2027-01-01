@@ -1,0 +1,947 @@
+{
+  "author": "Wikipedia contributors",
+  "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "credits": "/data/league-goals-credits.txt",
+  "matches": {
+    "m_v0817161": {
+      "leagueId": "l_0kSJLz",
+      "season": "2021-2022",
+      "date": "2021-07-15",
+      "home": "t_2AlLmq",
+      "away": "t_0T7psQ",
+      "score": [0, 0],
+      "cards": {
+        "yellow_cards": [3, 1]
+      }
+    },
+    "m_v0817174": {
+      "leagueId": "l_0kSJLz",
+      "season": "2021-2022",
+      "date": "2021-07-25",
+      "home": "t_1Kvoa4",
+      "away": "t_v0015236",
+      "score": [2, 0],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Adrian Petre"
+        },
+        {
+          "side": "home",
+          "name": "Jefté Betancor"
+        }
+      ]
+    },
+    "m_v0817177": {
+      "leagueId": "l_0kSJLz",
+      "season": "2021-2022",
+      "date": "2021-07-30",
+      "home": "t_1zLfCo",
+      "away": "t_1Kvoa4",
+      "score": [0, 0],
+      "cards": {
+        "yellow_cards": [1, 2]
+      }
+    },
+    "m_v0817315": {
+      "leagueId": "l_2tFk9k",
+      "season": "2021-2022",
+      "date": "2021-07-30",
+      "home": "t_3jcZgw",
+      "away": "t_v0019097",
+      "score": [3, 2],
+      "goals": [
+        {
+          "side": "away",
+          "name": "Mario Veljača",
+          "minute": 14
+        },
+        {
+          "side": "home",
+          "name": "Tomislav Valentić",
+          "minute": 40,
+          "ownGoal": true
+        },
+        {
+          "side": "home",
+          "name": "Ivan Milićević",
+          "minute": 54
+        },
+        {
+          "side": "home",
+          "name": "Lukas Kačavenda",
+          "minute": 80
+        },
+        {
+          "side": "away",
+          "name": "Ricardo Bagadur",
+          "minute": 87
+        }
+      ]
+    },
+    "m_v0817316": {
+      "leagueId": "l_2tFk9k",
+      "season": "2021-2022",
+      "date": "2021-07-31",
+      "home": "t_2W2Fsd",
+      "away": "t_4MDUlL",
+      "score": [1, 2],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Hassane Bandé"
+        },
+        {
+          "side": "away",
+          "name": "Kristijan Lovrić"
+        },
+        {
+          "side": "away",
+          "name": "Matar Dieye"
+        }
+      ],
+      "cards": {
+        "yellow_cards": [2, 4]
+      }
+    },
+    "m_v0817317": {
+      "leagueId": "l_2xBPKk",
+      "season": "2021-2022",
+      "date": "2021-07-16",
+      "home": "t_3in1S9",
+      "away": "t_v0016444",
+      "score": [2, 1],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Đorđe Jovanović"
+        },
+        {
+          "side": "home",
+          "name": "Đorđe Jovanović"
+        },
+        {
+          "side": "away",
+          "name": "Nemanja Milojević"
+        }
+      ],
+      "cards": {
+        "yellow_cards": [2, 0],
+        "red_cards": [0, 1]
+      }
+    },
+    "m_v0817329": {
+      "leagueId": "l_2xBPKk",
+      "season": "2021-2022",
+      "date": "2021-07-25",
+      "home": "t_4JIp6m",
+      "away": "t_25ex0s",
+      "score": [0, 2],
+      "goals": [
+        {
+          "side": "away",
+          "name": "Bibras Natkho",
+          "minute": 4
+        },
+        {
+          "side": "away",
+          "name": "Bibras Natkho",
+          "minute": 58
+        }
+      ],
+      "cards": {
+        "yellow_cards": [1, 2]
+      }
+    },
+    "m_v0817335": {
+      "leagueId": "l_2xBPKk",
+      "season": "2021-2022",
+      "date": "2021-07-31",
+      "home": "t_4StiA5",
+      "away": "t_4W9DaV",
+      "score": [1, 3],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Radovan Pankov",
+          "ownGoal": true
+        },
+        {
+          "side": "away",
+          "name": "El Fardou Ben Nabouhane"
+        },
+        {
+          "side": "away",
+          "name": "Mirko Ivanić"
+        },
+        {
+          "side": "away",
+          "name": "Nikola Krstović"
+        }
+      ]
+    },
+    "m_v0817419": {
+      "leagueId": "l_4MU9Yh",
+      "season": "2021-2022",
+      "date": "2021-07-24",
+      "home": "t_v0014535",
+      "away": "t_2yHOns",
+      "score": [1, 4],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Patrik Pinte"
+        },
+        {
+          "side": "away",
+          "name": "Dávid Krčík",
+          "ownGoal": true
+        },
+        {
+          "side": "away",
+          "name": "Filip Lichý"
+        },
+        {
+          "side": "away",
+          "name": "Myenty Abena"
+        },
+        {
+          "side": "away",
+          "name": "Rafael Ratão"
+        }
+      ],
+      "cards": {
+        "yellow_cards": [1, 1]
+      }
+    },
+    "m_v0817574": {
+      "leagueId": "l_v0000267",
+      "season": "2021-2022",
+      "date": "2021-07-24",
+      "home": "t_v0000365",
+      "away": "t_v0018807",
+      "score": [2, 1],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Ajdin Nukić"
+        },
+        {
+          "side": "home",
+          "name": "Mirzad Mehanović"
+        },
+        {
+          "side": "away",
+          "name": "Luka Juričić"
+        }
+      ]
+    },
+    "m_v0817581": {
+      "leagueId": "l_v0000267",
+      "season": "2021-2022",
+      "date": "2021-07-31",
+      "home": "t_v0018807",
+      "away": "t_v0019118",
+      "score": [1, 0],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Mustafa Mujezinović"
+        }
+      ],
+      "cards": {
+        "yellow_cards": [1, 3]
+      }
+    },
+    "m_v0817632": {
+      "leagueId": "l_v0000312",
+      "season": "2021-2022",
+      "date": "2021-07-30",
+      "home": "t_v0013761",
+      "away": "t_v0018912",
+      "score": [2, 3],
+      "goals": [
+        {
+          "side": "home",
+          "name": "János Hahn"
+        },
+        {
+          "side": "home",
+          "name": "Máté Sajbán"
+        },
+        {
+          "side": "away",
+          "name": "Andreias Calcan"
+        },
+        {
+          "side": "away",
+          "name": "Dino Beširović"
+        },
+        {
+          "side": "away",
+          "name": "Marin Jurina"
+        }
+      ],
+      "cards": {
+        "yellow_cards": [3, 4]
+      }
+    },
+    "m_v0817635": {
+      "leagueId": "l_v0000312",
+      "season": "2021-2022",
+      "date": "2021-07-31",
+      "home": "t_v0013756",
+      "away": "t_v0013759",
+      "score": [1, 4],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Lukács Bőle"
+        },
+        {
+          "side": "away",
+          "name": "Balázs Dzsudzsák"
+        },
+        {
+          "side": "away",
+          "name": "Donát Bárány"
+        },
+        {
+          "side": "away",
+          "name": "Roland Ugrai"
+        },
+        {
+          "side": "away",
+          "name": "Zsombor Bévárdi"
+        }
+      ],
+      "starters": {
+        "home": [
+          "Szappanos",
+          "Mezghrani",
+          "Klemenz",
+          "Baráth B.",
+          "Tamás K.",
+          "Nagy G.",
+          "Bőle",
+          "Nono",
+          "Hidi",
+          "Nagy D.",
+          "Eppel"
+        ],
+        "away": [
+          "Košický",
+          "Kusnyír",
+          "Charleston",
+          "Deslandes",
+          "Ferenczi",
+          "Varga",
+          "Dzsudzsák",
+          "Bévárdi",
+          "Bódi",
+          "Sós",
+          "Bárány"
+        ]
+      },
+      "cards": {
+        "red_cards": [1, 0]
+      }
+    },
+    "m_v0817768": {
+      "leagueId": "l_v0000314",
+      "season": "2021",
+      "date": "2021-12-12",
+      "home": "t_v0016159",
+      "away": "t_v0017605",
+      "score": [7, 2],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Hugo Delhommelle"
+        },
+        {
+          "side": "home",
+          "name": "João Moreira"
+        },
+        {
+          "side": "home",
+          "name": "Nathan Simes"
+        },
+        {
+          "side": "home",
+          "name": "Oliver Whyte"
+        },
+        {
+          "side": "home",
+          "name": "Oliver Whyte"
+        },
+        {
+          "side": "home",
+          "name": "Sam Mason-Smith"
+        },
+        {
+          "side": "home",
+          "name": "Scott Midgley"
+        },
+        {
+          "side": "away",
+          "name": "Gianni Bouzoukis"
+        },
+        {
+          "side": "away",
+          "name": "Harry Chote"
+        }
+      ],
+      "starters": {
+        "home": [
+          "Zac Jones",
+          "Liam Wood",
+          "Taylor Schrijvers",
+          "Flynn O’Brien",
+          "Hugo Delhommelle",
+          "Oliver Whyte",
+          "Owen Barnett",
+          "Scott Midgley",
+          "Andrew Bevin",
+          "Nathan Simes",
+          "Sam Mason-Smith"
+        ]
+      }
+    },
+    "m_v0817786": {
+      "leagueId": "l_0kSJLz",
+      "season": "2022-2023",
+      "date": "2022-07-17",
+      "home": "t_1Kvoa4",
+      "away": "t_v0016443",
+      "score": [2, 1],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Andrei Artean"
+        },
+        {
+          "side": "home",
+          "name": "Constantin Grameni"
+        },
+        {
+          "side": "away",
+          "name": "Sekou Sidibe"
+        }
+      ]
+    },
+    "m_v0817789": {
+      "leagueId": "l_0kSJLz",
+      "season": "2022-2023",
+      "date": "2022-07-22",
+      "home": "t_v0017437",
+      "away": "t_1Kvoa4",
+      "score": [0, 2],
+      "goals": [
+        {
+          "side": "away",
+          "name": "Adrian Petre",
+          "minute": 58,
+          "penalty": true
+        },
+        {
+          "side": "away",
+          "name": "Adrian Petre",
+          "minute": 76,
+          "penalty": true
+        }
+      ]
+    },
+    "m_v0817791": {
+      "leagueId": "l_0kSJLz",
+      "season": "2022-2023",
+      "date": "2022-07-24",
+      "home": "t_1pGV0O",
+      "away": "t_1gO4GP",
+      "score": [4, 0],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Bogdan Mitrea"
+        },
+        {
+          "side": "home",
+          "name": "Cosmin Matei"
+        },
+        {
+          "side": "home",
+          "name": "Cătălin Golofca"
+        },
+        {
+          "side": "home",
+          "name": "Marius Ștefănescu"
+        }
+      ]
+    },
+    "m_v0817794": {
+      "leagueId": "l_0kSJLz",
+      "season": "2022-2023",
+      "date": "2022-07-24",
+      "home": "t_v0016443",
+      "away": "t_11HeMJ",
+      "score": [3, 1],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Andrea Compagno"
+        },
+        {
+          "side": "home",
+          "name": "Benjamin Van Durmen"
+        },
+        {
+          "side": "home",
+          "name": "Benjamin Van Durmen"
+        },
+        {
+          "side": "away",
+          "name": "Ciprian Deac"
+        }
+      ]
+    },
+    "m_v0817800": {
+      "leagueId": "l_0kSJLz",
+      "season": "2022-2023",
+      "date": "2022-07-30",
+      "home": "t_11HeMJ",
+      "away": "t_v0017437",
+      "score": [4, 2],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Ciprian Deac"
+        },
+        {
+          "side": "home",
+          "name": "Gabriel Debeljuh"
+        },
+        {
+          "side": "home",
+          "name": "Gabriel Debeljuh"
+        },
+        {
+          "side": "home",
+          "name": "Ovidiu Hoban"
+        },
+        {
+          "side": "away",
+          "name": "Bogdan Rusu"
+        },
+        {
+          "side": "away",
+          "name": "Bogdan Rusu"
+        }
+      ]
+    },
+    "m_v0817803": {
+      "leagueId": "l_0kSJLz",
+      "season": "2022-2023",
+      "date": "2022-07-31",
+      "home": "t_2xzRUe",
+      "away": "t_1pGV0O",
+      "score": [1, 1],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Gabriel Tamaș",
+          "minute": 62
+        },
+        {
+          "side": "away",
+          "name": "Alexandru Tudorie",
+          "minute": 84
+        }
+      ]
+    },
+    "m_v0817943": {
+      "leagueId": "l_2tFk9k",
+      "season": "2022-2023",
+      "date": "2022-07-15",
+      "home": "t_1n1mzJ",
+      "away": "t_3jcZgw",
+      "score": [3, 2],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Josip Drmić"
+        },
+        {
+          "side": "home",
+          "name": "Josip Drmić"
+        },
+        {
+          "side": "home",
+          "name": "Luka Menalo"
+        },
+        {
+          "side": "away",
+          "name": "Ibrahim Aliyu"
+        },
+        {
+          "side": "away",
+          "name": "Sandro Kulenović"
+        }
+      ]
+    },
+    "m_v0817950": {
+      "leagueId": "l_2tFk9k",
+      "season": "2022-2023",
+      "date": "2022-07-23",
+      "home": "t_4MDUlL",
+      "away": "t_2OMc9P",
+      "score": [0, 0],
+      "cards": {
+        "yellow_cards": [2, 1]
+      }
+    },
+    "m_v0817952": {
+      "leagueId": "l_2tFk9k",
+      "season": "2022-2023",
+      "date": "2022-07-29",
+      "home": "t_1n1mzJ",
+      "away": "t_2W2Fsd",
+      "score": [4, 1],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Boško Šutalo"
+        },
+        {
+          "side": "home",
+          "name": "Mahir Emreli"
+        },
+        {
+          "side": "home",
+          "name": "Mislav Oršić"
+        },
+        {
+          "side": "home",
+          "name": "Petar Bočkaj"
+        },
+        {
+          "side": "away",
+          "name": "Monsef Bakrar"
+        }
+      ],
+      "cards": {
+        "yellow_cards": [1, 0]
+      }
+    },
+    "m_v0817955": {
+      "leagueId": "l_2tFk9k",
+      "season": "2022-2023",
+      "date": "2022-07-31",
+      "home": "t_0tQnN0",
+      "away": "t_2PWt2N",
+      "score": [0, 0],
+      "cards": {
+        "yellow_cards": [2, 5]
+      }
+    },
+    "m_v0817958": {
+      "leagueId": "l_2xBPKk",
+      "season": "2022-2023",
+      "date": "2022-07-09",
+      "home": "t_1YGq6m",
+      "away": "t_25ex0s",
+      "score": [0, 4],
+      "goals": [
+        {
+          "side": "away",
+          "name": "Bibras Natkho"
+        },
+        {
+          "side": "away",
+          "name": "Mihajlo Petković"
+        },
+        {
+          "side": "away",
+          "name": "Ricardo Gomes"
+        },
+        {
+          "side": "away",
+          "name": "Samed Baždar"
+        }
+      ],
+      "cards": {
+        "yellow_cards": [3, 0]
+      }
+    },
+    "m_v0817965": {
+      "leagueId": "l_2xBPKk",
+      "season": "2022-2023",
+      "date": "2022-07-15",
+      "home": "t_2rCgAm",
+      "away": "t_25ex0s",
+      "score": [3, 3],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Bojan Mlađović"
+        },
+        {
+          "side": "home",
+          "name": "Lazar Jovanović"
+        },
+        {
+          "side": "home",
+          "name": "Stefan Dimić"
+        },
+        {
+          "side": "away",
+          "name": "Bibras Natkho"
+        },
+        {
+          "side": "away",
+          "name": "Ricardo Gomes"
+        },
+        {
+          "side": "away",
+          "name": "Slobodan Urošević"
+        }
+      ],
+      "cards": {
+        "yellow_cards": [5, 6]
+      }
+    },
+    "m_v0818060": {
+      "leagueId": "l_4MU9Yh",
+      "season": "2022-2023",
+      "date": "2022-07-16",
+      "home": "t_0KeIXA",
+      "away": "t_3fpGQL",
+      "score": [0, 0],
+      "cards": {
+        "yellow_cards": [1, 0]
+      }
+    },
+    "m_v0818061": {
+      "leagueId": "l_4MU9Yh",
+      "season": "2022-2023",
+      "date": "2022-07-16",
+      "home": "t_0vtpEL",
+      "away": "t_2yHOns",
+      "score": [2, 1],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Samuel Ďatko",
+          "minute": 16
+        },
+        {
+          "side": "home",
+          "name": "Boris Godál",
+          "minute": 48
+        },
+        {
+          "side": "away",
+          "name": "Dávid Holman",
+          "minute": 84,
+          "penalty": true
+        }
+      ]
+    },
+    "m_v0818063": {
+      "leagueId": "l_4MU9Yh",
+      "season": "2022-2023",
+      "date": "2022-07-17",
+      "home": "t_0uX2Oj",
+      "away": "t_v0014535",
+      "score": [2, 1],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Dominik Kružliak"
+        },
+        {
+          "side": "home",
+          "name": "Nikola Krstović"
+        },
+        {
+          "side": "away",
+          "name": "Adrián Káčerík"
+        }
+      ],
+      "cards": {
+        "yellow_cards": [1, 2]
+      }
+    },
+    "m_v0818066": {
+      "leagueId": "l_4MU9Yh",
+      "season": "2022-2023",
+      "date": "2022-07-23",
+      "home": "t_2yHOns",
+      "away": "t_0KeIXA",
+      "score": [4, 0],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Andre Green"
+        },
+        {
+          "side": "home",
+          "name": "David Hrnčár"
+        },
+        {
+          "side": "home",
+          "name": "David Hrnčár"
+        },
+        {
+          "side": "home",
+          "name": "Juraj Kucka"
+        }
+      ],
+      "cards": {
+        "yellow_cards": [1, 0]
+      }
+    },
+    "m_v0818073": {
+      "leagueId": "l_4MU9Yh",
+      "season": "2022-2023",
+      "date": "2022-07-30",
+      "home": "t_2yHOns",
+      "away": "t_3sgU3y",
+      "score": [4, 2],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Andre Green"
+        },
+        {
+          "side": "home",
+          "name": "Michal Jeřábek",
+          "ownGoal": true
+        },
+        {
+          "side": "home",
+          "name": "Tigran Barseghyan"
+        },
+        {
+          "side": "home",
+          "name": "Uche Henry Agbo"
+        },
+        {
+          "side": "away",
+          "name": "Brian Peña"
+        },
+        {
+          "side": "away",
+          "name": "Wisdom Kanu"
+        }
+      ]
+    },
+    "m_v0818076": {
+      "leagueId": "l_4MU9Yh",
+      "season": "2022-2023",
+      "date": "2022-07-31",
+      "home": "t_v0014535",
+      "away": "t_1FqVl0",
+      "score": [0, 0],
+      "cards": {
+        "yellow_cards": [4, 3]
+      }
+    },
+    "m_v0818281": {
+      "leagueId": "l_v0000312",
+      "season": "2022-2023",
+      "date": "2022-07-30",
+      "home": "t_v0000257",
+      "away": "t_v0013757",
+      "score": [0, 0],
+      "cards": {
+        "red_cards": [1, 0]
+      }
+    },
+    "m_v0818285": {
+      "leagueId": "l_v0000312",
+      "season": "2022-2023",
+      "date": "2022-07-31",
+      "home": "t_v0013761",
+      "away": "t_v0000255",
+      "score": [2, 0],
+      "goals": [
+        {
+          "side": "home",
+          "name": "Barnabás Varga"
+        },
+        {
+          "side": "home",
+          "name": "József Windecker"
+        }
+      ],
+      "starters": {
+        "home": [
+          "Nagy G.",
+          "Vas",
+          "Lenzsér",
+          "Kádár",
+          "Szabó J.",
+          "Windecker",
+          "Balogh",
+          "Bőle",
+          "Haraszti",
+          "Szabó B.",
+          "Varga"
+        ],
+        "away": [
+          "Kovács",
+          "Fiola",
+          "Makarenko",
+          "Zivzivadze",
+          "Nego",
+          "Shabanov",
+          "Kodro",
+          "Pinto",
+          "Dárdai",
+          "Serafimov",
+          "Heister"
+        ]
+      }
+    },
+    "m_v0818673": {
+      "leagueId": "l_4MU9Yh",
+      "season": "2023-2024",
+      "date": "2023-07-29",
+      "home": "t_21dxOD",
+      "away": "t_2yHOns",
+      "score": [0, 0],
+      "starters": {
+        "away": [
+          "Borjan",
+          "Blackman",
+          "Križan",
+          "Wimmer",
+          "Vojtko",
+          "Agbo",
+          "Kucka",
+          "Zmrhal",
+          "Lichý",
+          "Marcelli",
+          "Abubakari"
+        ]
+      },
+      "starterIds": {
+        "away": {
+          "p_3TrSgu": "Blackman"
+        }
+      }
+    },
+    "m_v0819050": {
+      "leagueId": "l_v0000312",
+      "season": "2024-2025",
+      "date": "2024-07-28",
+      "home": "t_v0000257",
+      "away": "t_v0000255",
+      "score": [0, 0],
+      "cards": {
+        "yellow_cards": [4, 3],
+        "red_cards": [0, 1]
+      }
+    }
+  }
+}

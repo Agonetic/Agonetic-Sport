@@ -1,5 +1,5 @@
 // What the MCP server gives beside its tools: questions ready to pick, and a read's chart drawn in the conversation (MCP
-// Apps, the 2026-01-26 specification). Failure modes: FAILURE_MODES.md, section 5 (M25 to M31). The chart itself, in a
+// Apps, the 2026-01-26 specification). Failure modes: FAILURE_MODES.md, section 5 (M25 to M34). The chart itself, in a
 // browser and in the host's own bridge: tests/e2e/accounts/plugin.e2e.mjs.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -76,6 +76,7 @@ test("M27 a read that can be drawn comes with its chart, out of the model's read
   for (const tool of tools.filter((one) => one._meta)) assert.deepEqual([tool._meta.ui, tool._meta["ui/resourceUri"]], [{ resourceUri: CHART_URI }, CHART_URI]);
 
   const out = await client.callTool({ name: "meilleurs_joueurs", arguments: { statistique: "buts", competitions: ["Ligue 1"], limite: 5 } });
+  assert.deepEqual([out._meta.ui, out._meta["ui/resourceUri"]], [{ resourceUri: CHART_URI }, CHART_URI]);
   const chart = out._meta["agonetic/chart"];
   assert.equal(chart.rows.length, 100);
   assert.deepEqual(chart.measures, [{ key: "goals", base: "total" }]);
@@ -113,6 +114,31 @@ test("M29 the page of the charts reaches nothing outside itself, at its address 
   assert.equal(store.calls.reduce((n, c) => n + c.calls, 0), 0, "nothing counted");
   assert.match(CHART_VIEW, /^<!doctype html>/);
   assert.doesNotMatch(CHART_VIEW, /https?:\/\/|\bsrc=|@import|url\(|innerHTML|\beval\b|fetch\(|localStorage/);
+});
+
+test("M33 the server says that it draws, and its list names the page of the charts, today's alone", async () => {
+  const { client, store } = await setup();
+  assert.deepEqual(client.getServerCapabilities().extensions, { "io.modelcontextprotocol/ui": {} });
+  const { resources } = await client.listResources();
+  assert.deepEqual(resources.map(({ uri, mimeType }) => [uri, mimeType]), [[CHART_URI, CHART_MIME]]);
+  assert.deepEqual(resources[0]._meta.ui, { csp: {}, prefersBorder: false });
+  // Whatever a tool or a result names can be read.
+  const { tools } = await client.listTools();
+  for (const { _meta } of tools.filter((tool) => tool._meta?.ui)) assert.equal(_meta.ui.resourceUri, resources[0].uri);
+  assert.equal(store.calls.reduce((n, c) => n + c.calls, 0), 0, "nothing counted");
+});
+
+test("M34 the server carries our logo, in the form Claude reads", async () => {
+  const { client } = await setup();
+  const { icons, ...card } = client.getServerVersion();
+  assert.equal(icons.length, 1);
+  const [, png] = /^data:image\/png;base64,([A-Za-z0-9+/]+=*)$/.exec(icons[0].src);
+  const bytes = Buffer.from(png, "base64");
+  assert.deepEqual([bytes.toString("latin1", 1, 4), bytes.readUInt32BE(16), bytes.readUInt32BE(20)], ["PNG", 128, 128]);
+  assert.deepEqual([icons[0].mimeType, icons[0].sizes], ["image/png", ["128x128"]]);
+  assert.ok(bytes.length < 10_000);
+  // Past about 16,000 characters Claude drops the whole card, name included.
+  assert.ok(JSON.stringify({ ...card, icons }).length < 8_000);
 });
 
 test("M30 every statistic a chart can hold has its name in the 8 languages", () => {

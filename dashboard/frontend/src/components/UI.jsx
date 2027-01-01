@@ -69,6 +69,7 @@ export function Media({
   priority = false,
   defer = false,
   afterCode = false,
+  sampleColours = false,
 }) {
   const person =
     kind === "player" ||
@@ -94,6 +95,7 @@ export function Media({
       initials={initials}
       priority={priority}
       later={afterCode === "phone"}
+      sampleColours={sampleColours}
     />
   );
   const Wait = defer ? NearbyImage : afterCode === true ? ImageAfterCode : null;
@@ -138,6 +140,7 @@ function MediaSource({
   initials,
   priority = false,
   later = false,
+  sampleColours,
 }) {
   const [failed, setFailed] = useState(false);
   const [directFailed, setDirectFailed] = useState(false);
@@ -176,6 +179,9 @@ function MediaSource({
       {src ? (
         <MediaImage
           direct={src === direct}
+          crossOrigin={
+            sampleColours && src === direct ? "anonymous" : undefined
+          }
           priority={priority}
           dimension={
             size ||

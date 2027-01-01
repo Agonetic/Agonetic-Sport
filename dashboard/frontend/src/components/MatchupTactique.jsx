@@ -329,7 +329,7 @@ export default function MatchupTactique({ match, matchup }) {
 
           <p className={s.footnote}>
             {td("match.preview.matchupFootnote", {
-              count: matchup.sampleMatches,
+              count: model.def.samples?.[activeMetric] ?? matchup.sampleMatches,
             })}
           </p>
         </div>

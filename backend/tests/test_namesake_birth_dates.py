@@ -9,16 +9,20 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
-from vega import transfermarkt as tm
-from vega.sources import player_facts
+from prerequisites import available, required
 from template_base import fresh
+
+HAS_PSYCOPG = available("psycopg")
+if HAS_PSYCOPG:
+    from vega import transfermarkt as tm
+    from vega.sources import player_facts
 
 DSN = os.environ.get("VEGA_V2_SOURCES_TEST_DSN")
 FORMER, HIS = date(1983, 10, 13), date(2004, 3, 24)
 
 
-@unittest.skipUnless(DSN, "VEGA_V2_SOURCES_TEST_DSN is not set")
-class NamesakeBirthDatesTest(unittest.TestCase):
+@required(DSN and HAS_PSYCOPG, "requires VEGA_V2_SOURCES_TEST_DSN and psycopg")
+class NamesakeFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.db = fresh(DSN)
@@ -39,15 +43,6 @@ class NamesakeBirthDatesTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.db.close()
-
-    def run(self, result=None):
-        # Every test writes on the same clubs, and leaves them as they were.
-        with self.db.transaction(force_rollback=True):
-            return super().run(result)
-
-    def setUp(self):
-        self.said = []
-        self.reader = tm.Reader(self.db, lambda *a: self.fail("a request"), log=lambda line, **k: self.said.append(line))
 
     def player(self, ident, birth=FORMER, name="Gonzalo García", matches=((230, 2023, 1),), key=None, wikidata=None):
         x = self.db.execute
@@ -71,6 +66,53 @@ class NamesakeBirthDatesTest(unittest.TestCase):
 
     def links(self, provider="transfermarkt"):
         return self.db.execute("SELECT entity_id, provider_key FROM core.provider_ids WHERE entity_type = 'player' AND provider = %s ORDER BY 1", (provider,)).fetchall()
+
+
+class OverlappingPlayerFactsTest(NamesakeFixture):
+    def test_an_overlapping_wikidata_save_cannot_restore_the_namesake(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from time import monotonic
+        from vega.store import connect_local
+
+        # Both sessions must see the original, unlinked player before the correction.
+        self.player(10)
+        self.member("935230")
+        self.db.execute("UPDATE core.players SET height_cm=184 WHERE id=10")
+        self.player(11, None, "Other Player", ((240, 2024, 2),))
+        reader = tm.Reader(self.db, lambda *a: self.fail("a request"), log=lambda *a, **k: None)
+        fetched = [(2, {"Q11": ({"otherplayer"}, HIS, 180)}), (1, {"Q259002": ({"gonzalogarcia"}, FORMER, 185)})]
+        with connect_local(DSN) as other, ThreadPoolExecutor(1) as pool:
+            other.execute("SET ROLE vega_collect")
+            other_pid = other.info.backend_pid
+
+            def wikidata_save():
+                with other.transaction():
+                    return player_facts.run(other, None, datetime.now(timezone.utc), prepared={"fetched": fetched, "failed_teams": {}})
+
+            with self.db.transaction():
+                reader.plan(link=True)
+                self.assertEqual(self.birth(), HIS)
+                pending = pool.submit(wikidata_save)
+                deadline = monotonic() + 10
+                while not pending.done() and monotonic() < deadline:
+                    if self.db.execute("SELECT pg_backend_pid()=ANY(pg_blocking_pids(%s))", (other_pid,)).fetchone()[0]:
+                        break
+                else:
+                    self.fail("Wikidata never waited for the pending correction")
+                # The higher ID belongs to the first club read, but must be locked after player 10.
+                available = self.db.execute("SELECT id FROM core.players WHERE id=11 FOR NO KEY UPDATE SKIP LOCKED").fetchone()
+            result = pending.result()
+        self.assertEqual(self.db.execute("SELECT birth_date, height_cm, birth_date_source_url FROM core.players WHERE id=10").fetchone(),
+                         (HIS, 182, "https://www.transfermarkt.com/-/profil/spieler/935230"))
+        self.assertEqual(available, (11,))
+        self.assertEqual((self.links(), self.links("wikidata"), result), ([(10, "935230")], [(11, "Q11")], (1, 1)))
+
+
+class NamesakeBirthDatesTest(NamesakeFixture):
+    def setUp(self):
+        self.enterContext(self.db.transaction(force_rollback=True))
+        self.said = []
+        self.reader = tm.Reader(self.db, lambda *a: self.fail("a request"), log=lambda line, **k: self.said.append(line))
 
     def test_his_own_date_comes_back_with_what_the_namesake_had_hidden(self):  # NB-1
         x = self.db.execute

@@ -13,6 +13,7 @@ processed in memory, never stored; adapters can record narrow source evidence fo
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import re
+import struct
 import unicodedata
 
 import psycopg
@@ -41,6 +42,11 @@ def fold(name):
 def normalize(name):
     """Comparison form of a name: ASCII, lower case, letters and digits only."""
     return re.sub(r"[^a-z0-9]", "", fold(name))
+
+
+def _real(value):
+    """Compare ranking points at the precision PostgreSQL stores in a real column."""
+    return None if value is None else struct.unpack("f", struct.pack("f", float(value)))[0]
 
 
 def team_name_key(name):
@@ -246,6 +252,7 @@ def leave(conn, name, scope, instant):
 
 def record_run(conn, name, scope, instant, code, written, unmatched, detail=None, *, refusal=None):
     refusal_detail = detail[:2000] if name in ("sportscore", "open_matchday") and code and detail else None
+    failed_batch = name == "wikidata" and scope in ("clubs", "stadiums") and code == "BRIDGE_FAILED"
     with conn.transaction():
         if name in ("sportscore", "oddsapi"):
             conn.execute(f"SET LOCAL lock_timeout = '{LOCK_WAIT}'")
@@ -258,15 +265,15 @@ def record_run(conn, name, scope, instant, code, written, unmatched, detail=None
                  last_success_at=coalesce(EXCLUDED.last_success_at, ops.source_runs.last_success_at),
                  status=EXCLUDED.status, error_code=EXCLUDED.error_code, rows_written=EXCLUDED.rows_written,
                  unmatched=EXCLUDED.unmatched, detail=EXCLUDED.detail, updated_at=now(),
-                 repeats=CASE WHEN EXCLUDED.detail IS NOT NULL
-                   AND (ops.source_runs.error_code, ops.source_runs.detail) = (EXCLUDED.error_code, EXCLUDED.detail)
+                 repeats=CASE WHEN EXCLUDED.repeats > 0
+                   AND (ops.source_runs.error_code, ops.source_runs.detail) IS NOT DISTINCT FROM (EXCLUDED.error_code, EXCLUDED.detail)
                    THEN ops.source_runs.repeats + 1 ELSE EXCLUDED.repeats END
                WHERE EXCLUDED.source NOT IN ('sportscore', 'oddsapi')
                   OR ops.source_runs.last_attempt_at IS NULL OR EXCLUDED.last_attempt_at > ops.source_runs.last_attempt_at
                   OR (EXCLUDED.last_attempt_at = ops.source_runs.last_attempt_at AND ops.source_runs.status <> 'ok')
                RETURNING repeats""",
             (name, scope, instant, None if code else instant, "error" if code else "ok", code, written, unmatched,
-             refusal_detail, int(refusal_detail is not None)),
+             refusal_detail, int(refusal_detail is not None or failed_batch)),
         ).fetchone()
         if recorded is not None and code and detail and recorded[0] <= 1:
             # What a refused snapshot would have changed (snapshot.py): the scope's status says that it

@@ -143,8 +143,16 @@ async function attachErrorTracking(page, label) {
   });
 }
 
+async function rankedPlayer(page) {
+  await page.goto(`${base}/power-ranking?tab=players`, { waitUntil: "load" });
+  await waitForShellReady(page);
+  await dismissConsentIfShown(page);
+  await page.locator(".power-ranking-table tbody .power-rank button").first().click();
+  return page.locator('main a[href*="/joueurs"][href*="id=p_"]').first().getAttribute("href");
+}
+
 async function dismissConsentIfShown(page) {
-  const refuse = page.locator(".consent-button").nth(1);
+  const refuse = page.locator(".consent-button").first();
   if (await refuse.isVisible().catch(() => false)) {
     await refuse.click();
   }
@@ -937,24 +945,26 @@ try {
 
     // 1. /joueurs: shared filter chrome, SCOUT_METRICS headers, positions, ResearchUI
     await page.goto(`${base}/joueurs`, { waitUntil: "load" });
-    await page.waitForSelector(".table-player, main .empty", { timeout: 25000 }).catch(() => {});
+    await page.waitForSelector(".pd-root tbody tr", { timeout: 25000 });
     await dismissConsentIfShown(page);
-    await page
-      .waitForFunction(
-        () => {
-          const text = document.querySelector("main")?.innerText || "";
-          return text.includes("Расширенные фильтры") && text.includes("Голы");
-        },
-        null,
-        { timeout: 15000 },
-      )
-      .catch(() => {});
     await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(250);
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({ path: path.join(out, "e8-ru-players-full.png") });
-    const playersCheck = await page.evaluate(() => {
-      const main = document.querySelector("main")?.innerText || "";
+
+    const headers = await page.locator('.pd-root th[data-field="goals"], .pd-root th[data-field="assists"]')
+      .evaluateAll((cells) => cells.map((cell) => cell.title));
+    const advanced = page.locator(".players-bar .advanced-toggle");
+    const filters = await advanced.getAttribute("aria-label");
+    await advanced.click();
+    await page.locator(".players-filter-body #minutes-filter").click();
+    const minimum = await page.locator('.players-filter-body .select-pill-option[data-value="1"]').innerText();
+    await page.keyboard.press("Escape");
+    await advanced.click();
+    await page.locator(".pd-tools .pd-more").click();
+    const saved = await page.locator(".pd-secondary > .button-secondary").first().innerText();
+    await page.keyboard.press("Escape");
+    const playersCheck = await page.evaluate((controls) => {
+      const main = [document.querySelector("main")?.innerText, ...controls].join(" ");
       const expected = ["Выходили на поле", "Расширенные фильтры", "Голы", "Голевые передачи", "Сохранённые виды"];
       const matched = expected.filter((m) => main.includes(m));
       const leakedFr = ["Attaquant", "Milieu", "Défenseur", "Gardien", "Filtres avancés", "Passes décisives"].filter(
@@ -966,17 +976,14 @@ try {
         leakedFr,
         overflow: document.documentElement.scrollWidth > window.innerWidth,
       };
-    });
+    }, [...headers, minimum, filters, saved]);
 
-    // 2. /power-ranking: click a glossary-backed .hint (Elo / Rang) and confirm Russian Cyrillic tooltip from /i18n/glossary/ru.json
-    await page.goto(`${base}/power-ranking`, { waitUntil: "load" });
-    await page.waitForSelector("main .data-table tbody tr, main .empty", { timeout: 25000 }).catch(() => {});
+    // Player of the week renders xG through Term without a supplied hint.
+    await page.goto(`${base}/`, { waitUntil: "load" });
     await dismissConsentIfShown(page);
-    await page.waitForFunction(() => Boolean(document.querySelector("th .hint")), null, { timeout: 15000 });
-    // Target the first table header .hint (Rang -> glossary-backed, NOT Score which uses explicit hint prop)
-    // Hover opens .hint-bubble cleanly (Hint toggles closed if click fires right after mouseenter+focus).
-    const firstHint = page.locator("thead th .hint").first();
-    const hintSettled = () => elementSettled(page, "thead th .hint", { quiet: 1500 });
+    const xg = ".home-potw-stats > div:first-child dt .hint";
+    const firstHint = page.locator(xg).first();
+    const hintSettled = () => elementSettled(page, xg, { quiet: 1500 });
     await hintSettled();
     await onRedrawn(() => firstHint.scrollIntoViewIfNeeded(), hintSettled);
     await page.waitForTimeout(300);
@@ -993,7 +1000,7 @@ try {
       const bubble = document.querySelector(".hint-bubble")?.textContent?.trim() || "";
       return {
         bubble,
-        hasCyrillic: /[А-Яа-яЁё]{4,}/.test(bubble),
+        hasCyrillic: /Ожидаемые голы/i.test(bubble),
         hasFrenchLeak: /classement|position|puissance/i.test(bubble),
       };
     });
@@ -1088,7 +1095,7 @@ try {
 
     const ok =
       playersCheck.lang === "ru" &&
-      playersCheck.matched.length >= 4 &&
+      playersCheck.matched.length === 5 &&
       playersCheck.leakedFr.length === 0 &&
       !playersCheck.overflow &&
       glossaryStatuses.includes(200) &&
@@ -1508,16 +1515,7 @@ try {
     const page = await context.newPage();
     await attachErrorTracking(page, "E11-player-detail-ru");
 
-    // 1. Pick a real top-flight player from /power-ranking (fallback /joueurs)
-    await page.goto(`${base}/power-ranking`, { waitUntil: "load" });
-    await waitForShellReady(page);
-    await dismissConsentIfShown(page);
-    await page.waitForSelector('a[href*="/joueurs"][href*="id=p_"]', { timeout: 25000 }).catch(() => {});
-    let playerHref = await page.evaluate(() => {
-      const links = [...document.querySelectorAll('a[href*="/joueurs"][href*="id=p_"]')];
-      const sixChar = links.find((a) => /id=p_[A-Za-z0-9]{6}(?:&|$)/.test(a.getAttribute("href") || ""));
-      return (sixChar || links[0])?.getAttribute("href") || null;
-    });
+    let playerHref = await rankedPlayer(page).catch(() => null);
     if (!playerHref) {
       await page.goto(`${base}/joueurs`, { waitUntil: "load" });
       await waitForShellReady(page);
@@ -1798,8 +1796,8 @@ try {
     await page.goto(`${base}/joueurs`, { waitUntil: "load" });
     await waitForShellReady(page);
     await dismissConsentIfShown(page);
-    await page.waitForSelector(".table-player, main .empty", { timeout: 25000 }).catch(() => {});
-    const savedBtn = page.locator("main button").filter({ hasText: "Сохранённые виды" }).first();
+    await page.locator(".pd-tools .pd-more").click();
+    const savedBtn = page.locator(".pd-secondary button").filter({ hasText: "Сохранённые виды" }).first();
     let savedModalCheck = { ok: false };
     if (await savedBtn.count()) {
       await savedBtn.click();
@@ -1817,8 +1815,8 @@ try {
         };
       }, badFrInteractive);
       await page.locator("dialog.modal[open] button.modal-close").click();
-      await page.waitForTimeout(150);
     }
+    if (await page.locator(".pd-tools .settings-picker-panel[open]").count()) await page.keyboard.press("Escape");
 
     // Open Favorites list tab (ResearchLists) & confirm default list name is localized ("Моя подборка", not "Ma sélection")
     const readFavLists = () =>
@@ -1971,7 +1969,7 @@ try {
         const eyeAria = document.querySelector(".signin-eye")?.getAttribute("aria-label") || "";
         const leakedFr = badFr.filter((m) => main.includes(m) || eyeAria.includes(m));
         return {
-          hasSignIn: main.includes("Вход") && main.includes("Нет аккаунта?") && main.includes("Создать аккаунт"),
+          hasSignIn: main.includes("Вход") && main.includes("Войти") && main.includes("Создать аккаунт"),
           eyeAria,
           leakedFr,
         };
@@ -1984,35 +1982,22 @@ try {
       await page.locator(".signin-forgot").click();
       await page.waitForTimeout(150);
       const forgotText = await page.locator("main").innerText();
+      const signUpOk = signUpText.includes("Создать аккаунт") && signUpText.includes("Войти") && checkNoFr(signUpText).length === 0;
+      const forgotOk = forgotText.includes("Забыли пароль") && forgotText.includes("Назад") && checkNoFr(forgotText).length === 0;
       signInCheck = {
         ...signInState,
-        signUpOk: signUpText.includes("Уже есть аккаунт?") && signUpText.includes("Войти") && checkNoFr(signUpText).length === 0,
-        forgotOk: forgotText.includes("Забыли пароль") && forgotText.includes("Назад") && checkNoFr(forgotText).length === 0,
-        ok:
-          signInState.hasSignIn &&
+        signUpOk,
+        forgotOk,
+        ok: signInState.hasSignIn &&
           signInState.eyeAria === "Показать пароль" &&
-          signInState.leakedFr.length === 0 &&
-          signUpText.includes("Уже есть аккаунт?") &&
-          forgotText.includes("Назад") &&
-          checkNoFr(signUpText).length === 0 &&
-          checkNoFr(forgotText).length === 0,
+          signInState.leakedFr.length === 0 && signUpOk && forgotOk,
       };
     }
     await page.unroute("**/api/auth/**", authHandler);
 
-    // 6. /rapport/?id=<playerId> Thread text & 6 slide captions in Russian. A player of the power ranking: its
-    // players' tab (the page opens on the clubs' since GH #448, and then holds no player link).
-    await page.goto(`${base}/power-ranking?tab=players`, { waitUntil: "load" });
-    await waitForShellReady(page);
-    await page.waitForSelector('a[href*="/joueurs"][href*="id=p_"]', { timeout: 25000 }).catch(() => {});
-    const playerId = await page.evaluate(() => {
-      const links = [...document.querySelectorAll('a[href*="/joueurs"][href*="id=p_"]')];
-      for (const a of links) {
-        const m = /id=(p_[A-Za-z0-9]{6})(?:&|$)/.exec(a.getAttribute("href") || "");
-        if (m) return m[1];
-      }
-      return null;
-    });
+    // 6. Verify the report for the player opened from the board.
+    const playerHref = await rankedPlayer(page);
+    const playerId = new URL(playerHref, base).searchParams.get("id");
     let reportCheck = { ok: false };
     if (playerId) {
       await page.goto(`${base}/rapport/?id=${encodeURIComponent(playerId)}`, { waitUntil: "load" });

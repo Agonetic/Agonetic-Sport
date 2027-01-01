@@ -67,6 +67,45 @@ class FakeSource:
 
 
 class PureTest(unittest.TestCase):
+    def test_titles_survive_void_elements_in_footnotes(self):
+        read = honours._collector().parse_honours
+        for tag in ("<br>", "<br/>", "<img src='marker'>", "<wbr>"):
+            with self.subTest(tag=tag):
+                rows = read(f"<p><b>Club</b></p><ul><li>Cup: 2001<sup><a>1990{tag}1992</a></sup>, 2003</li>"
+                            "<li>League: 2004</li></ul>")
+                self.assertEqual([(r["name"], r["seasons"]) for r in rows],
+                                 [("Cup", ["2001", "2003"]), ("League", ["2004"])])
+
+    def test_titles_stop_at_a_placement_even_when_the_separator_changes(self):
+        read = honours._collector().parse_honours
+        for boundary in ("; runner-up:", ", runners-up:", "; Runners‑up:", " – runners–up:", ", third place:"):
+            with self.subTest(boundary=boundary):
+                rows = read("<p><b>Country</b></p><ul><li>Cup: 2001, 2003" + boundary +
+                            " 2005, 2007</li><li>Shield runner‑up: 2011</li></ul>")
+                self.assertEqual([(r["name"], r["seasons"]) for r in rows], [("Cup", ["2001", "2003"])])
+        self.assertEqual(read("<p><b>Club</b></p><ul><li>Cup: 2001<br>2002</li></ul>")[0]["seasons"], ["2001", "2002"])
+        with self.assertRaises(ValueError):
+            read("<p><b>Club</b></p><ul><li>Cup: 2001, 2003 (runner-up)</li><li>League: 2004</li></ul>")
+        rows = read("<p><b>Club</b></p><ul><li>Cup: 2001</li></ul>"
+                    "<p><b>Individual</b></p><ul><li>Goal of the Month: 2008 (runner-up)</li></ul>")
+        self.assertEqual([r["name"] for r in rows], ["Cup"])
+
+    def test_a_title_needs_the_revision_of_the_page_that_supplied_it(self):
+        reader = honours._collector()
+        identity = ("Q1", {"sitelinks": {"enwiki": {"title": "Player"}}})
+        section = {"parse": {"sections": [{"line": "Honours", "index": "2"}]}}
+        page = {"text": {"*": "<p><b>Club</b></p><ul><li>Cup: 2001</li></ul>"}}
+        with patch.object(reader, "resolve_player", return_value=identity):
+            for revision in (None, 0, -1, True, "bad"):
+                parsed = page if revision is None else dict(page, revid=revision)
+                with self.subTest(revision=revision), patch.object(reader, "api", side_effect=[section, {"parse": parsed}]):
+                    with self.assertRaises(ValueError):
+                        honours.collect("Player", [])
+            with patch.object(reader, "api", side_effect=[section, {"parse": dict(page, revid=123)}]):
+                body = honours.collect("Player", [])
+                self.assertEqual(body["revision"], 123)
+                self.assertTrue(body["sourceUrl"].endswith("&oldid=123#Honours"))
+
     def test_normalize_and_scopes(self):
         self.assertEqual(normalize("Atlético  de Madrid"), "atleticodemadrid")
         # The four editions main keeps: the running one and the three before it.
@@ -361,6 +400,9 @@ class PureTest(unittest.TestCase):
         self.assertEqual(re.findall(r'key: "([a-z-]+)"', archives), list(cups.NATIONAL_CUP_ARCHIVES))
 
     def test_player_facts_read_one_person_per_name(self):
+        for value in ("NaN", "1e309"):
+            with self.subTest(value=value):
+                self.assertIsNone(player_facts.people([person("Q20", ["A Player"], height=value)])["Q20"][2])
         found = player_facts.people([
             person("Q1", ["Jean Dupont", "Dupont, Jean"], "2000-03-04", height=1.82),
             person("Q2", ["Rodri"], "1996-06-22", height=191, unit="Q174728"),
@@ -911,6 +953,119 @@ class UefaTest(unittest.TestCase):
             self.assertEqual(links(), [("Q5603", False), ("Q5604", True)])
             self.assertEqual(x("SELECT founded_year FROM core.teams WHERE id=5601").fetchone()[0], 1910)
 
+    def test_wikidata_portrait_retry_only_reopens_unresolved_lineup_coaches_in_bounded_batches(self):
+        from vega.store import Store
+
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            Store(self.db).season("2025/2026")
+            x("INSERT INTO core.competitions(id, name) VALUES (7300, 'Coach League')")
+            x("INSERT INTO core.competition_seasons(id, competition_id, season_id) VALUES (7300, 7300, 2025)")
+            x("""INSERT INTO core.coaches(id, name, portrait_checked_at, portrait_lookup_version)
+                 SELECT i, 'Coach ' || i, %s, 3 FROM generate_series(7300, 7323) i""", (NOW,))
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, home_team_id, away_team_id, source)
+                 SELECT i, 7300, 2025, 1, 2, 'pitchapi' FROM generate_series(7300, 7323) i""")
+            x("""INSERT INTO core.lineups(season_id, match_id, team_id, side, coach_id)
+                 SELECT 2025, i, 1, 'home', i FROM generate_series(7300, 7323) i WHERE i <> 7301""")
+            asset = x("INSERT INTO core.assets(kind, source_url) VALUES ('photo', 'https://example.test/known.jpg') RETURNING id").fetchone()[0]
+            x("UPDATE core.coaches SET photo_asset_id=%s WHERE id=7300", (asset,))
+            x("UPDATE core.coaches SET portrait_lookup_version=%s WHERE id=7302", (wikidata.LOOKUP_VERSION,))
+            with patch.object(wikidata, "bridge", side_effect=SourceError("BRIDGE_FAILED")):
+                with self.assertRaises(SourceError):
+                    wikidata.run(self.db, None, "portraits", NOW)
+            with patch.object(wikidata, "bridge", side_effect=lambda _, names: dict.fromkeys(json.loads(names))) as asks:
+                self.assertEqual(wikidata.run(self.db, None, "portraits", NOW), (0, 20))
+                self.assertEqual(json.loads(asks.call_args.args[1]), [f"Coach {i}" for i in range(7303, 7323)])
+                self.assertEqual(wikidata.run(self.db, None, "portraits", NOW), (0, 1))
+                self.assertEqual(json.loads(asks.call_args.args[1]), ["Coach 7323"])
+                self.assertEqual(wikidata.run(self.db, None, "portraits", NOW), (0, 0))
+                self.assertEqual(asks.call_count, 2)
+            self.assertEqual(x("SELECT photo_asset_id, portrait_lookup_version FROM core.coaches WHERE id=7300").fetchone(), (asset, 3))
+
+    def test_wikidata_portrait_write_skips_a_new_photo_or_a_corrected_name(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            rows = [(7401, "Coach One"), (7402, "Coach Two"), (7403, "Coach Three")]
+            for row in rows:
+                x("INSERT INTO core.coaches(id, name) VALUES (%s, %s)", row)
+            found = {name: {"url": f"https://example.test/{i}.jpg"} for i, name in rows}
+            asset = x("INSERT INTO core.assets(kind, source_url) VALUES ('photo', 'https://example.test/verified.jpg') RETURNING id").fetchone()[0]
+            x("UPDATE core.coaches SET photo_asset_id=%s WHERE id=7401", (asset,))
+            x("UPDATE core.coaches SET name='Corrected' WHERE id=7402")
+            x("SET LOCAL ROLE vega_collect")
+            self.assertEqual(wikidata.run(self.db, None, "portraits", NOW, prepared=(rows, found)), (1, 2))
+            x("RESET ROLE")
+            stored = x("""SELECT c.id, a.source_url, c.portrait_checked_at FROM core.coaches c
+                          LEFT JOIN core.assets a ON a.id=c.photo_asset_id WHERE c.id BETWEEN 7401 AND 7403 ORDER BY c.id""").fetchall()
+            self.assertEqual(stored, [(7401, "https://example.test/verified.jpg", None), (7402, None, None),
+                                      (7403, "https://example.test/7403.jpg", NOW)])
+
+    def test_wikidata_coach_portraits_follow_identity_not_a_shared_name(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.teams(id, name) VALUES (7101,'One'), (7102,'Two')")
+            x("INSERT INTO core.coaches(id,name) VALUES (7101,'Sam Jones'), (7102,'Sam Jones')")
+            x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+                 VALUES ('coach','pitchapi','Sam Jones',7101,true), ('coach','wikidata','Q151',7102,true),
+                        ('coach','wikidata','Q153',7102,false)""")
+            x("""INSERT INTO ops.identity_corrections(entity_type, provider, provider_key, actor)
+                 VALUES ('coach','wikidata','Q154','operator')""")
+
+            def update(team, qid):
+                coach = {"name": "Sam Jones", "sourceUrl": "http://www.wikidata.org/entity/" + qid,
+                         "photo": {"url": "https://example.test/" + qid + ".jpg"}}
+                wikidata.save_club(self.db, team, {"sourceUrl": f"https://www.wikidata.org/entity/Q{team}",
+                                                   "coach": coach}, NOW)
+
+            x("SET LOCAL ROLE vega_collect")
+            update(7101, "Q151")
+            update(7102, "Q152")
+            update(7102, "Q152")
+            update(7102, "Q153")  # retired, and belongs to a different coach
+            update(7102, "Q154")  # explicitly removed by the operator
+            update(7101, "invalid")
+            x("RESET ROLE")
+            self.assertEqual(x("""SELECT team_id, coach_photo_url FROM api.club_facts
+                                  WHERE team_id IN (7101,7102) ORDER BY 1""").fetchall(),
+                             [(7101, "https://example.test/Q151.jpg"), (7102, "https://example.test/Q152.jpg")])
+            self.assertEqual(x("SELECT photo_asset_id FROM core.coaches WHERE id=7101").fetchone(), (None,))
+            self.assertEqual(x("""SELECT team_id, coach_id = 7102 FROM core.team_coach_tenures
+                                  WHERE team_id IN (7101,7102) ORDER BY 1""").fetchall(), [(7101, True), (7102, False)])
+
+    def test_wikidata_a_full_batch_of_failures_cannot_starve_the_next_batch(self):
+        from vega.store import Store
+
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True), patch.object(wikidata, "BATCH", 2):
+            Store(self.db).season("2025/2026")
+            x("INSERT INTO core.competitions(id,name) VALUES (7300,'Queue')")
+            x("INSERT INTO core.competition_seasons(id,competition_id,season_id,is_current) VALUES(7300,7300,2025,true)")
+            x("UPDATE core.teams SET wikidata_fetched_at=%s", (NOW,))
+            x("UPDATE core.venues SET wikidata_fetched_at=%s", (NOW,))
+            x("INSERT INTO core.teams(id,name,country_code) SELECT i,'Club ' || i,'FRA' FROM generate_series(7301,7305) i")
+            x("INSERT INTO core.team_seasons(team_id,competition_season_id) SELECT i,7300 FROM generate_series(7301,7305) i")
+            x("INSERT INTO core.venues(id,name) SELECT i,'Ground ' || i FROM generate_series(7301,7305) i")
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                 SELECT 'team','pitchapi','t_' || i,i FROM generate_series(7301,7305) i""")
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                 SELECT 'venue','wikidata','Q' || i,i FROM generate_series(7301,7305) i""")
+
+            def bridge(command, raw):
+                batch = json.loads(raw)
+                if command == "clubs":
+                    return [{"team": item["team"], "error": item["team"] < 7305} for item in batch]
+                if batch != ["Q7305"]:
+                    raise SourceError("BRIDGE_TIMEOUT")
+                return [{"id": "Q7305", "capacity": 9900}]
+
+            scopes = {"clubs": timedelta(hours=1), "stadiums": timedelta(hours=1)}
+            with patch.object(wikidata, "bridge", bridge):
+                for hour, expected in enumerate(("BRIDGE_FAILED", "BRIDGE_FAILED", "ok", "BRIDGE_FAILED")):
+                    results = sources.run_due(self.db, None, NOW + timedelta(hours=hour), names={"wikidata"}, scopes=scopes)
+                    self.assertEqual(results, {("wikidata", name): expected for name in scopes})
+            for table in ("teams", "venues"):
+                self.assertEqual(x(f"SELECT id FROM core.{table} WHERE id BETWEEN 7301 AND 7305 AND wikidata_fetched_at IS NOT NULL").fetchall(), [(7305,)])
+
     def test_wikidata_clubs_stadiums_portraits_and_plans(self):
         from vega.store import Store
 
@@ -926,14 +1081,15 @@ class UefaTest(unittest.TestCase):
         x("INSERT INTO core.team_seasons(team_id, competition_season_id) VALUES (40, 80), (41, 80)")
         x("INSERT INTO core.matches(id, competition_season_id, season_id, source, home_team_id, away_team_id) VALUES (900, 80, 2025, 'pitchapi', 41, 40)")
         x("INSERT INTO core.coaches(id, name) VALUES (90, 'Coach B')")
+        x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('coach','wikidata','Q42',90)")
         x("INSERT INTO core.lineups(season_id, match_id, team_id, side, coach_id) VALUES (2025, 900, 41, 'home', 90)")
         photo = {"url": "https://upload.wikimedia.org/wikipedia/commons/a/a1/A.jpg", "sourceUrl": "https://commons.wikimedia.org/wiki/File:A.jpg",
                  "author": "Someone", "license": "CC BY-SA 4.0"}
         clubs = {
             40: {"sourceUrl": "https://www.wikidata.org/entity/Q1", "fetchedAt": "2026-11-09T08:00:00.000Z", "stadium": "Stade A",
-                 "stadiumId": "Q11", "stadiumAlias": None, "coach": {"name": "Coach A", "photo": photo}, "founded": "1950"},
+                 "stadiumId": "Q11", "stadiumAlias": None, "coach": {"sourceUrl": "http://www.wikidata.org/entity/Q41", "name": "Coach A", "photo": photo}, "founded": "1950"},
             41: {"sourceUrl": "https://www.wikidata.org/entity/Q2", "fetchedAt": "2026-11-09T08:00:00.000Z", "stadium": None,
-                 "stadiumId": None, "stadiumAlias": None, "coach": {"name": "Coach B", "photo": None}, "founded": None},
+                 "stadiumId": None, "stadiumAlias": None, "coach": {"sourceUrl": "http://www.wikidata.org/entity/Q42", "name": "Coach B", "photo": None}, "founded": None},
         }
         stadiums = {"Q11": {"id": "Q11", "sourceUrl": "https://www.wikidata.org/wiki/Q11", "fetchedAt": "2026-11-09T08:00:00.000Z",
                             "capacity": 40000, "capacityAsOf": "2019", "opened": "1998-01-28", "created": None,
@@ -986,39 +1142,84 @@ class UefaTest(unittest.TestCase):
         from vega.store import Store
 
         x = self.db.execute
-        with self.db.transaction():
+        with self.db.transaction(force_rollback=True):
             Store(self.db).season("2025/2026")
-        x("INSERT INTO core.countries(code) VALUES ('ESP') ON CONFLICT DO NOTHING")
-        x("INSERT INTO core.competitions(id, name) VALUES (86, 'Liga Bridge')")
-        x("INSERT INTO core.competition_seasons(id, competition_id, season_id, is_current) VALUES (86, 86, 2025, true)")
-        x("INSERT INTO core.teams(id, name, country_code) VALUES (47, 'Club Sept', 'FRA'), (48, 'Club Huit', 'ESP')")
-        x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES
-             ('team','pitchapi','t_club47',47), ('team','pitchapi','t_club48',48), ('team','uefa','8847',47), ('team','uefa','8848',48)""")
-        x("INSERT INTO core.team_seasons(team_id, competition_season_id) VALUES (47, 86), (48, 86)")
-        answer = lambda qid: {"sourceUrl": "https://www.wikidata.org/entity/" + qid, "fetchedAt": "2026-11-09T08:00:00.000Z", "stadium": None,
-                              "stadiumId": None, "stadiumAlias": None, "coach": None, "founded": "1901"}
-        broken = {"8847"}
+            x("INSERT INTO core.countries(code) VALUES ('ESP') ON CONFLICT DO NOTHING")
+            x("INSERT INTO core.competitions(id, name) VALUES (86, 'Liga Bridge')")
+            x("INSERT INTO core.competition_seasons(id, competition_id, season_id, is_current) VALUES (86, 86, 2025, true)")
+            x("INSERT INTO core.teams(id, name, country_code) VALUES (47, 'Club Sept', 'FRA'), (48, 'Club Huit', 'ESP')")
+            x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES
+                 ('team','pitchapi','t_club47',47), ('team','pitchapi','t_club48',48), ('team','uefa','8847',47), ('team','uefa','8848',48)""")
+            x("INSERT INTO core.team_seasons(team_id, competition_season_id) VALUES (47, 86), (48, 86)")
+            answer = lambda qid: {"sourceUrl": "https://www.wikidata.org/entity/" + qid, "fetchedAt": "2026-11-09T08:00:00.000Z", "stadium": None,
+                                  "stadiumId": None, "stadiumAlias": None, "coach": None, "founded": "1901"}
+            broken = {"8847"}
 
-        def fake(command, *args):
-            if command != "clubs":
-                return None
-            return [{"team": item["team"], "error": True} if item["uefa"] in broken else
-                    {"team": item["team"], "club": answer("Q88" + item["uefa"][-2:]) if item["uefa"] in ("8847", "8848") else None, "error": False}
-                    for item in json.loads(args[0])]
+            def fake(command, *args):
+                if command != "clubs":
+                    return None
+                return [{"team": item["team"], "error": True} if item["uefa"] in broken else
+                        {"team": item["team"], "club": answer("Q88" + item["uefa"][-2:]) if item["uefa"] in ("8847", "8848") else None, "error": False}
+                        for item in json.loads(args[0])]
 
-        read = "SELECT id, wikidata_fetched_at IS NOT NULL FROM core.teams WHERE id IN (47, 48) ORDER BY id"
-        original, wikidata.bridge = wikidata.bridge, fake
-        try:
-            self.assertEqual(sources.run_due(self.db, None, NOW + timedelta(hours=10), names={"wikidata"})[("wikidata", "clubs")], "ok")
-            # The other club is read; the failing one is left for the next pass.
-            self.assertEqual(x(read).fetchall(), [(47, False), (48, True)])
-            # Every club of the pass failing is the source failing.
-            self.assertEqual(sources.run_due(self.db, None, NOW + timedelta(hours=12), names={"wikidata"})[("wikidata", "clubs")], "BRIDGE_FAILED")
-            broken.clear()
-            self.assertEqual(sources.run_due(self.db, None, NOW + timedelta(hours=14), names={"wikidata"})[("wikidata", "clubs")], "ok")
-            self.assertEqual(x(read).fetchall(), [(47, True), (48, True)])
-        finally:
-            wikidata.bridge = original
+            read = "SELECT id, wikidata_fetched_at IS NOT NULL FROM core.teams WHERE id IN (47, 48) ORDER BY id"
+            with patch.object(wikidata, "bridge", fake):
+                self.assertEqual(sources.run_due(self.db, None, NOW + timedelta(hours=10), names={"wikidata"})[("wikidata", "clubs")], "ok")
+                # The other club is read; the failing one is left for the next pass.
+                self.assertEqual(x(read).fetchall(), [(47, False), (48, True)])
+                # Every club of the pass failing is the source failing.
+                self.assertEqual(sources.run_due(self.db, None, NOW + timedelta(hours=12), names={"wikidata"})[("wikidata", "clubs")], "BRIDGE_FAILED")
+                broken.clear()
+                self.assertEqual(sources.run_due(self.db, None, NOW + timedelta(hours=14), names={"wikidata"})[("wikidata", "clubs")], "ok")
+                self.assertEqual(x(read).fetchall(), [(47, True), (48, True)])
+
+    def test_wikidata_player_failures_leave_the_next_club_due_and_keep_the_error(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("DELETE FROM ops.source_runs WHERE source='wikidata' AND scope='players'")
+            x("UPDATE core.teams SET wikidata_players_at=%s", (NOW,))
+            x("INSERT INTO core.teams(id, name) SELECT i, 'Team ' || i FROM generate_series(81001, 81021) i")
+            x("""INSERT INTO core.provider_ids(entity_type, provider, entity_id, provider_key)
+                 SELECT 'team', 'wikidata', id, 'Q' || id FROM core.teams WHERE id BETWEEN 81001 AND 81021""")
+            asked = []
+
+            def get(url, headers):
+                club = re.search(r"ps:P54 wd:(Q\d+)", parse_qs(urlparse(url).query)["query"][0]).group(1)
+                asked.append(club)
+                if club != "Q81021":
+                    raise SourceError("TRANSPORT_ERROR")
+                return {"results": {"bindings": []}}
+
+            def run(hour):
+                return sources.run_due(self.db, get, NOW + timedelta(hours=hour), names={"wikidata"},
+                                       scopes={"players": timedelta(hours=1)})[("wikidata", "players")]
+
+            self.assertEqual(run(0), "TRANSPORT_ERROR")
+            self.assertEqual(x("SELECT status, error_code FROM ops.source_runs WHERE source='wikidata' AND scope='players'").fetchone(),
+                             ("error", "TRANSPORT_ERROR"))
+            self.assertEqual(len(asked), 20)
+            asked.clear()
+            self.assertEqual(run(1), "ok")
+            self.assertEqual(asked, ["Q81021"])
+            self.assertEqual(run(25), "TRANSPORT_ERROR")
+            self.assertEqual(len(asked), 21)
+
+    def test_a_malformed_player_answer_is_retried_but_a_valid_empty_list_is_complete(self):
+        x = self.db.execute
+        for answer in (None, {}, {"results": {"bindings": None}}, {"results": {"bindings": [None]}},
+                       {"results": {"bindings": [{"p": {"value": 12}}]}}):
+            with self.subTest(answer=answer), self.db.transaction(force_rollback=True):
+                x("DELETE FROM ops.source_runs WHERE source='wikidata' AND scope='players'")
+                x("UPDATE core.teams SET wikidata_players_at=%s", (NOW,))
+                x("INSERT INTO core.teams(id, name) VALUES (81001, 'Missing'), (81002, 'Empty')")
+                x("""INSERT INTO core.provider_ids(entity_type, provider, entity_id, provider_key)
+                     VALUES ('team','wikidata',81001,'Q81001'), ('team','wikidata',81002,'Q81002')""")
+                pages = iter((answer, {"results": {"bindings": []}}))
+                result = sources.run_due(self.db, lambda *a, **k: next(pages), NOW, names={"wikidata"},
+                                         scopes={"players": timedelta(hours=1)})
+                self.assertEqual(result, {("wikidata", "players"): "ok"})
+                stamps = dict(x("SELECT id, wikidata_players_at FROM core.teams WHERE id IN (81001,81002)"))
+                self.assertEqual(stamps, {81001: NOW - player_facts.PERIOD + player_facts.RETRY, 81002: NOW})
 
     def test_wikidata_players_are_linked_inside_their_club(self):
         from vega.store import Store

@@ -308,6 +308,8 @@ test("I18N-9: countries, SEASON_METRICS, presets, and position buckets localize 
       const label = localizeMetricPreset(preset, t);
       assert.ok(label && !label.startsWith("metrics.preset."), `Missing metrics.preset.${preset} in ${lang}`);
     }
+    for (const variant of ["wide_midfielder", "Milieu excentré"])
+      assert.equal(localizePositionBucket(variant, t), t("ranking.position.wide_midfielder"), lang);
     for (const pos of ["Gardien", "Défenseur", "Milieu", "Milieu offensif", "Attaquant"]) {
       const label = localizePositionBucket(pos, t);
       assert.ok(label && !label.startsWith("metrics.position."), `Missing position bucket ${pos} in ${lang}`);

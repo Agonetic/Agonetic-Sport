@@ -46,7 +46,7 @@ export const matchPageUrl = (manifest, match) => {
  * is also in the page's HTML. On « back » the browser would answer with its copy, however old: it is asked whether that is
  * still the current one.
  */
-export function askMatchPage(url, timeout) {
+export function askMatchPage(url, timeout, validate = false) {
   var stop = new AbortController(),
     back =
       performance.getEntriesByType("navigation")[0]?.type === "back_forward",
@@ -55,7 +55,7 @@ export function askMatchPage(url, timeout) {
     }, timeout);
   return fetch(url, {
     signal: stop.signal,
-    cache: back ? "no-cache" : "default",
+    cache: back || validate ? "no-cache" : "default",
   })
     .then(function (response) {
       if (!response.ok) return null;
@@ -74,7 +74,21 @@ export function askMatchPage(url, timeout) {
         lifetime = 30;
       return response.json().then(function (body) {
         var at = Date.now();
-        return { parts: body.data.parts, at, until: at + lifetime * 1000 };
+        // The HTML can receive a stale public copy, or it can expire
+        // before the first reader opens. Only check this prefetch once.
+        var publicMatch =
+          !back &&
+          kept &&
+          +kept[1] > 0 &&
+          /(?:^|,)\s*public\s*(?:,|$)/i.test(control) &&
+          !/\b(?:private|no-store|no-cache)\b/i.test(control) &&
+          /\/api\/matches\/[^/?]+\/page$/.test(url);
+        return {
+          parts: body.data.parts,
+          at,
+          until: at + lifetime * 1000,
+          publicMatch,
+        };
       });
     })
     .catch(function () {

@@ -89,7 +89,8 @@ function FeedRow({ row }) {
           : null;
   return (
     <li
-      className={`${s.row} ${row.side === "away" ? s.away : s.home}${row.cancelled ? ` ${s.cancelled}` : ""}${row.goal && !row.cancelled ? ` ${s.goal}` : ""}`}
+      className={`${s.row}${row.cancelled ? ` ${s.cancelled}` : ""}${row.goal && !row.cancelled ? ` ${s.goal}` : ""}`}
+      data-side={row.side || "neutral"}
       data-event={row.type}
     >
       <span className={s.minute}>{row.minute}</span>
@@ -149,7 +150,7 @@ function formatPtsDelta(val, td) {
 }
 
 function formatEffVal(row, val) {
-  if (val == null || !Number.isFinite(val)) return "—";
+  if (!Number.isFinite(val)) return "—";
   if (row.kind === "percent") return `${number(val, 0)} %`;
   if (row.kind === "signedDecimal") {
     const sign = val > 0.005 ? "+" : val < -0.005 ? "−" : "";
@@ -162,17 +163,14 @@ function CardCountPill({ cards }) {
   if (!cards.yellow && !cards.red) return <span>0</span>;
   return (
     <span className={s.cardPills}>
-      {cards.yellow > 0 && (
-        <span className={s.cardPair}>
-          <i className={`${s.miniCard} ${s.yellow}`} aria-hidden="true" />
-          {cards.yellow}
-        </span>
-      )}
-      {cards.red > 0 && (
-        <span className={s.cardPair}>
-          <i className={`${s.miniCard} ${s.red}`} aria-hidden="true" />
-          {cards.red}
-        </span>
+      {["yellow", "red"].map(
+        (color) =>
+          cards[color] > 0 && (
+            <span className={s.cardPair} key={color}>
+              <i className={`${s.miniCard} ${s[color]}`} aria-hidden="true" />
+              {cards[color]}
+            </span>
+          ),
       )}
     </span>
   );
@@ -180,7 +178,6 @@ function CardCountPill({ cards }) {
 
 function LiveInsightsCard({ match, insights, standalone = false }) {
   const { td } = useI18n();
-  if (!insights) return null;
   const { probShift, turningPoint, efficiency, subs, cards, formations } =
     insights;
   const tpDelta = turningPoint
@@ -255,20 +252,17 @@ function LiveInsightsCard({ match, insights, standalone = false }) {
             <dl className={s.insightList}>
               {efficiency.map((row) => {
                 const both =
-                  row.home != null &&
-                  row.away != null &&
-                  Number.isFinite(row.home) &&
-                  Number.isFinite(row.away);
+                  Number.isFinite(row.home) && Number.isFinite(row.away);
                 const homeLead = both && row.home > row.away;
                 const awayLead = both && row.away > row.home;
                 return (
                   <div className={s.insightRow} key={row.key}>
+                    <dt className={s.insightLabel}>{td(row.labelKey)}</dt>
                     <dd
                       className={`${s.insightVal}${homeLead ? ` ${s.insightLead}` : ""}`}
                     >
                       {formatEffVal(row, row.home)}
                     </dd>
-                    <dt className={s.insightLabel}>{td(row.labelKey)}</dt>
                     <dd
                       className={`${s.insightVal} ${s.insightValAway}${awayLead ? ` ${s.insightLead}` : ""}`}
                     >
@@ -285,31 +279,31 @@ function LiveInsightsCard({ match, insights, standalone = false }) {
           <h3 className={s.insightHeading}>{td("match.live.matchControl")}</h3>
           <dl className={s.insightList}>
             <div className={s.insightRow}>
-              <dd className={s.insightVal}>{subs.home}</dd>
               <dt className={s.insightLabel}>
                 {td("match.live.substitutions")}
               </dt>
+              <dd className={s.insightVal}>{subs.home}</dd>
               <dd className={`${s.insightVal} ${s.insightValAway}`}>
                 {subs.away}
               </dd>
             </div>
             <div className={s.insightRow}>
+              <dt className={s.insightLabel}>{td("match.live.cards")}</dt>
               <dd className={s.insightVal}>
                 <CardCountPill cards={cards.home} />
               </dd>
-              <dt className={s.insightLabel}>{td("match.live.cards")}</dt>
               <dd className={`${s.insightVal} ${s.insightValAway}`}>
                 <CardCountPill cards={cards.away} />
               </dd>
             </div>
             {formations && (
               <div className={s.insightRow}>
-                <dd className={`${s.insightVal} ${s.formationVal}`}>
-                  {formations.home || "—"}
-                </dd>
                 <dt className={s.insightLabel}>
                   {td("match.live.formations")}
                 </dt>
+                <dd className={`${s.insightVal} ${s.formationVal}`}>
+                  {formations.home || "—"}
+                </dd>
                 <dd
                   className={`${s.insightVal} ${s.insightValAway} ${s.formationVal}`}
                 >
@@ -448,7 +442,6 @@ export default function MatchLive({
           {stats ? (
             <StatRows
               match={match}
-              stats={stats}
               possession={grouped.possession}
               groups={grouped.groups}
               wide={!showTimeline}

@@ -233,6 +233,16 @@ class Blend(unittest.TestCase):
         self.play(state, KICK + timedelta(hours=2), END)
         self.assertEqual({r["n"] for r in b.report(state)}, {0})
 
+    def test_void_without_a_kickoff_stays_excluded_after_the_fixture_returns(self):
+        for status in ("postponed", "awarded", "canceled", "abandoned", "not_started"):
+            with self.subTest(status=status):
+                state = {}
+                self.play(state, PRE)
+                self.play(state, PRE + timedelta(minutes=5), dict(MATCH, time_utc=None, status=status))
+                self.play(state, KICK + timedelta(hours=2), END)
+                self.assertEqual(state[MID]["excluded"], status != "not_started")
+                self.assertEqual(self.results(state)[RESULT[0]]["n"], int(status == "not_started"))
+
     def test_goals_on_the_same_match(self):
         def pool(p, q):
             return sqrt(p * q) / (sqrt(p * q) + sqrt((1 - p) * (1 - q)))

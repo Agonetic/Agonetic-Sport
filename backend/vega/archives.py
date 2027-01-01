@@ -39,7 +39,8 @@ import sys
 import tempfile
 
 from . import scope
-from .panna import archive_cup_legs
+from .panna import (archive_club_proof, archive_cup_legs, archive_goal_gaps,
+                    archive_initial_groups, archive_reviewed_periods)
 from .store import Store
 
 from . import archive_attestations, archive_regulation
@@ -102,17 +103,20 @@ def code_manifest():
     files.update({f"shared/{name}": shared / name for name in SHARED_FILES})
     for path in (HERE / "archive_regulation.py", archive_regulation.BOOK,
                  HERE / "panna/archive_austria.py", archive_austria.BOOK,
-                 HERE / "panna/archive_club_proof.py", HERE / "panna/catalog.py",
+                 HERE / "panna/archive_club_proof.py", archive_club_proof.BOOK, HERE / "panna/catalog.py",
                  HERE / "panna/archive_sides.py", archive_sides.BOOK,
                  HERE / "panna/archive_beneficiaries.py", archive_beneficiaries.BOOK,
                  HERE / "panna/archive_cup_ties.py", archive_cup_ties.BOOK,
                  HERE / "panna/archive_cup_finals.py", archive_cup_finals.BOOK,
                  HERE / "panna/archive_cup_legs.py", archive_cup_legs.BOOK,
-                 HERE / "panna/archive_club_proof.py",
+                 HERE / "panna/archive_reviewed_periods.py", archive_reviewed_periods.BOOK,
+                 HERE / "panna/reviewed_results.py",
                  HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK,
                  HERE / "panna/archive_goal_pairs.py", archive_goal_pairs.BOOK,
+                 HERE / "panna/archive_initial_groups.py",
                  HERE / "panna/archive_stages.py", archive_stages.BOOK, HERE / "panna/archive_stage_proof.py",
                  HERE / "panna/archive_goal_order.py", archive_goal_order.BOOK,
+                 HERE / "panna/archive_goal_gaps.py", archive_goal_gaps.BOOK,
                  HERE / "panna/archive_plans.py", HERE / "panna/archive_repeated_goals.py", archive_repeated_goals.BOOK,
                  HERE / "panna/archive_decision_proof.py", HERE / "panna/archive_decisions.py",
                  HERE / "panna/archive_regulation.py", archive_decision_proof.BOOK):
@@ -163,7 +167,7 @@ QUARANTINE = {
 
 
 def _protected_sequences():
-    return archive_repeated_goals.protected_keys() | archive_goal_order.decisions().keys()
+    return archive_repeated_goals.protected_keys() | archive_goal_order.decisions().keys() | archive_goal_gaps.book().keys()
 
 
 def twin_keep():
@@ -177,6 +181,7 @@ def twin_keep():
                     out[part["key"]] = "ledger"
     out.update(dict.fromkeys(QUARANTINE, "quarantine"))
     out.update(dict.fromkeys(archive_cup_legs.book()["sheets"], "reviewed_cup_leg"))
+    out.update(dict.fromkeys(archive_reviewed_periods.book()["replays"], "reviewed_periods"))
     out.update(dict.fromkeys(archive_goal_pairs.protected_keys(), "reviewed_goal_pair"))
     out.update(dict.fromkeys(archive_austria.protected_keys(), "reviewed_archive_edition"))
     out.update(dict.fromkeys(_protected_sequences(), "reviewed_goal_sequence"))
@@ -584,6 +589,7 @@ class Loader:
         start = int(label[:4])
         keep, kept = {m["key"] for m in matches} | set(QUARANTINE), {c["id"] for c in competitions}
         keep.update(archive_cup_legs.book()["sheets"])
+        keep.update(archive_reviewed_periods.book()["replays"])
         keep.update(archive_goal_pairs.protected_keys())
         keep.update(_protected_sequences())
         candidates, held, refused, twins = [], [], [], []
@@ -689,6 +695,10 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                    WHERE kind='match' AND season_id=%s AND plan_sha256 IS NULL
                    AND archive_key=ANY(%s::text[]) LIMIT 1""", (start, feeds)).fetchone():
             raise ArchiveError(f"{label}: a retired goal-only sheet reappeared")
+        if competitions and conn.execute(
+                """SELECT 1 FROM ops.archive_removals WHERE kind='edition' AND season_id=%s
+                   AND archive_key=ANY(%s::text[]) LIMIT 1""", (start, [c["id"] for c in competitions])).fetchone():
+            raise ArchiveError(f"{label}: a retired archive edition reappeared")
         removed, held_rows, editions_out = loader.removals(label, competitions, matches, excluded, overlap,
                                                            {a["goal"]: a["result"] for a in data.get("absorbed") or []})
         if historic:
@@ -761,7 +771,11 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         "SELECT competition_season_id, name, id FROM core.rounds WHERE competition_season_id = ANY(%s)", (known_ids,)).fetchall()}
     stored = goals_stored = events_stored = columns = None
     paired_goals = archive_goal_pairs.protected_keys()
-    sequences = archive_repeated_goals.protected_keys()
+    linked = archive_goal_gaps.book()
+    sequences = archive_repeated_goals.protected_keys() | linked.keys()
+    displaced = archive_repeated_goals.displaced_keys(start, matches, linked=linked)
+    blocked_clubs = archive_repeated_goals.missing_club_claims(loader, matches)
+    grouped, moved = {}, set()
     verified_orders = None
     for position, (match, row) in enumerate(zip(matches, rows)):
         key, edition_id = match["key"], editions[match["competitionId"]]
@@ -779,15 +793,25 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                 events_stored[match_id].append(list(event))
                 if event[0] == "goal":
                     goals_stored[match_id].append(tuple(event[EVENT_COLUMNS.index(c)] for c in GOAL_COLUMNS))
+            grouped, moved = archive_initial_groups.prepare(
+                loader, start, competitions, matches, rows, provider_of,
+                not stored and not stored_editions and not removed and not editions_out, write, goal_rows)
         known = stored.get(key)
-        leg = archive_cup_legs.book()["sheets"].get(key)
+        if key in grouped:
+            match, row = grouped[key]
+        leg = None if key in grouped else archive_cup_legs.book()["sheets"].get(key)
+        # A first import may create the ordinary source result. Once an
+        # edition exists, only a bounded review can add its missing periods.
+        period = (archive_reviewed_periods.book()["replays"].get(key)
+                  if known or match["competitionId"] in stored_editions else None)
         cup_final = known and archive_cup_finals.book()["sheets"].get(key)
         stage = known and archive_stages.book()["sheets"].get(key)
         round_id = None
-        if match.get("round") and key not in paired_goals and key not in sequences:
+        if (match.get("round") and (key not in paired_goals or key in grouped)
+                and key not in sequences and key not in displaced and key not in moved and key not in blocked_clubs):
             round_id = rounds.get((edition_id, match["round"]))
             if round_id is None:
-                if write and not stage and not cup_final and not leg:
+                if write and not stage and not cup_final and not leg and not period:
                     round_id = rounds[(edition_id, match["round"])] = conn.execute(
                         """INSERT INTO core.rounds(competition_season_id, name) VALUES (%s,%s)
                            ON CONFLICT (competition_season_id, name) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
@@ -798,6 +822,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         before = None if known is None else {"row": dict(zip(columns, known[1])), "goals": [list(g) for g in goals_stored.get(known[0], [])],
                                               "events": events_stored.get(known[0], [])}
         reason = held_matches.get(key) or (QUARANTINE.get(key) or {}).get("reason") or (match.get("held") if known is not None else None)
+        if not reason and key in blocked_clubs:
+            reason = "unresolved_archive_club"
         if not reason and known and key in archive_beneficiaries.sheets():
             # The original club spellings can point at *other* owners.
             # Stop before Loader.side can create/rebind a team on a replay.
@@ -813,10 +839,24 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             reason = "reviewed_cup_tie"
         # A partial replay cannot prove where the other fixture's goals went.
         # Keep both keys before side resolution can create or reassign a club.
-        if not reason and key in paired_goals:
+        if not reason and key in paired_goals and key not in grouped:
             reason = "reviewed_goal_pair"
-        if not reason and key in sequences:
+        if not reason and key in moved:
+            reason = "displaced_reviewed_group"
+        if not reason and key in displaced:
             reason = "reviewed_goal_sequence"
+        if not reason and key in sequences:
+            # A replay must never replace a reviewed sequence. On a first
+            # load, however, there is no stored parent for a repair to update.
+            first = None
+            if not stored and not stored_editions and not removed and not editions_out:
+                comp = next(c for c in competitions if c["id"] == match["competitionId"])
+                first = archive_repeated_goals.first_import(
+                    loader, start, comp, match, row, provider_of(match), write, linked=linked.get(key))
+            if first is None:
+                reason = "reviewed_goal_sequence"
+            else:
+                match, row = first
         if not reason and key.startswith("g:") and key not in historical:
             existing = known and goal_rows(match, known[3], known[4])
             reason = archive_sides.replay_hold(match, before, loader, edition_id,
@@ -835,6 +875,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                 reason = "fixture_change"
         if not reason and leg and (not known or not archive_cup_legs.source_matches(leg, match, known, loader)):
             reason = "reviewed_cup_leg"
+        if not reason and period and not archive_reviewed_periods.source_matches(period, match, known, loader):
+            reason = "reviewed_periods"
         if not reason and stage and known[2] > stage.revision and key in archive_goal_order.decisions():
             if verified_orders is None:
                 # The loader projection omits annotations and external keys.
@@ -842,17 +884,19 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                 verified_orders = archive_goal_order.verified_replays(conn, stored.keys())
             if known[0] not in verified_orders:
                 reason = "reviewed_goal_sequence"
-        if not reason and (stage or leg):
+        if not reason and (stage or leg or period):
             # Verify against the stored owners before Loader.side can create a
             # club. Only the bounded command can publish the reviewed phases.
             values = candidate_values(match, row, edition_id, start, round_id, known[3], known[4],
                                       before["row"]["archive_position"], provider_of)
             incoming = [[_pg_text(v) for v in g] for g in goal_rows(match, known[3], known[4])]
             clubs = archive_cup_legs.book()["clubs"] if leg else None
-            if archive_stages.same_replay(leg or stage, known, before, {k: _pg_text(v) for k, v in values.items()},
+            if period:
+                clubs = archive_reviewed_periods.book()["clubs"]
+            if archive_stages.same_replay(period or leg or stage, known, before, {k: _pg_text(v) for k, v in values.items()},
                                           incoming, match.get("country"), clubs=clubs):
                 continue
-            reason = "reviewed_cup_leg" if leg else "reviewed_stages"
+            reason = "reviewed_periods" if period else "reviewed_cup_leg" if leg else "reviewed_stages"
         if not reason and cup_final:
             # Compare before binding a club. A replay may supply the old
             # regulation total even after publication of the result.

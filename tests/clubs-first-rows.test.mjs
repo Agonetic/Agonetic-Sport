@@ -193,7 +193,7 @@ function board(first) {
   const rating = tree(stubs)("components/RatingBoard.jsx");
   stubs["components/RatingBoard.jsx"] = {
     ...rating,
-    usePageSize: () => ({ head: {}, size: 14 }),
+    usePageSize: () => ({ head: {}, size: state.capacity ?? 14 }),
   };
   const { default: Board } = tree(stubs)("components/ClubDirectoryBoard.jsx");
   const props = {
@@ -243,6 +243,28 @@ test("CR-3: the first rows are the board's own: nothing changes when it is read"
   const after = page.html();
   assert.equal(plain(tableOf(before)), plain(tableOf(after)));
   assert.doesNotMatch(after, /first-clubs|data-first|type="submit"/);
+});
+
+test("the directory searches both names of a club but never a phrase crossing the two", () => {
+  const { stubs } = board();
+  const { clubSearch } = tree(stubs)("components/ClubDirectoryBoard.jsx");
+  const text = clubSearch("Manchester City");
+  assert.ok(text.includes("manchester city"));
+  assert.ok(text.includes("man city"));
+  assert.equal(text.includes("city man"), false);
+});
+
+test("A tall page counts only seeded rows until the directory is available", async () => {
+  const first = await young();
+  const page = board(first);
+  page.state.capacity = 30;
+  const early = page.html();
+  assert.equal(early.match(/<tr data-selected/g)?.length, 24);
+  assert.match(early, /1–24 \/ 30/);
+  Object.assign(page.state, asRead());
+  const full = page.html();
+  assert.equal(full.match(/<tr data-selected/g)?.length, 30);
+  assert.match(full, /1–30 \/ 30/);
 });
 
 test("CR-4: another board than the first one waits, as before", async () => {

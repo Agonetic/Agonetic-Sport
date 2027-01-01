@@ -2,6 +2,7 @@
 // last blocks of the club and player pages that showed mock-up figures, read from the base.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { quarantinePlayerLink } from "./transfermarkt-fixture.mjs";
 import pg from "pg";
 import { get, skip } from "./context.mjs";
 import { createProfileRoute, centileOf, passShare, physicalBlock, roleCohort, ROLE_PEERS } from "../src/routes/profiles.mjs";
@@ -102,6 +103,10 @@ test("a club's squad: its record's figures, and a place once three quarters of i
   await valued(4, "1041");
   assert.deepEqual((await get("/api/teams/t_aaaaa2/squad?season=2025/2026")).body.data.league, { rank: 4, valued: 4, clubs: 4 });
   assert.deepEqual((await get("/api/teams/t_aaaaa1/squad?season=2025/2026")).body.data.league, { rank: 1, valued: 4, clubs: 4 });
+  await owner.query(`INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule, quarantined_at, quarantine_reason)
+                     VALUES ('team', 'transfermarkt', 'old-club', 1, 'club_votes', now(), 'test')`);
+  assert.equal((await get("/api/teams/t_aaaaa1/squad?season=2025/2026")).response.status, 404);
+  await owner.query("DELETE FROM ops.provider_links WHERE provider='transfermarkt' AND provider_key='old-club'");
   // A quarantined link shows nothing.
   await owner.query("INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule, evidence, quarantined_at, quarantine_reason) VALUES ('team', 'transfermarkt', '131', 1, 'club_votes', 3, now(), 'test')");
   assert.equal((await get("/api/teams/t_aaaaa1/squad?season=2025/2026")).response.status, 404);
@@ -136,14 +141,24 @@ test("a player's style: his zones by third and side, the foot he shoots with", {
 });
 
 test("a player without a birth date of ours takes his linked profile's in the club's ages", { skip }, async () => {
+  const birth = async () => (await get("/api/players/p_aaaab1")).body.data.birth_date;
   const ages = async () => (await get("/api/teams/t_aaaaa1/age-profile?season=2025/2026")).body.data.minutesByAge;
   assert.deepEqual(await ages(), [{ age: 26, minutes: 90 }, { age: null, minutes: 260 }]);
+  assert.equal(await birth(), undefined);
   await owner.query("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('player', 'transfermarkt', '555001', 101)");
   await owner.query("INSERT INTO core.provider_players(provider, provider_key, name, birth_date, read_on) VALUES ('transfermarkt', '555001', 'Élie Durand', '2000-01-01', '2026-11-16')");
   assert.deepEqual(await ages(), [{ age: 25, minutes: 260 }, { age: 26, minutes: 90 }]);
+  assert.equal(await birth(), "2000-01-01");
+  await quarantinePlayerLink(owner, 101, "555000");
+  assert.deepEqual(await ages(), [{ age: 26, minutes: 90 }, { age: null, minutes: 260 }]);
+  assert.equal(await birth(), undefined);
+  await owner.query("UPDATE ops.reep_links SET status='superseded' WHERE target_provider='transfermarkt' AND target_key='555000'");
+  assert.deepEqual(await ages(), [{ age: 25, minutes: 260 }, { age: 26, minutes: 90 }]);
+  assert.equal(await birth(), "2000-01-01");
   // A doubted link gives no age.
   await owner.query("INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule, quarantined_at, quarantine_reason) VALUES ('player', 'transfermarkt', '555001', 101, 'unknown', now(), 'test')");
   assert.deepEqual(await ages(), [{ age: 26, minutes: 90 }, { age: null, minutes: 260 }]);
+  assert.equal(await birth(), undefined);
 });
 
 test("which reserved blocks a club has: each one said present answers, each one said absent has nothing", { skip }, async () => {
@@ -181,4 +196,19 @@ test("the form and profile labels include both midfield positions", async () => 
     const { data } = await (await route(new Request(url), url.pathname, url.searchParams)).json();
     assert.equal(data.position, label);
   }
+});
+
+test("a disputed club link cannot rename the club on a player's reported contract", { skip }, async () => {
+  const reportedClub = async () => (await get("/api/players/p_aaaab3")).body.data.observed_contract_team;
+  await owner.query("INSERT INTO core.teams(id, name) VALUES (77711, 'Club local')");
+  await owner.query(`INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                     VALUES ('team', 'transfermarkt', '77711', 77711), ('player', 'transfermarkt', '77712', 103)`);
+  await owner.query(`INSERT INTO core.provider_clubs(provider, provider_key, name, read_on)
+                     VALUES ('transfermarkt', '77711', 'FC Ailleurs', current_date)`);
+  await owner.query(`INSERT INTO core.provider_players(provider, provider_key, provider_club, contract_until, read_on)
+                     VALUES ('transfermarkt', '77712', '77711', current_date + 300, current_date)`);
+  assert.equal(await reportedClub(), "Club local");
+  await owner.query(`INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule, quarantined_at, quarantine_reason)
+                     VALUES ('team', 'transfermarkt', '77711', 2, 'snapshot', now(), 'former_owner')`);
+  assert.equal(await reportedClub(), "FC Ailleurs");
 });

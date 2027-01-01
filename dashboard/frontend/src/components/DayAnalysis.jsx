@@ -13,7 +13,7 @@ import {
   competitionIndex,
   fixtureCompetition,
 } from "../services/competition-identity.js";
-import { dayReview } from "../services/day-review.js";
+import { CLEAR_GAP, dayReview } from "../services/day-review.js";
 import { useMatchWinProbability } from "../services/forecasts.js";
 import { clubLabel } from "./HomeCommon.jsx";
 import { Empty, Media, Segments, Skeleton } from "./UI.jsx";
@@ -35,8 +35,11 @@ import useBoxWidth from "../hooks/useBoxWidth.js";
 
 const finite = Number.isFinite;
 const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
-const top = (chances) => Math.max(chances.home, chances.draw, chances.away);
 const favourite = (c) => Math.max(c.home, c.away);
+const activeStatus = {
+  in_play: "common.live",
+  suspended: "calendar.suspended",
+};
 const best = (list, value) =>
   list.reduce((a, b) => (!a || value(b) > value(a) ? b : a), null);
 
@@ -44,6 +47,12 @@ const scoreOf = (m) => `${m.home.score}–${m.away.score}`;
 const names = (m) => [clubLabel(m.home.name), clubLabel(m.away.name)];
 const played = (m) => names(m).join(` ${scoreOf(m)} `);
 const coming = (m) => names(m).join(" – ");
+function favouriteName(m) {
+  const { home, away } = m.forecast;
+  return home === away
+    ? names(m).join(" / ")
+    : clubLabel((home > away ? m.home : m.away).name);
+}
 
 function Pairs({ height, marks, label, picked, onPick, children }) {
   const [box, width] = useBoxWidth(640);
@@ -341,8 +350,7 @@ function OpenAndHeavy({ list: all, picked, onPick }) {
 /** Home win, draw and away win stacked, minute by minute. */
 function Curve({ answer }) {
   const { td } = useI18n();
-  const points = answer?.points || [];
-  if (points.length < 2) return null;
+  const { points } = answer;
   const end = points.at(-1).minute;
   return (
     <Chart height={150} fill label={td("analysis.day.curve")}>
@@ -409,7 +417,7 @@ function Curve({ answer }) {
   );
 }
 
-const Share = ({ chances, value }) =>
+const Share = ({ chances, value, team }) =>
   chances ? (
     <span className="an-share">
       <span aria-hidden="true">
@@ -417,7 +425,10 @@ const Share = ({ chances, value }) =>
         <i style={{ flex: chances.draw }} />
         <i style={{ flex: chances.away }} />
       </span>
-      <b className={value < 0.25 ? "an-down" : undefined}>{percent(value)}</b>
+      <b title={team} className={value < 0.25 ? "an-down" : undefined}>
+        {team && <span className="sr-only">{team} </span>}
+        {percent(value)}
+      </b>
     </span>
   ) : (
     <span className="an-note an-right">–</span>
@@ -487,7 +498,7 @@ function Card({ match, league, clock, href }) {
       title={league.name}
       tools={
         <Link className="an-link" href={href} prefetch={false}>
-          {match.finished
+          {match.finished || match.active
             ? td("analysis.day.openMatch")
             : t("calendar.preMatch")}
         </Link>
@@ -525,7 +536,9 @@ function Card({ match, league, clock, href }) {
           <>
             {match.forecast &&
               line(
-                td("analysis.day.forecast"),
+                match.active
+                  ? t("report.kickoffForecast")
+                  : td("analysis.day.forecast"),
                 <Three chances={match.forecast} />,
               )}
             {match.rates &&
@@ -562,7 +575,7 @@ const ORDERS = {
   past: {
     surprise: (m) => 1 - (m.verdict.chance ?? 2),
     unfair: (m) => 1 - (m.verdict.deserved ?? 2),
-    control: (m) => Math.abs(m.verdict.xgGap ?? -1e-9),
+    control: (m) => (m.verdict.xgGap == null ? -1 : Math.abs(m.verdict.xgGap)),
   },
   next: {
     stake: (m) => m.stakes[0]?.gap ?? -1,
@@ -572,7 +585,7 @@ const ORDERS = {
 };
 
 function Games({ list, mode, picked, onPick, leagueOf, clock }) {
-  const { td } = useI18n();
+  const { t, td } = useI18n();
   const orders = ORDERS[mode];
   const [chosen, setOrder] = useState(null);
   const order = orders[chosen] ? chosen : Object.keys(orders)[0];
@@ -597,7 +610,11 @@ function Games({ list, mode, picked, onPick, leagueOf, clock }) {
   return (
     <Block
       id="day-games"
-      title={td(`analysis.day.list.${mode}`)}
+      title={
+        list.some((m) => m.active)
+          ? t("report.kickoffForecast")
+          : td(`analysis.day.list.${mode}`)
+      }
       tools={
         <Segments
           label={td("analysis.day.sort")}
@@ -665,14 +682,18 @@ function Games({ list, mode, picked, onPick, leagueOf, clock }) {
                   <b data-away="">{m.away.score}</b>
                 </>
               ) : (
-                <time>{clock(m)}</time>
+                clock(m)
               )}
               {team(m.away, true)}
               <span data-cell="1">
                 {mode === "past" ? (
                   <Share chances={m.before} value={m.verdict.chance} />
                 ) : (
-                  <Share chances={m.forecast} value={top(m.forecast)} />
+                  <Share
+                    chances={m.forecast}
+                    value={favourite(m.forecast)}
+                    team={favouriteName(m)}
+                  />
                 )}
               </span>
               <span data-cell="2">
@@ -742,9 +763,19 @@ export default function DayAnalysis({ entries }) {
         .map((m) => ({ ...m, verdict: known.get(m.id) })),
     };
   }, [read.matches]);
+  const fixtures = useMemo(
+    () => new Map(entries.map(({ fixture }) => [fixture.id, fixture])),
+    [entries],
+  );
   const next = useMemo(
-    () => (read.matches || []).filter((m) => !m.finished && m.forecast),
-    [read.matches],
+    () =>
+      (read.matches || [])
+        .filter((m) => !m.finished && m.forecast)
+        .map((m) => {
+          const active = activeStatus[fixtures.get(m.id)?.status];
+          return active ? { ...m, active } : m;
+        }),
+    [read.matches, fixtures],
   );
   if (read.error)
     return (
@@ -765,18 +796,39 @@ export default function DayAnalysis({ entries }) {
         ? "past"
         : "next";
   const list = mode === "past" ? told : next;
-  if (!list.length) return <Empty>{td("analysis.day.none")}</Empty>;
+  const count = told.length + next.length;
+  const coverage =
+    count < read.total &&
+    td("analysis.day.coverage", { count, total: read.total });
+  if (!list.length)
+    return (
+      <Empty>
+        {read.matches.length < read.total ? coverage : td("analysis.day.none")}
+      </Empty>
+    );
   const byId = new Map(list.map((m) => [m.id, m]));
   const leagueOf = (m) =>
-    index.get(m.league) ||
-    fixtureCompetition(
-      entries.find((e) => e.fixture.id === m.id).fixture,
-      index,
+    index.get(m.league) || fixtureCompetition(fixtures.get(m.id), index);
+  const clock = (m) => {
+    if (m.active) {
+      const { score_home, score_away } = fixtures.get(m.id);
+      return (
+        <span className="an-active">
+          <span>{t(m.active)}</span>
+          {finite(score_home) &&
+            finite(score_away) &&
+            score_home + "–" + score_away}
+        </span>
+      );
+    }
+    return (
+      <time>
+        {m.kickoff == null
+          ? t("calendar.tbd")
+          : formatClock(m.kickoff, locale, timeZone)}
+      </time>
     );
-  const clock = (m) =>
-    m.kickoff == null
-      ? t("calendar.tbd")
-      : formatClock(m.kickoff, locale, timeZone);
+  };
   const pick = (id, move) => {
     setPicked(id);
     if (move && window.innerWidth <= 1180)
@@ -815,7 +867,10 @@ export default function DayAnalysis({ entries }) {
           onChange={setMode}
           items={[
             ["past", `${td("analysis.day.played")} · ${told.length}`],
-            ["next", `${td("analysis.day.coming")} · ${next.length}`],
+            [
+              "next",
+              `${next.some((m) => m.active) ? t("report.kickoffForecast") : td("analysis.day.coming")} · ${next.length}`,
+            ],
           ]}
         />
       )}
@@ -847,7 +902,11 @@ export default function DayAnalysis({ entries }) {
                 },
                 review.withXg > 0 && {
                   value: `${review.contradictions}/${review.withXg}`,
-                  text: td("analysis.day.findContradict"),
+                  text:
+                    td("analysis.day.findContradict") +
+                    " (|ΔxG| ≥ " +
+                    fmt(CLEAR_GAP) +
+                    ")",
                   to: "day-map",
                 },
               ]
@@ -919,14 +978,7 @@ export default function DayAnalysis({ entries }) {
         leagueOf={leagueOf}
         clock={clock}
       />
-      {told.length + next.length < read.total && (
-        <p className="an-note">
-          {td("analysis.day.coverage", {
-            count: told.length + next.length,
-            total: read.total,
-          })}
-        </p>
-      )}
+      {coverage && <p className="an-note">{coverage}</p>}
     </Analysis>
   );
 }

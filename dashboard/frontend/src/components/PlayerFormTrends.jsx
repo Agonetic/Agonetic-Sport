@@ -12,7 +12,10 @@ import { matchGrade10 } from "../services/grades.js";
 import { Empty, Grade, Media, Skeleton } from "./UI.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizePositionBucket } from "../i18n/domain.js";
-import { formatLocalizedNumber } from "../i18n/formatters.js";
+import {
+  formatLocalizedNumber,
+  formatNumberCached,
+} from "../i18n/formatters.js";
 import r from "./PlayerReplacements.module.css";
 import s from "./PlayerFormTrends.module.css";
 
@@ -20,8 +23,10 @@ function Curve({ values, low, high, falling }) {
   const w = 128,
     h = 30,
     pad = 3;
+  const min = Math.min(low, ...values),
+    max = Math.max(high, ...values);
   const x = (i) => pad + (i / Math.max(1, values.length - 1)) * (w - pad * 2);
-  const y = (v) => pad + (1 - (v - low) / (high - low || 1)) * (h - pad * 2);
+  const y = (v) => pad + (1 - (v - min) / (max - min)) * (h - pad * 2);
   const line = values
     .map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`)
     .join(" ");
@@ -46,12 +51,7 @@ function Curve({ values, low, high, falling }) {
 }
 
 const gap = (value, unit = "", locale = "fr-FR", minDigits = 0) =>
-  `${value > 0 ? "+" : value < 0 ? "−" : "±"}${Math.abs(value)
-    .toLocaleString(locale, {
-      minimumFractionDigits: minDigits,
-      maximumFractionDigits: 1,
-    })
-    .replace(/[\u00a0\u2009\u202f]/g, " ")}${unit}`;
+  `${value > 0 ? "+" : value < 0 ? "−" : "±"}${formatNumberCached(Math.abs(value), locale, minDigits, 1)}${unit}`;
 
 /** The list of one trend; Performances' « Forme » filter chooses it (PlayerDirectory). */
 export default function PlayerFormTrends({ trend = "up" }) {

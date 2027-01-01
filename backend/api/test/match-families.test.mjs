@@ -7,9 +7,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import pg from "pg";
 import { context, counting, get, skip } from "./context.mjs";
 import { createHandler } from "../src/handler.mjs";
-import { networkBody } from "../src/match-families.mjs";
+import { networkBody, shotsBody, teamStatPeriods } from "../src/match-families.mjs";
 import { FIXTURE_SQL } from "../src/routes/match-details.mjs";
 
 // The shared seed runs first (context.mjs); this file's database is the real match only.
@@ -20,6 +21,16 @@ before(() => {
 });
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../../tests/fixtures/match_m_08LEIz/${name}.json`, import.meta.url), "utf8")).data;
 const BASE = "/api/matches/m_08LEIz";
+
+async function withOwner(run) {
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  try {
+    return await run(db);
+  } finally {
+    await db.end();
+  }
+}
 
 // Reals are stored as reals: compare every fraction at single precision.
 const numbers = (v) =>
@@ -61,11 +72,8 @@ test("the line-ups, each player with his photo", { skip }, async () => {
   assert.deepEqual(Object.keys(lineups.home.starters[0]).at(-1), "image_url");
 });
 
-test("the sheet, the player's batched history and the match page follow team ids after a venue switch", { skip }, async () => {
-  const { default: pg } = await import("pg");
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  try {
+test("the sheet, the player's batched history and the match page follow team ids after a venue switch", { skip }, () =>
+  withOwner(async (db) => {
     const expected = await read("/lineups");
     const { rows: [f] } = await db.query("SELECT * FROM api.match_detail_fixtures WHERE id='m_08LEIz'");
     const key = [f.season_id, f.match_id];
@@ -84,10 +92,7 @@ test("the sheet, the player's batched history and the match page follow team ids
     } finally {
       await side(f.home_internal_id);
     }
-  } finally {
-    await db.end();
-  }
-});
+  }));
 
 test("team statistics: groups, labels and display strings of every period", { skip }, async () => {
   assert.deepEqual(await read("/stats"), fixture("stats"));
@@ -212,8 +217,7 @@ test("unknown matches, families and parameters", { skip }, async () => {
   assert.equal((await get(BASE + "/events", { "if-none-match": first.response.headers.get("etag") })).response.status, 304);
 });
 
-test("a shot carries Agonetic's own expected goals when the base has scored it", async () => {
-  const { shotsBody } = await import("../src/match-families.mjs");
+test("a shot carries Agonetic's own expected goals when the base has scored it", () => {
   const row = { period: "first_half", team_id: "t_aaaaa1", id: "s1", x: 94, y: 30, minute: 12, xg: 0.21, xgot: 0.4, vega_xg: 0.18, outcome: "saved", is_on_target: true };
   const body = shotsBody("m_aaaaa1", [row, { ...row, id: "s2", vega_xg: null }]);
   const [scored, unscored] = body.periods[0].shots;
@@ -221,9 +225,8 @@ test("a shot carries Agonetic's own expected goals when the base has scored it",
   assert.equal("expected_goals_vega" in unscored, false);
 });
 
-test("shots are grouped once per period, in the order of the match, when the halves' minutes overlap", async () => {
+test("shots are grouped once per period, in the order of the match, when the halves' minutes overlap", () => {
   // First-half stoppage time and the start of the second half share minutes 45 to 60 (backend/vega/panna/FAILURE_MODES.md PN-129).
-  const { shotsBody } = await import("../src/match-families.mjs");
   const shot = (id, minute, period) => ({ id, minute, period, team_id: "t_aaaaa1" });
   const rows = [shot("a", 44, "first_half"), shot("b", 46, "second_half"), shot("c", 48, "first_half"), shot("d", 49, null), shot("e", 50, "second_half"), shot("f", 120, "penalties"), shot("g", 100, "extra_time")];
   assert.deepEqual(
@@ -232,8 +235,7 @@ test("shots are grouped once per period, in the order of the match, when the hal
   );
 });
 
-test("team statistics emit the Physical group when tracked metrics are stored and omit it otherwise", async () => {
-  const { teamStatPeriods } = await import("../src/match-families.mjs");
+test("team statistics emit the Physical group when tracked metrics are stored and omit it otherwise", () => {
   const base = { period_name: "all", possession_pct: 52, total_shots: 10 };
   const untracked = teamStatPeriods([base], [{ ...base, possession_pct: 48, total_shots: 8 }]);
   assert.equal(untracked[0].groups.some((g) => g.group_name === "Physical"), false);
@@ -256,17 +258,7 @@ test("team statistics emit the Physical group when tracked metrics are stored an
 });
 
 test("the match display restores confirmed zeros and keeps raw and half reads independent", { skip }, async () => {
-  const refresh = spawnSync("python3", ["-c", [
-    "import sys",
-    "from vega.store import connect_local",
-    "db = connect_local(sys.argv[1])",
-    "db.execute('SELECT agg.refresh_match_zeros(id) FROM core.competition_seasons')",
-    "db.close()",
-  ].join("\n"), process.env.VEGA_V2_API_NODE_TEST_DSN], {
-    cwd: fileURLToPath(new URL("../../", import.meta.url)),
-    encoding: "utf8",
-  });
-  assert.equal(refresh.status, 0, refresh.stderr);
+  await withOwner((db) => db.query("SELECT agg.refresh_match_zeros(id) FROM core.competition_seasons"));
 
   const stats = (players, id) => Object.fromEntries(players.find((row) => row.player.id === id).stats
     .flatMap((group) => Object.values(group.stats).map((item) => [item.key, item.stat])));
@@ -296,13 +288,10 @@ test("the match display restores confirmed zeros and keeps raw and half reads in
 
 // Event windows: no coverage is not a zero count. Never bridge periods,
 // lose rebounds, publish qualifiers, or scan unrelated seasons for one match.
-test("finished match actions, ordering, coverage, prior shots and partition bounds", { skip }, async () => {
-  const path = "/advanced/actions";
-  assert.equal(await read(path), null);
-  const { default: pg } = await import("pg");
-  const admin = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await admin.connect();
-  try {
+test("finished match actions, ordering, coverage, prior shots and partition bounds", { skip }, () =>
+  withOwner(async (admin) => {
+    const path = "/advanced/actions";
+    assert.equal(await read(path), null);
     const { rows: [f] } = await admin.query("SELECT * FROM api.match_detail_fixtures WHERE id='m_08LEIz'");
     const key = [f.season_id, f.match_id];
     await admin.query(`INSERT INTO core.match_actions
@@ -360,52 +349,42 @@ test("finished match actions, ordering, coverage, prior shots and partition boun
       inspect(plan);
     }
     assert.deepEqual(await xmin(), before);
-  } finally {
-    await admin.end();
-  }
-});
+  }));
 
-test("the shot list, summary and full page show a reported taker without linking a profile", { skip }, async () => {
-  const { default: pg } = await import("pg");
-  const owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-  try {
-    const { rows: [match] } = await owner.query("SELECT season_id,match_id FROM api.match_detail_fixtures WHERE id='m_08LEIz'");
-    await owner.query(`CREATE TEMP TABLE saved_takers AS SELECT season_id, match_id, shot_no, player_id, reported_player_name
-       FROM core.shots WHERE season_id=$1 AND match_id=$2 AND shot_no IN (1,2,3)`, [match.season_id, match.match_id]);
-    const { rows } = await owner.query(`UPDATE core.shots
-       SET player_id=CASE WHEN shot_no=3 THEN player_id END,
-           reported_player_name=CASE shot_no WHEN 1 THEN 'A. McEneff' WHEN 3 THEN 'Not the linked player' END
-       WHERE season_id=$1 AND match_id=$2 AND shot_no IN (1,2,3) RETURNING provider_shot_key AS id,shot_no`,
-      [match.season_id, match.match_id]);
-    assert.equal(rows.length, 3);
-    const find = (shots, n) => shots.find((s) => s.id === rows.find((r) => r.shot_no === n).id);
-    const detail = await read("/shots");
-    const shots = detail.periods.flatMap((p) => p.shots);
-    assert.deepEqual(find(shots, 1).player, { name: "A. McEneff" });
-    assert.ok(!find(shots, 2).player);
-    assert.ok(find(shots, 3).player.id);
-    assert.notEqual(find(shots, 3).player.name, "Not the linked player");
-    const summary = await read("/summary");
-    const first = find(summary.match.shots, 1);
-    assert.equal(first.playerId, null);
-    assert.equal(first.playerName, "A. McEneff");
-    const page = await read("/page");
-    assert.deepEqual(page.parts[BASE + "/shots"].body.data, detail);
-    assert.deepEqual(page.parts[BASE + "/summary"].body.data.match.shots, summary.match.shots);
-  } finally {
+test("the shot list, summary and full page show a reported taker without linking a profile", { skip }, () =>
+  withOwner(async (owner) => {
     try {
+      const { rows: [match] } = await owner.query("SELECT season_id,match_id FROM api.match_detail_fixtures WHERE id='m_08LEIz'");
+      await owner.query(`CREATE TEMP TABLE saved_takers AS SELECT season_id, match_id, shot_no, player_id, reported_player_name
+         FROM core.shots WHERE season_id=$1 AND match_id=$2 AND shot_no IN (1,2,3)`, [match.season_id, match.match_id]);
+      const { rows } = await owner.query(`UPDATE core.shots
+         SET player_id=CASE WHEN shot_no=3 THEN player_id END,
+             reported_player_name=CASE shot_no WHEN 1 THEN 'A. McEneff' WHEN 3 THEN 'Not the linked player' END
+         WHERE season_id=$1 AND match_id=$2 AND shot_no IN (1,2,3) RETURNING provider_shot_key AS id,shot_no`,
+        [match.season_id, match.match_id]);
+      assert.equal(rows.length, 3);
+      const find = (shots, n) => shots.find((s) => s.id === rows.find((r) => r.shot_no === n).id);
+      const detail = await read("/shots");
+      const shots = detail.periods.flatMap((p) => p.shots);
+      assert.deepEqual(find(shots, 1).player, { name: "A. McEneff" });
+      assert.ok(!find(shots, 2).player);
+      assert.ok(find(shots, 3).player.id);
+      assert.notEqual(find(shots, 3).player.name, "Not the linked player");
+      const summary = await read("/summary");
+      const first = find(summary.match.shots, 1);
+      assert.equal(first.playerId, null);
+      assert.equal(first.playerName, "A. McEneff");
+      const page = await read("/page");
+      assert.deepEqual(page.parts[BASE + "/shots"].body.data, detail);
+      assert.deepEqual(page.parts[BASE + "/summary"].body.data.match.shots, summary.match.shots);
+    } finally {
       await owner.query(`UPDATE core.shots s SET player_id = t.player_id, reported_player_name = t.reported_player_name
         FROM saved_takers t WHERE s.season_id = t.season_id AND s.match_id = t.match_id AND s.shot_no = t.shot_no`);
-    } finally { await owner.end(); }
-  }
-});
+    }
+  }));
 
-test("the published timeline keeps measured passes on their own, without a shot or a usable network", { skip }, async () => {
-  const { default: pg } = await import("pg");
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  try {
+test("the published timeline keeps measured passes on their own, without a shot or a usable network", { skip }, () =>
+  withOwner(async (db) => {
     const { rows: [f] } = await db.query("SELECT * FROM api.match_detail_fixtures WHERE id='m_08LEIz'");
     const key = [f.season_id, f.match_id];
     await db.query("DELETE FROM core.match_actions WHERE season_id=$1 AND match_id=$2", key);
@@ -443,14 +422,10 @@ test("the published timeline keeps measured passes on their own, without a shot 
     } finally {
       await db.query("UPDATE core.match_coverage SET advanced='ok',network='ok' WHERE season_id=$1 AND match_id=$2",key);
     }
-  } finally { await db.end(); }
-});
+  }));
 
-test("a finished match declares missing statistics independently of access, then drops the notice", { skip }, async () => {
-  const { default: pg } = await import("pg");
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  try {
+test("a finished match declares missing statistics independently of access, then drops the notice", { skip }, () =>
+  withOwner(async (db) => {
     const { rows: [f] } = await db.query("SELECT * FROM api.match_detail_fixtures WHERE id='m_08LEIz'");
     const key = [f.season_id, f.match_id];
     const change = (columns) => db.query("UPDATE core.match_coverage SET "+columns+" WHERE season_id=$1 AND match_id=$2",key);
@@ -503,5 +478,4 @@ test("a finished match declares missing statistics independently of access, then
     await change("events='ok'");
     await db.query("INSERT INTO ops.missing_match_data(match_id,family,reason,requests) VALUES ($1,'events','empty',2)",[f.match_id]);
     assert.equal(await status(), "result", "a checked empty list carries no statistics");
-  } finally { await db.end(); }
-});
+  }));

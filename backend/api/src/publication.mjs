@@ -75,6 +75,7 @@ export const EDITIONS_SQL = `SELECT (SELECT k.season_id FROM api.season_keys k W
 const EDITIONS_CACHE = new WeakMap();
 const ID_CACHE_TTL_MS = 60_000;
 const ID_CACHE_MAX = 2000;
+const editionCacheKey = (scope) => `${scope.season}|${scope.leagueIds === null ? "*" : scope.leagueIds.join(",")}`;
 export function rememberEditions(read, scope, result, { now = Date.now } = {}) {
   if (result?.seasonId == null) return;
   let cache = EDITIONS_CACHE.get(read);
@@ -82,7 +83,7 @@ export function rememberEditions(read, scope, result, { now = Date.now } = {}) {
     cache = new Map();
     EDITIONS_CACHE.set(read, cache);
   }
-  const key = `${scope.season}|${scope.leagueIds === null ? "*" : scope.leagueIds.join(",")}`;
+  const key = editionCacheKey(scope);
   if (cache.size >= ID_CACHE_MAX) cache.delete(cache.keys().next().value);
   cache.set(key, { value: { seasonId: result.seasonId, ids: [...result.ids] }, expires: now() + ID_CACHE_TTL_MS });
 }
@@ -90,25 +91,20 @@ export function rememberEditions(read, scope, result, { now = Date.now } = {}) {
 export function peekEditions(read, scope, { now = Date.now } = {}) {
   const cache = EDITIONS_CACHE.get(read);
   if (!cache) return null;
-  const key = `${scope.season}|${scope.leagueIds === null ? "*" : scope.leagueIds.join(",")}`;
+  const key = editionCacheKey(scope);
   const hit = cache.get(key);
   if (hit && hit.expires > now()) return { seasonId: hit.value.seasonId, ids: [...hit.value.ids] };
   return null;
 }
 
 export async function resolveEditions(read, scope, { now = Date.now } = {}) {
-  let cache = EDITIONS_CACHE.get(read);
-  if (!cache) {
-    cache = new Map();
-    EDITIONS_CACHE.set(read, cache);
-  }
-  const key = `${scope.season}|${scope.leagueIds === null ? "*" : scope.leagueIds.join(",")}`;
-  const ts = now();
-  const hit = cache.get(key);
-  if (hit && hit.expires > ts) return { seasonId: hit.value.seasonId, ids: [...hit.value.ids] };
+  const started = now();
+  const clock = { now: () => started };
+  const hit = peekEditions(read, scope, clock);
+  if (hit) return hit;
   const [row] = await read(EDITIONS_SQL, [scope.season, scope.leagueIds]);
   const result = { seasonId: row?.season_id ?? null, ids: (row?.ids || []).map(Number) };
-  rememberEditions(read, scope, result, { now: () => ts });
+  rememberEditions(read, scope, result, clock);
   return result;
 }
 
@@ -119,11 +115,27 @@ export function idScopeWhere(alias, scope, editions, values) {
   return scope.leagueIds === null ? pin : `${pin} AND ${alias}.competition_season_id=ANY(${bindValue(values, editions.ids)}::int[])`;
 }
 
+// A daily run can change player scores without changing the generation or
+// minute totals. Each award year writes grades for its season and the next.
+// Read the published runs even when a run has no eligible players.
+export const playerRunColumns = `
+   (SELECT json_agg(r.id ORDER BY r.id) FROM api.power_run_times r
+     WHERE r.kind='players' AND r.status='published' AND r.season_id IN(ed.season_id,ed.season_id-1)) AS grade_runs,
+   (SELECT r.id FROM api.level_run_times r WHERE r.status='published' AND r.season_id=ed.season_id) AS level_run`;
+
+export const playerRuns = (_, season) => `(SELECT row_to_json(runs)
+    FROM api.season_keys ed CROSS JOIN LATERAL (SELECT ${playerRunColumns}) runs WHERE ed.season=${season})`;
+
 // A dependency written outside publication (e.g. confirmed line-ups) must travel with both the validator and the payload.
-export function publicationSql(scope, values, extra = null) {
+export function publicationSql(scope, values, extra = null, generation = null) {
+  const season = `$${values.length + 1}`; // scopeWhere binds the season first.
   const predicate = scopeWhere("p", scope, values);
+  let stamp = extra?.(values, season);
+  // A stale request needs only the generation, even for an expensive ranking check.
+  if (stamp && generation !== null)
+    stamp = `CASE WHEN g.generation::text=${bindValue(values, generation)} THEN ${stamp} END`;
   return `SELECT g.generation::text AS generation,g.published_at,
-    s.source_retrieved_at,s.latest_source_retrieved_at,s.start_date,s.end_date,s.partition_count,s.missing_watermarks${extra ? `,${extra(values)} AS validator_extra` : ""}
+    s.source_retrieved_at,s.latest_source_retrieved_at,s.start_date,s.end_date,s.partition_count,s.missing_watermarks${stamp ? `,${stamp} AS validator_extra` : ""}
     FROM api.publication g
     CROSS JOIN LATERAL (SELECT CASE WHEN count(p.retrieved_at)=count(*) THEN min(p.retrieved_at) END source_retrieved_at,
       max(p.retrieved_at) latest_source_retrieved_at,
@@ -184,14 +196,13 @@ export async function editionsVersion(read, key, source, values, now, options) {
   return options?.returnMeta ? { version, row } : version;
 }
 
-/**
- * What a read validated by its version answers before working anything out: 409 when
- * `v` (the version a first page gave) is no longer the version, and "unchanged" to
- * whoever holds the answer. Gives the answer's validator, and that response if any.
- */
-export function versionGate(req, params, version, { ttl = 30, stale = null } = {}) {
-  const pin = params.get("v");
+export function checkReadVersion(pin, version) {
   if (pin !== null && pin !== version) reject(409, "Les données ont été actualisées. Rechargez la première page.");
+}
+
+/** Reject an outdated first page and return the validator and any unchanged response. */
+export function versionGate(req, params, version, { ttl = 30, stale = null } = {}) {
+  checkReadVersion(params.get("v"), version);
   const etag = `W/"versioned-${sha([new URL(req.url).pathname, [...params].sort(([a], [b]) => a.localeCompare(b)), version])}"`;
   const held = req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag);
   return { version, etag, unchanged: held ? send(req, null, 200, { etag, ttl, stale }) : null };
@@ -210,7 +221,7 @@ export function checkReadGeneration(params, generation) {
     reject(409, "Les données ont été actualisées. Rechargez la première page.");
 }
 
-/** The current publication's generation, one row (currentGeneration; the home's version statement when pinned). */
+/** The current publication's generation, one row. */
 export const GENERATION_SQL = "SELECT generation::text AS generation FROM api.publication";
 
 /**
@@ -261,12 +272,16 @@ function readEtag(req, params, snapshot, periodKey) {
 }
 
 /** A conditional hit or a HEAD needs only the publication, never the payload query. */
-export async function readValidator(req, params, scope, read, { periodKey = null, ttl = 30, stale = null, personal = false, extra = null } = {}) {
+export async function readValidator(req, params, scope, read, {
+  periodKey = null, ttl = 30, stale = null, personal = false, extra = null, snapshot = null,
+} = {}) {
   if (req.method !== "HEAD" && !req.headers.get("if-none-match")) return null;
   const values = [];
-  const [snapshot] = await read(publicationSql(scope, values, extra), values);
+  if (!snapshot) [snapshot] = await read(publicationSql(scope, values, extra, params.get("generation")), values);
   checkReadGeneration(params, snapshot?.generation);
   COMPARED.add(req);
+  // Defer selection-specific lookups until the publication is known to be current.
+  if (typeof periodKey === "function") periodKey = await periodKey();
   const etag = readEtag(req, params, snapshot, periodKey);
   if (req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag))
     return readResponse(req, params, snapshot, null, { periodKey, ttl, stale, personal });

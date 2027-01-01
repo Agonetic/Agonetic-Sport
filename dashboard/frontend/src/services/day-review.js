@@ -45,7 +45,8 @@ export function matchVerdict(match) {
     xgGap,
     // The side with clearly better chances did not win.
     contradicts: known
-      ? Math.abs(xgGap) >= CLEAR_GAP && Math.sign(xgGap) !== Math.sign(gap)
+      ? Math.abs(xgGap) + Number.EPSILON * Math.max(1, home.xg, away.xg) >=
+          CLEAR_GAP && Math.sign(xgGap) !== Math.sign(gap)
       : null,
   };
 }

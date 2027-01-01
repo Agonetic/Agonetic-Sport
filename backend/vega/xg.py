@@ -78,10 +78,11 @@ _GEOMETRY = """
                     power({length} - s.x, 2) + power({half} - s.y, 2) - {post})) AS th
 """.format(length=PITCH_LENGTH, half=PITCH_WIDTH / 2, goal=GOAL_WIDTH, post=(GOAL_WIDTH / 2) ** 2)
 
+TRAINING_SHOTS = f"{_SHOTS} AND s.situation IS DISTINCT FROM 'penalty'"
 BINS = f"""
 SELECT z.situation, z.body, avg(z.d)::float8, avg(z.th)::float8, count(*)::integer, (count(*) FILTER (WHERE z.goal))::integer
 FROM (SELECT coalesce(s.situation::text, 'regular_play') AS situation, coalesce(s.body_part::text, 'right_foot') AS body,
-        s.outcome = 'goal' AS goal, {_GEOMETRY} {_SHOTS} AND s.situation IS DISTINCT FROM 'penalty') z
+        s.outcome = 'goal' AS goal, {_GEOMETRY} {TRAINING_SHOTS}) z
 GROUP BY z.situation, z.body, round(z.d::numeric), round((z.th * 20)::numeric)
 """
 PENALTIES = f"SELECT count(*)::integer, (count(*) FILTER (WHERE s.outcome = 'goal'))::integer {_SHOTS} AND s.situation = 'penalty'"
@@ -98,8 +99,8 @@ SELECT z.season_id, z.match_id, z.shot_no,
     + CASE z.situation WHEN 'from_corner' THEN %(from_corner)s::float8 WHEN 'set_piece' THEN %(set_piece)s::float8
         WHEN 'fast_break' THEN %(fast_break)s::float8 WHEN 'free_kick' THEN %(free_kick)s::float8
         WHEN 'throw_in_set_piece' THEN %(throw_in)s::float8 WHEN 'individual_play' THEN %(individual_play)s::float8 ELSE 0 END)))) END,
-  %(model)s
-FROM (SELECT s.season_id, s.match_id, s.shot_no, s.situation IS NOT DISTINCT FROM 'penalty' AS penalty,
+  %(model)s, z.shot_version
+FROM (SELECT s.season_id, s.match_id, s.shot_no, s.shot_version, s.situation IS NOT DISTINCT FROM 'penalty' AS penalty,
         coalesce(s.situation::text, 'regular_play') AS situation, coalesce(s.body_part::text, 'right_foot') AS body, {_GEOMETRY}
       {_SHOTS} AND {scope}) z
 WHERE NOT z.penalty OR %(penalty)s::float8 IS NOT NULL
@@ -107,7 +108,7 @@ WHERE NOT z.penalty OR %(penalty)s::float8 IS NOT NULL
 
 _SCORES = _scores("(%(season)s::smallint IS NULL OR s.season_id = %(season)s::smallint)")
 MATCH_SCORES = _scores("s.season_id = %(season)s::smallint AND s.match_id = ANY(%(matches)s::integer[])")
-SCORE = "INSERT INTO agg.shot_xg(season_id, match_id, shot_no, xg, model_id)" + _SCORES
+SCORE = "INSERT INTO agg.shot_xg(season_id, match_id, shot_no, xg, model_id, shot_version)" + _SCORES
 
 
 # Share a snapshot between the count, stale keys and new scores. Inlining lets
@@ -129,7 +130,7 @@ notified AS (
     SET version = ops.resource_versions.version + 1, updated_at = now()
 """ if matches else ""
     return f"""
-WITH scores(season_id, match_id, shot_no, xg, model_id) AS NOT MATERIALIZED ({scores}),
+WITH scores(season_id, match_id, shot_no, xg, model_id, shot_version) AS NOT MATERIALIZED ({scores}),
 removed AS (
   DELETE FROM agg.shot_xg x
   WHERE x.season_id = %(season)s::smallint {guard}
@@ -138,11 +139,11 @@ removed AS (
 ), published AS (
   MERGE INTO agg.shot_xg x USING scores s
   ON (x.season_id, x.match_id, x.shot_no) = (s.season_id, s.match_id, s.shot_no)
-  WHEN MATCHED AND (x.xg, x.model_id) IS DISTINCT FROM (s.xg::real, s.model_id)
-    THEN UPDATE SET xg = s.xg, model_id = s.model_id
+  WHEN MATCHED AND (x.xg, x.model_id, x.shot_version) IS DISTINCT FROM (s.xg::real, s.model_id, s.shot_version)
+    THEN UPDATE SET xg = s.xg, model_id = s.model_id, shot_version = s.shot_version
   WHEN NOT MATCHED THEN
-    INSERT (season_id, match_id, shot_no, xg, model_id)
-    VALUES (s.season_id, s.match_id, s.shot_no, s.xg, s.model_id)
+    INSERT (season_id, match_id, shot_no, xg, model_id, shot_version)
+    VALUES (s.season_id, s.match_id, s.shot_no, s.xg, s.model_id, s.shot_version)
   {"RETURNING x.match_id" if matches else ""}
 {changed})
 SELECT count(*) FROM {"removed" if matches else "scores"}
@@ -372,7 +373,7 @@ def refresh(conn, season):
     one (60 s), and a fit takes longer than that on the worker."""
     model = _latest(conn)
     if model is not None:
-        held = conn.execute(f"SELECT count(*) {_SHOTS} AND s.situation IS DISTINCT FROM 'penalty'").fetchone()[0]
+        held = conn.execute(f"SELECT count(*) {TRAINING_SHOTS}").fetchone()[0]
         if held > model[1] * REFIT_GROWTH:
             model = None
     fitted = None

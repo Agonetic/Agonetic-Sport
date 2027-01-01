@@ -9,10 +9,9 @@ UEFA club becomes its own team, linked later by reconcile_teams (never a fuzzy m
 
 from collections import defaultdict
 from datetime import timedelta
-import struct
 from urllib.parse import urlencode
 
-from . import SourceError, normalize
+from . import SourceError, _real, normalize
 
 BASE = "https://comp.uefa.com/v2/coefficients"
 KINDS = {"uefa_clubs": "MEN_CLUB", "uefa_associations": "MEN_ASSOCIATION"}
@@ -182,11 +181,6 @@ def crest_club(conn, team):
     if canonical is None or canonical[0] is not None or canonical[1]:
         return None
     return merged
-
-
-def _real(value):
-    """A value as a real column gives it back."""
-    return None if value is None else struct.unpack("f", struct.pack("f", float(value)))[0]
 
 
 ROW_COLUMNS = "row_no, team_id, country_code, position, points, provider_key, entity_name, earned_points, teams_still_playing, image_asset_id"

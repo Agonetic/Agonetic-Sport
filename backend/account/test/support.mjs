@@ -87,7 +87,7 @@ export async function freshBase() {
 /** Rows held for an account id in every account table (the erasure check). */
 export async function rowsOf(db, id) {
   const out = {};
-  for (const table of ["accounts", "preferences", "stripe_customers", "subscriptions", "grants", "withdrawals", "weekly_matches", "assistant_attempts", "assistant_usage", "assistant_conversations", "assistant_turns", "mcp_apps", "mcp_keys", "mcp_usage", "erasures"])
+  for (const table of ["accounts", "preferences", "stripe_customers", "subscriptions", "grants", "withdrawals", "weekly_matches", "assistant_attempts", "assistant_usage", "assistant_conversations", "assistant_turns", "alert_targets", "alerts", "alert_finds", "alert_deliveries", "mcp_apps", "mcp_keys", "mcp_usage", "erasures"])
     out[table] = (await db.query(`SELECT count(*)::int AS n FROM account.${table} WHERE account_id = $1`, [id])).rows[0].n;
   return out;
 }

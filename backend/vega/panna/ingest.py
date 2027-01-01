@@ -47,6 +47,8 @@ from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome
 from .reconcile import (
     FixtureCoverage,
     _in_transaction,
+    _is_recognized_unplayed_raw,
+    _map_status,
     _name_keys,
     _names_compatible,
     _player_names_compatible,
@@ -256,7 +258,7 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
     """Give each (season, match) of `rows` exactly these rows, and leave alone a match that has them already.
 
     `cols` begins with season_id, match_id and the number of the row in the match. Returns the rows written and the
-    matches changed. Every column but `updated_at` is compared, those that `rows` do not give (NULL) included."""
+    matches changed. Compare even omitted (NULL) facts, excluding database-maintained metadata."""
     cols, rows = joined_details.supplement(conn, target_table, cols, rows, rejects_joined_shot=rejects_joined_shot)
     if target_table == "shots" and "is_blocked" in cols:
         # A missing flag can be filled from the joined feed before applying
@@ -266,7 +268,10 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
             if row[flag] is None:
                 rows[i] = (*row[:flag], False, *row[flag + 1:])
     table, stage = sql.Identifier("core", target_table), sql.Identifier("pg_temp", "_panna_matches")
-    compared = [c for c in _table_columns(conn, "core", target_table) if c != "updated_at"]
+    # The temporary copy has no trigger to stamp shots. Comparing its empty
+    # version would rewrite unchanged attempts and prevent label-only updates.
+    metadata = ("updated_at", "shot_version") if target_table == "shots" else ("updated_at",)
+    compared = [c for c in _table_columns(conn, "core", target_table) if c not in metadata]
     names = dict(t=table, s=stage, cols=sql.SQL(", ").join(map(sql.Identifier, cols)), no=sql.Identifier(cols[2]),
                  stored=sql.SQL(", ").join(sql.Identifier("t", c) for c in compared),
                  given=sql.SQL(", ").join(sql.Identifier("s", c) for c in compared))
@@ -725,6 +730,21 @@ def load_fixtures(
                 "attendance": safe_int(cols["attendance"][i], lo=0) if "attendance" in cols else None,
             })
 
+    # Compare reports before splitting editions. A repeated key can straddle two chunks.
+    first, conflicts = {}, set()
+    for fx in eligible:
+        key = fx["match_id"]
+        other = first.setdefault(key, fx)
+        if other is not fx and (
+            _map_status(fx["match_status"]) != _map_status(other["match_status"])
+            or _is_recognized_unplayed_raw(fx["match_status"]) != _is_recognized_unplayed_raw(other["match_status"])
+            or any(fx[field] != other[field] for field in (
+                "competition", "season_id", "match_date", "home_team_id", "away_team_id",
+                "home_score", "away_score", "home_score_ht", "away_score_ht"))
+        ):
+            conflicts.add(key)
+    if conflicts:
+        eligible = [fx for fx in eligible if fx["match_id"] not in conflicts]
     comp_codes = {fx["competition"] for fx in eligible if fx["competition"]}
     if identity_only:
         # A deferred checkpoint already owns the complete fixture import.
@@ -743,6 +763,9 @@ def load_fixtures(
     # complete-edition chunks (<= 25 editions per transaction) so advisory locks stay tiny and Tier 5
     # always sees complete editions without exhausting max_locks_per_transaction.
     with conn.transaction():
+        for key in sorted(conflicts):
+            record_review(conn, "match", "opta", key, key, [], "MATCH_LINK_CONFLICT",
+                          context="Conflicting fixture reports in one import")
         comp_map = reconcile_competitions(conn, comp_codes, country_cache)
         team_map, team_stats = reconcile_teams(conn, eligible, country_cache, dry_run=False, reep_index=reep_index)
 
@@ -751,7 +774,7 @@ def load_fixtures(
         by_edition[(fx["competition"], fx["season_id"])].append(fx)
     ed_keys = sorted(by_edition.keys(), key=lambda k: (k[0] or "", k[1]))
 
-    match_stats = {"matched_existing": 0, "created": 0, "skipped_quarantined_team": 0, "quarantined_match": 0, "updated": 0}
+    match_stats = {"matched_existing": 0, "created": 0, "skipped_quarantined_team": 0, "quarantined_match": len(conflicts), "updated": 0}
     coverage = FixtureCoverage()
     ed_chunk_size = 25
     for start in range(0, len(ed_keys), ed_chunk_size):
@@ -777,9 +800,10 @@ def load_fixtures(
     written = match_stats["created"] + match_stats["updated"] + match_stats["matched_existing"]
     # A full calendar cannot have fewer distinct fixtures than the matches
     # currently linked to this provider. Do not let a fragment authorize retirements.
-    unique = len({fx["match_id"] for fx in eligible})
+    covered = (not conflicts and not coverage.unresolved_draw and len(first) >= coverage.current_matches
+               and bool(written or coverage.confirmed_unchanged))
     return total_rows, written, {"eligible_fixtures": len(eligible), "teams": team_stats, "matches": match_stats,
-                                 "calendar_covered": unique >= coverage.current_matches and bool(written or coverage.confirmed_unchanged)}
+                                 "calendar_covered": covered}
 
 
 def read_players_bio_map(path: Path, *, native_identity: bool = False) -> tuple[int, list[dict], dict[str, dict]]:
@@ -1821,7 +1845,7 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
                           SELECT * FROM unnest(%(sids)s::smallint[], %(mids)s::integer[])
                         ),
                         expected AS (
-                          SELECT z.season_id, z.match_id, z.shot_no,
+                          SELECT z.season_id, z.match_id, z.shot_no, z.shot_version,
                             CASE WHEN z.penalty THEN %(penalty)s::float8 ELSE 1 / (1 + exp(-greatest(-30::float8, least(30::float8,
                               %(intercept)s::float8 + %(angle)s::float8 * z.th + %(distance)s::float8 * z.d + %(distance_sq)s::float8 * z.d * z.d / 100
                               + %(angle_distance)s::float8 * z.th * z.d / 10 + coalesce(%(log_distance)s::float8, 0) * ln(1 + z.d)
@@ -1830,7 +1854,7 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
                                   WHEN 'fast_break' THEN %(fast_break)s::float8 WHEN 'free_kick' THEN %(free_kick)s::float8
                                   WHEN 'throw_in_set_piece' THEN %(throw_in)s::float8 WHEN 'individual_play' THEN %(individual_play)s::float8 ELSE 0 END)))) END AS exp_xg
                           FROM (
-                            SELECT s.season_id, s.match_id, s.shot_no,
+                            SELECT s.season_id, s.match_id, s.shot_no, s.shot_version,
                                    s.situation IS NOT DISTINCT FROM 'penalty' AS penalty,
                                    coalesce(s.situation::text, 'regular_play') AS situation,
                                    coalesce(s.body_part::text, 'right_foot') AS body,
@@ -1841,7 +1865,7 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
                           WHERE NOT z.penalty OR %(penalty)s::float8 IS NOT NULL
                         ),
                         stored AS (
-                          SELECT sx.season_id, sx.match_id, sx.shot_no, sx.xg, sx.model_id
+                          SELECT sx.season_id, sx.match_id, sx.shot_no, sx.xg, sx.model_id, sx.shot_version
                           FROM agg.shot_xg sx
                           JOIN cand c ON c.season_id = sx.season_id AND c.match_id = sx.match_id
                         )
@@ -1853,7 +1877,8 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200, pre
                           LEFT JOIN expected ex
                             ON ex.season_id = st.season_id AND ex.match_id = st.match_id AND ex.shot_no = st.shot_no
                           WHERE st.season_id = c.season_id AND st.match_id = c.match_id
-                            AND (ex.shot_no IS NULL OR st.model_id <> %(model)s OR abs(st.xg - ex.exp_xg) > 1e-4)
+                            AND (ex.shot_no IS NULL OR st.shot_version IS DISTINCT FROM ex.shot_version
+                                 OR st.model_id <> %(model)s OR abs(st.xg - ex.exp_xg) > 1e-4)
                         ) OR EXISTS (
                           -- Missing expected shot row while stored rows exist (partial/stale)
                           SELECT 1 FROM expected ex
@@ -4282,7 +4307,27 @@ def _external_league_compatible(
     return True
 
 
-def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_index=None) -> int:
+def _external_veto(conn, provider, kind):
+    """A disputed owner is held across sources. An ignored alias is local to one provider."""
+    from .native_identity import _identity_holds
+
+    holds = _identity_holds(conn, kind)
+    return lambda key, owner: owner in holds.blocked_entities or (provider, key) in holds.provider_keys
+
+
+def _consistent_reports(rows):
+    """Keep one copy of identical reports. A contradictory key has no winning row."""
+    first, conflicts = {}, set()
+    for row in rows:
+        key = row["ext_id"]
+        if first.setdefault(key, row) != row:
+            conflicts.add(key)
+    for key in conflicts:
+        del first[key]
+    return first
+
+
+def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_index=None, consistent=None) -> int:
     """Match FBref/Understat metadata rows to existing Agonetic matches (season_id >= 2021) via Stage 0 Reep + date ± 1d + teams (PN-55/PN-59).
 
     Enforces exact PN-55 archive/cup/open_matchday boundary, competition/edition compatibility, played-vs-unplayed status check,
@@ -4298,6 +4343,9 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
         load_reep_created_keys,
     )
 
+    # Conflicting rows still compete with other keys for the same fixture.
+    if consistent is None:
+        consistent = _consistent_reports(rows)
     pn55_mids, pn55_teams = load_pn55_protected_matches_and_teams(conn)
 
     existing_links: set[str] = set()
@@ -4461,9 +4509,11 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
                 unique_s0[ext_id] = cands[0]
                 s0_by_vmid[cands[0][0]].append(ext_id)
 
+        held = _external_veto(conn, provider, "match")
         for ext_id, cand in sorted(unique_s0.items()):
             vmid, htid, atid, m_rid, aprob, akey, r = cand
-            if len(s0_by_vmid[vmid]) != 1 or vmid in used_vega_mids:
+            if (ext_id not in consistent or len(s0_by_vmid[vmid]) != 1
+                    or vmid in used_vega_mids or held(ext_id, vmid)):
                 continue
             claim = claim_reep_link(
                 conn,
@@ -4504,7 +4554,7 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
 
     # --- Fallback Heuristic Matcher (PN-55 filtered, league/score-checked, two-way unique!) ---
     fb_by_ext: dict[str, tuple[int, int, int, dict]] = {}
-    fb_by_vmid: dict[int, list[str]] = defaultdict(list)
+    fb_by_vmid: dict[int, set[str]] = defaultdict(set)
     for r in rows:
         ext_id = r["ext_id"]
         if ext_id in existing_links:
@@ -4529,12 +4579,12 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
         if len(hits) == 1:
             mid, htid, atid = hits[0]
             fb_by_ext[ext_id] = (mid, htid, atid, r)
-            fb_by_vmid[mid].append(ext_id)
+            fb_by_vmid[mid].add(ext_id)
 
     match_links: list[tuple[str, int]] = []
     fb_meta_by_ext: dict[str, tuple[int, int, dict]] = {}
     for ext_id, (mid, htid, atid, r) in sorted(fb_by_ext.items()):
-        if len(fb_by_vmid[mid]) != 1 or mid in used_vega_mids:
+        if ext_id not in consistent or len(fb_by_vmid[mid]) != 1 or mid in used_vega_mids:
             continue
         match_links.append((ext_id, mid))
         fb_meta_by_ext[ext_id] = (htid, atid, r)
@@ -4558,7 +4608,11 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
             fb_mids = sorted({mid for _k, mid in match_links})
             conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR UPDATE", (fb_mids,))
             current = external_fixture_evidence(conn, fb_mids)
-            match_links = [(key, mid) for key, mid in match_links if current.get(mid) == vega_match_info[mid]]
+            # A disputed fixture still competes for the same key. Veto only
+            # after checking both directions and waiting for the fixture locks.
+            held = _external_veto(conn, provider, "match")
+            match_links = [(key, mid) for key, mid in match_links
+                           if current.get(mid) == vega_match_info[mid] and not held(key, mid)]
             res = conn.execute(
                 """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
                    SELECT 'match'::core.entity_type, %s::core.provider, t.k, m.id, true
@@ -4609,6 +4663,8 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
                 trow = conn.execute("SELECT merged_into FROM core.teams WHERE id = %s FOR UPDATE", (vtid,)).fetchone()
                 if trow and trow[0] is None and not is_team_pn55_protected_live(conn, vtid):
                     safe_plain.append((ext_tid, vtid))
+            held = _external_veto(conn, provider, "team")
+            safe_plain = [(key, tid) for key, tid in safe_plain if not held(key, tid)]
             if safe_plain:
                 conn.execute(
                     """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
@@ -4619,7 +4675,10 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
                 )
 
     if reep_index is not None and reep_team_links:
+        held = _external_veto(conn, provider, "team")
         for ext_tid, vtid, t_rid, opta_tid in reep_team_links:
+            if held(ext_tid, vtid):
+                continue
             claim_reep_link(
                 conn,
                 entity_type="team",
@@ -4688,6 +4747,7 @@ def _resolve_match_player(
 
 
 def _external_match_map(conn, provider: str) -> dict[str, tuple[int, int, int | None, int | None]]:
+    held = _external_veto(conn, provider, "match")
     return {
         pkey: (mid, sid, htid, atid)
         for pkey, mid, sid, htid, atid in conn.execute(
@@ -4701,6 +4761,7 @@ def _external_match_map(conn, provider: str) -> dict[str, tuple[int, int, int | 
                WHERE p.entity_type='match' AND p.provider=%s AND p.is_current""",
             (provider,),
         )
+        if not held(pkey, mid)
     }
 
 
@@ -4719,6 +4780,7 @@ def _write_external_shots(conn, provider, mmap, by_match, details):
             mids = [mid for (_, mid), _ in chunk]
             locked = set(conn.execute(
                 "SELECT season_id, id FROM core.matches WHERE id=ANY(%s) ORDER BY id FOR NO KEY UPDATE", (mids,)))
+            held = _external_veto(conn, provider, "match")
             live = {mid: (key, mixed) for mid, key, mixed in conn.execute(
                 """SELECT p.entity_id, p.provider_key,
                           EXISTS (SELECT 1 FROM core.match_redirects r WHERE r.match_id=p.entity_id)
@@ -4733,7 +4795,7 @@ def _write_external_shots(conn, provider, mmap, by_match, details):
             for pair, shots in chunk:
                 sid, mid = pair
                 key, mixed = live.get(mid, (None, False))
-                if pair not in locked or key != keys[pair]:
+                if pair not in locked or key != keys[pair] or held(key, mid):
                     continue
                 reserved, old_numbers = set(), {}
                 if not mixed:
@@ -4790,7 +4852,6 @@ def load_fbref_asset(conn, asset_name: str, path: Path, *, reep_index=None) -> t
 
     if asset_name == "metadata.parquet":
         rows = []
-        captain_obs: list[tuple[str, str, str]] = []  # (fbref_match_id, side, fbref_captain_id)
         for batch in pf.iter_batches(batch_size=BATCH_SIZE):
             cols = batch.to_pydict()
             n = batch.num_rows
@@ -4817,15 +4878,14 @@ def load_fbref_asset(conn, asset_name: str, path: Path, *, reep_index=None) -> t
                     "home_score": safe_smallint(cols[hs_col][i]) if (has_hs and hs_col) else None,
                     "away_score": safe_smallint(cols[as_col][i]) if as_col else None,
                 })
-                if "home_captain_id" in cols:
-                    hcap = safe_str(cols["home_captain_id"][i])
-                    if hcap:
-                        captain_obs.append((ext_id, "home", hcap))
-                if "away_captain_id" in cols:
-                    acap = safe_str(cols["away_captain_id"][i])
-                    if acap:
-                        captain_obs.append((ext_id, "away", acap))
-        written = _match_external_fixtures(conn, "fbref", rows, reep_index=reep_index)
+                for side in ("home", "away"):
+                    field = side + "_captain_id"
+                    if field in cols:
+                        rows[-1][field] = safe_str(cols[field][i])
+        consistent = _consistent_reports(rows)
+        written = _match_external_fixtures(conn, "fbref", rows, reep_index=reep_index, consistent=consistent)
+        captain_obs = [(key, side, captain) for key, row in consistent.items() for side in ("home", "away")
+                       if (captain := row.get(side + "_captain_id"))]
 
         # Side-strict Stage 0 FBref captain linking (PN-57 non-circularity + PN-61 captain/side ONLY + PN-55 protected!)
         if reep_index is not None and captain_obs:
@@ -5086,7 +5146,6 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
 
     if asset_name == "understat_metadata.parquet":
         meta_rows = []
-        stat_by_ext = {}
         for batch in pf.iter_batches(batch_size=BATCH_SIZE):
             cols = batch.to_pydict()
             n = batch.num_rows
@@ -5112,7 +5171,7 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
                     "home_score": safe_smallint(cols[hs_col][i]) if hs_col else None,
                     "away_score": safe_smallint(cols[as_col][i]) if as_col else None,
                 })
-                stat_by_ext[usid] = (
+                meta_rows[-1]["statistics"] = (
                     safe_real(cols["home_xg"][i]) if "home_xg" in cols else None,
                     safe_real(cols["away_xg"][i]) if "away_xg" in cols else None,
                     safe_smallint(cols["home_shots"][i]) if "home_shots" in cols else None,
@@ -5124,9 +5183,11 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
                     safe_real(cols["home_ppda"][i]) if "home_ppda" in cols else None,
                     safe_real(cols["away_ppda"][i]) if "away_ppda" in cols else None,
                 )
-        _match_external_fixtures(conn, "understat", meta_rows, reep_index=reep_index)
+        consistent = _consistent_reports(meta_rows)
+        _match_external_fixtures(conn, "understat", meta_rows, reep_index=reep_index, consistent=consistent)
         mmap = _external_match_map(conn, "understat")
-        rows = [(sid, vmid, usid, *vals) for usid, vals in stat_by_ext.items() if usid in mmap for vmid, sid, _, _ in [mmap[usid]]]
+        rows = [(sid, vmid, usid, *report["statistics"]) for usid, report in consistent.items()
+                if usid in mmap for vmid, sid, _, _ in [mmap[usid]]]
         with conn.transaction():
             written = _copy_upsert(
                 conn, "understat_match_stats",

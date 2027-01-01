@@ -83,6 +83,24 @@ test("D3 Cyprus 2025/26: the first six, the others, and the regular season", () 
   assert.deepEqual(tables[2].rows.slice(0, 2).map((r) => r.points), [61, 53]);
 });
 
+test("D5 Cyprus: a closed calendar needs every regular and group match", () => {
+  const games = season("cyprus-2025-26");
+  const holes = [];
+  for (const omitted of games) {
+    if (splitTables(CYPRUS, games.filter((m) => m !== omitted), TODAY)) holes.push(omitted.id);
+  }
+  assert.deepEqual(holes, []);
+});
+
+test("D3 Cyprus: an ongoing draw can be partial but cannot supply a missing regular result", () => {
+  const games = season("cyprus-2025-26").slice(0, -1).map((m) => ({ ...m, playoff: m.id >= 182 }));
+  const day = games.at(-1).day;
+  assert.deepEqual(splitTables(CYPRUS, games, day).map((t) => t.stage), ["playoffs", "playoffs", "regular"]);
+  const next = games[182];
+  const regular = games.find((m) => m.home.id === next.home.id && m.away.id === next.away.id);
+  assert.equal(splitTables(CYPRUS, games.filter((m) => m !== regular), day), null);
+});
+
 test("D4 New Zealand: the national championship, without the regional leagues nor the final", () => {
   const [table, ...others] = splitTables(NEW_ZEALAND, season("new-zealand-2026"), TODAY);
   assert.equal(others.length, 0);

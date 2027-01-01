@@ -27,6 +27,7 @@ from vega.pitchapi import PitchClient
 from vega.store import Store, StoreError, connect_local
 from vega.worker import (ENDED_FOR, ENDED_TIMES, HEALTHY_AFTER, PUBLISH_ENDED_AFTER, PUBLISH_EVERY, RECOMPUTE_AFTER, RECOMPUTE_PAST_AFTER, RECONNECT_FOR, RETRY_DAILY_AFTER, SideProcess, Worker, _stop_children, connect,
                             due_seasons, error_code, keep_running, main, prefer_as_oom_victim, publish, report, side_loop)
+from cli_signals import run_cli
 from template_base import fresh
 
 DSN = os.environ.get("VEGA_V2_WORKER_TEST_DSN")
@@ -319,7 +320,7 @@ class SideProcessTest(unittest.TestCase):
             return types.SimpleNamespace(closed=False, execute=lambda sql: types.SimpleNamespace(fetchone=lambda: (len(calls),)))
 
         worker = types.SimpleNamespace(conn=connection(), calc_conn=connection(), clock=lambda: datetime(2026, 12, 1, 12, tzinfo=timezone.utc), schedule_windows=False,
-                                       daily=lambda: calls.append("daily"), mirror=lambda: calls.append("mirror"))
+                                       daily=lambda *, stop: calls.append("daily"), mirror=lambda: calls.append("mirror"))
 
         def sleep(seconds):
             now[0] += seconds
@@ -851,7 +852,7 @@ class WorkerTest(unittest.TestCase):
              VALUES (901,901,%s,'vega','finished',900,901,2,2,'1971-01-01')""", (archive,))
         self.assertEqual(due_seasons(self.db, self.now), [])
 
-    def test_a_new_ranking_method_recomputes_the_season_in_progress(self):
+    def _ranking_seasons(self):
         from vega.breakout import MODEL_VERSION as BREAKOUT_VERSION
         from vega.power import METHOD_VERSION
 
@@ -870,6 +871,117 @@ class WorkerTest(unittest.TestCase):
             x("INSERT INTO agg.power_runs(kind,season_id,method_version,status,linked_leagues) VALUES ('players',%s,%s,'published',0)", (s, METHOD_VERSION))
             # Its breakouts were looked for with that ranking (088): the season is not due for them either.
             x("INSERT INTO agg.breakout_runs(season_id,version,candidates,flagged) VALUES (%s,%s,0,0)", (s, BREAKOUT_VERSION))
+        return noon, season, older
+
+    def test_daily_ranking_boundary_is_utc_in_every_database_session(self):
+        noon, season, _ = self._ranking_seasons()
+        with self.db.transaction():
+            self.db.execute("SET LOCAL TIME ZONE 'Asia/Tokyo'")
+            for hour, expected in ((14, []), (23, [season])):
+                last = noon.replace(hour=hour, minute=40)
+                self.db.execute("UPDATE agg.calc_runs SET started_at=%s, finished_at=%s", (last, last))
+                self.assertEqual(due_seasons(self.db, last + timedelta(minutes=21)), expected)
+
+    def test_a_league_switch_invalidates_the_ranking_even_at_the_same_count(self):
+        from vega.power import METHOD_VERSION
+
+        noon, season, _ = self._ranking_seasons()
+        x = self.db.execute
+        x("INSERT INTO core.competitions(id,name) VALUES (901,'Other')")
+        run = x("INSERT INTO agg.power_runs(kind,method_version,status) VALUES ('elo',%s,'published') RETURNING id",
+                (METHOD_VERSION,)).fetchone()[0]
+        x("""INSERT INTO agg.league_levels(competition_id,entry_level,level,teams,links,linked,run_id)
+             VALUES (900,1500,1500,2,12,true,%s), (901,1500,1500,2,0,false,%s)""", (run, run))
+        # A count from before membership was recorded cannot establish that the ranking is still current.
+        x("UPDATE agg.power_runs SET linked_leagues=1 WHERE kind='players'")
+        self.assertEqual(due_seasons(self.db, noon), [season])
+        x("UPDATE agg.power_runs SET linked_league_ids=ARRAY[900] WHERE kind='players'")
+        self.assertEqual(due_seasons(self.db, noon), [])
+        x("UPDATE agg.league_levels SET linked=NOT linked")
+        self.assertEqual(due_seasons(self.db, noon), [season])
+        self.assertEqual(due_seasons(self.db, noon), [season])
+        x("UPDATE agg.power_runs SET linked_league_ids=ARRAY[901] WHERE kind='players'")
+        self.assertEqual(due_seasons(self.db, noon), [])
+
+    def _assert_training_probe(self, call, expected, table):
+        query, params = call.args
+        diff = f"""WITH expected AS (SELECT %(wanted)s), actual AS ({query})
+                   (TABLE expected EXCEPT ALL TABLE actual) UNION ALL (TABLE actual EXCEPT ALL TABLE expected)"""
+        self.assertEqual(self.db.execute(diff, {**params, "wanted": expected}).fetchall(), [])
+        plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, params).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"], 0)
+        nodes = [plan]
+        for node in nodes:
+            nodes.extend(node.get("Plans", []))
+        scans = [n for n in nodes if n.get("Relation Name", "").startswith(table) and n["Actual Loops"]]
+        self.assertTrue(scans)
+        for scan in scans:
+            self.assertLessEqual(scan["Actual Rows"], 2)
+        self.assertFalse(any(n["Node Type"] == "ModifyTable" for n in nodes))
+
+    def test_xg_fit_threshold_needs_usable_shots_and_both_outcomes(self):
+        from vega import xg
+
+        noon, season, older = self._ranking_seasons()
+        x = self.db.execute
+        with unittest.mock.patch.object(xg, "MIN_FIT", 2):
+            x("""INSERT INTO core.shots(season_id, match_id, shot_no, x, y, outcome)
+                 VALUES (%s,900,1,95,34,'goal'), (%s,901,1,95,34,'goal')""", (season, older))
+            self.assertEqual(due_seasons(self.db, noon), [])
+            x("UPDATE core.shots SET outcome='miss' WHERE match_id=901 AND season_id=%s", (older,))
+            seen = unittest.mock.Mock(wraps=self.db)
+            self.assertEqual(due_seasons(seen, noon), [season])
+            self._assert_training_probe(seen.execute.call_args, season, "shots")
+            x("UPDATE core.shots SET situation='penalty' WHERE match_id=901 AND season_id=%s", (older,))
+            self.assertEqual(due_seasons(self.db, noon), [])
+            x("UPDATE core.shots SET situation=NULL WHERE match_id=901 AND season_id=%s", (older,))
+            x("UPDATE core.shots SET x=0,y=0 WHERE match_id=900 AND season_id=%s", (season,))
+            self.assertEqual(due_seasons(self.db, noon), [])
+
+    def _training_elos(self, run, matches):
+        self.db.execute("""INSERT INTO agg.team_elo(match_id,team_id,season_id,elo_before,elo_after,expected,result,run_id)
+                           SELECT m.id,t.id,m.season_id,1500,1500,0.5,0.5,%s FROM core.matches m
+                           CROSS JOIN LATERAL (VALUES (m.home_team_id), (m.away_team_id)) t(id)
+                           WHERE m.id=ANY(%s)""", (run, matches))
+
+    def test_inplay_fit_threshold_counts_eligible_matches_including_scoreless_ones(self):
+        from vega import inplay
+        from vega.power import METHOD_VERSION
+
+        noon, season, _ = self._ranking_seasons()
+        x = self.db.execute
+        run = x("INSERT INTO agg.power_runs(kind,method_version,status) VALUES ('elo',%s,'published') RETURNING id",
+                (METHOD_VERSION,)).fetchone()[0]
+        x("""INSERT INTO agg.forecast_models(version,matches,home_base,home_slope,away_base,away_slope,rho,strength_spread,simulations)
+             VALUES ('forecast-v1',1000,0.2,0.9,0.3,0.9,0,90,1000)""")
+        self._training_elos(run, [900])
+        with unittest.mock.patch.object(inplay, "MIN_FIT", 2):
+            x("UPDATE core.matches SET home_score=3 WHERE id=900")
+            x("""INSERT INTO core.match_events(season_id,match_id,team_id,seq,event_type,minute)
+                 SELECT %s,900,900,g,'goal',10*g FROM generate_series(1,3) g""", (season,))
+            self.assertEqual(due_seasons(self.db, noon), [])  # three goals are still only one match
+            self._training_elos(run, [901])
+            self.assertEqual(due_seasons(self.db, noon), [])  # the older score has no matching event
+            x("UPDATE core.matches SET home_score=0 WHERE id=901")
+            x("UPDATE core.matches SET home_score=1 WHERE id=900")
+            x("DELETE FROM core.match_events WHERE season_id=%s AND match_id=900 AND seq>1", (season,))
+            seen = unittest.mock.Mock(wraps=self.db)
+            self.assertTrue(inplay.first_fit_ready(seen))
+            self._assert_training_probe(seen.execute.call_args, True, "match_events")
+            self.assertEqual(due_seasons(self.db, noon), [season])
+            x("UPDATE core.competitions SET kind='cup' WHERE id=900")
+            self.assertEqual(due_seasons(self.db, noon), [])
+            x("UPDATE core.competitions SET kind='league' WHERE id=900")
+            x("UPDATE core.matches SET home_score=0 WHERE id=900")
+            x("DELETE FROM core.match_events WHERE season_id=%s AND match_id=900", (season,))
+            self.assertEqual(due_seasons(self.db, noon), [])
+
+    def test_a_new_ranking_method_recomputes_the_season_in_progress(self):
+        from vega.breakout import MODEL_VERSION as BREAKOUT_VERSION
+        from vega.power import METHOD_VERSION
+
+        noon, season, older = self._ranking_seasons()
+        x = self.db.execute
         self.assertEqual(due_seasons(self.db, noon), [])  # computed today, by the method of today
         # Both rankings come from another version: the season in progress is due, the one long over waits for its matches to change.
         x("UPDATE agg.power_runs SET method_version='power-ranking-v0' WHERE kind='players'")
@@ -889,7 +1001,7 @@ class WorkerTest(unittest.TestCase):
         run = x("INSERT INTO agg.power_runs(kind,method_version,status) VALUES ('elo',%s,'published') RETURNING id", (METHOD_VERSION,)).fetchone()[0]
         x("INSERT INTO agg.league_levels(competition_id,entry_level,level,teams,links,linked,run_id) VALUES (900,1500,1500,2,12,true,%s)", (run,))
         self.assertEqual(due_seasons(self.db, noon), [season])
-        x("UPDATE agg.power_runs SET linked_leagues=1 WHERE kind='players' AND season_id=%s", (season,))
+        x("UPDATE agg.power_runs SET linked_leagues=1,linked_league_ids=ARRAY[900] WHERE kind='players' AND season_id=%s", (season,))
         self.assertEqual(due_seasons(self.db, noon), [])
         # A match still to play and no forecast of the season's matches: due; forecast, it is not.
         x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,match_date,kickoff_at,updated_at)
@@ -904,8 +1016,13 @@ class WorkerTest(unittest.TestCase):
         x("INSERT INTO core.shots(season_id,match_id,shot_no,x,y,outcome) SELECT season_id, id, 1, 95, 34, 'miss' FROM core.matches WHERE id=910")
         self.assertEqual(due_seasons(self.db, noon), [])  # one shot is no base to fit a model on
         terms = "intercept,angle,distance,distance_sq,angle_distance,header,other_body,from_corner,set_piece,fast_break,free_kick,throw_in,individual_play,header_distance"
-        fitted = x(f"INSERT INTO agg.xg_models(version,shots,goals,{terms}) VALUES ('xg-v1',1000,100,{','.join(['0'] * 14)}) RETURNING id").fetchone()[0]
+        from vega import xg
+        fitted = x(f"INSERT INTO agg.xg_models(version,shots,goals,{terms}) VALUES (%s,1000,100,{','.join(['0'] * 14)}) RETURNING id",
+                   (xg.MODEL_VERSION,)).fetchone()[0]
         self.assertEqual(due_seasons(self.db, noon), [season])
+        x("UPDATE core.shots SET x=0,y=0 WHERE season_id=%s AND match_id=910", (season,))
+        self.assertEqual(due_seasons(self.db, noon), [])
+        x("UPDATE core.shots SET x=95,y=34 WHERE season_id=%s AND match_id=910", (season,))
         x("INSERT INTO agg.shot_xg(season_id,match_id,shot_no,xg,model_id) VALUES (%s,910,1,0.1,%s)", (season, fitted))
         self.assertEqual(due_seasons(self.db, noon), [])
         # Enough players for the profile axes and no vector yet: due; with the season's model row, not.
@@ -932,7 +1049,8 @@ class WorkerTest(unittest.TestCase):
              VALUES (911,900,%s,'pitchapi','finished',900,901,1,0,%s,%s,%s)""", (season, (noon - timedelta(days=3)).date(), noon - timedelta(days=3), noon - timedelta(days=9)))
         x("INSERT INTO core.match_events(season_id,match_id,team_id,seq,event_type,minute) VALUES (%s,911,900,1,'goal',30)", (season,))
         self.assertEqual(due_seasons(self.db, noon), [])  # one goal event is no base to fit on
-        floor, inplay.MIN_FIT = inplay.MIN_FIT, 0
+        self._training_elos(run, [911])
+        floor, inplay.MIN_FIT = inplay.MIN_FIT, 1
         try:
             self.assertEqual(due_seasons(self.db, noon), [season])
             x("""INSERT INTO agg.inplay_models(version,matches,goals,red_matches,q1,q2,q3,q4,q5,q6,after_90,down,up)
@@ -1030,6 +1148,35 @@ class WorkerTest(unittest.TestCase):
             self.assertLessEqual(before, cutoff)
             self.assertLessEqual(cutoff, self.db.execute("SELECT clock_timestamp()").fetchone()[0])
             refresh.assert_called_once_with(self.db, season, elo=False, global_models=False, started_at=cutoff)
+
+    def test_incomplete_daily_pass_does_not_consume_a_past_season(self):
+        from vega import forecast
+
+        season = self.due_season()
+        with unittest.mock.patch.object(forecast, "refresh", side_effect=RuntimeError("forecast interrupted")):
+            with self.assertRaisesRegex(RuntimeError, "forecast interrupted"):
+                models.refresh_daily(self.db, season, global_models=False)
+        self.assertEqual(due_seasons(self.db, self.now), [season])
+        models.refresh_daily(self.db, season, global_models=False)
+        self.assertEqual(due_seasons(self.db, self.now), [])
+
+    def test_daily_retry_survives_a_restart_and_the_loss_of_the_original_trigger(self):
+        from vega import forecast
+        from vega.worker import daily_work_due
+
+        season = self.due_season()
+        with unittest.mock.patch.object(forecast, "refresh", side_effect=RuntimeError) as fail:
+            self.assertEqual(self.worker.daily(), [season])
+            fail.assert_called_once_with(self.db, season)
+        # Corrections can remove the condition that made the first attempt due.
+        self.db.execute("UPDATE core.matches SET status='canceled', home_score=NULL, away_score=NULL WHERE id=900")
+        restarted = Worker(Store(self.db), self.worker.client, clock=lambda: self.now)
+        probe = lambda: daily_work_due(self.db, self.db, self.now, check_sources=False)
+        self.assertNotIn("due_seasons", probe())
+        self.now += RETRY_DAILY_AFTER
+        self.assertIn("due_seasons", probe())
+        self.assertEqual(restarted.daily(), [season])
+        self.assertNotIn("due_seasons", probe())
 
     def test_a_failing_model_waits_an_hour_instead_of_every_round(self):
         season = self.due_season()
@@ -1536,8 +1683,8 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual(self.db.execute("SELECT home_score, away_score FROM core.matches WHERE id=%s", (mid,)).fetchone(), (2, 1))
         # A previous live response is not proof of a confirmed final score.
         self.db.execute("DELETE FROM ops.independent_fixture_results WHERE match_key=%s", (key,))
-        late = {"id": key, "status": "finished", "away_score": 2}
-        self.assertEqual(self.worker._defer_to_summary([late]), [late])
+        calendar()
+        self.assertEqual(self.db.execute("SELECT home_score, away_score FROM core.matches WHERE id=%s", (mid,)).fetchone(), (2, 0))
 
     def test_match_lifecycle_from_calendar_to_correction(self):
         start = self.now
@@ -3334,7 +3481,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
                 patch.object(jobs, "connect", return_value=MagicMock()), patch.object(jobs, "keep_running", recover), \
                 patch.object(Worker, "run", run), contextlib.redirect_stdout(io.StringIO()) as console:
             path = Path(folder) / "report.md"
-            self.assertEqual(main(["--report", str(path), "--max-jobs", "3"]), 0)
+            self.assertEqual(run_cli(main, ["--report", str(path), "--max-jobs", "3"]), 0)
             report = path.read_text()
         self.assertIn("Jobs run: 3", report)
         self.assertIn("| summary | ok | 3 |", report)
@@ -3437,10 +3584,45 @@ class W11WorkerDispatchTest(unittest.TestCase):
              patch.object(worker_mod, "connect", side_effect=lambda d: (opened.append(d), FakeConn())[1]):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                rc = worker_mod.main(["--side-work", "once", "--calc-work", "off"])
+                rc = run_cli(worker_mod.main, ["--side-work", "once", "--calc-work", "off"])
         self.assertEqual(rc, 0)
         self.assertEqual(opened, [env["V2_DATABASE_URL"]], "locked --side-work once must not open calc_conn")
         self.assertIn("skipped=locked", out.getvalue())
+
+    def test_dispatcher_retries_only_the_lost_temporary_calculator(self):
+        from vega.worker import EcsDailyDispatcher
+
+        for temporary, calculator_lost, worker_lost in ((True, True, False), (True, False, False),
+                                                         (True, True, True), (False, True, False)):
+            with self.subTest(temporary=temporary, calculator_lost=calculator_lost, worker_lost=worker_lost):
+                primary, calc = unittest.mock.Mock(closed=False), unittest.mock.Mock(closed=False)
+                primary.execute.return_value.fetchone.return_value = (1,)
+
+                @contextlib.contextmanager
+                def scoped():
+                    try:
+                        yield calc
+                    finally:
+                        if temporary:
+                            calc.close()
+                            calc.closed = True
+
+                def fail(conn, calculator, now, **kwargs):
+                    conn.closed, calculator.closed = worker_lost, calculator_lost
+                    raise psycopg.OperationalError("daily readiness query failed")
+
+                worker = types.SimpleNamespace(conn=primary, _calc_conn=None if temporary else calc,
+                                               _scoped_calc_conn=scoped, clock=lambda: datetime.now(timezone.utc))
+                dispatch = EcsDailyDispatcher(cluster="test", task_definition="daily", subnets=[], security_groups=[],
+                                              ecs_client=unittest.mock.Mock(), due_check=fail)
+                if temporary and calculator_lost and not worker_lost:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(dispatch.tick(worker), "error")
+                    self.assertEqual(dispatch.tick(worker), "backoff")
+                else:
+                    with self.assertRaises(psycopg.OperationalError):
+                        dispatch.tick(worker)
+                self.assertEqual(calc.close.call_count, int(temporary))
 
     def test_W11_ecs_dispatcher_dedup_launch_backoff_and_metrics(self):
         from vega import worker as worker_mod
@@ -3724,7 +3906,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
              patch.object(worker_mod, "connect", side_effect=lambda d: FakeConn()), \
              patch.object(worker_mod, "SideProcess", FakeSideProcess), \
              patch.object(worker_mod.Worker, "run", fake_run):
-            rc = worker_mod.main(["--side-work", "ecs"])
+            rc = run_cli(worker_mod.main, ["--side-work", "ecs"])
         self.assertEqual(rc, 0)
         self.assertEqual(len(spawned), 1)
         cmd, kw = spawned[0]
@@ -3740,7 +3922,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
              patch.object(worker_mod.media, "downloader") as downloader, \
              patch.object(worker_mod.media, "s3_writer") as writer, \
              patch.object(worker_mod.Worker, "run", fake_run):
-            self.assertEqual(worker_mod.main(["--side-work", "off"]), 0)
+            self.assertEqual(run_cli(worker_mod.main, ["--side-work", "off"]), 0)
         self.assertIsNone(captured_workers[-1].media_io)
         downloader.assert_not_called()
         writer.assert_not_called()
@@ -3763,7 +3945,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
              patch.object(worker_mod, "media_loop", side_effect=lambda w, **kw: loop_workers.append(w)):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                rc = worker_mod.main(["--side-work", "media"])
+                rc = run_cli(worker_mod.main, ["--side-work", "media"])
         self.assertEqual(rc, 0)
         self.assertEqual(opened, [env_media["V2_DATABASE_URL"]], "--side-work media must NOT open calc_conn")
         self.assertEqual(oom_called, [True])
@@ -3973,7 +4155,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True), \
              patch.object(worker_mod, "connect", side_effect=lambda d: (opened_bf.append(d), FakeConn())[1]), \
              patch.object(worker_mod.Worker, "run", return_value=0):
-            rc = worker_mod.main(["--lanes", "backfill", "--calc-work", "off"])
+            rc = run_cli(worker_mod.main, ["--lanes", "backfill", "--calc-work", "off"])
         self.assertEqual(rc, 0)
         self.assertEqual(opened_bf, [env["V2_DATABASE_URL"]], "F11: backfill --calc-work off must NOT open calc_conn")
 
@@ -3982,7 +4164,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True), \
              patch.object(worker_mod, "connect", side_effect=lambda d: (opened_off.append(d), FakeConn())[1]), \
              patch.object(worker_mod.Worker, "run", return_value=0):
-            rc = worker_mod.main(["--lanes", "score", "--side-work", "off", "--calc-work", "off"])
+            rc = run_cli(worker_mod.main, ["--lanes", "score", "--side-work", "off", "--calc-work", "off"])
         self.assertEqual(rc, 0)
         self.assertEqual(opened_off, [env["V2_DATABASE_URL"]], "F11: --side-work off --calc-work off must NOT open calc_conn")
 
@@ -3992,7 +4174,7 @@ class W11WorkerDispatchTest(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True), \
              patch.object(worker_mod, "connect", side_effect=lambda d: (opened_daily.append(d), FakeConn())[1]), \
              patch.object(worker_mod, "run_daily_once", return_value="ok"):
-            rc = worker_mod.main(["--lanes", "score,details,reference", "--side-work", "once", "--calc-work", "off", "--transfermarkt", "off"])
+            rc = run_cli(worker_mod.main, ["--lanes", "score,details,reference", "--side-work", "once", "--calc-work", "off", "--transfermarkt", "off"])
         self.assertEqual(rc, 0)
         self.assertEqual(opened_daily, [env["V2_DATABASE_URL"], env["V2_CALC_DATABASE_URL"]], "unlocked DailyTask still needs calc_conn for daily() agg writes")
 

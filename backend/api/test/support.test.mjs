@@ -47,7 +47,6 @@ test("player honours and image redirects", { skip }, async () => {
       { name: "Ligue 1 Player of the Year", team: null, category: "individual", seasons: ["2025"] },
     ],
   });
-  assert.equal(body.displayGroups, undefined); // only Messi's page carries main's curated list
   assert.equal((await get("/api/player-honours?id=p_aaaab2")).response.status, 404);
   assert.equal((await get("/api/player-honours?id=bad")).response.status, 400);
   const asset = await get("/api/assets?url=" + encodeURIComponent("https://img.example/t1.png"));

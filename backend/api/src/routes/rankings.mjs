@@ -40,7 +40,7 @@
  * GET /api/forecasts/swap?season=&out=&in= — what a club's league results would become if
  * the player `in` played in the place of its player `out` (vega/lineup.py, 090): the gap
  * between their own rates, the Elo points it is worth and the expected points per match.
- * An estimate, for two outfield players of the same role.
+ * The two players must share a role and have enough minutes. Both keepers must be measured.
  * With candidates= instead of in=, up to 20 comma-separated players for Recruter.
  * One estimate or reason per id, in order (null for a missing swap), and their prices and dates of birth.
  * GET /api/rankings/breakouts?season= — the season's breakouts: players below the ranking's
@@ -53,10 +53,10 @@
  * keeps its tenth; `gradeExact` is the visible, finite grade read from the same SQL row.
  *
  * GET /api/rankings/level?season=&universe=&position=&limit=&page= — the players' level of a
- * season (Score Agonetic v9, vega/level.py, docs/calculs/10-score-vega-v9): how many Elo points a
- * club gains with the player, `own` (what he does at his positions and how often he starts)
- * and `club` (the level he plays at), and the score out of 100 on the level's curve. Read
- * beside the power ranking, which it does not change. `position` is one of nine: a winger
+ * season. Score Agonetic uses the method published by vega/level.py and vega/power.py
+ * (score-vega-v11.1). The power ranking reuses that score and rank while preserving
+ * own_total for lineup models. The level combines `own` (individual contribution) and
+ * `club` (club context) in Elo points, with a score out of 100. Of the nine positions, a winger
  * of the power ranking is a winger, an attacking midfielder or a wide midfielder. A rank is
  * provisional under the minutes bar, in a league whose level is not measured, or (v9.1) for a
  * keeper without goals prevented on half his minutes in goal (`provisionalReason`).
@@ -64,18 +64,18 @@
  * each position he played: judged (its share, value and talents by block, in standard
  * deviations) or not (too few minutes over two seasons).
  *
- * GET /api/rankings/award?season=&limit=&page= — the Ballon d'Or race on the level (vega/award.py,
- * FAILURE_MODES §60, docs/calculs/10-score-vega-v9/04): the ranked players in their order, 30 a page
- * by default (200 at most), each with his score and the raw parts it is made of: `individual` and
- * `level` in Elo points, `collective` in honour points, `fairPlay` in card points per 90 (negative).
- * Read beside the power ranking's race, which it does not change.
+ * GET /api/rankings/award?season=&limit=&page= — the Ballon d'Or race uses its own method
+ * (vega/award.py, vega-award-v3.1). A page lists 30 players by default (200 at most), each
+ * with his score and the raw parts it is made of. `individual` and `level` are in Elo points,
+ * `collective` in honour points and `fairPlay` in card points per 90 (negative).
  * GET /api/rankings/award/player?season=&player= — one player's race: his parts and their z, his
  * card points and covered minutes, his rank or the reason he is out of the race, and his honours.
  */
 import { reject, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
-import { KEPT_PLAN } from "../publication.mjs";
-import { SETTLING_TTL } from "./matches.mjs";
+import { confirmedEvents, GOAL_READS } from "../confirmed-goals.mjs";
+import { KEPT_PLAN, seasonPlan } from "../publication.mjs";
+import { finalPenalties, SETTLING_TTL } from "./matches.mjs";
 import { rates as inplayRates, regulationMinute, scoreGrid, timeline as inplayTimeline } from "../../../../dashboard/shared/inplay.js";
 import { ownRate, replace as replacePlayer } from "../lineup.mjs";
 
@@ -113,11 +113,11 @@ const READS = {
     "api.cup_stage_odds", "api.cup_round_opponents", "api.power_clubs", "api.cup_team_groups"],
   "/api/forecasts/live": ["api.match_strengths", "api.forecast_models", "api.inplay_models", "api.match_inplay_events", "api.match_clocks",
     "api.match_lineup_forecasts", "api.match_forecasts", "api.match_forecast_terms", "api.match_forecast_log",
-    "api.match_event_rows", "api.match_shots", ID],
+    ...GOAL_READS, ID],
   "/api/forecasts/swap": ["api.forecast_models", "api.lineup_models", "api.player_own_totals", "api.power_clubs", "api.team_league_matches",
-    "api.league_level_seasons", "api.league_levels", SEASON, ID],
+    "api.home_match_dates", "api.league_level_seasons", "api.league_levels", SEASON, ID],
   "/api/rankings/associations": ["api.ranking_editions", "api.ranking_entries", "api.ranking_season_points"],
-  "/api/rankings/club": ["api.club_links", "api.ranking_editions", "api.ranking_entries"],
+  "/api/rankings/club": ["api.club_links", "api.ranking_editions", "api.ranking_entries", ID],
 };
 const LONG_RANKING_PATHS = new Set([
   "/api/rankings/power",
@@ -138,8 +138,7 @@ export const RANKING_SPECS = Object.fromEntries(
 );
 
 // Publication-keyed bounded LRU cache for levelRanking & awardRanking total counts (OPT-5C).
-// Every hit is validated against the page query's live (version, computedAt) tuple, so a new
-// publication invalidates the cached total atomically on the very first request.
+// Only reuse a total for pages from the same run, version and publication time.
 const RANKING_COUNT_CACHE_MAX = 512;
 const rankingCountCache = new Map();
 function getCachedTotal(key) {
@@ -259,15 +258,12 @@ export function provisionalReason(r) {
 
 /**
  * A club's or a league's score out of 100: its expected score (a draw counting half) on
- * neutral ground against the scale's reference, the mean level of the measured men's top
- * divisions (every men's league while none is measured). The Elo's own form: 50 at the
- * reference, 76 at 200 points above it, 91 at 400.
+ * neutral ground against a fixed 1500 Elo opponent. 50 at the reference, 76 at 200 points above it, 91 at 400.
  */
 export const FIXED_ELO_ANCHOR = 1500;
 export const outOf100 = (elo, reference = FIXED_ELO_ANCHOR) =>
   (elo == null || reference == null ? null : round(100 / (1 + 10 ** (-(elo - reference) / 400)), 1));
 export const REFERENCE_LEVEL_SQL = `SELECT ${FIXED_ELO_ANCHOR}.0::float8 AS level`;
-const REFERENCE_LEVEL = REFERENCE_LEVEL_SQL;
 
 export const formatClubPower = (r, reference = FIXED_ELO_ANCHOR) => ({
   rank: r.rank, score: outOf100(r.elo, reference), elo: round(r.elo, 1), eloChange: round(r.elo_change, 1), matches: r.matches, ...clubSeason(r),
@@ -298,7 +294,7 @@ async function leagueLevels(read, params) {
          'competition_key', s.competition_key, 'season', s.season, 'level', s.level, 'teams', s.teams
        ) ORDER BY s.competition_key, s.season_id)
          FROM api.league_level_seasons s), '[]'::json) AS seasons,
-       (${REFERENCE_LEVEL}) AS reference`,
+       (${REFERENCE_LEVEL_SQL}) AS reference`,
   );
   if (!rows.length) reject(404, "Donnée indisponible.");
   const history = new Map();
@@ -442,10 +438,15 @@ export function consensusOdds(rows) {
   return { home: round(h / total, 4), draw: round(d / total, 4), away: round(a / total, 4) };
 }
 
+function requestedId(params, key, pattern) {
+  validateParams(params, [key]);
+  const id = params.get(key);
+  if (!pattern.test(id || "")) reject(400, "Paramètre invalide.");
+  return id;
+}
+
 async function matchOdds(read, params, now) {
-  validateParams(params, ["match"]);
-  const id = params.get("match");
-  if (!MATCH.test(id || "")) reject(400, "Paramètre invalide.");
+  const id = requestedId(params, "match", MATCH);
   const [{ rows, forecast: f }] = await read(
     `WITH k AS MATERIALIZED (SELECT api.internal_id('match',$1) AS match_key)
      SELECT
@@ -664,8 +665,7 @@ async function liveProbability(read, id, s) {
     const end = points.at(-1), [h, a] = end.score;
     Object.assign(end, { home: h > a ? 1 : 0, draw: h === a ? 1 : 0, away: h < a ? 1 : 0 });
   }
-  const shootOut = finished && (s.home_penalty_score ?? null) !== null && (s.away_penalty_score ?? null) !== null
-    ? [s.home_penalty_score, s.away_penalty_score] : null;
+  const shootOut = finished ? finalPenalties(s.home_penalty_score, s.away_penalty_score) : null;
   return {
     match: id, status: s.status,
     // Four decimals: the site draws a live match's minutes from them (shared/inplay.js).
@@ -680,12 +680,18 @@ async function liveProbability(read, id, s) {
   };
 }
 
+async function confirmedForecastRows(read, rows) {
+  const corrected = await confirmedEvents(read, rows.map(s => ({
+    season_id: s.season_id, match_id: s.match_key, status: s.status,
+    score_home: s.home_score, score_away: s.away_score, events: s.events,
+  })));
+  return rows.map(s => corrected.has(s.match_key) ? { ...s, events: corrected.get(s.match_key) } : s);
+}
+
 async function liveForecasts(read, params) {
   if (!params.has("matches")) {
-    validateParams(params, ["match"]);
-    const id = params.get("match");
-    if (!MATCH.test(id || "")) reject(400, "Paramètre invalide.");
-    const [row] = await read(LIVE_SQL, [id], KEPT_PLAN);
+    const id = requestedId(params, "match", MATCH);
+    const [row] = await confirmedForecastRows(read, await read(LIVE_SQL, [id], KEPT_PLAN));
     const value = await liveProbability(read, id, row);
     if (!value) reject(404, "Donnée indisponible.");
     return { value, ttl: value.status === "finished" ? 60 : SETTLING_TTL };
@@ -694,7 +700,8 @@ async function liveForecasts(read, params) {
   const ids = params.get("matches").split(",");
   if (ids.length < 2 || ids.length > 16 || ids.some((id) => !MATCH.test(id)) || new Set(ids).size !== ids.length)
     reject(400, "Paramètre invalide.");
-  const rows = new Map((await read(LIVE_GROUP_SQL, [ids])).map((row) => [row.requested, row]));
+  const forecasts = await confirmedForecastRows(read, await read(LIVE_GROUP_SQL, [ids]));
+  const rows = new Map(forecasts.map((row) => [row.requested, row]));
   const matches = {};
   // The feed may be ahead of the base. Keep the shorter freshness for any group still settling.
   let ttl = 60;
@@ -721,8 +728,7 @@ export const swapReason = (leaving, coming) =>
 /**
  * What a club's league results would become if `in` played in the place of `out`
  * (src/lineup.mjs). The club and the role are `out`'s of the season; a rate is read on the
- * season and the one before. Without an estimate, `reason` says why: the two roles differ,
- * a goalkeeper (no effect of a goalkeeper's rate could be measured), or too few minutes.
+ * season and the one before. Without an estimate, `reason` says why (see swapReason).
  */
 async function swap(read, params) {
   validateParams(params, ["season", "out", "in"]);
@@ -742,14 +748,14 @@ async function swapCandidates(read, params) {
       ids.some((id) => !PLAYER.test(id) || id === out)) reject(400, "Paramètre invalide.");
   const players = await read(
     `WITH wanted AS MATERIALIZED (
-       SELECT id, api.internal_id('player',id) AS player_key FROM unnest($2::text[]) u(id)
+       SELECT pos, id, api.internal_id('player',id) AS player_key FROM unnest($2::text[]) WITH ORDINALITY AS u(id,pos)
      )
      SELECT ${SEASON_KEY} AS season_id, w.id, w.player_key, p.player_id, p.birth_date, p.market_value_eur
      FROM wanted w LEFT JOIN LATERAL (
        SELECT player_id, birth_date, market_value_eur FROM api.player_profiles
-       WHERE w.id <> $3 AND player_id=w.player_key LIMIT 1
-     ) p ON true`,
-    [season, [out, ...ids], out],
+       WHERE w.pos > 1 AND player_id=w.player_key LIMIT 1
+     ) p ON true ORDER BY w.pos`,
+    [season, [out, ...ids]],
   );
   const answers = await swapAnswers(read, season, out, ids, players);
   return {
@@ -766,34 +772,34 @@ async function swapCandidates(read, params) {
 async function swapAnswers(read, season, out, ids, players) {
   // One lookup per distinct key. Without OFFSET 0 the planner can join all players
   // to the shortlist. A repeat or two aliases must not double the player's totals.
-  const source = players
-    ? `unnest($2::integer[]) k(id) CROSS JOIN LATERAL (
-         SELECT * FROM api.player_own_totals
-         WHERE player_key=k.id AND season_id IN ($1::smallint, $1::smallint-1) OFFSET 0
-       ) o`
-    : `api.player_own_totals o
-       WHERE o.season_id IN ((SELECT season_id FROM s), (SELECT season_id FROM s)-1)
-         AND o.player_key IN (api.internal_id('player',$2), api.internal_id('player',$3))`;
-  const [{ forecast, model, rows }] = await read(
-    `WITH s AS MATERIALIZED (SELECT ${players ? "$1::smallint" : SEASON_KEY} AS season_id)
-     SELECT
+  const [{ forecast, model, rows, keys }] = await read(
+    `WITH s AS MATERIALIZED (
+       SELECT ${players ? "$1::smallint" : SEASON_KEY} AS season_id,
+              ${players ? "$2::integer[]" : "ARRAY[api.internal_id('player',$2),api.internal_id('player',$3)]"} AS keys
+     )
+     SELECT s.keys,
        (SELECT row_to_json(f) FROM (SELECT * FROM api.forecast_models ORDER BY fitted_at DESC, id DESC LIMIT 1) f) AS forecast,
        (SELECT row_to_json(m) FROM (SELECT * FROM api.lineup_models ORDER BY fitted_at DESC, id DESC LIMIT 1) m) AS model,
        coalesce((SELECT json_agg(row_to_json(p))
-         FROM (SELECT o.*, o.season_id=(SELECT season_id FROM s) AS present
-               FROM ${source}) p), '[]'::json) AS rows`,
-    players ? [players[0].season_id, [...new Set(players.map((p) => p.player_key))]] : [season, out, ids[0]],
+         FROM (SELECT o.*, o.season_id=s.season_id AS present
+               FROM (SELECT DISTINCT unnest(s.keys) AS id) k
+               CROSS JOIN LATERAL (
+                 SELECT * FROM api.player_own_totals
+                 WHERE player_key=k.id AND season_id IN (s.season_id, s.season_id-1) OFFSET 0
+               ) o) p), '[]'::json) AS rows FROM s`,
+    players ? [players[0].season_id, players.map((p) => p.player_key)] : [season, out, ids[0]],
   );
-  const player = (id) => {
-    const own = rows.filter((r) => r.player_id === id && r.own_total !== null), now = own.find((r) => r.present);
+  const player = (id, key) => {
+    const own = rows.filter((r) => r.player_key === key && r.own_total !== null), now = own.find((r) => r.present);
     if (!now) return null;
     const total = own.reduce((sum, r) => sum + r.own_total, 0), minutes = own.reduce((sum, r) => sum + r.minutes, 0);
     // Keep swap on the exact ownRate scale that lineup.py fits elo_per_unit against (never mix v10_own Elo scale).
-    return { ...now, minutes, measured: now.v10_measured ?? false, rate: ownRate(total, minutes) };
+    return { ...now, player_id: id, minutes, measured: now.v10_measured ?? false, rate: ownRate(total, minutes) };
   };
-  const leaving = player(out);
+  const leaving = player(out, keys[0]);
   if (!forecast || !model || !leaving || leaving.team_key === null) return ids.map(() => null);
-  const incoming = ids.map(player);
+  // A retired ID for the outgoing player has no estimate. Keep the rest of the shortlist in order.
+  const incoming = ids.map((id, i) => keys[i + 1] === keys[0] ? null : player(id, keys[i + 1]));
   const needsClub = incoming.some((p) => p && !swapReason(leaving, p));
   const clubInfo = needsClub ? await swapClub(read, leaving) : null;
   return incoming.map((coming) => coming && swapAnswer(season, forecast, model, leaving, coming, clubInfo));
@@ -801,10 +807,13 @@ async function swapAnswers(read, season, out, ids, players) {
 
 async function swapClub(read, leaving) {
   const [clubInfo] = await read(
-    `WITH lg AS MATERIALIZED (
+    `WITH canceled AS MATERIALIZED (
+       SELECT match_id FROM api.home_match_dates WHERE season_id=$1::smallint AND status='canceled'
+     ), fixtures AS NOT MATERIALIZED (
+       SELECT * FROM api.team_league_matches WHERE season_id=$1::smallint AND match_key NOT IN (SELECT match_id FROM canceled)
+     ), lg AS MATERIALIZED (
        SELECT competition_key, count(*)::int AS matches
-       FROM api.team_league_matches
-       WHERE season_id=$1 AND team_key=$2
+       FROM fixtures WHERE team_key=$2
        GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1
      )
      SELECT
@@ -819,9 +828,9 @@ async function swapClub(read, leaving) {
        ) lv) AS level,
        coalesce((SELECT json_agg(pc.elo) FROM api.power_clubs pc
          WHERE pc.season_id=$1 AND pc.scope='clubs' AND pc.team_key <> $2
-           AND pc.team_key IN (SELECT DISTINCT m.team_key FROM api.team_league_matches m
-                               WHERE m.season_id=$1 AND m.competition_key=(SELECT competition_key FROM lg))), '[]'::json) AS opponent_elos`,
+           AND pc.team_key IN (SELECT team_key FROM fixtures WHERE competition_key=(SELECT competition_key FROM lg))), '[]'::json) AS opponent_elos`,
     [leaving.season_id, leaving.team_key],
+    seasonPlan({ leagueIds: null }),
   );
   return clubInfo;
 }
@@ -904,17 +913,22 @@ export function likeliestPlace(shares) {
   return best > 0 ? shares.indexOf(best) + 1 : null;
 }
 
+const LATEST_EDITION = "SELECT competition_season_id FROM api.edition_keys WHERE league_id=$1 AND season=$2 ORDER BY competition_season_id DESC LIMIT 1";
+
+function editionParams(params) {
+  const competition = params.get("competition"), season = params.get("season");
+  if (!LEAGUE.test(competition || "") || !/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+  return { competition, season };
+}
+
 async function seasonProjection(read, params) {
   validateParams(params, ["competition", "season", "depth"]);
   const full = fullDepth(params);
-  const competition = params.get("competition"), season = params.get("season");
-  if (!LEAGUE.test(competition || "") || !/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+  const { competition, season } = editionParams(params);
   // Batched into one SQL snapshot (PERF-API-3: 7-8 serial/parallel queries -> 1).
   const [snap] = await read(
     `WITH ed AS MATERIALIZED (
-       SELECT competition_season_id FROM api.edition_keys
-       WHERE league_id=$1 AND season=$2
-       ORDER BY competition_season_id DESC LIMIT 1
+       ${LATEST_EDITION}
      ),
      teams AS MATERIALIZED (
        SELECT t.* FROM api.season_projections t
@@ -1046,9 +1060,7 @@ async function breakouts(read, params) {
 const GRADE_MINUTES = 20;
 
 async function matchGrades(read, params) {
-  validateParams(params, ["match"]);
-  const id = params.get("match");
-  if (!MATCH.test(id || "")) reject(400, "Paramètre invalide.");
+  const id = requestedId(params, "match", MATCH);
   // The match first: its season is a value of the second statement, which is then planned for that season's partitions alone.
   const [fixture] = await read(
     `SELECT f.season_id, f.match_id, f.home_team_id, f.away_team_id, f.home_raw_team_id, f.away_raw_team_id, f.home_name, f.away_name
@@ -1069,11 +1081,10 @@ async function matchGrades(read, params) {
      ORDER BY g.match_index DESC, g.player_id`,
     [fixture.season_id, fixture.match_id],
   );
-  const rows = grades.map((r) => ({ ...fixture, ...r }));
-  if (!rows.length) reject(404, "Donnée indisponible.");
+  if (!grades.length) reject(404, "Donnée indisponible.");
   // The grades shown first, best first; the others after them, by minutes.
   const shown = (r) => r.minutes >= GRADE_MINUTES || Math.abs(r.match_index) >= 1;
-  const ordered = [...rows.filter(shown), ...rows.filter((r) => !shown(r)).sort((a, b) => b.minutes - a.minutes)];
+  const ordered = [...grades.filter(shown), ...grades.filter((r) => !shown(r)).sort((a, b) => b.minutes - a.minutes)];
   // Standard competition tie-ranking (1, 1, 3) on equal match_index for visible grades.
   let seen = 0, lastRank = 0, lastIndex = null;
   return {
@@ -1091,10 +1102,10 @@ async function matchGrades(read, params) {
         }
         rank = lastRank;
       }
-      const isHomeMerged = r.team_id != null && r.team_id === r.home_raw_team_id && r.home_team_id != null;
-      const isAwayMerged = r.team_id != null && r.team_id === r.away_raw_team_id && r.away_team_id != null;
-      const teamId = isHomeMerged ? r.home_team_id : isAwayMerged ? r.away_team_id : (r.team_id ?? null);
-      const teamName = isHomeMerged ? (r.home_name ?? r.team ?? null) : isAwayMerged ? (r.away_name ?? r.team ?? null) : (r.team ?? null);
+      const isHomeMerged = r.team_id != null && r.team_id === fixture.home_raw_team_id && fixture.home_team_id != null;
+      const isAwayMerged = r.team_id != null && r.team_id === fixture.away_raw_team_id && fixture.away_team_id != null;
+      const teamId = isHomeMerged ? fixture.home_team_id : isAwayMerged ? fixture.away_team_id : (r.team_id ?? null);
+      const teamName = isHomeMerged ? (fixture.home_name ?? r.team ?? null) : isAwayMerged ? (fixture.away_name ?? r.team ?? null) : (r.team ?? null);
       return {
         playerId: r.player_id, teamId, name: r.name ?? null, imageUrl: r.image_url ?? null, team: teamName,
         role: r.role, position: ROLE_LABEL[r.role] ?? r.role, minutes: r.minutes, goals: r.goals ?? null, assists: r.assists ?? null,
@@ -1113,6 +1124,41 @@ async function matchGrades(read, params) {
  */
 const pageOf = (view) => `page_keys pk
      CROSS JOIN LATERAL (SELECT * FROM ${view} p WHERE p.season_id=pk.season_id AND p.player_key=pk.player_key OFFSET 0) p`;
+
+// A count refreshed after a publication change must also reload the page. A second
+// publication can land between reads, even when the original page was empty.
+async function rankingPage(read, { view, runs, keyWhere, values, page, limit, cacheKey }) {
+  const keys = view + "_keys";
+  const load = (counted) => read(
+    `WITH sk AS MATERIALIZED (SELECT season_id FROM api.season_keys WHERE season=$1),
+     page_keys AS MATERIALIZED (
+       SELECT season_id, player_key, run_id FROM ${keys}
+       WHERE ${keyWhere}
+       ORDER BY rank, player_key LIMIT $${values.length + 1} OFFSET $${values.length + 2}
+     )
+     SELECT p.*, pk.run_id AS publication_id${counted ? ", c.total, r.version AS empty_version, r.finished_at AS empty_computed_at" : ""}
+     FROM ${counted ? `(SELECT count(*)::int AS total FROM ${keys} WHERE ${keyWhere}) c
+       LEFT JOIN (${pageOf(view)}) ON true
+       LEFT JOIN ${runs} r ON r.id=CASE WHEN pk.run_id IS NULL THEN
+         (SELECT run_id FROM ${keys} WHERE ${keyWhere} ORDER BY rank, player_key LIMIT 1) END` : pageOf(view)}
+     ORDER BY p.rank, p.player_key`,
+    [...values, limit, (page - 1) * limit],
+  );
+  const cached = getCachedTotal(cacheKey);
+  if (cached) {
+    const rows = await load(false), first = rows[0];
+    if (first && first.publication_id === cached.runId && first.version === cached.version && iso(first.computed_at) === cached.computedAt)
+      return { rows, ...cached };
+  }
+  const rows = await load(true), first = rows[0];
+  if (!first?.total || (page === 1 && first.player_id === null)) reject(404, "Donnée indisponible.");
+  const publication = {
+    total: first.total, runId: first.publication_id,
+    version: first.version ?? first.empty_version, computedAt: iso(first.computed_at ?? first.empty_computed_at),
+  };
+  if (first.player_id !== null) setCachedTotal(cacheKey, publication);
+  return { rows: first.player_id === null ? [] : rows, ...publication };
+}
 
 async function powerRanking(read, params) {
   validateParams(params, ["kind", "season", "limit", "page"]);
@@ -1133,7 +1179,7 @@ async function powerRanking(read, params) {
        WHERE k.season_id=(SELECT season_id FROM sk) AND k.scope=$2 AND NOT k.women
        ORDER BY k.rank, k.team_key LIMIT $3 OFFSET $4
      )
-     SELECT c.*, ${kind === "nations" ? "(SELECT count(*)::int FROM api.power_clubs_keys k WHERE k.season_id=(SELECT season_id FROM sk) AND k.scope=$2)" : "NULL::integer"} AS total, (${REFERENCE_LEVEL}) AS reference_level
+     SELECT c.*, ${kind === "nations" ? "(SELECT count(*)::int FROM api.power_clubs_keys k WHERE k.season_id=(SELECT season_id FROM sk) AND k.scope=$2)" : "NULL::integer"} AS total, (${REFERENCE_LEVEL_SQL}) AS reference_level
      FROM api.power_clubs c
      JOIN page_keys pk ON pk.season_id=c.season_id AND pk.team_key=c.team_key
      ORDER BY c.rank, c.team_key`,
@@ -1148,8 +1194,7 @@ async function powerRanking(read, params) {
   };
 }
 
-/** One row of the clubs' or the nations' power ranking. A club's score out of 100 is read against the clubs' leagues:
- * national teams have none; a nation's row says whether its place is provisional (§51). */
+/** Clubs receive a score out of 100. Nations report whether their place is provisional (§51). */
 export function powerRow(kind, r, reference) {
   return {
     rank: r.rank, teamId: r.team_id, name: r.name, imageUrl: r.image_url ?? null, country: r.country ?? null,
@@ -1177,57 +1222,9 @@ async function levelRanking(read, params) {
   const keyWhere = `season_id=(SELECT season_id FROM sk) AND universe=$2${position ? " AND position=$3" : ""}`;
   const values = [season, universe, ...(position ? [position] : [])];
   const cacheKey = `level|${season}|${universe}|${position || ""}`;
-  const cached = getCachedTotal(cacheKey);
-  const rows = await read(
-    `WITH sk AS MATERIALIZED (SELECT season_id FROM api.season_keys WHERE season=$1),
-     page_keys AS MATERIALIZED (
-       SELECT season_id, player_key FROM api.player_levels_keys
-       WHERE ${keyWhere}
-       ORDER BY rank, player_key LIMIT $${values.length + 1} OFFSET $${values.length + 2}
-     )
-     SELECT p.*${cached ? "" : `, (SELECT count(*)::int FROM api.player_levels_keys WHERE ${keyWhere}) AS total`}
-     FROM ${pageOf("api.player_levels")}
-     ORDER BY p.rank, p.player_key`,
-    [...values, limit, (page - 1) * limit],
-  );
-  let total, version, computedAt;
-  if (rows.length) {
-    version = rows[0].version;
-    computedAt = iso(rows[0].computed_at);
-    if (cached) {
-      if (cached.version === version && cached.computedAt === computedAt) {
-        total = cached.total;
-      } else {
-        const [fresh] = await read(
-          `WITH sk AS MATERIALIZED (SELECT season_id FROM api.season_keys WHERE season=$1)
-           SELECT count(*)::int AS total FROM api.player_levels_keys WHERE ${keyWhere}`,
-          values,
-        );
-        total = fresh?.total ?? rows.length;
-        setCachedTotal(cacheKey, { total, version, computedAt });
-      }
-    } else {
-      total = rows[0].total;
-      setCachedTotal(cacheKey, { total, version, computedAt });
-    }
-  } else {
-    if (page === 1) reject(404, "Donnée indisponible.");
-    const [count] = await read(
-      `WITH sk AS MATERIALIZED (SELECT season_id FROM api.season_keys WHERE season=$1)
-       SELECT count(*)::int AS total,
-         (SELECT max(r.version) FROM api.level_run_times r WHERE r.season_id=(SELECT season_id FROM sk)
-           AND EXISTS (SELECT 1 FROM api.player_levels_keys k WHERE k.season_id=r.season_id AND k.run_id=r.id)) AS version,
-         (SELECT max(r.finished_at) FROM api.level_run_times r WHERE r.season_id=(SELECT season_id FROM sk)
-           AND EXISTS (SELECT 1 FROM api.player_levels_keys k WHERE k.season_id=r.season_id AND k.run_id=r.id)) AS computed_at
-       FROM api.player_levels_keys WHERE ${keyWhere}`,
-      values,
-    );
-    if (!count?.total) reject(404, "Donnée indisponible.");
-    total = count.total;
-    version = count.version;
-    computedAt = iso(count.computed_at);
-    setCachedTotal(cacheKey, { total, version, computedAt });
-  }
+  const { rows, total, version, computedAt } = await rankingPage(read, {
+    view: "api.player_levels", runs: "api.level_run_times", keyWhere, values, page, limit, cacheKey,
+  });
   return {
     season, universe, position: position ?? null, page, limit, total,
     method: { version, computedAt },
@@ -1297,9 +1294,7 @@ async function levelPlayer(read, params) {
 
 /** A player's Score Agonetic level season by season, oldest first. */
 async function levelHistory(read, params) {
-  validateParams(params, ["player"]);
-  const id = params.get("player");
-  if (!PLAYER.test(id || "")) reject(400, "Paramètre invalide.");
+  const id = requestedId(params, "player", PLAYER);
   const rows = await read(
     `WITH k AS MATERIALIZED (SELECT api.internal_id('player',$1) AS id)
      SELECT s.season, coalesce(l.rank,p.rank) AS rank,
@@ -1433,57 +1428,9 @@ async function awardRanking(read, params) {
   const limit = Number(limitRaw), page = Number(pageRaw);
   const keyWhere = "season_id=(SELECT season_id FROM sk) AND rank IS NOT NULL";
   const cacheKey = `award|${season}`;
-  const cached = getCachedTotal(cacheKey);
-  const rows = await read(
-    `WITH sk AS MATERIALIZED (SELECT season_id FROM api.season_keys WHERE season=$1),
-     page_keys AS MATERIALIZED (
-       SELECT season_id, player_key FROM api.award_race_keys
-       WHERE ${keyWhere}
-       ORDER BY rank, player_key LIMIT $2 OFFSET $3
-     )
-     SELECT p.*${cached ? "" : `, (SELECT count(*)::int FROM api.award_race_keys WHERE ${keyWhere}) AS total`}
-     FROM ${pageOf("api.award_race")}
-     ORDER BY p.rank, p.player_key`,
-    [season, limit, (page - 1) * limit],
-  );
-  let total, version, computedAt;
-  if (rows.length) {
-    version = rows[0].version;
-    computedAt = iso(rows[0].computed_at);
-    if (cached) {
-      if (cached.version === version && cached.computedAt === computedAt) {
-        total = cached.total;
-      } else {
-        const [fresh] = await read(
-          `WITH sk AS MATERIALIZED (SELECT season_id FROM api.season_keys WHERE season=$1)
-           SELECT count(*)::int AS total FROM api.award_race_keys WHERE ${keyWhere}`,
-          [season],
-        );
-        total = fresh?.total ?? rows.length;
-        setCachedTotal(cacheKey, { total, version, computedAt });
-      }
-    } else {
-      total = rows[0].total;
-      setCachedTotal(cacheKey, { total, version, computedAt });
-    }
-  } else {
-    if (page === 1) reject(404, "Donnée indisponible.");
-    const [count] = await read(
-      `WITH sk AS MATERIALIZED (SELECT season_id FROM api.season_keys WHERE season=$1)
-       SELECT count(*)::int AS total,
-         (SELECT max(r.version) FROM api.award_run_times r WHERE r.season_id=(SELECT season_id FROM sk)
-           AND EXISTS (SELECT 1 FROM api.award_race_keys k WHERE k.season_id=r.season_id AND k.run_id=r.id)) AS version,
-         (SELECT max(r.finished_at) FROM api.award_run_times r WHERE r.season_id=(SELECT season_id FROM sk)
-           AND EXISTS (SELECT 1 FROM api.award_race_keys k WHERE k.season_id=r.season_id AND k.run_id=r.id)) AS computed_at
-       FROM api.award_race_keys WHERE ${keyWhere}`,
-      [season],
-    );
-    if (!count?.total) reject(404, "Donnée indisponible.");
-    total = count.total;
-    version = count.version;
-    computedAt = iso(count.computed_at);
-    setCachedTotal(cacheKey, { total, version, computedAt });
-  }
+  const { rows, total, version, computedAt } = await rankingPage(read, {
+    view: "api.award_race", runs: "api.award_run_times", keyWhere, values: [season], page, limit, cacheKey,
+  });
   return {
     season, page, limit, total, method: { version, computedAt },
     rows: rows.map((r) => ({
@@ -1530,9 +1477,8 @@ async function awardPlayer(read, params) {
 
 /** A league edition's competition_season_id from its public id and season, or a 404. */
 async function editionOf(read, params) {
-  const competition = params.get("competition"), season = params.get("season");
-  if (!LEAGUE.test(competition || "") || !/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
-  const [edition] = await read("SELECT competition_season_id FROM api.edition_keys WHERE league_id=$1 AND season=$2 ORDER BY competition_season_id DESC LIMIT 1", [competition, season]);
+  const { competition, season } = editionParams(params);
+  const [edition] = await read(LATEST_EDITION, [competition, season]);
   if (!edition) reject(404, "Donnée indisponible.");
   return { competition, season, edition: edition.competition_season_id };
 }
@@ -1580,13 +1526,10 @@ async function leagueRound(read, params) {
   if (key !== null && !/^(r\d{1,9}|w\d{4}-\d{2}-\d{2})$/.test(key)) reject(400, "Paramètre invalide.");
   const mode = params.get("race");
   roundRace([], mode);
-  const competition = params.get("competition"), season = params.get("season");
-  if (!LEAGUE.test(competition || "") || !/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+  const { competition, season } = editionParams(params);
   const [current] = await read(
     `WITH ed AS MATERIALIZED (
-       SELECT competition_season_id FROM api.edition_keys
-       WHERE league_id=$1 AND season=$2
-       ORDER BY competition_season_id DESC LIMIT 1
+       ${LATEST_EDITION}
      ),
      cur AS MATERIALIZED (
        ${key
@@ -1634,7 +1577,7 @@ async function teamFates(read, params) {
 
 async function clubRanking(read, params) {
   const p = validate(params, { club: TEAM });
-  const [link] = await read("SELECT * FROM api.club_links WHERE team_id=$1", [p.club]);
+  const [link] = await read("SELECT internal_team_id FROM api.club_links WHERE internal_team_id=api.internal_id('team',$1)", [p.club]);
   if (!link) return { rows: null };
   const editions = await read("SELECT * FROM api.ranking_editions WHERE kind='uefa-clubs' AND provider='UEFA' ORDER BY edition DESC");
   const rows = await read(

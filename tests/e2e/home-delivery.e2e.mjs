@@ -35,6 +35,9 @@ for (const [name, url, options] of [
     };
     page.on("response", collect);
     await page.goto(url, { waitUntil: "networkidle" });
+    // The previous production build with accounts needed 60 requests on
+    // both layouts. Do not trade the saved stylesheet for another script.
+    assert.ok(files.length <= 60, `cold home loaded ${files.length} scripts`);
     await page.locator(".home-season-scorers").waitFor();
     const tab = page
       .locator(".home-race button[data-league][aria-pressed=false]")

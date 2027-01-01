@@ -4,7 +4,7 @@
  * Pure functions, and the table's read.
  */
 import { json, useResource } from "./resources.js";
-import { gradeOf, weightedMeanGrade } from "./grades.js";
+import { weightedMeanGrade } from "./grades.js";
 import { isNumber } from "./format.js";
 import {
   plainLeagueTable,
@@ -109,13 +109,6 @@ export function formMeans(rows) {
   };
 }
 
-const rowGrade = (row) =>
-  isNumber(row.grade)
-    ? row.grade
-    : isNumber(row.gradeZ)
-      ? gradeOf(row.gradeZ)
-      : null;
-
 /**
  * A club's player in form (§ 81.3): the best mean grade over his last five matches of the season played 30 minutes or
  * more before the kick-off, three such matches at least; ties to the most minutes. Null without one.
@@ -131,7 +124,7 @@ export function inForm(data, club, squad) {
       (squad && !squad.has(row.playerId)) ||
       !valid.has(row.matchId) ||
       !(row.minutes >= 30) ||
-      rowGrade(row) === null
+      (!isNumber(row.grade) && !isNumber(row.gradeZ))
     )
       continue;
     if (!byPlayer.has(row.playerId)) byPlayer.set(row.playerId, []);

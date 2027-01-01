@@ -119,13 +119,21 @@ function Pills({ club }) {
   );
 }
 
+function forecastReading(match, answer, t) {
+  return matchForecastReading(
+    answer,
+    match.home?.name || t("filters.venue.home"),
+    match.away?.name || t("filters.venue.away"),
+  );
+}
+
 /** The scoreboard's strip (§ 81.2): kept untouched per user decision. */
 export function PreviewStrip({ match }) {
   const { t, td } = useI18n();
-  const forecast = matchForecastReading(
+  const forecast = forecastReading(
+    match,
     useMatchForecast(match.id),
-    match.home?.name || t("filters.venue.home"),
-    match.away?.name || t("filters.venue.away"),
+    t,
   )?.forecast;
   const clubs = useClubs(match);
   const tiles = [];
@@ -188,7 +196,6 @@ export function PreviewStrip({ match }) {
   );
 }
 
-/** Of the players the « Absents » card shows, the one with the best season grade/Score Agonetic (>= 300 mins). */
 function greatAbsent(clubs, absents, t, td, locale) {
   const [best] = topAbsentStars(clubs, absents, 1);
   if (!best) return null;
@@ -516,12 +523,9 @@ function useSpotlights(match, clubs, absents, playerRows) {
   const missing = greatAbsent(clubs, absents, t, td, locale);
   if (missing) {
     spotlights.push({
+      ...missing,
       key: "absent",
-      side: missing.side,
       eyebrow: td("match.preview.bigAbsent"),
-      player: missing.player,
-      sub: missing.sub,
-      figure: missing.figure,
     });
   }
 
@@ -719,7 +723,6 @@ function GoalsView({ match, f, reading }) {
   );
 }
 
-/** « Forme · 10 derniers matchs » enriched with Last-6 clinical delta & multi-comp schedule congestion. */
 function FormChart({ matches, max, locale }) {
   const { td, t } = useI18n();
   const [index, focus] = useState(null);
@@ -975,7 +978,6 @@ function FormCard({ match, clubs, congestion = [] }) {
   );
 }
 
-/** Absences by team with return dates when available. */
 function CompactAbsencesCard({ match, absents }) {
   const f = useFootballData();
   const { td, lang, locale } = useI18n();
@@ -983,7 +985,6 @@ function CompactAbsencesCard({ match, absents }) {
     { key: "home", ...absents.home },
     { key: "away", ...absents.away },
   ];
-  if (!absents.loading && sides.every((x) => !x.state.value)) return null;
 
   return (
     <Card title={td("match.absents")} data-preview="absents">
@@ -1080,13 +1081,10 @@ function CompactAbsencesCard({ match, absents }) {
   );
 }
 
-/** « L'enjeu au classement » enriched with xPos column & compact Table vs xPos dumbbells alongside MC histograms. */
-function StakesCard({ match, table, xpos }) {
+function StakesCard({ match, row, xpos }) {
   const { t, td, lang } = useI18n();
   const ids = [match.home.id, match.away.id];
-  const row = tableRow(table, match.home.id) || tableRow(table, match.away.id);
   const projection = useSeasonProjection(match.leagueId, match.season);
-  if (!row) return null;
   const slices = tableSlices(row.table.rows, ids);
   const league =
     projection && (!projection.format || projection.format === "league");
@@ -1321,7 +1319,6 @@ function StakesCard({ match, table, xpos }) {
   );
 }
 
-/** « Confrontations précédentes » (§ 81.8). */
 function previousMeetings(match, fixtures) {
   const ids = [match.home.id, match.away.id];
   return fixtures
@@ -1493,11 +1490,7 @@ function PreviewIndex({ sections, current, select }) {
 export default function MatchPreview({ match }) {
   const { t, td } = useI18n();
   const answer = useMatchForecast(match.id);
-  const reading = matchForecastReading(
-    answer,
-    match.home?.name || t("filters.venue.home"),
-    match.away?.name || t("filters.venue.away"),
-  );
+  const reading = forecastReading(match, answer, t);
   const clubs = useClubs(match);
   const absents = useUpcomingAbsences(match);
   const table = useCompetitionTable(match);
@@ -1520,9 +1513,8 @@ export default function MatchPreview({ match }) {
   );
   const hasPlayers =
     hasAbsents || playerRows.length > 0 || spotlights.length > 0;
-  const hasStakes = Boolean(
-    tableRow(table, match.home.id) || tableRow(table, match.away.id),
-  );
+  const stakes =
+    tableRow(table, match.home.id) || tableRow(table, match.away.id);
   const hasForm = Boolean(
     clubs.home?.forms?.length || clubs.away?.forms?.length,
   );
@@ -1550,7 +1542,7 @@ export default function MatchPreview({ match }) {
       td("match.prevMeetings"),
       td("match.preview.historyShort"),
     ],
-    hasStakes && [
+    stakes && [
       "stakes",
       td("match.preview.stakesTitle"),
       td("match.preview.stakesShort"),
@@ -1599,38 +1591,32 @@ export default function MatchPreview({ match }) {
               congestion={insights?.congestion || []}
             />
           </div>
-          {current === "analysis" && (
-            <div className={s.section} data-preview-section="analysis">
+          {(current === "analysis" || current === "bench") && (
+            <div className={s.section} data-preview-section={current}>
               <React.Suspense
+                key={current}
                 fallback={
                   <Skeleton label={td("match.preview.loading")} lines={8} />
                 }
               >
-                <PreviewAnalysis
-                  key={match.id}
-                  match={match}
-                  answer={answer}
-                  clubs={clubs}
-                  absents={absents}
-                />
-              </React.Suspense>
-            </div>
-          )}
-          {current === "bench" && (
-            <div className={s.section} data-preview-section="bench">
-              <React.Suspense
-                fallback={
-                  <Skeleton label={td("match.preview.loading")} lines={8} />
-                }
-              >
-                <PlanGate
-                  feature="matchAnalysis"
-                  title={td("match.bench")}
-                  says="bench"
-                  lines={8}
-                >
-                  <Bench key={match.id} match={match} live={live} />
-                </PlanGate>
+                {current === "analysis" ? (
+                  <PreviewAnalysis
+                    key={match.id}
+                    match={match}
+                    answer={answer}
+                    clubs={clubs}
+                    absents={absents}
+                  />
+                ) : (
+                  <PlanGate
+                    feature="matchAnalysis"
+                    title={td("match.bench")}
+                    says="bench"
+                    lines={8}
+                  >
+                    <Bench key={match.id} match={match} live={live} />
+                  </PlanGate>
+                )}
               </React.Suspense>
             </div>
           )}
@@ -1709,7 +1695,7 @@ export default function MatchPreview({ match }) {
           )}
           {current === "stakes" && (
             <div className={s.section} data-preview-section="stakes">
-              <StakesCard match={match} table={table} xpos={insights?.xpos} />
+              <StakesCard match={match} row={stakes} xpos={insights?.xpos} />
             </div>
           )}
         </>

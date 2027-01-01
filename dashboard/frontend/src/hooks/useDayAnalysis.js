@@ -154,8 +154,7 @@ function* stakes(league, matches, projection, targets) {
 
 /**
  * groups: the day's competitions in the page's order, [{id, entries: [{fixture, kickoff}]}].
- * Each match with its forecast before kick-off, its expected goals and what it changes in the
- * season. { matches, total, loading, error, retry }.
+ * Returns { matches, total, error, retry } with forecasts, expected goals and season stakes.
  */
 export default function useDayAnalysis(groups) {
   const f = useFootball();

@@ -347,6 +347,17 @@ class ArchiveRepeatedGoals(unittest.TestCase):
             self.x("""INSERT INTO ops.archive_removals (kind,id,season_id,archive_key,plan_sha256)
                       VALUES ('match',732869,2021,%s,repeat('a',64))""", (VEN,))
             self.assertEqual(replay(match)["matches"][0]["class"], "held")
+        with self.db.transaction(force_rollback=True):
+            self.x("INSERT INTO core.teams(id,name) VALUES (10,%s),(11,%s)", (home, away))
+            for name, owner in ((home, 10), (away, 11)):
+                self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                          VALUES ('team','vega',%s,%s)""", ("archive:france:"+archives.normalize(name), owner))
+            self.assertEqual(replay(match)["matches"][0]["class"], "new")
+            self.x("UPDATE core.teams SET name='Other' WHERE id=11")
+            self.assertEqual(replay(match)["matches"][0]["class"], "held")
+            self.x("UPDATE core.teams SET name=%s WHERE id=11", (away,))
+            self.x("UPDATE core.provider_ids SET is_current=false WHERE entity_type='team' AND entity_id=11")
+            self.assertEqual(replay(match)["matches"][0]["class"], "held")
         self.assertEqual(replay(match)["matches"][0]["class"], "new")
         self.assertTrue(replay(match, write=True)["wrote"])
         self.assertEqual(self.public(2021), (

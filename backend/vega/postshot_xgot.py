@@ -121,7 +121,12 @@ WITH opta_shots AS {materialized}(
   SELECT
     a.season_id,
     a.match_id,
+    a.ordinal, a.team_id, a.player_id, a.minute, a.second,
     a.event_id::text AS provider_shot_key,
+    a.qualifiers IS NOT NULL AS has_qualifiers,
+    CASE a.type_code WHEN 13 THEN 'miss' WHEN 14 THEN 'post' WHEN 15 THEN 'saved' WHEN 16 THEN 'goal' END AS outcome,
+    CASE a.period_code WHEN 1 THEN 'first_half' WHEN 2 THEN 'second_half' WHEN 3 THEN 'extra_time'
+                       WHEN 4 THEN 'extra_time' WHEN 5 THEN 'penalties' END AS period,
     CASE
       WHEN {_qkey_sql("122")}
         OR ({_qkey_sql("120")} AND {_qkey_sql("121")})
@@ -148,10 +153,14 @@ WITH opta_shots AS {materialized}(
   WHERE a.season_id = %(sid)s::smallint{scope("a")}
     AND a.type_code IN (13, 14, 15, 16)
     AND a.event_id IS NOT NULL
-    AND a.qualifiers IS NOT NULL
 ),
-matched AS (
-  SELECT DISTINCT ON (s.season_id, s.match_id, s.shot_no)
+-- A provider key can recur on either side. Require a unique compatible
+-- pairing before copying any evidence, including on an incremental pass.
+candidates AS (
+  SELECT
+    count(*) OVER (PARTITION BY s.match_id, s.shot_no) AS actions,
+    count(*) OVER (PARTITION BY o.match_id, o.ordinal) AS shots,
+    o.has_qualifiers,
     s.season_id,
     s.match_id,
     s.shot_no,
@@ -176,7 +185,15 @@ matched AS (
    AND o.provider_shot_key = s.provider_shot_key
   WHERE s.season_id = %(sid)s::smallint{scope("s")}
     AND s.provider_shot_key IS NOT NULL
-  ORDER BY s.season_id, s.match_id, s.shot_no
+    AND coalesce(s.team_id = o.team_id, true)
+    AND coalesce(s.player_id = o.player_id, true)
+    AND coalesce(s.minute = o.minute, true)
+    AND coalesce(s.second = o.second, true)
+    AND coalesce(s.period::text = o.period, true)
+    AND coalesce(s.outcome::text = o.outcome, true)
+),
+matched AS (
+  SELECT * FROM candidates WHERE actions = 1 AND shots = 1 AND has_qualifiers
 ),
 features AS (
   SELECT
@@ -201,10 +218,10 @@ features AS (
       AND abs(m.gy_m - 34.0) / 3.66 <= 1.25
       AND greatest(0.0::float8, m.gz_m) / 2.44 <= 1.25
     ) AS eligible,
-    greatest(0.2::float8, 105.0 - coalesce(m.x_m, 94.0)) AS dx,
-    coalesce(m.y_m, 34.0) - 34.0 AS dy,
-    least(1.35::float8, abs(coalesce(m.gy_m, 34.0) - 34.0) / 3.66) AS lat_norm,
-    least(1.35::float8, greatest(0.0::float8, coalesce(m.gz_m, 0.0)) / 2.44) AS z_norm,
+    greatest(0.2::float8, 105.0 - m.x_m) AS dx,
+    m.y_m - 34.0 AS dy,
+    least(1.35::float8, abs(m.gy_m - 34.0) / 3.66) AS lat_norm,
+    least(1.35::float8, greatest(0.0::float8, m.gz_m) / 2.44) AS z_norm,
     m.body_part,
     m.situation
   FROM matched m
@@ -219,7 +236,7 @@ scored AS (
     f.technique,
     f.is_deflected,
     CASE
-      WHEN NOT f.eligible THEN NULL::real
+      WHEN f.eligible IS NOT TRUE THEN NULL::real
       ELSE (
         1.0 / (
           1.0 + exp(

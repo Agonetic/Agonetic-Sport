@@ -71,7 +71,9 @@ Depuis le 22 novembre 2026, les moyennes partent du premier match de la saison :
 
 Auparavant, seule la graphie du fournisseur était lue : un code normalisé, un penalty compris, tombait dans « Jeu placé », comme `ThrowInSetPiece` et toute situation inconnue.
 
-- **Situation inconnue ou absente :** le tir n'est dans aucune catégorie (jamais « Jeu placé ») ; il est compté à part (`unclassified`, pour et contre) et garde son point sur la carte, avec la situation « — ». Le tableau ne montre pas encore cet écart (présentation du chantier VI-22).
+- **Couverture.** Le tableau et la carte indiquent combien de matchs terminés disposent de tirs si la série est incomplète. Une liste vide ne vaut zéro que si la source confirme la couverture du match.
+- **Situation inconnue ou absente.** Le tableau regroupe ces tirs sur la ligne « — » (`unclassified`, pour et contre).
+- **Carte.** Le total comprend aussi les tirs sans coordonnées et ceux au-delà de 40 m de la ligne de but. Dans ce cas, la carte précise combien de tirs elle montre. La distance moyenne porte sur tous les tirs localisés. Un carré indique une issue inconnue.
 - **Équipe :** un tir est du club ou de son adversaire selon les deux équipes réelles du match ; un tir d'une autre équipe, ou sans équipe, n'est d'aucun côté.
 - **Séance de tirs au but :** ses tirs (`period` « penalties » ou « Penalties ») ne sont ni dans les catégories ni sur la carte ; un penalty du match reste dans « Penalty » (17 novembre 2026, étape 5).
 - **xG :** le xG d'une catégorie est la somme des xG connus, inconnu (« — ») dès qu'un de ses tirs n'en a pas ; un xG nul connu reste 0, sur le tableau comme sur la carte. Sur la carte, un xG **absent** reste absent depuis le 17 novembre 2026 (VI-22) : son point est dessiné petit, « xG indisponible », et l'en-tête de la carte (`ShotPair`) rend un total inconnu.
@@ -85,8 +87,8 @@ Contre son camp exclus. Sur la carte des tirs du club, l'abscisse est retournée
 | Mesure | Calcul |
 | --- | --- |
 | Profil de chaque joueur | agrégation saison sur les matchs terminés du club (voir [Agrégation](../05-joueurs/01-agregation-saison.md)) |
-| Part du temps de jeu | `100 × minutes du joueur / (matchs du club × 90)`, matchs du club toutes compétitions |
-| xG + xA | somme saison du xG + somme saison du xA |
+| Part du temps de jeu | `100 × minutes du joueur / minutes possibles du club`, toutes compétitions. Chaque match terminé compte pour 90 minutes, ou 120 si la source signale une prolongation ou si un joueur a disputé plus de 90 minutes et au plus 120. |
+| Buts, passes décisives, xG + xA | Chaque total exige une valeur pour chaque match joué. Les contributions directes exigent les buts et les passes décisives, le total xG + xA exige les deux mesures. |
 | Joueurs utilisés | joueurs avec au moins un match joué |
 | Continuité | nombre moyen de titulaires conservés d'un match au suivant, sur les matchs consécutifs dont les **11 titulaires** sont connus |
 | Part des 11 plus utilisés | `100 × minutes des 11 joueurs les plus utilisés / minutes totales de l'effectif` |

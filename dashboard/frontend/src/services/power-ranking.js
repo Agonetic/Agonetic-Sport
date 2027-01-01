@@ -40,6 +40,17 @@ export const ROLE_LABEL = {
   centre_forward: "Avant-centre",
 };
 
+export const ROLE_BY_LABEL = Object.fromEntries(
+  Object.entries(ROLE_LABEL).map(([id, label]) => [label, id]),
+);
+export function positionLabelFor(entry, t) {
+  const id = entry?.role || ROLE_BY_LABEL[entry?.position];
+  if (!id) return entry?.position || "";
+  const key = `ranking.position.${id}`;
+  const translated = t(key);
+  return translated === key ? entry?.position || "" : translated;
+}
+
 /** Why a rank is provisional, in a few words for a table cell (the API's provisionalReason). */
 export const PROVISIONAL_SHORT = {
   minutes: "Peu de minutes",

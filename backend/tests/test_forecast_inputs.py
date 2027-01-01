@@ -160,7 +160,7 @@ class FitTest(unittest.TestCase):
 
     def refresh(self, observed, last=(), season=(), **reads):
         season = season or [(900, 5, 1, 8, False, "not_started", None, None, True, True, self.now + timedelta(days=2), False, LEAGUE, False)]
-        base = Base({"FROM core.matches m JOIN agg.team_elo eh": observed, "WHERE m.season_id = %s AND m.home_team_id": season, "SELECT now()": [(self.now,)],
+        base = Base({"FROM core.matches m JOIN agg.team_elo eh": observed, " ".join(forecast.SEASON.split()): season, "SELECT now()": [(self.now,)],
                      "FROM agg.team_power": [(n, 1500.0 - 40 * n) for n in range(1, 9)], "SELECT home_slope": last, "INSERT INTO agg.forecast_models": [(7,)],
                      **COMPETITIONS, **reads})
         with patch("vega.sources.identity.pairs", return_value=([],)), patch("vega.rounds.open_league_matches", return_value=frozenset()):
@@ -427,6 +427,49 @@ class NightTest(unittest.TestCase):
             self.assertNotIn(81, draw())
             x("UPDATE core.matches SET status='not_started', home_score=NULL, away_score=NULL WHERE season_id=2026 AND id=903")
             self.assertEqual({tie["teams"] for tie in draw()[81]}, {(1, 2), (3, 4)})
+
+    def test_uefa_league_phase_matches_are_visible_under_both_group_labels(self):
+        from vega.store import round_stage
+
+        x = self.db.execute
+        read = lambda: x(forecast.SEASON, (2026,)).fetchall()
+        with self.db.transaction(force_rollback=True):
+            held = {x("SELECT min(id) FROM core.matches WHERE competition_season_id=71").fetchone()[0]}
+            project = lambda: forecast.league_state(read(), held, phases={71: 8})
+            before = project()[71]
+            self.assertEqual(len(before[1]), 1)
+            for name in ("League phase - 3", "Phase de ligue - 3", "Qualifying 1"):
+                with self.subTest(name=name):
+                    round_id = x("INSERT INTO core.rounds(competition_season_id,name,stage) VALUES (71,%s,%s) RETURNING id",
+                                 (name, round_stage(name))).fetchone()[0]
+                    x("UPDATE core.matches SET round_id=%s WHERE competition_season_id=71", (round_id,))
+                    self.assertNotIn(71, forecast.league_state(read()))
+                    if name.startswith("Qualifying"):
+                        self.assertNotIn(71, project())
+                    else:
+                        self.assertEqual(project().get(71), before)
+
+    def test_domestic_projection_uses_the_same_knockout_week_as_the_table(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("UPDATE core.matches SET match_date='2026-09-01' WHERE competition_season_id=1")
+            read = lambda: forecast.league_state(x(forecast.SEASON, (2026,)).fetchall())[1]
+            baseline = read()
+            x("""INSERT INTO core.rounds(id, competition_season_id, name) VALUES
+                 (901,1,'Clausura - 8th Finals'), (902,1,'Clausura - Round 10')""")
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id,
+                                          match_date, home_score, away_score, round_id)
+                 VALUES (901,1,2026,'pitchapi','finished',1,2,'2026-12-01',3,1,901),
+                        (902,1,2026,'pitchapi','finished',2,1,'2026-12-08',1,0,NULL)""")
+            self.assertEqual(read(), baseline)
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id,
+                                          match_date, home_score, away_score, round_id)
+                 VALUES (903,1,2026,'pitchapi','finished',3,4,'2026-12-15',1,1,902)""")
+            table, games = read()
+            self.assertEqual(table[1][0], baseline[0][1][0])
+            self.assertEqual(table[2][0], baseline[0][2][0] + 3)
+            self.assertEqual(table[3][0], baseline[0][3][0] + 1)
+            self.assertEqual(games, baseline[1])
 
     def test_a_new_base_holds_one_dutch_cup_and_one_portuguese_cup(self):
         # 97m: open-matchday writes both first, with their country and no kind; PannaData's codes are now read as cups.

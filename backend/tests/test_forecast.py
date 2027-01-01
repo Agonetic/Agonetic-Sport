@@ -2,6 +2,7 @@
 The database pass over a synthetic season is in test_models.py."""
 
 import json
+from functools import partial
 import os
 from pathlib import Path
 import random
@@ -14,6 +15,13 @@ from vega import forecast
 from test_level import poisson_draw
 
 MODEL = {"home": (0.26, 0.93), "away": (0.32, 0.91), "rho": -0.03, "matches": 1000}
+
+
+def row(match, home, away, status, hs=None, as_=None, *, edition=1, regular=True, domestic=True):
+    return (match, edition, home, away, False, status, hs, as_, regular, domestic)
+
+
+phase_row = partial(row, edition=3, domestic=False)
 
 
 class ForecastTest(unittest.TestCase):
@@ -215,10 +223,9 @@ class ForecastTest(unittest.TestCase):
         self.assertFalse(impossible("a", "b"))
 
     def test_a_league_s_state_from_its_matches(self):
-        row = lambda match, edition, home, away, status, hs=None, as_=None, regular=True, domestic=True: (match, edition, home, away, False, status, hs, as_, regular, domestic)
-        rows = [row(i, 1, h, a, "finished", 2, 1) for i, (h, a) in enumerate([(t, t + 1) for t in range(1, 8)])]
-        rows += [row(20, 1, 8, 9, "not_started"), row(21, 1, 1, 2, "not_started", regular=False), row(22, 2, 1, 2, "not_started"),
-                 row(23, 3, 1, 2, "not_started", domestic=False)]
+        rows = [row(i, h, h + 1, "finished", 2, 1) for i, h in enumerate(range(1, 8))]
+        rows += [row(20, 8, 9, "not_started"), row(21, 1, 2, "not_started", regular=False), row(22, 1, 2, "not_started", edition=2),
+                 phase_row(23, 1, 2, "not_started")]
         state = forecast.league_state(rows)
         self.assertEqual(set(state), {1})  # edition 2 has two clubs, edition 3 is no domestic league
         table, fixtures = state[1]
@@ -228,17 +235,15 @@ class ForecastTest(unittest.TestCase):
         self.assertEqual(len(table), 9)
 
     def test_a_uefa_league_phase_is_projected_like_a_league(self):
-        row = lambda match, edition, home, away, status, hs=None, as_=None, regular=True, domestic=True: (match, edition, home, away, False, status, hs, as_, regular, domestic)
-        rows = [row(i, 3, t, t + 1, "finished", 1, 0, domestic=False) for i, t in enumerate(range(1, 9))] + [row(30, 3, 9, 1, "not_started", domestic=False)]
+        rows = [phase_row(i, t, t + 1, "finished", 1, 0) for i, t in enumerate(range(1, 9))] + [phase_row(30, 9, 1, "not_started")]
         self.assertEqual(forecast.league_state(rows), {})  # an international competition is no league…
         self.assertEqual(set(forecast.league_state(rows, phases={3})), {3})  # …unless it is a league phase
 
     def test_a_league_phase_holds_eight_matches_a_club(self):
         # A knockout match listed before its round is set reads as regular: once a club has its
-        # eight league-phase matches (played, then to play by date), any further one is not of the phase.
-        row = lambda match, home, away, status, hs=None, as_=None: (match, 3, home, away, False, status, hs, as_, True, False)
-        rows = [row(i, 1, t, "finished", 1, 0) for i, t in enumerate(range(2, 9))]  # club 1: seven played
-        rows += [row(20, 9, 1, "not_started"), row(21, 1, 10, "not_started"), row(22, 11, 12, "not_started")]
+        # eight league-phase matches by date, any further one is not of the phase.
+        rows = [phase_row(i, 1, t, "finished", 1, 0) for i, t in enumerate(range(2, 9))]  # club 1: seven played
+        rows += [phase_row(20, 9, 1, "not_started"), phase_row(21, 1, 10, "not_started"), phase_row(22, 11, 12, "not_started")]
         table, fixtures = forecast.league_state(rows, phases={3})[3]
         self.assertEqual(fixtures, [(9, 1), (11, 12)])  # club 1's ninth match is left out
         self.assertNotIn(10, table)  # …and its opponent there is no club of the phase
@@ -733,10 +738,6 @@ class SeasonReplayTest(unittest.TestCase):
     """FAILURE_MODES §91 (#217): each match once, draws of its own for each match, the forecast's law.
     Written before the code; the tolerances are §91.2's."""
 
-    @staticmethod
-    def row(match, home, away, status, hs=None, as_=None, edition=1, regular=True, domestic=True):
-        return (match, edition, home, away, False, status, hs, as_, regular, domestic)
-
     COUNTS = ("played", "to_play", "superseded", "canceled", "outside")
 
     def ledger(self, rows, edition=1, **kwargs):
@@ -745,7 +746,6 @@ class SeasonReplayTest(unittest.TestCase):
         return tuple(counts[key] for key in self.COUNTS)
 
     def test_91a_each_regular_match_is_played_to_play_superseded_or_canceled(self):
-        row = self.row
         rows = [row(1, 1, 2, "finished", 2, 1), row(2, 3, 4, "finished", 1, 0), row(3, 5, 6, "finished", 0, 0), row(4, 11, 12, "finished", 1, 1),
                 row(5, 7, 8, "awarded", 3, 0),  # an awarded match counts with its score
                 row(6, 9, 10, "awarded"),  # …and without one its result is not known: to play
@@ -768,7 +768,6 @@ class SeasonReplayTest(unittest.TestCase):
         self.assertEqual(sum(counts), len(rows))  # each match once
 
     def test_91b_a_canceled_match_of_an_open_round_is_not_to_play(self):
-        row = self.row
         rows = [row(1, 1, 2, "finished", 1, 0), row(2, 3, 4, "awarded", 3, 0), row(3, 6, 5, "canceled"), row(4, 7, 8, "postponed"),
                 row(5, 5, 6, "finished", 2, 2)]
         held = {1, 2, 3, 4}
@@ -778,27 +777,39 @@ class SeasonReplayTest(unittest.TestCase):
         self.assertEqual(self.ledger(rows, held=held), (1, 3, 0, 1, 0))
 
     def test_91c_a_pairing_met_twice_keeps_its_limit(self):
-        row = self.row
         rows = [row(1, 1, 2, "postponed"), row(2, 1, 2, "not_started")] + [row(3 + k, h, h + 1, "finished", 1, 0) for k, h in enumerate((3, 5, 7))]
         _, fixtures = forecast.league_state(rows)[1]
         self.assertEqual(fixtures, [(1, 2)])
         self.assertEqual(self.ledger(rows), (3, 1, 1, 0, 0))
 
     def test_91d_a_knockout_round_and_an_international_edition_are_no_league(self):
-        row = self.row
         rows = [row(k, h, h + 1, "finished", 1, 0) for k, h in enumerate((1, 3, 5, 7))] + [row(10, 2, 3, "not_started")]
         rows += [row(20, 1, 2, "postponed", regular=False), row(21, 1, 2, "postponed", edition=3, domestic=False)]
         self.assertEqual(set(forecast.league_ledger(rows)), {1})
         self.assertEqual(self.ledger(rows), (4, 1, 0, 0, 0))
 
     def test_91e_a_postponed_match_of_a_league_phase_is_one_of_its_eight(self):
-        row = lambda match, home, away, status, hs=None, as_=None: self.row(match, home, away, status, hs, as_, edition=3, domestic=False)
-        rows = [row(k, 1, t, "finished", 1, 0) for k, t in enumerate(range(2, 9))]  # club 1: seven played
-        rows += [row(20, 9, 1, "postponed"), row(21, 1, 10, "not_started"), row(22, 1, 11, "not_started"), row(23, 12, 13, "not_started")]
+        rows = [phase_row(k, 1, t, "finished", 1, 0) for k, t in enumerate(range(2, 9))]  # club 1: seven played
+        rows += [phase_row(20, 9, 1, "postponed"), phase_row(21, 1, 10, "not_started"), phase_row(22, 1, 11, "not_started"), phase_row(23, 12, 13, "not_started")]
         table, fixtures = forecast.league_state(rows, phases={3})[3]
         self.assertEqual(fixtures, [(9, 1), (12, 13)])
         self.assertTrue(10 not in table and 11 not in table)
         self.assertEqual(self.ledger(rows, edition=3, phases={3}), (7, 2, 0, 0, 2))
+
+    def test_a_result_after_the_uefa_league_phase_cannot_exceed_its_match_limit(self):
+        for cap in (6, 8):
+            phase = {3: cap}
+            season = [(*phase_row(4 * (h - 1) + j, h, (h - 1 + j) % 36 + 1, "finished", 0, 0), 1)
+                      for h in range(1, 37) for j in range(1, cap // 2 + 1)]
+            expected = forecast.league_state(season, phases=phase)[3]
+            self.assertEqual({row[3] for row in expected[0].values()}, {cap})
+            for status, match, day in (("not_started", 900, 2), ("finished", 900, 1), ("awarded", 0, 2)):
+                with self.subTest(cap=cap, status=status):
+                    extra = (*phase_row(match, 1, 25, status, 3, 1), day)
+                    rows = [extra, *reversed(season)]
+                    self.assertEqual(self.ledger(rows, edition=3, phases=phase), (18 * cap, 0, 0, 0, 1))
+                    self.assertEqual(forecast.league_state(rows, phases=phase)[3], expected)
+                    self.assertEqual(self.ledger(rows, edition=3, phases=phase, held={1}), (18 * cap - 1, 1, 0, 0, 1))
 
     def test_91f_a_league_is_not_replayed_without_a_club_s_strength(self):
         with self.assertRaisesRegex(ValueError, r"\b2\b"):
@@ -1114,7 +1125,7 @@ class DeductionRefreshTest(unittest.TestCase):
                     rows = taken
                 elif "FROM core.matches m JOIN agg.team_elo eh" in s and "th.is_national IS TRUE" not in s:
                     rows = observed
-                elif "FROM core.matches m JOIN core.competition_seasons cs" in s and "WHERE m.season_id = %s" in s:
+                elif sql is forecast.SEASON:
                     rows = season_rows
                 elif "FROM agg.team_power" in s:
                     rows = [(team, 1500.0) for team in range(1, 9)]
@@ -1249,7 +1260,7 @@ class ProbableLineupShiftRefreshTest(unittest.TestCase):
                     return FakeCursor(observed)
                 if "th.is_national IS TRUE" in s:
                     return FakeCursor([])
-                if "FROM core.matches m JOIN core.competition_seasons cs" in s and "WHERE m.season_id = %s" in s:
+                if sql is forecast.SEASON:
                     return FakeCursor(season_rows)
                 if "FROM agg.team_power" in s:
                     return FakeCursor([(1, 1600.0), (2, 1600.0), (3, 1500.0), (4, 1500.0)])

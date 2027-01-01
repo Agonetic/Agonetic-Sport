@@ -69,6 +69,7 @@ import random
 import re
 
 
+from .league_rounds import BY_ROUND, weeks
 from .power import ELO_HOME, cup_competitions, fit_poisson
 
 MODEL_VERSION = "forecast-v4"
@@ -1755,20 +1756,24 @@ JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archi
 JOIN core.teams th ON th.id = m.home_team_id AND th.is_national IS TRUE
 WHERE m.status = 'finished' AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL AND m.match_date IS NOT NULL
 ORDER BY coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC') NULLS FIRST, m.id"""
-SEASON = """
+# The domestic table follows known rounds and knockout-only weeks. UEFA phases accept group
+# labels as well. Keep the competition flag separate: individual forecasts use it for cup weights.
+SEASON = f"""
+WITH season AS (SELECT %s::smallint AS id),
+{weeks("IN (SELECT id FROM core.competition_seasons WHERE season_id = (SELECT id FROM season) AND archive_key IS NULL)")}
 SELECT m.id, m.competition_season_id, m.home_team_id, m.away_team_id, coalesce(m.is_neutral, false), m.status::text,
-  m.home_score, m.away_score, coalesce(r.stage::text, 'regular') = 'regular',
+  m.home_score, m.away_score, coalesce(r.stage, 'regular') = 'regular' AND ({BY_ROUND}),
   CASE WHEN cs.cup_key IS NULL THEN c.country_code IS NOT NULL AND left(c.country_code, 3) <> 'INT'
          AND c.kind IS DISTINCT FROM 'cup' AND c.kind IS DISTINCT FROM 'international'
        ELSE cs.cup_key LIKE 'open-matchday:%%' AND split_part(cs.cup_key, ':', 2) NOT LIKE '%%\\_CUP\\_%%' END,
   coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC'), cs.cup_key IS NOT NULL,
-  cs.competition_id, coalesce(th.is_national, false)
+  cs.competition_id, coalesce(th.is_national, false), coalesce(r.stage, 'regular') IN ('regular', 'group')
 FROM core.matches m
 JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL
 JOIN core.competitions c ON c.id = cs.competition_id
 LEFT JOIN core.teams th ON th.id = m.home_team_id
 LEFT JOIN core.rounds r ON r.id = m.round_id
-WHERE m.season_id = %s AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL"""
+WHERE m.season_id = (SELECT id FROM season) AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL"""
 # A cup source's match still « to play » this long after its day: the source stopped updating (OpenFootball's
 # Libertadores 2026 at its August play-offs), no match to forecast.
 STALE_AFTER = timedelta(days=3)
@@ -1837,7 +1842,7 @@ SETTLED = ("finished", "awarded")  # a result, once the base holds its score
 
 def _league_matches(rows, held, phases):
     """Each regular match of a domestic league or of a league phase, once, in the rows' order: [[edition, how it
-    counts, home, away, home goals, away goals, kick-off, its place in the rows]].
+    counts, home, away, home goals, away goals, kick-off, match id, neutral]].
     - "played": finished or awarded with its score, outside an open round (`held`);
     - "to_play": not started, or a result of an open round;
     - "canceled": never a result, never to play;
@@ -1846,12 +1851,16 @@ def _league_matches(rows, held, phases):
       a match it wrote again ("superseded"). Where two clubs meet twice on the same ground, a postponed meeting is
       so left out as soon as the other is listed: no rule tells them apart without the edition's format."""
     out, unsettled, listed = [], [], defaultdict(set)
-    for order, (match, edition, home, away, neutral, status, hs, as_, regular, domestic, *rest) in enumerate(rows):
-        if not (regular and (domestic or edition in phases)):
+    for match, edition, home, away, neutral, status, hs, as_, regular, domestic, *rest in rows:
+        if edition in phases:
+            regular = rest[4] if len(rest) > 4 else regular
+        elif not domestic:
+            continue
+        if not regular:
             continue
         result = status in SETTLED and hs is not None and as_ is not None
         how = "canceled" if status == "canceled" else "played" if result and match not in held else "to_play" if result or status == "not_started" else None
-        item = [edition, how, home, away, hs, as_, rest[0] if rest else None, order, bool(neutral)]
+        item = [edition, how, home, away, hs, as_, rest[0] if rest else None, match, bool(neutral)]
         if how is None:
             unsettled.append(item)
         elif how != "canceled":
@@ -1867,36 +1876,35 @@ def _league_matches(rows, held, phases):
 def _leagues(rows, held=frozenset(), phases=frozenset()):
     """{edition: (table, fixtures, ledger)}: league_state and league_ledger together."""
     tables, fixtures = defaultdict(lambda: defaultdict(lambda: [0, 0, 0, 0])), defaultdict(list)
-    coming = defaultdict(list)
     ledgers = defaultdict(lambda: dict.fromkeys(LEDGER, 0))
-    for edition, how, home, away, hs, as_, kickoff, order, neutral in _league_matches(rows, held, phases):
-        if how == "played":
-            for team, gf, ga in ((home, hs, as_), (away, as_, hs)):
-                entry = tables[edition][team]
-                entry[0] += 3 if gf > ga else 1 if gf == ga else 0
-                entry[1] += gf
-                entry[2] += ga
-                entry[3] += 1
-        elif how == "to_play":
-            coming[edition].append((kickoff is None, kickoff or 0, order, home, away, neutral))
-            continue
-        ledgers[edition][how] += 1
+    by_edition = defaultdict(list)
+    for edition, *item in _league_matches(rows, held, phases):
+        by_edition[edition].append(item)
     phase_caps = phases if isinstance(phases, dict) else {ed: LEAGUE_PHASE_MATCHES for ed in phases}
-    for edition, games in coming.items():
-        # A league phase holds LEAGUE_PHASE_MATCHES (8 for UCL/UEL, 6 for UECL) matches a club:
-        # a knockout match listed before its round is set reads as regular, and is not replayed as one of the phase.
-        count = {team: entry[3] for team, entry in tables[edition].items()}
-        cap = phase_caps.get(edition, LEAGUE_PHASE_MATCHES)
-        for *_, home, away, neutral in sorted(games) if edition in phase_caps else games:
-            if edition in phase_caps:
-                if max(count.get(home, 0), count.get(away, 0)) >= cap:
+    for edition, games in by_edition.items():
+        cap = phase_caps.get(edition)
+        if cap is not None:
+            # A knockout match without its round looks regular, both before and after the result.
+            games.sort(key=lambda g: (g[5] is None, g[5], g[6]))
+            count = Counter()
+        for how, home, away, hs, as_, _, _, neutral in games:
+            if cap is not None and how in ("played", "to_play"):
+                if count[home] >= cap or count[away] >= cap:
                     ledgers[edition]["outside"] += 1
                     continue
-                count[home] = count.get(home, 0) + 1
-                count[away] = count.get(away, 0) + 1
-            fixtures[edition].append((home, away, True) if neutral else (home, away))
-            ledgers[edition]["to_play"] += 1
-            tables[edition][home], tables[edition][away]  # a club that has not played yet is in the table
+                count[home] += 1
+                count[away] += 1
+            ledgers[edition][how] += 1
+            if how == "played":
+                for team, gf, ga in ((home, hs, as_), (away, as_, hs)):
+                    entry = tables[edition][team]
+                    entry[0] += 3 if gf > ga else 1 if gf == ga else 0
+                    entry[1] += gf
+                    entry[2] += ga
+                    entry[3] += 1
+            elif how == "to_play":
+                fixtures[edition].append((home, away, True) if neutral else (home, away))
+                tables[edition][home], tables[edition][away]  # a club that has not played yet is in the table
     # A league phase stays after its last round: its bracket is still to play.
     editions = set(fixtures) | (set(phases) & set(tables))
     return {edition: ({team: tuple(v) for team, v in tables[edition].items()}, fixtures.get(edition, []), dict(ledgers[edition]))

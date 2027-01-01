@@ -15,6 +15,7 @@ import psycopg
 from psycopg import pq
 
 from .club_indicators import PAIRED, paired_columns
+from .league_rounds import BY_ROUND as _BY_ROUND, LEAGUE_ROUND, weeks
 from . import dated_players, opta_pass_links, playoffs, preview_insights
 from .schema_contract import PLAYER_STATS_COLUMNS
 from .store import dirty_scope_order
@@ -429,25 +430,6 @@ WHERE t.competition_season_id = %(cs)s AND (%(all)s OR t.team_id = ANY(%(teams)s
 PLAYER_SQL, PLAYER_STALE_SQL = _player_sql()
 TEAM_SQL, TEAM_STALE_SQL = _team_sql()
 
-# Whether a match counts in its edition's table, one rule for the whole pass, the pass by club and the night's check
-# (docs/audits/2026-12-27/FAILURE_MODES_MATCH_WITHOUT_ROUND.md). Its round says it. A match without a round is told by the
-# week around it: out when the rounds the edition plays then are known and none is a league round. In doubt it counts.
-LEAGUE_ROUND = "r.stage IN ('regular', 'group') AND r.name !~* '(final|bronze|third place|3rd place)'"
-
-
-def weeks(editions):
-    """The CTE COUNTS reads: per edition, the days around which rounds are known and none is a league round."""
-    return f"""weeks AS MATERIALIZED (
-  SELECT d.edition, d.day + n AS day FROM (
-    SELECT DISTINCT m.competition_season_id AS edition, m.match_date AS day, {LEAGUE_ROUND} AS league
-    FROM core.matches m JOIN core.rounds r ON r.id = m.round_id
-    WHERE m.competition_season_id {editions} AND m.match_date IS NOT NULL
-  ) d CROSS JOIN generate_series(-7, 7) n GROUP BY 1, 2 HAVING NOT bool_or(d.league)
-)"""
-
-
-_BY_ROUND = f"""CASE WHEN r.id IS NOT NULL THEN {LEAGUE_ROUND}
-         ELSE coalesce((m.competition_season_id, m.match_date) NOT IN (SELECT w.edition, w.day FROM weeks w), true) END"""
 # `playoffs`: the matches playoffs_in finds, of the editions the statement reads.
 COUNTS = f"({_BY_ROUND}) AND m.id <> ALL(%(playoffs)s::integer[])"
 

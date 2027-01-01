@@ -226,6 +226,32 @@ class MatchReportsTest(OptaFilesCase):
         self.assertEqual(self.halves(mid), self.AFTER)
         self.assertEqual(mr.settle_match_reports(self.db)["reports"], 0)
 
+    def test_a_new_decision_during_settlement_keeps_the_loaded_events_pending(self):
+        import psycopg
+        from vega.panna import halves
+
+        mid = self.match("om", score=(1, 0))
+        self.sync(events=self.EVENTS)
+        self.read(self.provider())
+        seat = halves.seat_events
+
+        def intervene(*args, **kwargs):
+            written = seat(*args, **kwargs)
+            with psycopg.connect(DSN, autocommit=True) as db:
+                db.execute("SET statement_timeout='2s'")
+                db.execute("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at)
+                              VALUES ('team','transfermarkt','99999',%s,'test',now())
+                              ON CONFLICT DO NOTHING""", (self.team[A],))
+            return written
+
+        with mock.patch.object(halves, "seat_events", side_effect=intervene):
+            self.assertEqual(mr.settle_match_reports(self.db)["reports"], 0)
+        self.assertIsNone(self.db.execute("SELECT applied_at FROM ops.match_reports WHERE match_id=%s", (mid,)).fetchone()[0])
+        self.assertCountEqual(self.halves(mid), self.BEFORE)
+        self.db.execute("UPDATE ops.provider_links SET quarantined_at=NULL WHERE provider_key='99999'")
+        self.assertEqual(mr.settle_match_reports(self.db)["reports"], 1)
+        self.assertEqual(self.halves(mid), self.AFTER)
+
     def test_disputed_reports_cannot_be_paired_by_one_opponent_or_repeated_results(self):
         x = self.db.execute
         days = [10, 17, 24]

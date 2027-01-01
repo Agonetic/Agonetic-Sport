@@ -54,11 +54,11 @@
 //   PLAYWRIGHT_CORE=<playwright-core> node tests/e2e/entity-hydration.e2e.mjs <base url> <vercel-mode url> <evidence dir>
 // Ids: ENTITY_PLAYER, ENTITY_CLUB, ENTITY_MATCH (defaults below, read from the public API on 9 December 2026).
 // It writes evidence.json (setup, inputs, expected, actual, console) and screenshots; exit code 1 when a check fails.
-import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
-import { existsSync, readdirSync } from "node:fs";
+import { playwright } from "./support/playwright.mjs";
 import os from "node:os";
 import path from "node:path";
+import { recordChecks, routeDocument } from "./support/served-document.mjs";
 
 const [
   base = "http://127.0.0.1:3420",
@@ -82,27 +82,12 @@ const routes = {
   directory: "/joueurs",
 };
 
-function playwright() {
-  const roots = [
-    process.env.PLAYWRIGHT_CORE,
-    ...(() => {
-      const npx = path.join(os.homedir(), ".npm/_npx");
-      return existsSync(npx) ? readdirSync(npx).map((d) => path.join(npx, d, "node_modules/playwright-core")) : [];
-    })(),
-  ].filter((p) => p && existsSync(path.join(p, "package.json")));
-  if (!roots.length) throw new Error("playwright-core not found: set PLAYWRIGHT_CORE");
-  return createRequire(import.meta.url)(roots[0]);
-}
-
 const results = [];
 const pageErrors = [];
 const mounts = {};
 const profiles = {};
 const consoleLog = [];
-const check = (id, expected, actual, pass) => {
-  results.push({ id, expected, actual, pass: Boolean(pass) });
-  console.log(`${pass ? "PASS" : "FAIL"} ${id} — ${expected}\n      ${JSON.stringify(actual).slice(0, 900)}`);
-};
+const check = recordChecks(results);
 
 /** The proxy's internal path for a public address (frontend/proxy.js, resolveInternalTarget), and its route. */
 function internal(route) {
@@ -123,7 +108,7 @@ function servedBars(html) {
   }));
 }
 
-const browser = await playwright().chromium.launch();
+const browser = await playwright(import.meta.url).chromium.launch();
 const engine = browser.version();
 
 async function newPage(name, viewport = { width: 1280, height: 900 }) {
@@ -161,19 +146,12 @@ async function newPage(name, viewport = { width: 1280, height: 900 }) {
 async function load(page, route, { asVercel = false } = {}) {
   let html = "";
   if (asVercel) {
-    const target = new URL(route, base);
-    await page.route(
-      (url) => url.pathname === target.pathname && url.search === target.search,
-      async (intercepted) => {
-        if (intercepted.request().resourceType() !== "document") return intercepted.continue();
-        const { path: internalPath, matched } = internal(route);
-        const response = await fetch(vercel + internalPath, {
-          headers: { "x-matched-path": matched, cookie: "vega.lang=fr" },
-        });
-        html = await response.text();
-        await intercepted.fulfill({ status: response.status, contentType: "text/html; charset=utf-8", body: html });
-      },
-    );
+    await routeDocument(page, new URL(route, base), {
+      vercel,
+      lang: "fr",
+      internal: () => internal(route),
+      capture: (body) => { html = body; },
+    });
   }
   const response = await page.goto(new URL(route, base).href, { waitUntil: "load" });
   if (!asVercel) html = response ? await response.text() : "";

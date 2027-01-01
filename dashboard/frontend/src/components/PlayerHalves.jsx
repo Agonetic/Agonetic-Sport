@@ -10,16 +10,9 @@ import { localizeMetricLabel } from "../i18n/domain.js";
 import { formatLocalizedNumber } from "../i18n/formatters.js";
 
 const HALF_KEY_TO_METRIC = Object.freeze({
-  goals: "goals",
-  shots: "shots",
-  xg: "xg",
-  chances: "chancesCreated",
-  dribbles: "dribbles",
+  touches_box: "touchesBox",
   passes: "passesAccurate",
-  touches: "touches",
   duels_won: "duelsWon",
-  tackles: "tackles",
-  recoveries: "recoveries",
 });
 
 /** What the player produces per 90 minutes in first halves and in second halves. */

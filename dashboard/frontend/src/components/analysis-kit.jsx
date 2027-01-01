@@ -123,14 +123,10 @@ export function ticks(from, to, count = 5) {
 export const tickLabel = (v, format = fmt) =>
   format(v, v.toFixed(10).split(".")[1].replace(/0+$/, "").length);
 export const Crest = ({ team }) => (
-  <Media
-    className="crest"
-    name={team?.name || ""}
-    url={team?.imageUrl || team?.image_url}
-  />
+  <Media name={team?.name || ""} url={team?.imageUrl || team?.image_url} />
 );
 export const Face = ({ name, url }) => (
-  <Media className="face" name={name || ""} url={url} />
+  <Media kind="player" className="face" name={name || ""} url={url} />
 );
 
 /** Home, draw, away on one bar with both ends written. */

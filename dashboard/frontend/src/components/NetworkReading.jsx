@@ -1,5 +1,6 @@
 import React from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { localizePassCount } from "../i18n/details-client.js";
 import { number } from "../services/format.js";
 import { clubLabel } from "./HomeCommon.jsx";
 import { Media } from "./UI.jsx";
@@ -198,9 +199,7 @@ export default function NetworkReading({
                   <span>
                     {name(a)} ↔ {name(b)}
                   </span>
-                  <b>
-                    {td("match.passesCount", { count: number(link.passes) })}
-                  </b>
+                  <b>{localizePassCount(link.passes, td)}</b>
                   <Icon name="arrow" />
                 </button>
               ))}

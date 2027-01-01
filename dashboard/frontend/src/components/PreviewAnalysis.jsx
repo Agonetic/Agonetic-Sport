@@ -149,7 +149,7 @@ function Field({ match, squads, out, picked, onPick }) {
               data-player={p.id}
               data-changed={change ? "" : undefined}
               aria-pressed={picked === p.id}
-              aria-label={`${p.name}, ${match[side].name}`}
+              aria-label={`${shown.name}, ${match[side].name}`}
               style={{
                 "--x": `${deep}%`,
                 "--px": `${3 + deep * 0.94}%`,

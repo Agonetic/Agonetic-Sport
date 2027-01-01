@@ -92,12 +92,18 @@ const desktop = { width: 1365, height: 900 };
 const mobile = { width: 393, height: 852 };
 let browser = null;
 let engine = null;
-const openContexts = [];
+const openContexts = new Set();
 
 async function newContext(options) {
   const context = await browser.newContext(options);
-  openContexts.push(context);
+  openContexts.add(context);
+  context.once("close", () => openContexts.delete(context));
   return context;
+}
+
+async function closeRemainingContexts() {
+  for (const context of openContexts) await context.close().catch(() => {});
+  openContexts.clear();
 }
 
 // One block of checks: when it throws, « <id>-run » FAIL is recorded, its contexts are closed and the next runs.
@@ -107,7 +113,7 @@ async function block(id, body) {
   } catch (error) {
     check(`${id}-run`, "the block runs to its end", String(error?.stack || error).slice(0, 900), false);
   } finally {
-    for (const context of openContexts.splice(0)) await context.close().catch(() => {});
+    await closeRemainingContexts();
   }
 }
 
@@ -215,7 +221,7 @@ async function readShellState(page) {
     const tabbar = document.querySelector(".tabbar")?.innerText || "";
     const trigger = document.querySelector('[data-language-picker="footer"]')?.innerText?.trim() || "";
     const overflow = document.documentElement.scrollWidth > window.innerWidth;
-    return { lang, footer, footerAria, nav, tabbar, trigger, overflow, scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth };
+    return { lang, footer, footerAria, nav, tabbar, trigger, overflow };
   });
 }
 
@@ -365,36 +371,86 @@ async function visit(id, { locale, country = null, cookie = null, stored = null,
   await context.close();
 }
 
+async function firstVisit(id, country, lang, checkId, checkOverflow = false) {
+  inputs[id] = { route: "/", viewport: desktop, locale: "ja-JP", country };
+  const context = await newContext({
+    viewport: desktop,
+    locale: "ja-JP",
+    extraHTTPHeaders: { "x-vercel-ip-country": country },
+  });
+  const page = await context.newPage();
+  await attachErrorTracking(page, `${id}-${country}`);
+  await page.goto(`${base}/`, { waitUntil: "load" });
+  await waitForShellReady(page);
+  await dismissConsentIfShown(page);
+  const state = await readShellState(page);
+  const cookie = await cookieValue(context);
+  const shell = shellIn(state, lang);
+  check(
+    checkId,
+    { lang, cookie: lang, ...shellExpected(lang), ...(checkOverflow && { overflow: false }) },
+    { lang: state.lang, cookie, ...shell, ...(checkOverflow && { overflow: state.overflow }) },
+    state.lang === lang && cookie === lang && shell.ok && (!checkOverflow || !state.overflow),
+  );
+  await onFooter(page, () => page.locator(".site-footer").scrollIntoViewIfNeeded());
+  const name = `${id}-${country}-${lang}-desktop.png`.toLowerCase();
+  await page.screenshot({ path: path.join(out, name) });
+  await context.close();
+}
+
+async function russianMetadata(page, url, { image = false } = {}) {
+  const response = await page.request.get(url, { headers: { Cookie: "vega.lang=ru" } });
+  const html = await response.text();
+  const status = response.status();
+  const hasOgLocaleRu = html.includes('content="ru_RU"');
+  return {
+    status,
+    hasOgLocaleRu,
+    ...(image && { hasLangRuOg: !html.includes("/api/og?") || html.includes("lang=ru") }),
+    ok: status === 200 && hasOgLocaleRu,
+  };
+}
+
+async function sampleProfile(page, directory, prefix) {
+  const selector = `a[href*="/${directory}"][href*="id=${prefix}_"]`;
+  await page.waitForSelector(selector, { timeout: 25000 }).catch(() => {});
+  return page.evaluate(({ selector, prefix }) => {
+    const links = [...document.querySelectorAll(selector)];
+    const shortId = new RegExp(`id=${prefix}_[A-Za-z0-9]{6}(?:&|$)`);
+    const preferred = links.find((a) => shortId.test(a.getAttribute("href") || ""));
+    return (preferred || links[0])?.getAttribute("href") || null;
+  }, { selector, prefix });
+}
+
+// These callbacks run in the page, without the runner's scope.
+function featuredMatch() {
+  const links = [...document.querySelectorAll('a[href*="/matchs"][href*="id="]')];
+  const motw = links.find((a) => /Полный разбор матча|Full match analysis/i.test(a.innerText || ""));
+  const finished = links.find((a) => /\d+\s*[–-]\s*\d+/.test(a.innerText || "") && !/tab=upcoming/.test(a.getAttribute("href") || ""));
+  return (motw || finished || links[0])?.getAttribute("href") || null;
+}
+
+function inspectRussianDetail({ expectedRu, forbiddenFr, tab }) {
+  const main = document.querySelector("main")?.innerText || "";
+  const month = main.match(/\b(?:janv\.|févr\.|avr\.|juil\.|août|nov\.|déc\.)/i);
+  return {
+    found: true,
+    ...(tab ? { tab } : { url: location.href }),
+    lang: document.documentElement.lang,
+    ...(tab === "games"
+      ? { hasCyrillic: /[А-Яа-яЁё]{4,}/.test(main) }
+      : { matched: expectedRu.filter((m) => main.includes(m)) }),
+    leakedFr: [...forbiddenFr.filter((m) => main.includes(m)), ...(month ? [month[0]] : [])],
+    overflow: document.documentElement.scrollWidth > window.innerWidth,
+  };
+}
+
 try {
   browser = await chromium.launch();
   engine = browser.version();
 
   // E1: First visit from Argentina (no cookie) -> Spanish + vega.lang=es cookie
-  await block("E1", async () => {
-    inputs.E1 = { route: "/", viewport: desktop, locale: "ja-JP", country: "AR" };
-    const context = await newContext({
-      viewport: desktop,
-      locale: "ja-JP",
-      extraHTTPHeaders: { "x-vercel-ip-country": "AR" },
-    });
-    const page = await context.newPage();
-    await attachErrorTracking(page, "E1-AR");
-    await page.goto(`${base}/`, { waitUntil: "load" });
-    await waitForShellReady(page);
-    await dismissConsentIfShown(page);
-    const state = await readShellState(page);
-    const ck = await cookieValue(context);
-    const shell = shellIn(state, "es");
-    check(
-      "E1-AR-es",
-      { lang: "es", cookie: "es", ...shellExpected("es"), overflow: false },
-      { lang: state.lang, cookie: ck, ...shell, overflow: state.overflow },
-      state.lang === "es" && ck === "es" && shell.ok && !state.overflow,
-    );
-    await onFooter(page, () => page.locator(".site-footer").scrollIntoViewIfNeeded());
-    await page.screenshot({ path: path.join(out, "e1-ar-es-desktop.png") });
-    await context.close();
-  });
+  await block("E1", () => firstVisit("E1", "AR", "es", "E1-AR-es", true));
 
   // E2: a chosen French (cookie and stored copy) while travelling in Russia (IP RU, browser ru-RU) -> stays French,
   // without being asked again (the proxy says the browser asks for ru; a stored choice wins).
@@ -486,31 +542,7 @@ try {
   );
 
   // E3: First visit from unmapped country JP (no cookie) -> English fallback + vega.lang=en cookie
-  await block("E3", async () => {
-    inputs.E3 = { route: "/", viewport: desktop, locale: "ja-JP", country: "JP" };
-    const context = await newContext({
-      viewport: desktop,
-      locale: "ja-JP",
-      extraHTTPHeaders: { "x-vercel-ip-country": "JP" },
-    });
-    const page = await context.newPage();
-    await attachErrorTracking(page, "E3-JP");
-    await page.goto(`${base}/`, { waitUntil: "load" });
-    await waitForShellReady(page);
-    await dismissConsentIfShown(page);
-    const state = await readShellState(page);
-    const ck = await cookieValue(context);
-    const shell = shellIn(state, "en");
-    check(
-      "E3-JP-en-fallback",
-      { lang: "en", cookie: "en", ...shellExpected("en") },
-      { lang: state.lang, cookie: ck, ...shell },
-      state.lang === "en" && ck === "en" && shell.ok,
-    );
-    await onFooter(page, () => page.locator(".site-footer").scrollIntoViewIfNeeded());
-    await page.screenshot({ path: path.join(out, "e3-jp-en-desktop.png") });
-    await context.close();
-  });
+  await block("E3", () => firstVisit("E3", "JP", "en", "E3-JP-en-fallback"));
 
   // E4: Footer LanguagePicker cycles through all 8 languages + persists across reload + Cyrillic font
   await block("E4", async () => {
@@ -576,7 +608,7 @@ try {
     const reloaded = await readShellState(page);
     const fontCheck = await page.evaluate(() => {
       const loaded = [...document.fonts].filter((f) => f.status === "loaded").map((f) => `${f.family}:${f.unicodeRange}`);
-      return { loaded, hasInter: loaded.some((x) => x.includes("STATARENA Inter")) };
+      return { hasInter: loaded.some((x) => x.includes("STATARENA Inter")) };
     });
     const cyrillicFetch = await page.request.get(`${base}/fonts/inter-cyrillic.woff2`);
     const garamondCyrillicFetch = await page.request.get(`${base}/fonts/eb-garamond-cyrillic.woff2`);
@@ -702,9 +734,6 @@ try {
             leakedFr,
             matched,
             overflow,
-            scrollWidth: document.documentElement.scrollWidth,
-            innerWidth: window.innerWidth,
-            hasBento: Boolean(document.querySelector(".home-bento")),
           };
         },
         { frMarkers: FR_LEAK_MARKERS, targetMarkers: expectedMarkers },
@@ -832,14 +861,14 @@ try {
       {
         path: "/clubs",
         titleIncludes: "Клубы",
-        readySelector: ".club-card, .clubs-grid a, main .data-table tbody tr, main .empty",
+        directorySelector: "main .club-board .rb-table tbody tr, main .club-board .rb-columns > .rb-panel > .chart-empty:not(:has(button))",
         markers: ["Клубы", "Обзор", "Избранное", "Все страны"],
         leakedFr: ["Mes clubs", "Favoris", "Tous les pays"],
       },
       {
         path: "/joueurs",
         titleIncludes: "Игроки",
-        readySelector: ".table-player, main .empty",
+        directorySelector: "main .pd-roster tbody tr, main .pd-grid > section > .chart-empty",
         markers: ["Игроки", "Показатели", "Замена", "Всего", "За 90 мин."],
         leakedFr: ["Mes listes", "Favoris", "Par 90 min"],
         screenshot: "e7-ru-players.png",
@@ -847,14 +876,14 @@ try {
       {
         path: "/nations",
         titleIncludes: "Сборные",
-        readySelector: "main .data-table tbody tr, main .empty",
+        directorySelector: "main .nations-list tbody tr, main.nations-index-page .nations-toolbar + .chart-empty",
         markers: ["Сборные", "В рейтинге сезона", "Все сборные", "Динамика"],
         leakedFr: ["Classées cette saison", "Toutes les sélections", "Mes sélections", "Favoris"],
       },
       {
         path: "/archives",
         titleIncludes: "Архив",
-        readySelector: ".archive-attribution, main table, main .empty",
+        directorySelector: "main.archives-page .archive-results [data-archive-match], main.archives-page .archive-card .chart-empty, main.archives-page > .chart-empty",
         markers: ["Архив", "Ограничения покрытия", "Покрытие зависит от турнира"],
         leakedFr: ["Limites de couverture", "La couverture varie selon les compétitions"],
       },
@@ -870,8 +899,17 @@ try {
       await page.goto(`${base}${route.path}`, { waitUntil: "load" });
       await page.waitForSelector("main", { timeout: 20000 });
       await dismissConsentIfShown(page);
-      if (route.readySelector) {
-        await page.waitForSelector(route.readySelector, { timeout: 25000 }).catch(() => {});
+      const selector = route.directorySelector || route.readySelector;
+      const settled = await page.waitForSelector(selector, { timeout: 25000 }).then(
+        () => true,
+        (error) => {
+          if (error.name !== "TimeoutError") throw error;
+          return false;
+        },
+      );
+      if (route.directorySelector && !settled) {
+        routeReports.push({ path: route.path, ok: false, settled, selector });
+        continue;
       }
       // Wait for at least 2 expected Russian markers in <main> after data settles
       await page
@@ -918,7 +956,7 @@ try {
         inspected.matched.length >= 2 &&
         inspected.leaked.length === 0 &&
         !inspected.overflow;
-      routeReports.push({ path: route.path, ok, ...inspected });
+      routeReports.push({ path: route.path, ok, settled, ...inspected });
     }
     await context.close();
 
@@ -1147,12 +1185,7 @@ try {
     await waitForShellReady(page);
     await dismissConsentIfShown(page);
     await page.waitForSelector('a[href*="/matchs"][href*="id="]', { timeout: 25000 }).catch(() => {});
-    let matchHref = await page.evaluate(() => {
-      const links = [...document.querySelectorAll('a[href*="/matchs"][href*="id="]')];
-      const motw = links.find((a) => /Полный разбор матча|Full match analysis/i.test(a.innerText || ""));
-      const finished = links.find((a) => /\d+\s*[–-]\s*\d+/.test(a.innerText || "") && !/tab=upcoming/.test(a.getAttribute("href") || ""));
-      return (motw || finished || links[0])?.getAttribute("href") || null;
-    });
+    let matchHref = await page.evaluate(featuredMatch);
     if (!matchHref) {
       await page.goto(`${base}/matchs`, { waitUntil: "load" });
       await waitForShellReady(page);
@@ -1167,14 +1200,7 @@ try {
     let seoCheck = { ok: false };
     if (matchHref) {
       const matchUrl = new URL(matchHref, base).toString();
-      const ssrRes = await page.request.get(matchUrl, { headers: { Cookie: "vega.lang=ru" } });
-      const ssrHtml = await ssrRes.text();
-      seoCheck = {
-        status: ssrRes.status(),
-        hasOgLocaleRu: ssrHtml.includes('content="ru_RU"'),
-        hasLangRuOg: !ssrHtml.includes("/api/og?") || ssrHtml.includes("lang=ru"),
-        ok: ssrRes.status() === 200 && ssrHtml.includes('content="ru_RU"'),
-      };
+      seoCheck = await russianMetadata(page, matchUrl, { image: true });
 
       await page.goto(matchUrl, { waitUntil: "load" });
       await waitForShellReady(page);
@@ -1188,9 +1214,8 @@ try {
       await page.waitForTimeout(800);
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.screenshot({ path: path.join(out, "e9-ru-match-detail.png") });
-      matchCheck = await page.evaluate(() => {
-        const main = document.querySelector("main")?.innerText || "";
-        const expectedRu = [
+      matchCheck = await page.evaluate(inspectRussianDetail, {
+        expectedRu: [
           "Обзор",
           "Статистика",
           "Составы",
@@ -1206,8 +1231,8 @@ try {
           "Статистика команд",
           "Ожидаемые голы",
           "Форма перед матчем",
-        ];
-        const forbiddenFr = [
+        ],
+        forbiddenFr: [
           "Compositions",
           "Statistiques",
           "Avant-match",
@@ -1217,16 +1242,7 @@ try {
           "Statistiques équipes",
           "Forme avant le match",
           "Repères de la saison",
-        ];
-        const frMonthMatch = main.match(/\b(?:janv\.|févr\.|avr\.|juil\.|août|nov\.|déc\.)/i);
-        return {
-          found: true,
-          url: location.href,
-          lang: document.documentElement.lang,
-          matched: expectedRu.filter((m) => main.includes(m)),
-          leakedFr: [...forbiddenFr.filter((m) => main.includes(m)), ...(frMonthMatch ? [frMonthMatch[0]] : [])],
-          overflow: document.documentElement.scrollWidth > window.innerWidth,
-        };
+        ],
       });
     }
 
@@ -1308,35 +1324,19 @@ try {
     await page.goto(`${base}/competitions`, { waitUntil: "load" });
     await waitForShellReady(page);
     await dismissConsentIfShown(page);
-    await page.waitForSelector('a[href*="/clubs"][href*="id=t_"]', { timeout: 25000 }).catch(() => {});
-    let clubHref = await page.evaluate(() => {
-      const links = [...document.querySelectorAll('a[href*="/clubs"][href*="id=t_"]')];
-      const sixChar = links.find((a) => /id=t_[A-Za-z0-9]{6}(?:&|$)/.test(a.getAttribute("href") || ""));
-      return (sixChar || links[0])?.getAttribute("href") || null;
-    });
+    let clubHref = await sampleProfile(page, "clubs", "t");
     if (!clubHref) {
       await page.goto(`${base}/clubs`, { waitUntil: "load" });
       await waitForShellReady(page);
       await dismissConsentIfShown(page);
-      await page.waitForSelector('a[href*="/clubs"][href*="id=t_"]', { timeout: 25000 }).catch(() => {});
-      clubHref = await page.evaluate(() => {
-        const links = [...document.querySelectorAll('a[href*="/clubs"][href*="id=t_"]')];
-        const sixChar = links.find((a) => /id=t_[A-Za-z0-9]{6}(?:&|$)/.test(a.getAttribute("href") || ""));
-        return (sixChar || links[0])?.getAttribute("href") || null;
-      });
+      clubHref = await sampleProfile(page, "clubs", "t");
     }
 
     let clubCheck = { found: false };
     let clubSeoCheck = { ok: false };
     if (clubHref) {
       const clubUrl = new URL(clubHref, base).toString();
-      const ssrRes = await page.request.get(clubUrl, { headers: { Cookie: "vega.lang=ru" } });
-      const ssrHtml = await ssrRes.text();
-      clubSeoCheck = {
-        status: ssrRes.status(),
-        hasOgLocaleRu: ssrHtml.includes('content="ru_RU"'),
-        ok: ssrRes.status() === 200 && ssrHtml.includes('content="ru_RU"'),
-      };
+      clubSeoCheck = await russianMetadata(page, clubUrl);
 
       await page.goto(clubUrl, { waitUntil: "load" });
       await waitForShellReady(page);
@@ -1347,9 +1347,8 @@ try {
       await page.waitForTimeout(800);
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.screenshot({ path: path.join(out, "e10-ru-club-detail.png") });
-      clubCheck = await page.evaluate(() => {
-        const main = document.querySelector("main")?.innerText || "";
-        const expectedRu = [
+      clubCheck = await page.evaluate(inspectRussianDetail, {
+        expectedRu: [
           "Обзор",
           "Статистика",
           "Продвинутая статистика",
@@ -1364,8 +1363,8 @@ try {
           "Последние матчи",
           "Ближайшие матчи",
           "Отчёт",
-        ];
-        const forbiddenFr = [
+        ],
+        forbiddenFr: [
           "Vue d’ensemble",
           "Statistiques",
           "Stats avancées",
@@ -1385,16 +1384,7 @@ try {
           "Résultats et attendus",
           "Europe · niveau comparable",
           "Top 7 Europe + UEFA",
-        ];
-        const frMonthMatch = main.match(/\b(?:janv\.|févr\.|avr\.|juil\.|août|nov\.|déc\.)/i);
-        return {
-          found: true,
-          url: location.href,
-          lang: document.documentElement.lang,
-          matched: expectedRu.filter((m) => main.includes(m)),
-          leakedFr: [...forbiddenFr.filter((m) => main.includes(m)), ...(frMonthMatch ? [frMonthMatch[0]] : [])],
-          overflow: document.documentElement.scrollWidth > window.innerWidth,
-        };
+        ],
       });
     }
 
@@ -1417,13 +1407,7 @@ try {
     let nationSeoCheck = { ok: false };
     if (nationIndexCheck.href) {
       const nationUrl = new URL(nationIndexCheck.href, base).toString();
-      const ssrRes = await page.request.get(nationUrl, { headers: { Cookie: "vega.lang=ru" } });
-      const ssrHtml = await ssrRes.text();
-      nationSeoCheck = {
-        status: ssrRes.status(),
-        hasOgLocaleRu: ssrHtml.includes('content="ru_RU"'),
-        ok: ssrRes.status() === 200 && ssrHtml.includes('content="ru_RU"'),
-      };
+      nationSeoCheck = await russianMetadata(page, nationUrl);
 
       await page.goto(nationUrl, { waitUntil: "load" });
       await waitForShellReady(page);
@@ -1434,9 +1418,8 @@ try {
       await page.waitForTimeout(800);
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.screenshot({ path: path.join(out, "e10-ru-nation-detail.png") });
-      nationCheck = await page.evaluate(() => {
-        const main = document.querySelector("main")?.innerText || "";
-        const expectedRu = [
+      nationCheck = await page.evaluate(inspectRussianDetail, {
+        expectedRu: [
           "Национальная сборная",
           "Рейтинг Agonetic",
           "Agonetic Elo",
@@ -1450,8 +1433,8 @@ try {
           "Крупные турниры",
           "Последние результаты",
           "Ближайшие матчи",
-        ];
-        const forbiddenFr = [
+        ],
+        forbiddenFr: [
           "Sélection nationale",
           "Classement Agonetic",
           "Vue d’ensemble",
@@ -1463,16 +1446,7 @@ try {
           "Phase de groupes",
           "Demi-finale",
           "Quart de finale",
-        ];
-        const frMonthMatch = main.match(/\b(?:janv\.|févr\.|avr\.|juil\.|août|nov\.|déc\.)/i);
-        return {
-          found: true,
-          url: location.href,
-          lang: document.documentElement.lang,
-          matched: expectedRu.filter((m) => main.includes(m)),
-          leakedFr: [...forbiddenFr.filter((m) => main.includes(m)), ...(frMonthMatch ? [frMonthMatch[0]] : [])],
-          overflow: document.documentElement.scrollWidth > window.innerWidth,
-        };
+        ],
       });
     }
     await context.close();
@@ -1520,12 +1494,7 @@ try {
       await page.goto(`${base}/joueurs`, { waitUntil: "load" });
       await waitForShellReady(page);
       await dismissConsentIfShown(page);
-      await page.waitForSelector('a[href*="/joueurs"][href*="id=p_"]', { timeout: 25000 }).catch(() => {});
-      playerHref = await page.evaluate(() => {
-        const links = [...document.querySelectorAll('a[href*="/joueurs"][href*="id=p_"]')];
-        const sixChar = links.find((a) => /id=p_[A-Za-z0-9]{6}(?:&|$)/.test(a.getAttribute("href") || ""));
-        return (sixChar || links[0])?.getAttribute("href") || null;
-      });
+      playerHref = await sampleProfile(page, "joueurs", "p");
     }
 
     const forbiddenFr = [
@@ -1559,13 +1528,7 @@ try {
 
     if (playerHref) {
       const playerUrl = new URL(playerHref, base).toString();
-      const ssrRes = await page.request.get(playerUrl, { headers: { Cookie: "vega.lang=ru" } });
-      const ssrHtml = await ssrRes.text();
-      playerSeoCheck = {
-        status: ssrRes.status(),
-        hasOgLocaleRu: ssrHtml.includes('content="ru_RU"'),
-        ok: ssrRes.status() === 200 && ssrHtml.includes('content="ru_RU"'),
-      };
+      playerSeoCheck = await russianMetadata(page, playerUrl);
 
       await page.goto(playerUrl, { waitUntil: "load" });
       await waitForShellReady(page);
@@ -1586,9 +1549,8 @@ try {
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.screenshot({ path: path.join(out, "e11-ru-player-detail.png") });
 
-      overviewCheck = await page.evaluate((badFr) => {
-        const main = document.querySelector("main")?.innerText || "";
-        const expectedRu = [
+      overviewCheck = await page.evaluate(inspectRussianDetail, {
+        expectedRu: [
           "Обзор",
           "Продвинутая статистика",
           "Физика",
@@ -1600,17 +1562,9 @@ try {
           "Текущая форма",
           "Резюме скаута",
           "Отчёт",
-        ];
-        const frMonthMatch = main.match(/\b(?:janv\.|févr\.|avr\.|juil\.|août|nov\.|déc\.)/i);
-        return {
-          found: true,
-          url: location.href,
-          lang: document.documentElement.lang,
-          matched: expectedRu.filter((m) => main.includes(m)),
-          leakedFr: [...badFr.filter((m) => main.includes(m)), ...(frMonthMatch ? [frMonthMatch[0]] : [])],
-          overflow: document.documentElement.scrollWidth > window.innerWidth,
-        };
-      }, forbiddenFr);
+        ],
+        forbiddenFr,
+      });
 
       // 2. Click secondary tab ("Статистика") and wait for full stats table + shot/action cards
       const statsTab = page.locator('button[role="tab"]').filter({ hasText: /^Статистика$/ }).first();
@@ -1631,19 +1585,11 @@ try {
         await page.waitForTimeout(600);
         await page.evaluate(() => window.scrollTo(0, 0));
         await page.screenshot({ path: path.join(out, "e11-ru-player-detail-tab.png") });
-        tabCheck = await page.evaluate((badFr) => {
-          const main = document.querySelector("main")?.innerText || "";
-          const expectedRu = ["Подробная статистика", "Показатель", "Карта ударов", "Перцентиль по позиции", "Выборка"];
-          const frMonthMatch = main.match(/\b(?:janv\.|févr\.|avr\.|juil\.|août|nov\.|déc\.)/i);
-          return {
-            found: true,
-            tab: "stats",
-            lang: document.documentElement.lang,
-            matched: expectedRu.filter((m) => main.includes(m)),
-            leakedFr: [...badFr.filter((m) => main.includes(m)), ...(frMonthMatch ? [frMonthMatch[0]] : [])],
-            overflow: document.documentElement.scrollWidth > window.innerWidth,
-          };
-        }, forbiddenFr);
+        tabCheck = await page.evaluate(inspectRussianDetail, {
+          tab: "stats",
+          expectedRu: ["Подробная статистика", "Показатель", "Карта ударов", "Перцентиль по позиции", "Выборка"],
+          forbiddenFr,
+        });
       }
 
       // 3. Also spot-check "Матчи" tab (uses loaded season rows, no optional 404 endpoints)
@@ -1661,18 +1607,10 @@ try {
           )
           .catch(() => {});
         await page.waitForTimeout(400);
-        gamesCheck = await page.evaluate((badFr) => {
-          const main = document.querySelector("main")?.innerText || "";
-          const frMonthMatch = main.match(/\b(?:janv\.|févr\.|avr\.|juil\.|août|nov\.|déc\.)/i);
-          return {
-            found: true,
-            tab: "games",
-            lang: document.documentElement.lang,
-            hasCyrillic: /[А-Яа-яЁё]{4,}/.test(main),
-            leakedFr: [...badFr.filter((m) => main.includes(m)), ...(frMonthMatch ? [frMonthMatch[0]] : [])],
-            overflow: document.documentElement.scrollWidth > window.innerWidth,
-          };
-        }, forbiddenFr);
+        gamesCheck = await page.evaluate(inspectRussianDetail, {
+          tab: "games",
+          forbiddenFr,
+        });
       }
     }
     await context.close();
@@ -1785,12 +1723,7 @@ try {
     await page.waitForTimeout(250);
 
     // Grab a real finished match link from / while we are here
-    const matchHref = await page.evaluate(() => {
-      const links = [...document.querySelectorAll('a[href*="/matchs"][href*="id="]')];
-      const motw = links.find((a) => /Полный разбор матча|Full match analysis/i.test(a.innerText || ""));
-      const finished = links.find((a) => /\d+\s*[–-]\s*\d+/.test(a.innerText || "") && !/tab=upcoming/.test(a.getAttribute("href") || ""));
-      return (motw || finished || links[0])?.getAttribute("href") || null;
-    });
+    const matchHref = await page.evaluate(featuredMatch);
 
     // 2. Players directory interactive modals & panels (/joueurs)
     await page.goto(`${base}/joueurs`, { waitUntil: "load" });
@@ -1918,12 +1851,7 @@ try {
     await page.goto(`${base}/competitions`, { waitUntil: "load" });
     await waitForShellReady(page);
     await dismissConsentIfShown(page);
-    await page.waitForSelector('a[href*="/clubs"][href*="id=t_"]', { timeout: 25000 }).catch(() => {});
-    const clubHref = await page.evaluate(() => {
-      const links = [...document.querySelectorAll('a[href*="/clubs"][href*="id=t_"]')];
-      const sixChar = links.find((a) => /id=t_[A-Za-z0-9]{6}(?:&|$)/.test(a.getAttribute("href") || ""));
-      return (sixChar || links[0])?.getAttribute("href") || null;
-    });
+    const clubHref = await sampleProfile(page, "clubs", "t");
     let rankingModalCheck = { ok: false };
     if (clubHref) {
       await page.goto(new URL(clubHref, base).toString(), { waitUntil: "load" });
@@ -2074,7 +2002,7 @@ try {
     { count: consoleErrors.length, consoleErrors },
     consoleErrors.length === 0,
   );
-  for (const context of openContexts.splice(0)) await context.close().catch(() => {});
+  await closeRemainingContexts();
   if (browser) await browser.close().catch(() => {});
   const failed = results.filter((r) => !r.ok);
   const summary = {

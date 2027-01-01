@@ -76,9 +76,7 @@ export async function competitionFixturePreview(
   };
 }
 
-// One read of a competition's season, shared by every reader of the same publication, league and season (the match
-// page's head, its « Classement », the competition pages): FAILURE_MODES_OPTIMISATIONS.md GH129. The last reader
-// leaving cancels it.
+// Share a season read by publication, league, season and detail. The last reader leaving cancels it (GH129).
 const seasons = createResourceCache({ maxEntries: 24 });
 const SEASON_UNSERVED = Symbol("season read unserved");
 const SEASON_UNAVAILABLE = Symbol("season read unavailable");
@@ -140,13 +138,9 @@ async function readSeason(league, season, generation, signal) {
   return [body.data];
 }
 
-/** Return fixtures only once the entire scope has been read at one generation. A league's season is one read when the
- * manifest says the API serves it (capabilities.seasonFixtures), its pages otherwise.
- *
- * Given the read API's manifest N, every row returned is of N (GH129-m): the season's read and the pages alike, so that
- * no caller keeps another publication's rows under N (MatchNav's `match-nav:…:N`, the football client's fixtures). A
- * page of another publication fails the read as PUBLICATION_CHANGED; a current visitor's site is told, once, to re-read
- * its manifest, whose N+1 its next reads name. A publication the link asks for (?v=N) is shown or fails: no re-read. */
+/** Compact navigation reads name the edition without a generation, even though the local key includes the
+ * publication. Full seasons and paged reads use the held generation when present (GH129-m). A mismatch
+ * prompts one manifest refresh, except for explicit ?v=N links which skip compact reads and stay on N. */
 export async function completeFixtures(
   { day, league, season: rawSeason },
   { signal, manifest, nav = false } = {},

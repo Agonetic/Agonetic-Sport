@@ -20,8 +20,8 @@
  *                                    //                                          not chosen: []
  *   "country": "FRA",                // three capitals | "none" | null           not chosen: null (detection applies)
  *                                    //   "none": the visitor chose « Aucun pays »; null: no manual choice
- *   "homePriority": "importance",    // "location" | "importance" | null         not chosen: null (the code's
- *                                    //   HOME_PRIORITY applies; carried, not applied yet: home-priority.js)
+ *   "homePriority": "importance",    // "location" | "importance" | null         not chosen: null (the home uses
+ *                                    //   HOME_PRIORITY when no preference is saved)
  *   "defaultSeason": "2026/2027",    // "YYYY/YYYY" | null                       not chosen: null (no UI writes it)
  *   "onboarded": true,               // the home's competition picker was answered   not chosen: false
  *   "competition": "l_3FJFUl",       // the competition /competitions opens on   not chosen: null (country rule)
@@ -104,42 +104,21 @@ function research(value) {
 /** Normalises account notification preferences, or null when not chosen. Never throws. */
 export function cleanNotificationPrefs(raw) {
   if (!isObject(raw)) return null;
-  const mr = isObject(raw.matchReports) ? raw.matchReports : null;
-  const fd = isObject(raw.fantasyDeadline) ? raw.fantasyDeadline : null;
-  const nl = isObject(raw.newsletter) ? raw.newsletter : null;
-  const hasAny =
-    (mr && (typeof mr.push === "boolean" || typeof mr.email === "boolean")) ||
-    (fd && (typeof fd.push === "boolean" || typeof fd.email === "boolean")) ||
-    (nl && typeof nl.email === "boolean");
-  if (!hasAny) return null;
-  return {
-    matchReports: {
-      push:
-        typeof mr?.push === "boolean"
-          ? mr.push
-          : DEFAULT_NOTIFICATION_PREFS.matchReports.push,
-      email:
-        typeof mr?.email === "boolean"
-          ? mr.email
-          : DEFAULT_NOTIFICATION_PREFS.matchReports.email,
-    },
-    fantasyDeadline: {
-      push:
-        typeof fd?.push === "boolean"
-          ? fd.push
-          : DEFAULT_NOTIFICATION_PREFS.fantasyDeadline.push,
-      email:
-        typeof fd?.email === "boolean"
-          ? fd.email
-          : DEFAULT_NOTIFICATION_PREFS.fantasyDeadline.email,
-    },
-    newsletter: {
-      email:
-        typeof nl?.email === "boolean"
-          ? nl.email
-          : DEFAULT_NOTIFICATION_PREFS.newsletter.email,
-    },
-  };
+  const result = {};
+  let chosen = false;
+  for (const [category, defaults] of Object.entries(
+    DEFAULT_NOTIFICATION_PREFS,
+  )) {
+    result[category] = { ...defaults };
+    const prefs = raw[category];
+    if (!isObject(prefs)) continue;
+    for (const channel of Object.keys(defaults)) {
+      if (typeof prefs[channel] !== "boolean") continue;
+      result[category][channel] = prefs[channel];
+      chosen = true;
+    }
+  }
+  return chosen ? result : null;
 }
 
 /** Any value → a version-1 contract with every key, invalid values at « not chosen ». Never throws. */
@@ -379,13 +358,16 @@ export function createPreferencesSync({
     try {
       local = read();
     } catch {}
-    let next = { ...contract };
-    // Key by key, `lists` is one value: a second star in that second erased what another device had added.
+    let next;
+    // The account adapter can merge individual stars within the same list.
     if (local && current.merge) next = current.merge(sent, local, contract);
-    else if (local)
-      for (const key of Object.keys(next))
-        if (JSON.stringify(local[key]) !== JSON.stringify(sent[key]))
-          next[key] = local[key];
+    else {
+      next = { ...contract };
+      if (local)
+        for (const key of Object.keys(next))
+          if (JSON.stringify(local[key]) !== JSON.stringify(sent[key]))
+            next[key] = local[key];
+    }
     last = JSON.stringify(contract);
     safely(write, next);
     return true;

@@ -1,14 +1,7 @@
-// The visitor's country inside the existing cards (VI-48, #69; doc "Accueil", « Le pays du visiteur »). The « Chez
-// vous » strip was rejected on 24 Nov 2026 (« il faut intégrer la localisation dans les cards actuelles, pas rajouter
-// des cards »): the country changes what « À l'affiche » and the results strip show, under a priority that will be a
-// user setting (« Privilégier : localisation ou importance du match ») and is fixed in code until then
-// (src/services/home-priority.js). Written before home-priority.js and before the changes to chooseBillboard and
-// weekTicker.
+// The home uses the saved priority or defaults to location. It changes how the visitor's
+// country affects « À l'affiche » and the results strip (VI-48, #69).
 //
 // Failure modes and expected outcomes:
-//  P1 The priority is read from somewhere the visitor can change (preferences, cookie, URL) before the setting exists
-//     → it is one constant, HOME_PRIORITY = "location", among exactly two values ("location", "importance"); its
-//     numbers are named data (localPlaces 2, bigPlacesKept 1), not literals in the functions.
 //  P2 A match is taken for local because of its teams, or a European cup for its host's → local = its competition's
 //     country is the visitor's (base code), the competitions known to the page plus home-local's own `competitions`;
 //     INT / INT-2 / UEFA never local; no country → nothing local.

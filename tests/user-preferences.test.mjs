@@ -7,13 +7,12 @@
 //     preferred competition.
 //  U2 A corrupted value (wrong type, bad id, unknown kind, null) breaks the contract or reaches the stores → it is
 //     dropped to its "not chosen" value, the rest kept; a non-object or a missing `v` is refused.
-//  U3 An oversized store or contract floods the account → the site's bounds: 50 lists, 5000 entries a list, 200
+//  U3 An oversized store or contract floods the account → the site's bounds: 100 lists, 5000 entries a list, 200
 //     chosen leagues, 50 saved views, 50 templates, 4 compared players.
 //  U4 A newer client's contract is half-read → an unknown `v` is refused; unknown keys of version 1 are dropped.
 //  U5 "none" and "not chosen" are mixed up for the country → "none" (the visitor chose no country) and null (no
 //     manual choice: detection applies) stay distinct both ways; the store's "" is null.
-//  U6 homePriority is lost or applied → carried both ways ("location" | "importance" | null), stored in the
-//     preferences store; the home does not read it (home-priority.js keeps its constant).
+//  U6 The home keeps the stored priority ("location" | "importance" | null) across a round trip.
 //  U7 The derived favourites are stored or sent → favouritesOf(contract) only: the clubs and players of every list,
 //     once each, sorted, 100 per type (what the home sends to home-favourites); a `favourites` key is dropped, and
 //     toContract never writes one.

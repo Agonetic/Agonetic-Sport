@@ -22,17 +22,53 @@ import { localizeRoundLabel } from "../i18n/details-client.js";
 const STACKED_RACE_ROWS = 5;
 
 /** Lines standing in for a card while it loads. */
-function Skeleton({ rows = 3 }) {
+export function RoundSkeleton({ rows = 3, width = 70, step = 12 }) {
   return (
     <div className="round-skeleton" aria-hidden="true">
       {Array.from({ length: rows }, (_, i) => (
         <span
           key={i}
           className="skeleton-line"
-          style={{ width: `${70 - i * 12}%` }}
+          style={{ width: `${width - i * step}%` }}
         />
       ))}
     </div>
+  );
+}
+
+export function RacePlayer({ player, compact }) {
+  const f = useFootballData();
+  const { t } = useI18n();
+  return (
+    <Link
+      className="power-ranking-name"
+      href={f.href("/joueurs/", { id: player.playerId })}
+      prefetch={false}
+    >
+      <Media
+        name={player.name}
+        url={player.imageUrl}
+        className="player-avatar"
+      />
+      <span>
+        <strong>{player.name}</strong>
+        {!compact && (
+          <small>
+            {player.team} ·{" "}
+            {t(pluralKey("common.match", player.matches), {
+              count: number(player.matches),
+            })}
+          </small>
+        )}
+      </span>
+    </Link>
+  );
+}
+
+export function SeasonGrade({ value }) {
+  const { td } = useI18n();
+  return (
+    <Grade value={value} scale={10} title={td("comp.round.seasonGradeTitle")} />
   );
 }
 
@@ -72,16 +108,13 @@ export default function LeagueRoundCards({
   competition,
   season,
   onAllPlayers,
-  enabled = true,
 }) {
-  const f = useFootballData();
-  const { t, td, locale } = useI18n();
-  const activeCompetition = enabled ? competition : null;
-  const rounds = useLeagueRounds(activeCompetition, season);
+  const { td, locale } = useI18n();
+  const rounds = useLeagueRounds(competition, season);
   const [picked, setPicked] = useState("");
   const targetRound = picked || rounds.value?.latest || "";
   const round = useLeagueRound(
-    rounds.loading || !targetRound ? null : activeCompetition,
+    rounds.loading || !targetRound ? null : competition,
     season,
     targetRound,
   );
@@ -147,7 +180,7 @@ export default function LeagueRoundCards({
         {round.error ? (
           <Missing read={round} />
         ) : round.loading || rounds.loading ? (
-          <Skeleton />
+          <RoundSkeleton />
         ) : !body?.race?.length ? (
           <p className="standings-note">{td("comp.round.notEnoughMatches")}</p>
         ) : (
@@ -156,31 +189,8 @@ export default function LeagueRoundCards({
               {body.race.slice(0, fits ?? body.race.length).map((p) => (
                 <li key={p.playerId}>
                   <span className="league-race-rank">{p.rank}</span>
-                  <Link
-                    className="power-ranking-name"
-                    href={f.href("/joueurs/", { id: p.playerId })}
-                    prefetch={false}
-                  >
-                    <Media
-                      name={p.name}
-                      url={p.imageUrl}
-                      className="player-avatar"
-                    />
-                    <span>
-                      <strong>{p.name}</strong>
-                      <small>
-                        {p.team} ·{" "}
-                        {t(pluralKey("common.match", p.matches), {
-                          count: number(p.matches),
-                        })}
-                      </small>
-                    </span>
-                  </Link>
-                  <Grade
-                    value={p.grade}
-                    scale={10}
-                    title={td("comp.round.seasonGradeTitle")}
-                  />
+                  <RacePlayer player={p} />
+                  <SeasonGrade value={p.grade} />
                 </li>
               ))}
             </ol>
@@ -193,7 +203,7 @@ export default function LeagueRoundCards({
         action={
           <RoundSelect
             closed={closed}
-            value={picked || rounds.value?.latest || ""}
+            value={targetRound}
             onChange={setPicked}
           />
         }
@@ -206,7 +216,7 @@ export default function LeagueRoundCards({
         {round.error ? (
           <Missing read={round} />
         ) : round.loading || rounds.loading ? (
-          <Skeleton rows={4} />
+          <RoundSkeleton rows={4} />
         ) : !body?.team ? (
           <p className="standings-note">{td("comp.round.totrEmpty")}</p>
         ) : (

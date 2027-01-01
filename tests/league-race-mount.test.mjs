@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { openPage } from "./support/drive-component.mjs";
-import { defaultI18nStub, React } from "./support/render-component.mjs";
+import {
+  defaultI18nContext,
+  defaultI18nStub,
+  React,
+  renderToStaticMarkup,
+} from "./support/render-component.mjs";
 import { tree } from "./support/render-tree.mjs";
 
 const props = { competition: "l_100001", season: "2026/2027" };
@@ -63,7 +68,7 @@ test("a direct race visit waits for the round index, then loads each chosen race
   });
   const race = load("components/LeagueRace.jsx").default;
   const view = await openPage(t).mount(race, props);
-  assert.ok(view.has((e) => e.props.className === "round-skeleton"));
+  assert.match(view.html(), /class="round-skeleton"/);
   rounds = { value: index };
   await view.render(props);
   await view.render(props);
@@ -77,6 +82,71 @@ test("a direct race visit waits for the round index, then loads each chosen race
       ["r8", "all"],
       ["r7", "all"],
     ],
+  );
+});
+
+test("the list and both race layouts link and grade the same player through loading and selection", () => {
+  let loading = true;
+  const load = tree({
+    ...stub,
+    "next/link": ({ href, children }) =>
+      React.createElement("a", { href }, children),
+    "hooks/FootballContext.jsx": {
+      useFootballData: () => ({ href: (path, { id }) => path + "?id=" + id }),
+    },
+    "components/UI.jsx": {
+      ...stub["components/UI.jsx"],
+      Grade: ({ value, scale, title }) =>
+        React.createElement("b", { title }, value + "/" + scale),
+      Media: ({ name }) => React.createElement("i", null, name),
+    },
+    "services/resources.js": {
+      useResource: (key) =>
+        loading
+          ? { loading }
+          : { value: key.startsWith("league-rounds:") ? index : body },
+    },
+  });
+  const show = (name, leagueLayout = false) =>
+    renderToStaticMarkup(
+      React.createElement(load("components/" + name + ".jsx").default, {
+        ...props,
+        leagueLayout,
+      }),
+    );
+  const widths = (html) =>
+    [...html.matchAll(/class="skeleton-line" style="width:(\d+)%"/g)].map(
+      ([, width]) => Number(width),
+    );
+  assert.deepEqual(widths(show("LeagueRace")), [80, 72, 64, 56, 48, 40]);
+  assert.deepEqual(
+    widths(show("LeagueRoundCards")),
+    [70, 58, 46, 70, 58, 46, 34],
+  );
+  loading = false;
+  const cards = show("LeagueRoundCards"),
+    race = show("LeagueRace"),
+    league = show("LeagueRace", true);
+  for (const html of [cards, race, league]) {
+    assert.match(
+      html,
+      /<a href="\/joueurs\/\?id=p0"><i>Player 0<\/i><span><strong>Player 0<\/strong>/,
+    );
+    assert.ok(
+      html.includes(
+        '<b title="' +
+          defaultI18nContext.td("comp.round.seasonGradeTitle") +
+          '">63/10</b>',
+      ),
+    );
+  }
+  const identity = (html) => html.match(/<a [^>]+>.*?<\/a>/)[0];
+  assert.equal(identity(cards), identity(race));
+  assert.match(identity(cards), /<small>A · 4 matchs<\/small>/);
+  assert.doesNotMatch(identity(league), /<small>/);
+  assert.match(
+    league,
+    /class="ls-player-club"><span title="A"><i>A<\/i><span>A<\/span><\/span><\/td><td>4<\/td>/,
   );
 });
 

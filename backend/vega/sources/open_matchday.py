@@ -391,12 +391,13 @@ def _respelt(folder, season, snap, before, clubs, shown):
     for k, other in same_match.find(new, {k: clubs.of_file(row) for k, row in out.items()}, set(out), strangers).items():
         if k in out and other in out and (other in keys or list(out).index(other) < list(out).index(k)):
             twice += out.pop(k)["status"] == "finished"
-    return out, twice
+    return out, twice, names
 
 
 def _apart(conn, folder, season, edition, before, snap, attested, cup_key):
     """Tell each row of the files apart (docs/audits/2026-12-25/FAILURE_MODES_FROZEN_CUPS.md): a dict of
-    `rows`: the rows under the names the base has; `twice`: the results of the files that were a match already given;
+    `rows`: the rows under the names the base has; `names`: unambiguous renames established by those rows;
+    `twice`: the results of the files that were a match already given;
     `before`: the stored matches left to the files; `theirs`: {key in the files: key stored} of the rows not to write;
     `opta`: {key: match} Opta holds in the edition; `beside`: {key of a match of the source: (it, the key of the same one that stays)};
     `finals`: {key of a match of Opta's: its reviewed score}; `differ`: what to trace of the ties whose two scores differ."""
@@ -404,7 +405,7 @@ def _apart(conn, folder, season, edition, before, snap, attested, cup_key):
     lone = {k: m for k, m in opta.items() if m["id"] not in mine}
     teams = {m[f"{side}_team_id"] for m in (*before.values(), *lone.values()) for side in ("home", "away")} - {None}
     clubs = same_match.Clubs(conn, {row[side] for row in snap.values() for side in ("home", "away")}, teams)
-    rows, twice = _respelt(folder, season, snap, before, clubs, {k: m for k, m in lone.items() if m["home_team_name"] and m["away_team_name"]})
+    rows, twice, names = _respelt(folder, season, snap, before, clubs, {k: m for k, m in lone.items() if m["home_team_name"] and m["away_team_name"]})
     before, held = opta_leagues.split(before)
     theirs = opta_leagues.told(None, held, before, rows)
     keys = {name: stored for stored, m in before.items() for provider, name, _ in m["keys"] if provider == "open_matchday"}
@@ -467,7 +468,8 @@ def _apart(conn, folder, season, edition, before, snap, attested, cup_key):
     # An attested result stays wherever its day, and one whose withdrawal is reviewed goes.
     results = {k: m for k, m in (held | before).items() if k not in attested and ("open_matchday", k) not in snapshot.RETRACTIONS}
     _refuse_truncated(cup_key, results, rows, theirs.keys() | rows.keys() | set(theirs.values()))
-    return {"rows": rows, "twice": twice, "before": before, "theirs": theirs, "opta": others, "beside": beside, "finals": finals, "differ": differ}
+    return {"rows": rows, "names": names, "twice": twice, "before": before, "theirs": theirs,
+            "opta": others, "beside": beside, "finals": finals, "differ": differ}
 
 
 def _show(conn, m, home, away, round_id, place, final=None):
@@ -539,6 +541,11 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
     else:
         every = dict(before)
         told = _apart(conn, folder, season, stored and stored[0], before, snap, attested, cup_key)
+        if undated and (names := told["names"]):
+            renamed = defaultdict(set)
+            for (home, away), stages in undated.items():
+                renamed[names.get(home, home), names.get(away, away)].update(stages)
+            undated = renamed
         whole, before, theirs, opta, beside, finals = (told[part] for part in ("rows", "before", "theirs", "opta", "beside", "finals"))
         report.extend(told["differ"])
         every.update(opta)

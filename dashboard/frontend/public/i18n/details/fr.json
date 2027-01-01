@@ -1841,7 +1841,7 @@
   "player.data.unavailable": "Statistiques détaillées indisponibles.",
   "player.data.periodAria": "Période des statistiques",
   "player.data.empty": "Statistiques détaillées non collectées pour ce joueur.",
-  "player.chart.badgeTitle": "Centile {value} : meilleur que {value} % de la cohorte",
+  "player.chart.badgeTitle": "Centile {value} dans le groupe de comparaison. Les ex æquo comptent pour moitié.",
   "player.chart.percentile": "Centile",
   "player.chart.pizzaAria": "Centiles au poste par indicateur",
   "player.chart.valPer90": "Valeur / 90",
@@ -2165,7 +2165,7 @@
   "player.dialog.loading": "Chargement de la performance…",
   "player.dialog.unavailable": "Cette performance est indisponible.",
   "player.dialog.pctUnavailable": "Centile indisponible",
-  "player.dialog.abovePeers": "Au-dessus de {pct}% des {peers}",
+  "player.dialog.abovePeers": "Centile {pct} parmi les performances des {peers}. Les ex æquo comptent pour moitié.",
   "player.dialog.subIn": "Entré en jeu",
   "player.dialog.appearance": "Participation",
   "player.dialog.clubInMatch": "Club lors de ce match :",
@@ -3154,5 +3154,7 @@
   "match.network.passer": "Tous les passeurs",
   "match.network.success": "{successful} passes réussies sur {total} · Un point marque les passes manquées",
   "match.goalTimesMissing": "Les minutes des buts sont indisponibles.",
-  "analysis.player.unclassifiedShots": "Certains tirs ont été comptés sans indication de la situation de jeu. Il peut s’agir de penalties."
+  "analysis.player.unclassifiedShots": "Certains tirs ont été comptés sans indication de la situation de jeu. Il peut s’agir de penalties.",
+  "player.peers.A": "attaquants",
+  "player.proj.roleGap": "Indice de rôle du joueur étudié moins celui du joueur de cette ligne. Les deux indices sont arrondis avant la soustraction."
 }

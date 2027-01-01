@@ -1680,7 +1680,7 @@
   "player.career.title": "Career summary",
   "player.career.totalClub": "Club total",
   "player.career.unknownTypeNote": " Some teams have an unspecified type.",
-  "player.chart.badgeTitle": "Percentile {value}: better than {value}% of the cohort",
+  "player.chart.badgeTitle": "Percentile {value} in the comparison group. Tied values count for half.",
   "player.chart.daysWithoutPlaying": "{days} days without playing",
   "player.chart.direction": "Attacking direction →",
   "player.chart.distPer90": "Distance / 90",
@@ -1830,7 +1830,7 @@
   "player.data.empty": "Detailed statistics were not collected for this player.",
   "player.data.periodAria": "Statistics period",
   "player.data.unavailable": "Detailed statistics unavailable.",
-  "player.dialog.abovePeers": "Ahead of {pct}% of {peers}",
+  "player.dialog.abovePeers": "Percentile {pct} among match performances by {peers}. Tied values count for half.",
   "player.dialog.allStats": "All stats",
   "player.dialog.appearance": "Appearance",
   "player.dialog.bestGrade": "Highest match grade",
@@ -3154,5 +3154,7 @@
   "match.network.passer": "All passers",
   "match.network.success": "{successful} completed out of {total} · Dots mark missed passes",
   "match.goalTimesMissing": "Goal times are unavailable.",
-  "analysis.player.unclassifiedShots": "The sample includes shots with an unknown situation. These may include penalties."
+  "analysis.player.unclassifiedShots": "The sample includes shots with an unknown situation. These may include penalties.",
+  "player.peers.A": "forwards",
+  "player.proj.roleGap": "The selected player’s role index minus the role index of the player in this row. Both scores are rounded before subtraction."
 }

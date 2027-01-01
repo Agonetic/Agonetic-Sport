@@ -1680,7 +1680,7 @@
   "player.career.title": "Karrierebilanz",
   "player.career.totalClub": "Verein gesamt",
   "player.career.unknownTypeNote": " Einige Teams haben keinen angegebenen Typ.",
-  "player.chart.badgeTitle": "Perzentil {value}: besser als {value} % der Kohorte",
+  "player.chart.badgeTitle": "Perzentil {value} in der Vergleichsgruppe. Gleiche Werte zählen zur Hälfte.",
   "player.chart.daysWithoutPlaying": "{days} Tage ohne Einsatz",
   "player.chart.direction": "Spielrichtung →",
   "player.chart.distPer90": "Distanz / 90",
@@ -1830,7 +1830,7 @@
   "player.data.empty": "Für diesen Spieler wurden keine Detailstatistiken erfasst.",
   "player.data.periodAria": "Statistikzeitraum",
   "player.data.unavailable": "Detaillierte Statistiken nicht verfügbar.",
-  "player.dialog.abovePeers": "Vor {pct} % der {peers}",
+  "player.dialog.abovePeers": "Perzentil {pct} bei den Spielleistungen von {peers}. Gleiche Werte zählen zur Hälfte.",
   "player.dialog.allStats": "Alle Statistiken",
   "player.dialog.appearance": "Einsatz",
   "player.dialog.bestGrade": "Beste Spielnote",
@@ -3154,5 +3154,7 @@
   "match.network.passer": "Alle Passgeber",
   "match.network.success": "{successful} von {total} angekommen · Punkte zeigen Fehlpässe",
   "match.goalTimesMissing": "Die Spielminuten der Tore sind nicht verfügbar.",
-  "analysis.player.unclassifiedShots": "Bei einigen Schüssen ist die Spielsituation unbekannt. Darunter können Elfmeter sein."
+  "analysis.player.unclassifiedShots": "Bei einigen Schüssen ist die Spielsituation unbekannt. Darunter können Elfmeter sein.",
+  "player.peers.A": "Stürmern",
+  "player.proj.roleGap": "Rollenindex des ausgewählten Spielers minus Rollenindex des Spielers in dieser Zeile. Beide Werte werden vor der Subtraktion gerundet."
 }

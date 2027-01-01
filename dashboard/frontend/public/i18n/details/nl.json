@@ -1680,7 +1680,7 @@
   "player.career.title": "Carrièreoverzicht",
   "player.career.totalClub": "Clubtotaal",
   "player.career.unknownTypeNote": " Sommige teams hebben geen opgegeven type.",
-  "player.chart.badgeTitle": "Percentiel {value}: beter dan {value}% van het cohort",
+  "player.chart.badgeTitle": "Percentiel {value} in de vergelijkingsgroep. Gelijke waarden tellen voor de helft mee.",
   "player.chart.daysWithoutPlaying": "{days} dagen zonder te spelen",
   "player.chart.direction": "Speelrichting →",
   "player.chart.distPer90": "Afstand / 90",
@@ -1830,7 +1830,7 @@
   "player.data.empty": "Geen gedetailleerde statistieken verzameld voor deze speler.",
   "player.data.periodAria": "Statistiekperiode",
   "player.data.unavailable": "Gedetailleerde statistieken niet beschikbaar.",
-  "player.dialog.abovePeers": "Boven {pct}% van {peers}",
+  "player.dialog.abovePeers": "Percentiel {pct} bij de wedstrijdprestaties van {peers}. Gelijke waarden tellen voor de helft mee.",
   "player.dialog.allStats": "Alle stats",
   "player.dialog.appearance": "Optreden",
   "player.dialog.bestGrade": "Hoogste cijfer van het duel",
@@ -3154,5 +3154,7 @@
   "match.network.passer": "Alle passers",
   "match.network.success": "{successful} van {total} geslaagd · Stippen markeren mislukte passes",
   "match.goalTimesMissing": "De doelpuntminuten zijn niet beschikbaar.",
-  "analysis.player.unclassifiedShots": "Van sommige meegetelde schoten is de spelsituatie onbekend. Daar kunnen strafschoppen bij zijn."
+  "analysis.player.unclassifiedShots": "Van sommige meegetelde schoten is de spelsituatie onbekend. Daar kunnen strafschoppen bij zijn.",
+  "player.peers.A": "aanvallers",
+  "player.proj.roleGap": "De rolindex van de geselecteerde speler min die van de speler in deze rij. Beide scores worden vóór het aftrekken afgerond."
 }

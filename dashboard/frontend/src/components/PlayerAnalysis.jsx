@@ -7,6 +7,7 @@ import useAgeCurves from "../hooks/useAgeCurves.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { useTools } from "../i18n/tools.js";
 import { ToolLink } from "./ToolLink.jsx";
+import { ToolFailed } from "./ToolView.jsx";
 import { formatOrdinal } from "../i18n/engine.js";
 import {
   formatDayMonthIso,
@@ -665,9 +666,9 @@ function PlayerLevel({
 /** « Analyse » holds two views; `view` is the page's own `?playerView=`. */
 export default function PlayerAnalysis({ view, onView, ...props }) {
   const { t, td } = useI18n();
-  const { tl } = useTools();
+  const { tl, ready, failed, retry } = useTools();
   const { season } = useFootballData();
-  const nav = (
+  const nav = ready ? (
     <nav className="an-views" aria-label={td("analysis.tab")}>
       {[
         ["analysis", tl("truth.level")],
@@ -680,10 +681,12 @@ export default function PlayerAnalysis({ view, onView, ...props }) {
           aria-current={view === key ? "true" : undefined}
           onClick={() => onView(key)}
         >
-          {label || "\u00a0"}
+          {label}
         </button>
       ))}
     </nav>
+  ) : (
+    failed && view !== "reliability" && <ToolFailed onRetry={retry} />
   );
   if (view !== "reliability") return <PlayerLevel {...props} nav={nav} />;
   return (

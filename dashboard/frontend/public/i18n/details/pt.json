@@ -1680,7 +1680,7 @@
   "player.career.title": "Resumo de carreira",
   "player.career.totalClub": "Total clubes",
   "player.career.unknownTypeNote": " Algumas equipes não têm tipo informado.",
-  "player.chart.badgeTitle": "Percentil {value}: melhor que {value}% da coorte",
+  "player.chart.badgeTitle": "Percentil {value} no grupo de comparação. Valores iguais contam pela metade.",
   "player.chart.daysWithoutPlaying": "{days} dias sem jogar",
   "player.chart.direction": "Sentido do ataque →",
   "player.chart.distPer90": "Distância / 90",
@@ -1830,7 +1830,7 @@
   "player.data.empty": "Estatísticas detalhadas não coletadas para este jogador.",
   "player.data.periodAria": "Período das estatísticas",
   "player.data.unavailable": "Estatísticas detalhadas indisponíveis.",
-  "player.dialog.abovePeers": "Acima de {pct}% dos {peers}",
+  "player.dialog.abovePeers": "Percentil {pct} entre as atuações de {peers}. Valores iguais contam pela metade.",
   "player.dialog.allStats": "Todas as stats",
   "player.dialog.appearance": "Participação",
   "player.dialog.bestGrade": "Melhor nota do jogo",
@@ -3154,5 +3154,7 @@
   "match.network.passer": "Todos os passadores",
   "match.network.success": "{successful} certos em {total} · Pontos indicam passes falhados",
   "match.goalTimesMissing": "Os minutos dos gols não estão disponíveis.",
-  "analysis.player.unclassifiedShots": "Algumas finalizações incluídas não têm situação de jogo informada. Entre elas pode haver pênaltis."
+  "analysis.player.unclassifiedShots": "Algumas finalizações incluídas não têm situação de jogo informada. Entre elas pode haver pênaltis.",
+  "player.peers.A": "atacantes",
+  "player.proj.roleGap": "Índice de função do jogador selecionado menos o do jogador nesta linha. Os dois índices são arredondados antes da subtração."
 }

@@ -1742,7 +1742,7 @@
   "player.career.title": "Итоги карьеры",
   "player.career.totalClub": "Итого в клубах",
   "player.career.unknownTypeNote": " У некоторых команд не указан тип.",
-  "player.chart.badgeTitle": "Перцентиль {value}: лучше {value}% выборки",
+  "player.chart.badgeTitle": "Процентиль {value} в группе сравнения. Равные значения учитываются с половинным весом.",
   "player.chart.daysWithoutPlaying": "{days} дн. без игр",
   "player.chart.direction": "Направление атаки →",
   "player.chart.distPer90": "Дистанция / 90",
@@ -1892,7 +1892,7 @@
   "player.data.empty": "Подробная статистика для этого игрока не собрана.",
   "player.data.periodAria": "Период статистики",
   "player.data.unavailable": "Подробная статистика недоступна.",
-  "player.dialog.abovePeers": "Выше {pct}% ({peers})",
+  "player.dialog.abovePeers": "Процентиль {pct} среди матчевых показателей {peers}. Равные значения учитываются с половинным весом.",
   "player.dialog.allStats": "Вся статистика",
   "player.dialog.appearance": "Участие",
   "player.dialog.bestGrade": "Лучшая оценка матча",
@@ -3296,5 +3296,7 @@
   "match.network.passer": "Все пасующие",
   "match.network.success": "{successful} из {total} точных · Точками отмечены неточные передачи",
   "match.goalTimesMissing": "Минуты голов неизвестны.",
-  "analysis.player.unclassifiedShots": "Для некоторых учтённых ударов игровая ситуация неизвестна. Среди них могут быть пенальти."
+  "analysis.player.unclassifiedShots": "Для некоторых учтённых ударов игровая ситуация неизвестна. Среди них могут быть пенальти.",
+  "player.peers.A": "нападающих",
+  "player.proj.roleGap": "Из индекса роли выбранного игрока вычитается индекс роли игрока в этой строке. Оба значения округляются до вычитания."
 }

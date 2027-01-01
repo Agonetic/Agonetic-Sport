@@ -1863,6 +1863,7 @@ const detailsFr = {
   "player.peers.G": "gardiens",
   "player.peers.D": "défenseurs",
   "player.peers.M": "milieux",
+  "player.peers.A": "attaquants",
   "player.peers.O": "milieux offensifs et attaquants",
   "player.peers.F": "joueurs de champ",
   "player.peers.default": "joueurs du même poste",
@@ -2052,7 +2053,7 @@ const detailsFr = {
   "player.data.periodAria": "Période des statistiques",
   "player.data.empty": "Statistiques détaillées non collectées pour ce joueur.",
   "player.chart.badgeTitle":
-    "Centile {value} : meilleur que {value} % de la cohorte",
+    "Centile {value} dans le groupe de comparaison. Les ex æquo comptent pour moitié.",
   "player.chart.percentile": "Centile",
   "player.chart.pizzaAria": "Centiles au poste par indicateur",
   "player.chart.valPer90": "Valeur / 90",
@@ -2435,7 +2436,8 @@ const detailsFr = {
   "player.dialog.loading": "Chargement de la performance…",
   "player.dialog.unavailable": "Cette performance est indisponible.",
   "player.dialog.pctUnavailable": "Centile indisponible",
-  "player.dialog.abovePeers": "Au-dessus de {pct}% des {peers}",
+  "player.dialog.abovePeers":
+    "Centile {pct} parmi les performances des {peers}. Les ex æquo comptent pour moitié.",
   "player.dialog.subIn": "Entré en jeu",
   "player.dialog.appearance": "Participation",
   "player.dialog.clubInMatch": "Club lors de ce match :",
@@ -2656,6 +2658,8 @@ const detailsFr = {
   "player.proj.leaguePicker": "Championnat projeté",
   "player.proj.currentSuffix": "{name} · actuel",
   "player.proj.compatTitle": "Compatibilité par niveau",
+  "player.proj.roleGap":
+    "Indice de rôle du joueur étudié moins celui du joueur de cette ligne. Les deux indices sont arrondis avant la soustraction.",
   "player.proj.compatSub":
     "{league} · titulaires = les plus utilisés au poste, pondérés par leurs minutes · « au niveau » à ±{margin} points{excl}",
   "player.proj.exclTeam": " · hors {team}",

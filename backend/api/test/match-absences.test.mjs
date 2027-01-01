@@ -253,10 +253,11 @@ test("one match does not rescan all disputed links for every squad member", { sk
   assert.equal(plan["Temp Written Blocks"], 0);
   const nodes = (n) => [n, ...(n.Plans || []).flatMap(nodes)];
   const reads = nodes(plan).filter((n) => n["Actual Loops"] > 0);
-  for (const n of reads) {
+  const seasons = reads.flatMap((n) => {
     const part = n["Relation Name"]?.match(/^(?:player_match_stats|lineup_players)_s(\d{4})$/);
-    if (part) assert.equal(Number(part[1]), Number(season), n["Relation Name"]);
-  }
+    return part ? [Number(part[1])] : [];
+  });
+  assert.deepEqual([...new Set(seasons)], [Number(season)]);
   const links = reads.filter((n) => ["provider_ids", "provider_links", "reep_links"].includes(n["Relation Name"]));
   assert.ok(links.length);
   const visits = links.reduce((sum, n) => sum + n["Actual Loops"] * (n["Actual Rows"] + (n["Rows Removed by Filter"] || 0)), 0);

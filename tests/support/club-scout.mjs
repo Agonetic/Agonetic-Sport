@@ -25,3 +25,24 @@ export const playedMatches = (league, cup, xg) => [
   // A club's own read also carries its other competitions: they are not the league's.
   match("m_aaaaa4", cup, "t_aaaaa1", "t_outsid", 1, 0, "2025-09-17", xg[3]),
 ];
+
+export function shotListFor({ homeShots, baseXg, baseX }) {
+  return function shotList(id, home, away, [hs, as]) {
+    const shot = (teamId, k, goal) => ({
+      id: `${id}:${teamId}:${k}`,
+      teamId,
+      minute: 5 + k * 7,
+      isGoal: goal,
+      isOwnGoal: false,
+      situation: k % 3 ? "regular_play" : "set_piece",
+      xg: baseXg + (k % 4) / 20,
+      x: baseX + (k % 10),
+      y: 30 + (k % 20),
+      isOnTarget: goal || k % 2 === 0,
+    });
+    return [
+      ...Array.from({ length: homeShots }, (_, k) => shot(home, k, k < hs)),
+      ...Array.from({ length: 6 }, (_, k) => shot(away, k, k < as)),
+    ];
+  };
+}

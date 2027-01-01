@@ -8,7 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { React, renderToStaticMarkup } from "./support/render-component.mjs";
 import { tree } from "./support/render-tree.mjs";
-
+import { shotListFor } from "./support/club-scout.mjs";
 
 const SEASON = "2026/2027",
   GENERATION = "25853209",
@@ -82,16 +82,7 @@ function statList(n) {
     pair("corners", 6, 3),
   ];
 }
-function shotList(id, home, away, [hs, as]) {
-  const shot = (teamId, k, goal) => ({
-    id: `${id}:${teamId}:${k}`, teamId, minute: 5 + k * 7, isGoal: goal, isOwnGoal: false, situation: k % 3 ? "regular_play" : "set_piece",
-    xg: 0.05 + (k % 4) / 20, x: 80 + (k % 10), y: 30 + (k % 20), isOnTarget: goal || k % 2 === 0,
-  });
-  return [
-    ...Array.from({ length: 9 }, (_, k) => shot(home, k, k < hs)),
-    ...Array.from({ length: 6 }, (_, k) => shot(away, k, k < as)),
-  ];
-}
+const shotList = shotListFor({ homeShots: 9, baseXg: 0.05, baseX: 80 });
 /** The club's sheet of a match: eleven starters, three substitutes on, two who stayed on the bench. */
 function squad(matchId, leagueId, day) {
   return Array.from({ length: 16 }, (_, k) => {

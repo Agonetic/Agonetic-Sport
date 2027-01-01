@@ -1174,7 +1174,6 @@ const detailsFr = {
   "club.state.ptsPerMatchShort": "pt/m",
   "club.state.scoredFirst": "Ouvre le score",
   "club.state.concededFirst": "Encaisse le premier",
-  "club.state.matchesUnit": "matchs",
   "club.state.pointsFromBehind": "Points pris après avoir été mené",
   "club.state.comebacksNote": "{count} match(s) renversé(s) ou accroché(s)",
   "club.state.pointsDropped": "Points perdus après avoir mené",
@@ -1184,7 +1183,7 @@ const detailsFr = {
   "club.state.goalDiffUnit": "de différence",
   "club.state.scoredConceded": "{gf} marqués · {ga} encaissés",
   "club.state.chronoNote":
-    "{count} matchs dont la chronologie des buts est complète.",
+    "Matchs avec une chronologie complète des buts : {count}.",
   "club.state.halftimeClauseAll":
     " Arrêtés à la pause, ils donneraient {htPts} points ; le club en a pris {pts}.",
   "club.state.halftimeClausePart":
@@ -1257,7 +1256,7 @@ const detailsFr = {
   "club.hero.coachLine": "Entraîneur · {name}",
   "club.hero.report": "Rapport",
   "club.hero.standingsFallback": "Classement",
-  "club.hero.ptsMatches": "{pts} pts · {matches} matchs",
+  "club.hero.ptsMatches": "{pts} pts · {matches}",
   "club.hero.vegaIndex": "Force Club",
   "club.hero.record": "Bilan",
   "club.hero.wdlLegend": "V · N · D",
@@ -1299,7 +1298,6 @@ const detailsFr = {
   "club.kpi.diffXgMatch": "Diff. xG / match",
   "club.kpi.forMinusAgainst": "pour moins contre",
   "club.kpi.cleanSheets": "Sans encaisser",
-  "club.kpi.matchesCount": "{count} matchs",
   "club.perf.profile": "Profil",
   "club.perf.values": "Valeurs",
   "club.perf.title": "Profil tactique",
@@ -1508,11 +1506,12 @@ const detailsFr = {
   "club.adv.penalties": "Penalties",
   "club.adv.penaltiesNote": "marqués/tirés, pour – contre",
   "club.adv.shotSitTitle": "Situations de tir",
-  "club.adv.shotSitText": "D’où viennent les tirs et les buts, des deux côtés.",
+  "club.adv.shotSitText":
+    "Origine des tirs et des buts des deux équipes, toutes compétitions confondues.",
   "club.adv.setShareNote":
-    "{share} % des xG du club viennent des coups de pied arrêtés en championnat (médiane {median} %). Contre-attaques et CPA réunis : {forXg} xG créés, {againstXg} concédés.",
+    "{competition} · Les coups de pied arrêtés génèrent {share} % des xG du club (médiane {median} %). Toutes compétitions confondues, contres et CPA totalisent {forXg} xG créés et {againstXg} concédés.",
   "club.adv.setPiecesForAgainstTitle": "Coups de pied arrêtés, pour et contre",
-  "club.adv.inLeaguePerMatch": "En championnat, par match.",
+  "club.adv.inLeaguePerMatch": "{competition} · par match",
   "club.adv.goalsMinusXg": "Buts − xG",
   "club.adv.shotQuality": "Qualité de frappe",
   "club.adv.xgotMinusXgSeason": "xGOT − xG sur la saison",
@@ -2855,7 +2854,7 @@ const detailsFr = {
   "player.x.match": "Match",
   "player.x.usual": "Habituel",
   "player.x.under3": "Moins de 3 matchs comparables",
-  "player.x.prior": " matchs antérieurs · ",
+  "player.x.prior": "{count} matchs antérieurs",
   "player.x.matchAnalysis": "Analyse du match",
   "player.x.origins": "Passes par zone de départ",
   "player.x.originZone": "Zone de départ ",
@@ -2963,7 +2962,6 @@ const detailsFr = {
     "tir et autre but dans la même minute, {count} matchs exclus",
   "player.x.overMargin": "plus de {margin} centiles d’écart",
   "player.x.map": "Carte",
-  "player.x.games": "matchs",
   "player.x.paneContext": "Contextes",
   "player.x.paneMaps": "Tirs et zones",
   "player.x.paneMetrics": "Indicateurs",
@@ -3001,7 +2999,7 @@ const detailsFr = {
   "report.thread.clubPower":
     "Score Agonetic {score}/100, {rank} du Power Ranking.",
   "report.thread.playerSeason":
-    "{goals} et {assists} en {matches} matchs cette saison.",
+    "{goals} et {assists} en {matches} cette saison.",
   "report.thread.goals_one": "{count} but",
   "report.thread.goals_other": "{count} buts",
   "report.thread.assists_one": "{count} passe décisive",
@@ -3155,7 +3153,8 @@ const detailsFr = {
   "match.preview.colRotation": "Rotation",
   "match.preview.colVsOpp": "vs Adv.",
   "match.preview.colProfile": "Fiche",
-  "match.preview.last5GradesTip": "Notes des 5 derniers matchs : {grades}",
+  "match.preview.last5GradesTip":
+    "Notes sur les cinq derniers matchs de l’équipe au maximum (— sans note) : {grades}",
   "match.preview.rotation.low": "Faible",
   "match.preview.rotation.medium": "Moyenne",
   "match.preview.rotation.high": "Élevée",

@@ -15,6 +15,7 @@ import {
 } from "../services/season-shots.js";
 import { Segments } from "./UI.jsx";
 import Icon from "./Icon.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import {
   formatLocalizedNumber,
@@ -454,7 +455,10 @@ function ShotTrend({ batches, period, onChange }) {
             <span>
               {date(batch[0])} – {date(batch.at(-1))}
               <br />
-              {batch.length} {td("player.x.games")} · {minutes} min
+              {t(pluralKey("common.match", batch.length), {
+                count: batch.length,
+              })}{" "}
+              · {minutes} min
             </span>
             <span>
               {formatLocalizedNumber(
@@ -733,8 +737,10 @@ export default function SeasonShots({
           )}
           {!trend && !!rows.length && (
             <div className="ps-shot-compare">
-              {td("player.x.equalShots")} · {games.length}/{rows.length}{" "}
-              {td("player.x.games")}
+              {td("player.x.equalShots")} · {games.length}/
+              {t(pluralKey("common.match", rows.length), {
+                count: rows.length,
+              })}
               {games.length > 0 && (
                 <>
                   <br />

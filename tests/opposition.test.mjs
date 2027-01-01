@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import { clubSummary } from "../dashboard/frontend/src/services/club-analysis.js";
 import { liveStatRows } from "../dashboard/frontend/src/services/match-live.js";
 import { oppositionRows } from "../dashboard/frontend/src/services/opposition.js";
+import { tree } from "./support/render-tree.mjs";
+import { openPage } from "./support/drive-component.mjs";
 
 const a = { id: "a", name: "A" };
 const b = { id: "b", name: "B" };
@@ -83,6 +85,51 @@ test("switching attack reverses both histories and live totals, even with feed t
   assert.equal(oppositionRows(clubs, { live }).find((r) => r.key === box.key).current, 8);
   const handedOff = { stats: liveStatRows({ ...feed, families: { stats: "core" } }, before) };
   assert.equal(oppositionRows(clubs, { live: handedOff }).find((r) => r.key === box.key).current, null);
+});
+
+function xgClubs(attack, conceded) {
+  const games = (left, right, values) => values.map((value, i) => ({
+    ...game(i + 10, left, right, null, null),
+    stats: [{ key: "expected_goals", home: value }],
+  }));
+  return {
+    home: clubSummary({ matches: games(a, other, attack) }, a.id),
+    away: clubSummary({ matches: games(other, b, conceded) }, b.id),
+  };
+}
+
+test("reaching the attacking average includes an equal game in either order", () => {
+  for (const attack of [[0.69, 1.34, 1.57], [1.57, 1.34, 0.69]]) {
+    for (const [value, expected] of [[1.2, 2], [1.199999, 1], [1.200001, 2]]) {
+      const rows = oppositionRows(xgClubs(attack, [0.9, value, 1.3]));
+      assert.equal(rows.find((r) => r.key === "expected_goals").matchesAtLevel, expected);
+    }
+  }
+});
+
+test("the live arrow requires strictly more than both averages in either order", async (t) => {
+  const { default: Analysis } = tree({
+    "hooks/FootballContext.jsx": { useFootballData: () => ({}) },
+    "hooks/useAccess.js": { useAccess: () => "locked" },
+    "i18n/I18nProvider.jsx": { useI18n: () => ({ t: String, td: String }) },
+    "services/match-plan.js": {
+      useMatchPlan: () => ({}), planShown: () => ({ attack: [], defence: [] }), liveAdjustment: () => null,
+    },
+    "components/UI.jsx": {}, "components/PlanGate.jsx": {}, "components/Icon.jsx": {},
+    "components/OppositionPlan.jsx": {}, "components/OppositionHistory.jsx": {},
+    "next/link": {},
+  })("components/OppositionAnalysis.jsx");
+  const props = (attack, current) => ({
+    ...xgClubs(attack, [0.6, 0.7, 0.8]), standalone: true,
+    live: { status: {}, stats: [{ key: "expected_goals", home: current }] },
+  });
+  const view = await openPage(t).mount(Analysis, props([0.9, 1.1, 1.3], 1.1));
+  for (const attack of [[0.9, 1.1, 1.3], [1.3, 1.1, 0.9]]) {
+    for (const current of [1.099999, 1.1, 1.100001]) {
+      await view.render(props(attack, current));
+      assert.equal(view.has((el) => !!el.props["data-above"]), current > 1.1);
+    }
+  }
 });
 
 test("partial coverage keeps the observed side, withholds sparse comparisons and never invents history", () => {

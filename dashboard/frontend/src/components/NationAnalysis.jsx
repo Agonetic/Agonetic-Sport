@@ -16,10 +16,8 @@ import { outcomeOf, RHO } from "../services/analysis-models.js";
 import {
   ELO_START,
   eloGains,
-  fullLines,
-  lineRanks,
+  readNationLines,
   LINES,
-  nationLines,
 } from "../services/level-analysis.js";
 import { competitionLabel, sideOf } from "../services/nations.js";
 import SelectPill from "./SelectPill.jsx";
@@ -46,20 +44,6 @@ const lastName = (name) =>
     .at(-1);
 const day = (value) => Date.parse(value);
 const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
-
-/** Every nation with its lines, the page's one and its rank in each. */
-function readLines(nations, id) {
-  const read = nations.map((n) => {
-    const lines = nationLines(n.players),
-      has = fullLines(lines);
-    return { ...n, lines, has, full: has.every(Boolean) };
-  });
-  return {
-    read,
-    own: read.find((n) => n.id === id),
-    ranks: lineRanks(nations, id),
-  };
-}
 
 function Lines({ own, rival, read, ranks, nameOf }) {
   const f = useFootballData();
@@ -229,19 +213,25 @@ function Race({ nations, own, rival, nameOf }) {
           x = scale(start, end, 38, right),
           y = scale(low, high, H - 24, 8);
         const line = (n) => {
-          const list = n.history.filter((p) => p.elo >= low);
-          return (
-            list
-              .map((p, i) =>
-                i
-                  ? `H${x(day(p.date)).toFixed(1)}V${y(p.elo).toFixed(1)}`
-                  : `M${x(day(p.date)).toFixed(1)} ${y(p.elo).toFixed(1)}`,
-              )
-              .join("") + `H${right}`
-          );
+          // A rating lasts until the next match. Leave a gap below the axis.
+          let path = "",
+            visible = false;
+          n.history.forEach(({ date, elo }, i) => {
+            const at = x(day(date)).toFixed(1),
+              level = y(Math.max(low, elo)).toFixed(1);
+            if (visible) path += `H${at}V${level}`;
+            else if (elo >= low)
+              path +=
+                i && elo > low
+                  ? `M${at} ${y(low).toFixed(1)}V${level}`
+                  : `M${at} ${level}`;
+            visible = elo >= low;
+          });
+          return visible ? path + `H${right}` : path;
         };
         const marked = (n) => n.id === own.id || n.id === rival?.id;
         const labels = drawn
+          .filter((n) => n.history.at(-1).elo >= low)
           .map((n) => ({ n, y: y(n.history.at(-1).elo) }))
           .sort((a, b) => a.y - b.y);
         labels.forEach((l, i) => {
@@ -270,7 +260,8 @@ function Race({ nations, own, rival, nameOf }) {
                 {year}
               </text>
             ))}
-            {[...drawn]
+            {drawn
+              .filter((n) => n.history.some((p) => p.elo >= low))
               .sort(
                 (a, b) =>
                   marked(a) - marked(b) ||
@@ -549,7 +540,7 @@ export default function NationAnalysis({ nation, matches, nameOf }) {
   const [versus, setVersus] = useState(null);
   const [shown, setShown] = useState("own");
   const read = useMemo(
-    () => (rivals.nations ? readLines(rivals.nations, nation.id) : null),
+    () => (rivals.nations ? readNationLines(rivals.nations, nation.id) : null),
     [rivals.nations, nation.id],
   );
   const gains = useMemo(
@@ -565,6 +556,7 @@ export default function NationAnalysis({ nation, matches, nameOf }) {
   const order = own.full
     ? read.ranks.map((r, i) => ({ ...r, i })).sort((a, b) => a.rank - b.rank)
     : [];
+  const showMoves = gains.length > 2;
   const best = gains.reduce((a, g) => (!a || g.gain > a.gain ? g : a), null),
     worst = gains.reduce((a, g) => (!a || g.gain < a.gain ? g : a), null);
   const line = ({ rank, count, i }, tone) => ({
@@ -592,8 +584,10 @@ export default function NationAnalysis({ nation, matches, nameOf }) {
         items={[
           order.length && line(order[0], "an-up"),
           order.length && line(order.at(-1), "an-down"),
-          best && best.gain > 0 && move(best, "analysis.nation.findBest"),
-          worst && worst.gain < 0 && move(worst, "analysis.nation.findWorst"),
+          showMoves && best.gain > 0 && move(best, "analysis.nation.findBest"),
+          showMoves &&
+            worst.gain < 0 &&
+            move(worst, "analysis.nation.findWorst"),
         ]}
       />
       {own.full && (
@@ -657,9 +651,7 @@ export default function NationAnalysis({ nation, matches, nameOf }) {
         )}
         <Duel nation={nation} own={own} all={rivals.all} nameOf={nameOf} />
       </div>
-      {gains.length > 2 && (
-        <Moves nation={nation} gains={gains} nameOf={nameOf} />
-      )}
+      {showMoves && <Moves nation={nation} gains={gains} nameOf={nameOf} />}
     </Analysis>
   );
 }

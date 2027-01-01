@@ -32,10 +32,10 @@ At each minute and score a side can close the game, play its game or open it up.
 
 ## 3. « Précision »: can our percentages be believed? (`services/forecast-record.js`, `tests/forecast-record.test.mjs`)
 
-The forecast at kick-off of every match of five leagues since August 2025, against what happened. They are the first point of `/api/forecasts/live`: worked out today with the present model, not archived before the match. The page says so.
+The page compares kick-off probabilities with outcomes for five leagues since August 2025. The date shows when the record was compiled. Forecasts can be reconstructed after the match. New builds list the matches taken directly from a previous file in `coverage.reused`. The remaining forecasts use minute zero of `/api/forecasts/live`, which can also reuse saved inputs. Historical builds without this field have unknown reuse.
 
 - **FR-1. A calibration that flatters itself.** The three outcomes of every match are counted, not the favourite alone. Each band shows how many it holds and its 95 % range.
-- **FR-2. Noise read as an error.** The page gives how often a perfect model, on the same matches, would look worse.
+- **FR-2. Noise read as an error.** Orange marks a forecast outside its band’s 95% confidence interval. The separate overall test estimates how often the original probabilities would produce this much deviation or more across all bands.
 - **FR-3. A score without a yardstick.** The log loss is set beside that of a forecaster who only knows how often home sides win.
 - **FR-4. A certain result.** A chance of 0 or 100 % does not give an infinite loss.
 - **FR-5. Clubs that « defy » the model.** With 96 clubs, about five are past two standard errors by chance. The page gives that number beside its own.
@@ -157,7 +157,7 @@ They replace « Agonetic et le marché ». On 29 December 2026 none of the 244 m
 - **CK-5. Extra time judged as the ninety minutes.** The forecast speaks of the 90th minute: the result, the score and the goals stop there, and the row says so.
 - **CK-6. A verdict without a forecast.** No starting chances, or no score: one line says that there is no forecast.
 - **CK-7. A certain result.** A chance reads « 6 times in 10 » or « 1 in 7 », never 10 in 10 or none.
-- **CK-8. A gap that is noise.** Under three points, Agonetic and the bookmakers agree.
+- **CK-8. A gap that is noise.** Highlight the largest positive lead only when Agonetic gives an outcome at least three percentage points more than bookmakers do. The gap in the other direction may be larger.
 - **CK-9. An old price taken for today's.** Odds are read every other night: the block gives the date of the oldest reading on show, and no date when one is unknown.
 - **CK-10. Our forecast missing.** The prices stay, and the sentence says that there is nothing to compare. The prevention message is always there.
 

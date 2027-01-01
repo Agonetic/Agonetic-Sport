@@ -136,6 +136,16 @@ test("EV-6 ties, extreme gaps and late match data give the same split and chance
   }
 });
 
+test("EV-7 a first reported name needs a known predecessor to establish a change", () => {
+  const spells = (...names) => coachSpells(names.map((coach) => ({ coach })));
+  for (const missing of ["", null, " "]) {
+    const start = Array(4).fill(missing);
+    assert.equal(newCoach(spells(...start, ...Array(6).fill("Alex"))), null);
+    assert.deepEqual(newCoach(spells(...start, "Alex", missing, "Sam")), { name: "Sam", from: 6, to: 6 });
+    assert.equal(newCoach(spells(...start, "Alex", missing, "Sam", "Alex")), null);
+  }
+});
+
 test("EV-7 one coach written two ways is one spell; a coach back from a ban is not new", () => {
   const spells = (...names) => coachSpells(names.map((coach) => ({ coach })));
   assert.deepEqual(spells("Niko Kovac", "Niko Kovač", "", "Niko Kovač").map((s) => [s.name, s.from, s.to]), [["Niko Kovač", 0, 3]]);

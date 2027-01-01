@@ -1,5 +1,5 @@
 "use client";
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import BackLink from "../components/BackLink.jsx";
 import { useSearchParams } from "next/navigation";
 import Layout from "../components/Layout.jsx";
@@ -19,7 +19,7 @@ import {
   reportImages,
 } from "../services/reports.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { formatOrdinal } from "../i18n/engine.js";
+import { formatOrdinal, pluralKey } from "../i18n/engine.js";
 import { localizeMetricLabel, localizePositionBucket } from "../i18n/domain.js";
 import {
   formatMarketAmount,
@@ -116,8 +116,19 @@ export default function ReportPage() {
 
 function Thread({ report, season, lang }) {
   const { t, td, locale } = useI18n();
-  const [copied, setCopied] = useState(false);
+  const [copiedText, setCopiedText] = useState(null);
+  const lastCopy = useRef(0);
   const text = localizeReportThread(report, td, lang, locale);
+  const copy = async () => {
+    const attempt = ++lastCopy.current;
+    setCopiedText(null);
+    try {
+      await navigator.clipboard.writeText(text);
+      if (attempt === lastCopy.current) setCopiedText(text);
+    } catch {
+      // The report remains selectable in the text area.
+    }
+  };
   // Each image names the page's language, French too: the CDN keeps such an address for everyone.
   const images = reportImages(report);
   const urls = images.map((n) => reportImageUrl(report.id, n, season, lang));
@@ -134,13 +145,8 @@ function Thread({ report, season, lang }) {
         <p className="card-note">{t("report.threadNote")}</p>
         <textarea className="report-text" readOnly value={text} rows={4} />
         <div className="report-actions">
-          <button
-            className="button button-secondary"
-            onClick={() =>
-              navigator.clipboard?.writeText(text).then(() => setCopied(true))
-            }
-          >
-            {copied ? t("report.copied") : t("report.copyText")}
+          <button className="button button-secondary" onClick={copy}>
+            {copiedText === text ? t("report.copied") : t("report.copyText")}
           </button>
           <button className="button button-secondary" onClick={all}>
             {t("report.downloadAll")}
@@ -440,7 +446,9 @@ function ClubTechnical({ r }) {
             [
               t("report.recordCol"),
               t("report.clubRecordLine", {
-                matches: rec.matches,
+                matches: t(pluralKey("common.match", rec.matches), {
+                  count: rec.matches,
+                }),
                 wins: rec.wins,
                 draws: rec.draws,
                 losses: rec.losses,
@@ -506,7 +514,15 @@ function ClubTechnical({ r }) {
             p.name || "—",
             p.matches,
             fmt(p.minutes),
-            p.grade == null ? "—" : <Grade value={p.grade} scale={10} />,
+            p.grade == null ? (
+              "—"
+            ) : (
+              <Grade
+                value={p.grade}
+                scale={10}
+                title={t("report.seasonGradeCol")}
+              />
+            ),
             p.goals,
             p.assists,
             fmt(p.xg, 2),

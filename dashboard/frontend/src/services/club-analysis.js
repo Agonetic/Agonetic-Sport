@@ -1,4 +1,5 @@
 import { isNumber } from "./format.js";
+import { competitionKickoff, fixtureDay, parisDay } from "./fixtures.js";
 import { placeOf } from "./match-clock.js";
 import { clubMatchIndex } from "./club-competitions.js";
 import { aggregateSeasonPlayers } from "./season-player.js";
@@ -295,8 +296,10 @@ export function upcomingClubMatches(club, now = Date.now(), limit = 3) {
     )
     .filter((m) => {
       if (m.status === "in_play" || m.status === "suspended") return true;
-      const time = Date.parse(m.timeUtc || m.date || "");
-      return !Number.isFinite(time) || time >= now - 4.5 * 3600000;
+      const time = competitionKickoff(m);
+      if (time !== null) return time >= now - 4.5 * 3600000;
+      const day = fixtureDay(m);
+      return !day || day >= parisDay(now);
     })
     .sort((a, b) =>
       String(a.timeUtc || a.date).localeCompare(String(b.timeUtc || b.date)),

@@ -113,16 +113,29 @@ test("V1: a damaged file plays nothing", () => {
   );
 });
 
+function savedReplays() {
+  return JSON.parse(readFileSync(new URL("../dashboard/frontend/public/branding/vega/replays.json", import.meta.url), "utf8"));
+}
+
+for (const [label, damage] of [
+  ["fractional goal minute", r => { r.goals[0].minute = 1.5; }],
+  ["goal with no team", r => { r.goals[0].side = "unknown"; }],
+  ["malformed goal", r => { r.goals[0] = null; }],
+  ["non-array point", r => { r.points[2] = "123"; }],
+  ["impossible chances", r => { r.points[10] = [1, 0, 1]; }],
+  ["two winning teams", r => { r.points[r.points.length - 1] = [1, 0, 1]; }],
+  ["nonzero chance of the wrong result at the whistle", r => { r.points[r.points.length - 1] = [0.0001, 0, 1]; }],
+]) {
+  test("V1 discard only the damaged replay: " + label, () => {
+    const body = savedReplays();
+    const [bad, ...rest] = body.replays;
+    damage(bad);
+    assert.deepEqual(cleanReplays(body).map(r => r.id), rest.map(r => r.id));
+  });
+}
+
 test("the matches kept in the repository are playable", () => {
-  const body = JSON.parse(
-    readFileSync(
-      new URL(
-        "../dashboard/frontend/public/branding/vega/replays.json",
-        import.meta.url,
-      ),
-      "utf8",
-    ),
-  );
+  const body = savedReplays();
   const list = cleanReplays(body);
   assert.equal(list.length, body.replays.length);
   assert.ok(list.length >= 3);

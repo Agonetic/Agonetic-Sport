@@ -60,14 +60,13 @@ export function AbsenceMark({ absence, asOf }) {
 function SquadCells({ view }) {
   const { players, read } = view.squad;
   // One cell per player: one out twice (suspended and injured) is one member of the squad.
-  const out = [...view.byPlayer.values()].map((a) => absenceKind(a));
+  const out = [...view.byPlayer.values()].slice(0, players).map(absenceKind);
+  // Suspensions can be known even when the injury report wasn't read.
+  const covered = Math.max(read, out.length);
   const cells = [
     ...out,
-    ...Array.from(
-      { length: Math.max(0, read - out.length) },
-      () => "available",
-    ),
-    ...Array.from({ length: Math.max(0, players - read) }, () => "unread"),
+    ...Array.from({ length: covered - out.length }, () => "available"),
+    ...Array.from({ length: players - covered }, () => "unread"),
   ];
   return (
     <span className={s.cells} aria-hidden="true">

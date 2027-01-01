@@ -154,9 +154,6 @@ export function HomeTicker({
   upcoming = null,
   now,
 }) {
-  const f = useFootballData();
-  const { lang, t } = useI18n();
-  const ref = useRef(null);
   const { days, anchor, ahead } = scoreboardTicker(
     results,
     internationals,
@@ -169,6 +166,29 @@ export function HomeTicker({
       now,
     },
   );
+  if (!days.length) return null;
+  // Hydrate the long strip independently. Reserve its space only for
+  // nonempty weeks if React streams the featured cards first.
+  return (
+    <React.Suspense
+      fallback={<div className="ticker-controls" aria-hidden="true" />}
+    >
+      <WeekStrip
+        days={days}
+        anchor={anchor}
+        ahead={ahead}
+        competitions={competitions}
+        period={period}
+        now={now}
+      />
+    </React.Suspense>
+  );
+}
+
+function WeekStrip({ days, anchor, ahead, competitions, period, now }) {
+  const f = useFootballData();
+  const { lang, t } = useI18n();
+  const ref = useRef(null);
   // The initial HTML may have been positioned on a wider screen. Reuse
   // its position until the anchor or width changes, unless the visitor moved it.
   const previousAnchor = useRef(anchor);
@@ -248,7 +268,6 @@ export function HomeTicker({
       delete nav.dataset.watch;
     };
   }, [order, anchor]);
-  if (!days.length) return null;
   // The strip opens up to two matches before the anchor. Keep those crests in the HTML.
   const start = Math.max(0, ids.indexOf(anchor) - 2);
   const positions = new Map(ids.map((id, i) => [id, i]));

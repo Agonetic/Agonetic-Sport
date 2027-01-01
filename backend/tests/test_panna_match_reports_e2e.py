@@ -146,9 +146,6 @@ class MatchReportsTest(OptaFilesCase):
     def halves(self, mid):
         return [(kind, minute, period) for kind, minute, period, _p in self.events(mid)]
 
-    def seen(self):
-        return self.db.execute("""SELECT array_agg(match_id || ':' || seq || ':' || xmin::text ORDER BY match_id, seq) FROM core.match_events""").fetchone()[0]
-
     EVENTS = [("om", "goal", 47, 30, H, "h1", None), ("om", "yellow_card", 47, 10, H, "h2", None), ("om", "yellow_card", 47, 40, A, "a1", None),
               ("om", "yellow_card", 52, 0, A, "a2", None), ("om", "substitution", 50, 0, H, "h3", "h4")]
     ACTIONS = [("goal", True, 48, 0), ("card", True, 45, 3), ("card", False, 48, 0), ("sub", True, 45, 5)]
@@ -478,14 +475,17 @@ class MatchReportsTest(OptaFilesCase):
              SELECT match_id,2026,game_key,home_score,away_score,90,false,now() FROM ops.provider_games""")
         x("""INSERT INTO ops.match_report_actions(match_id,season_id,n,kind,home,minute,added)
              SELECT match_id,2026,1,'card',true,45,2 FROM ops.match_reports""")
+        x("""INSERT INTO ops.match_report_actions(match_id,season_id,n,kind,home,minute,added)
+             VALUES (%s,2026,2,'goal',true,48,0)""", (mid,))
         for table in ("ops.match_reports", "ops.match_report_actions"):
             x("ANALYZE " + table)
         x("SET ROLE vega_collect")
         db.reset_mock()
-        self.assertEqual(mr.load(db, 2026, [mid]), {mid: [mr.Action("card", True, 45, 2)]})
+        self.assertEqual(mr.load(db, 2026, [mid]), {mid: [mr.Action("card", True, 45, 2), mr.Action("goal", True, 48, 0)]})
         query, args = db.execute.call_args.args
         self.assertEqual(x(f"""WITH actual AS ({query}), expected AS (
-                               SELECT {mid},'card'::text,true,45,2,false,NULL::boolean,NULL::text)
+                               SELECT {mid},'card'::text,true,45,2,false,NULL::boolean,NULL::text UNION ALL
+                               SELECT {mid},'goal'::text,true,48,0,false,NULL::boolean,NULL::text)
                                (TABLE actual EXCEPT ALL TABLE expected) UNION ALL
                                (TABLE expected EXCEPT ALL TABLE actual)""", args).fetchall(), [])
         plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
@@ -633,6 +633,38 @@ class MatchReportsTest(OptaFilesCase):
         self.read(Provider({"FR1:2026": [listed("4646290", self.DAY)]}, {"4646290": report("4646290", self.ACTIONS[1:], (0, 0))}))
         self.sync(events=[("other", "goal", 3, 0, H, "h1", None)])
         self.assertCountEqual(self.halves(mid), self.BEFORE)
+
+    def test_a_thin_report_cannot_lend_a_half_even_when_its_actions_fit_our_score(self):
+        """PN-174. The two sources say 1–0 and 2–0, but the report lists just one goal."""
+        mid = self.match("om", score=(1, 0))
+        self.sync(events=self.EVENTS)
+        self.read(self.provider(score=(2, 0)))
+        self.assertEqual(self.db.execute("SELECT home_score FROM ops.match_reports WHERE match_id=%s", (mid,)).fetchone(), (2,))
+        self.assertFalse(mr.load(self.db, 2026, [mid]))
+        mr.settle_match_reports(self.db)
+        self.assertCountEqual(self.halves(mid), self.BEFORE)
+
+        # If a replacement has the right total but the wrong side, it is still thin.
+        self.db.execute("UPDATE ops.match_reports SET home_score=0,away_score=1 WHERE match_id=%s", (mid,))
+        self.assertFalse(mr.load(self.db, 2026, [mid]))
+        self.db.execute("UPDATE ops.match_reports SET home_score=1,away_score=0,applied_at=NULL WHERE match_id=%s", (mid,))
+        mr.settle_match_reports(self.db)
+        self.assertEqual(self.halves(mid), self.AFTER)
+
+    def test_a_complete_report_can_match_at_90_and_keeps_shootout_kicks_separate(self):
+        from vega.panna.halves import Facts, Row
+
+        mid = self.match("om", score=(1, 0))
+        self.sync(events=self.EVENTS)
+        self.read(self.provider())
+        facts = Facts(1, 2, at_90=(1, 1), final=(2, 1))
+        card = Row("yellow_card", 47, team=1)
+        for finish, extra in (("after_extra_time", ("goal", False, 94, 0)), ("after_shootout", ("in", False, 120, 0))):
+            with self.subTest(finish=finish):
+                actions = [*self.ACTIONS, ("goal", False, 62, 0), extra]
+                mr.write_report(self.db, "4646290", mr.parse_report(report("4646290", actions, (1, 2), 120, finish)))
+                loaded = mr.load(self.db, 2026, [mid])[mid]
+                self.assertEqual(mr.halves([card], loaded, facts), ["first_half"])
 
     def test_a_report_names_an_own_goal(self):
         """PN-180: 2-1, a1 against his side at 40; no shot nor figure says so. The nightly reload keeps the credit."""
@@ -800,15 +832,81 @@ class MatchReportsTest(OptaFilesCase):
     def test_the_command_says_first_what_it_will_do(self):
         """PN-177: the same counts, nothing written by the dry run nor by a second run."""
         mid = self.match("om", score=(1, 0))
-        self.sync(events=self.EVENTS)
+        self.sync(events=self.EVENTS, shots=[("om", 1, 47, 30, H, "h1", GOAL), ("om", 2, 49, 0, H, "h2", MISS)])
         self.read(self.provider())
-        held = self.seen()
+        held = self.state(mid)
         plan = mr.settle_match_reports(self.db, dry_run=True)
-        self.assertEqual((self.seen(), plan["matches"], plan["events"]), (held, 1, 4), plan)
+        self.assertEqual((self.state(mid), plan["matches"], plan["events"], plan["shots"]), (held, 1, 4, 1), plan)
         done = mr.settle_match_reports(self.db)
         self.assertEqual({**done, "dry_run": True}, plan)
         self.assertEqual(self.halves(mid), self.AFTER)
+        self.assertEqual(self.shots(mid)[1][1], "second_half")
         self.assertEqual(mr.settle_match_reports(self.db)["reports"], 0)
+
+    def test_preview_counts_an_unseated_shot_once_even_when_the_goals_have_not_changed(self):
+        mid = self.match("om", score=(1, 0))
+        self.sync(events=self.EVENTS, shots=[("om", 1, 47, 30, H, "h1", GOAL)])
+        self.read(self.provider())
+        mr.settle_match_reports(self.db)
+        self.db.execute("UPDATE ops.match_reports SET applied_at=NULL WHERE match_id=%s", (mid,))
+        self.db.execute("UPDATE core.shots SET period=NULL WHERE season_id=2026 AND match_id=%s", (mid,))
+        with self.db.transaction(force_rollback=True):
+            # Two events can name a single shot. Neither a different player nor another minute can claim it.
+            self.db.execute("""INSERT INTO core.match_events(season_id, match_id, seq, event_type, team_id, player_id, minute, period)
+                               SELECT 2026, match_id, 100, event_type, team_id, player_id, minute, period
+                               FROM core.match_events WHERE season_id=2026 AND match_id=%s AND event_type='goal'""", (mid,))
+            db = mock.Mock(wraps=self.db)
+            self.assertEqual(mr._preview_shots(db, 2026, [mid], {}), 1)
+            query, args = db.execute.call_args.args
+            self.assertEqual(self.db.execute(f"""WITH actual AS ({query}), expected AS (
+                                                    SELECT e.match_id,s.shot_no,e.seq,true
+                                                    FROM core.match_events e CROSS JOIN core.shots s
+                                                    WHERE e.match_id={mid} AND s.match_id={mid} AND e.event_type='goal'
+                                                      AND e.season_id=2026 AND s.season_id=2026)
+                                                  (TABLE actual EXCEPT ALL TABLE expected) UNION ALL
+                                                  (TABLE expected EXCEPT ALL TABLE actual)""", args).fetchall(), [])
+            plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            nodes, scans = [plan], set()
+            for node in nodes:
+                nodes.extend(node.get("Plans", []))
+                if "Relation Name" in node and node["Actual Loops"]:
+                    scans.add(node["Relation Name"])
+                    self.assertLess((node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"], 50)
+            self.assertEqual(scans, {"match_events_s2026", "shots_s2026"})
+            for player, minute in [(self.player["a1"], 47), (self.player["h1"], 48), (None, 47)]:
+                self.db.execute("UPDATE core.shots SET player_id=%s, minute=%s WHERE season_id=2026 AND match_id=%s",
+                                (player, minute, mid))
+                self.assertEqual(mr._preview_shots(self.db, 2026, [mid], {}), 0)
+        held = self.state(mid)
+        plan = mr.settle_match_reports(self.db, dry_run=True)
+        self.assertEqual((self.state(mid), plan["matches"], plan["events"], plan["shots"]), (held, 0, 0, 1), plan)
+        self.assertEqual({**mr.settle_match_reports(self.db), "dry_run": True}, plan)
+        self.assertEqual(self.shots(mid)[1][1], "second_half")
+        held = self.state(mid)
+        self.assertEqual(mr.settle_match_reports(self.db)["shots"], 0)
+        self.assertEqual(self.state(mid), held)
+
+    def test_changed_fixture_lists_are_deferred_before_any_games_are_written(self):
+        """PN-179. Both provider list shapes fail the queue unit, not the whole reader."""
+        game = listed("4646290", self.DAY)
+        days = ({}, None, {"games": None}, {"games": {}}, {"games": [None]})
+        cases = [("FR1:2026", {"fixtures": [{"games": [game]}, day]}) for day in days]
+        cases.append((f"{HOME}:2026", {"games": [game, None]}))
+        for key, data in cases:
+            with self.subTest(data=data), self.db.transaction(force_rollback=True):
+                self.db.execute("""INSERT INTO ops.transfermarkt_reads(kind,provider_key,priority,next_due_at)
+                                   VALUES ('fixtures',%s,2,now())""", (key,))
+
+                def provider(path, params=()):
+                    return 200, {}, json.dumps({"success": True, "data": data}).encode()
+
+                reader = tm.Reader(self.db, provider, interval=0, jitter=0, sleep=lambda _: None)
+                self.assertEqual(reader.read("fixtures", [(key, 2)]), "schema")
+                self.assertEqual(self.db.execute("""SELECT error_code, attempts, next_due_at > now() FROM ops.transfermarkt_reads
+                                                    WHERE kind='fixtures' AND provider_key=%s""", (key,)).fetchone(),
+                                 ("SCHEMA_CHANGED", 1, True))
+                self.assertEqual(self.db.execute("SELECT count(*) FROM ops.provider_games").fetchone(), (0,))
 
     def test_an_answer_of_another_form_writes_nothing(self):
         """PN-179."""

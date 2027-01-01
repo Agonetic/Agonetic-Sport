@@ -6,15 +6,28 @@ import React from "react";
 import BackLink from "./BackLink.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { cupWorkerSnapshot } from "../services/cup-worker-client.js";
+import { editionKey } from "../services/cup-catalog.js";
 import {
   preferredOverallTables,
-  resultDerived,
-  wholeSeasonTable,
+  publishedTables,
+  standingsOfSeason,
 } from "../services/competition-standings.js";
 import { json, useResource } from "../services/resources.js";
 import { AsyncState, Card, Empty, Media } from "./UI.jsx";
 import { Term } from "./Hint.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+
+const columns = [
+  ["position", "Position", "club.standings.colPos"],
+  ["points", "Pts", "club.leagueTable.pts"],
+  ["played", "J", "club.standings.colPlayed"],
+  ["wins", "V", "club.standings.colWon"],
+  ["draws", "N", "club.standings.colDrawn"],
+  ["losses", "D", "club.standings.colLost"],
+  ["goalsFor", "BP", "club.standings.colGf"],
+  ["goalsAgainst", "BC", "club.standings.colGa"],
+  ["difference", "Diff.", "club.leagueTable.diff"],
+];
 
 export default function StandingsClubProfile({
   leagueId,
@@ -28,15 +41,16 @@ export default function StandingsClubProfile({
   const result = useResource(
     `club-standing:${leagueId}:${season}:${cup}`,
     () => {
-      const url = `/api/standings?competition=${encodeURIComponent(leagueId)}`;
+      const url =
+        `/api/standings?competition=${encodeURIComponent(leagueId)}` +
+        (season ? `&season=${encodeURIComponent(season)}` : "");
       return cup
         ? cupWorkerSnapshot("standings", leagueId, season, url)
-        : // This season's table, or none: never the latest one under its name.
-          json(
-            url + (season ? `&season=${encodeURIComponent(season)}` : ""),
-          ).catch((error) =>
-            error.status === 404 ? null : Promise.reject(error),
-          );
+        : json(url)
+            .then((body) => standingsOfSeason(body, season))
+            .catch((error) =>
+              error.status === 404 ? null : Promise.reject(error),
+            );
     },
   );
   const display = (value) => (value == null ? "—" : formatNumber(value));
@@ -49,15 +63,15 @@ export default function StandingsClubProfile({
       />
       <AsyncState resource={result}>
         {(standing) => {
-          const league = f.data?.competitions?.find((c) => c.id === leagueId);
+          const league =
+            f.allCatalog?.find((c) => c.id === leagueId) ||
+            f.data?.competitions?.find((c) => c.id === leagueId);
           const current = league?.seasons?.[0];
-          const overall =
-            resultDerived(standing) &&
-            current &&
-            String(current) !== String(season)
-              ? wholeSeasonTable(league, standing.tables)
-              : null;
-          const row = preferredOverallTables(overall || standing?.tables)
+          const tables =
+            current && editionKey(current) !== editionKey(season)
+              ? publishedTables(league, season, standing, false)
+              : standing?.tables;
+          const row = preferredOverallTables(tables)
             .flatMap((table) => table.rows || [])
             .find((item) => item.name === name);
           return (
@@ -93,58 +107,18 @@ export default function StandingsClubProfile({
                     <table className="data-table club-record-table">
                       <thead>
                         <tr>
-                          <th>
-                            <Term label="Position">
-                              {td("club.standings.colPos")}
-                            </Term>
-                          </th>
-                          <th>
-                            <Term label="Pts">
-                              {td("club.leagueTable.pts")}
-                            </Term>
-                          </th>
-                          <th>
-                            <Term label="J">
-                              {td("club.standings.colPlayed")}
-                            </Term>
-                          </th>
-                          <th>
-                            <Term label="V">{td("club.standings.colWon")}</Term>
-                          </th>
-                          <th>
-                            <Term label="N">
-                              {td("club.standings.colDrawn")}
-                            </Term>
-                          </th>
-                          <th>
-                            <Term label="D">
-                              {td("club.standings.colLost")}
-                            </Term>
-                          </th>
-                          <th>
-                            <Term label="BP">{td("club.standings.colGf")}</Term>
-                          </th>
-                          <th>
-                            <Term label="BC">{td("club.standings.colGa")}</Term>
-                          </th>
-                          <th>
-                            <Term label="Diff.">
-                              {td("club.leagueTable.diff")}
-                            </Term>
-                          </th>
+                          {columns.map(([field, label, key]) => (
+                            <th key={field}>
+                              <Term label={label}>{td(key)}</Term>
+                            </th>
+                          ))}
                         </tr>
                       </thead>
                       <tbody>
                         <tr>
-                          <td>{display(row.position)}</td>
-                          <td>{display(row.points)}</td>
-                          <td>{display(row.played)}</td>
-                          <td>{display(row.wins)}</td>
-                          <td>{display(row.draws)}</td>
-                          <td>{display(row.losses)}</td>
-                          <td>{display(row.goalsFor)}</td>
-                          <td>{display(row.goalsAgainst)}</td>
-                          <td>{display(row.difference)}</td>
+                          {columns.map(([field]) => (
+                            <td key={field}>{display(row[field])}</td>
+                          ))}
                         </tr>
                       </tbody>
                     </table>

@@ -4,6 +4,17 @@ import { matchStandingsClubs } from "../dashboard/frontend/src/services/standing
 import { fixtureClub } from "../dashboard/frontend/src/services/club-fixtures.js";
 import { mergeCompetitionSeasons } from "../dashboard/frontend/src/services/competition-selector.js";
 
+function checkPairs(pairs) {
+  const rows = pairs.map(([name]) => ({ name }));
+  const matches = pairs.map(([, name], i) => ({
+    home_team: { id: `club-${i}`, name },
+  }));
+  assert.deepEqual(
+    matchStandingsClubs(rows, matches).map((team) => team?.id),
+    pairs.map((_, i) => `club-${i}`),
+  );
+}
+
 test("matches the reported French and German clubs to fixture IDs", () => {
   const pairs = [
     ["Havre Athletic Club", "Le Havre"],
@@ -23,14 +34,7 @@ test("matches the reported French and German clubs to fixture IDs", () => {
     ["RC Deportivo", "Deportivo A Coruña"],
     ["New York Red Bulls", "Red Bull New York"],
   ];
-  const rows = pairs.map(([name]) => ({ name }));
-  const matches = pairs.map(([, name], i) => ({
-    home_team: { id: `club-${i}`, name },
-  }));
-  assert.deepEqual(
-    matchStandingsClubs(rows, matches).map((team) => team?.id),
-    pairs.map((_, i) => `club-${i}`),
-  );
+  checkPairs(pairs);
 });
 
 test("does not confuse teams with similar names, reserve sides or missing fixtures", () => {
@@ -91,11 +95,36 @@ test("matches UEFA's abbreviated historic club names to the fixture teams", () =
     ["L. Red Imps", "Lincoln Red Imps FC"],
     ["Breiðablik", "Breidablik"],
   ];
-  const matches = pairs.map(([, name], i) => ({ home_team: { id: `club-${i}`, name } }));
-  assert.deepEqual(
-    matchStandingsClubs(pairs.map(([name]) => ({ name })), matches).map((team) => team?.id),
-    pairs.map((_, i) => `club-${i}`),
-  );
+  checkPairs(pairs);
+});
+
+test("inference never crosses a youth age group or resolves two empty keys", () => {
+  for (const [standing, fixture, expected] of [
+    ["Ajax U21", "Ajax U18", null],
+    ["Ajax Youth U21", "Ajax Youth U18", null],
+    ["Jong Ajax U21", "Jong Ajax U18", null],
+    ["Cerezo Osaka U-23", "Cerezo Osaka U-18", null],
+    ["Cerezo Osaka U-23", "Cerezo Osaka U23", "club"],
+    ["Спартак", "Зенит", null],
+    ["Спартак", "Спартак", "club"],
+    ["?", "—", null],
+  ]) {
+    const [team] = matchStandingsClubs([{ name: standing }], [{ home_team: { id: "club", name: fixture } }]);
+    assert.equal(team?.id ?? null, expected, standing + " / " + fixture);
+  }
+});
+
+test("the league review never gives a published club its namesake's fixtures", async () => {
+  const { leagueReview } = await import("../dashboard/frontend/src/services/league-review.js");
+  const wrong = { id: "b", name: "Rovers" };
+  const games = [{ id: "m", home_team: wrong, away_team: { id: "c", name: "City" },
+    status: "finished", score_home: 1, score_away: 0 }];
+  const [outside] = leagueReview(games, [{ id: "a", name: "Rovers" }]);
+  assert.equal(outside.id, "a");
+  assert.deepEqual(outside.log, []);
+  const [local] = leagueReview(games, [{ name: "Rovers" }]);
+  assert.equal(local.id, "b");
+  assert.equal(local.log[0].id, "m");
 });
 
 test("two distinct rows cannot claim the same fixture club", () => {

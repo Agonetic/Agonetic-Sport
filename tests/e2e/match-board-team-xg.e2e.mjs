@@ -2,6 +2,7 @@
 // Follow the real replay through added time. Its team total is independent
 // of the shots. No own goal or deciding kick contributes to their sum.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { onScreens } from "./support/analysis-page.mjs";
 
 const [, , root, out] = process.argv;
@@ -274,6 +275,15 @@ async function shotLabels(page, open, name, parts) {
           .innerText({ timeout: 2000 });
         if (!shot.includes("xG Agonetic"))
           failures.push([name, "zone selection", shot]);
+        if (name === "chromium-1440") {
+          const [download] = await Promise.all([
+            page.waitForEvent("download", { timeout: 5000 }),
+            page.locator('[data-export="zones"]').click({ timeout: 2000 }),
+          ]);
+          const csv = await readFile(await download.path(), "utf8");
+          assert.match(csv.split("\r\n")[0], /xG Agonetic"?$/);
+          assert.match(csv, /;0,43\r?$/m);
+        }
       }
       if (topic === "turns") {
         const shot = page.locator("[data-turns] [data-shot]").first();
@@ -288,6 +298,67 @@ async function shotLabels(page, open, name, parts) {
     } catch (error) {
       failures.push([name, topic, error.message.slice(0, 220)]);
     }
+
+  // An extra shot without a team invalidates a match total. Each identified
+  // shot in the area still carries its own estimate.
+  first.shots.push({ ...first.shots[0], id: 93, team_id: "t_unknown" });
+  await open("/matchs/#chances", { id, view: "analyses", layer: "shots" });
+  const firstZone = page.locator(".vx-zone-table thead th:last-child").first();
+  const label = await firstZone.innerText({ timeout: 5000 });
+  if (!label.includes("xG Agonetic"))
+    failures.push([name, "zone without team", label]);
+}
+
+// Different reports can disagree even when each looks plausible on its own.
+async function crossCheck(page, open, name, scenario, parts) {
+  const match = parts.summary.match;
+  const { id } = match;
+  const totals = parts.stats.periods[0].groups[0].items[0];
+  match.away.xg = null;
+  const read = async (reason, expected) => {
+    await open("/matchs/", { id });
+    const table = page.locator(".ms-compare");
+    await table
+      .locator('[data-metric="shots"]')
+      .first()
+      .waitFor({ timeout: 4500 });
+    const actual = await table.locator('[data-metric="xg"]').allTextContents();
+    if (actual.join("/") !== expected.join("/"))
+      failures.push([name, reason, actual, expected]);
+    return table;
+  };
+  if (scenario === "countMismatch") {
+    // The full summary says three, but the list and the separate breakdown say two.
+    const table = await read("conflicting counts", []);
+    if (await table.locator('[data-metric="perShot"]').count())
+      failures.push([name, "conflicting average"]);
+    if (await page.locator(".ms-odds-table").count())
+      failures.push([name, "conflicting replay"]);
+    return;
+  }
+  const table = await read("complete", alternate);
+  const headline = await table.locator("h2").first().innerText();
+  if (!headline.includes("0,11 xG Agonetic"))
+    failures.push([name, "headline", headline]);
+  // Like the board, count the chance even if it is missing from player totals.
+  const first = parts.shots.periods[0].shots;
+  first.push({
+    ...first[0],
+    id: 95,
+    player: null,
+    minute: 17,
+    is_goal: false,
+    event_type: "AttemptSaved",
+    expected_goals_vega: 0.09,
+  });
+  match.home.shots = 2;
+  await read("unattributed", ["0,43", "0,45"]);
+  first.pop();
+  // The number of attempts agrees but a goal is absent from the source.
+  parts.shots.periods.pop();
+  totals.home = "1";
+  match.home.shots = 1;
+  await read("unaccounted goal", []);
 }
 
 // The scoreboard can have a complete count even when the distribution
@@ -531,6 +602,13 @@ await onScreens(root, out, async ({ page, open, name }) => {
         failures.push([name, scenario, topic, error.message.slice(0, 320)]);
       }
     if (scenario === "fallback") await shotLabels(page, open, name, parts);
+    if (scenario === "oneTeam" || scenario === "countMismatch") {
+      try {
+        await crossCheck(page, open, name, scenario, parts);
+      } catch (error) {
+        failures.push([name, scenario, "summary", error.message.slice(0, 200)]);
+      }
+    }
     if (scenario === "countMismatch")
       await coverage(page, open, name, scenario, parts);
   }

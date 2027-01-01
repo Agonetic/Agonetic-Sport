@@ -74,16 +74,18 @@ test("PD-1, PD-5: an early page is drawn once and keeps its state and effects", 
   assert.equal(at.a.length, 1);
 });
 
-test("PD-6: a page that fails shows the site's error, once", async (t) => {
-  const at = seen();
+test("PD-6: a page that fails shows the site's error, once", { timeout: 5000 }, async (t) => {
+  const at = seen(), caught = Promise.withResolvers(), said = [];
   class Safe extends React.Component {
     static getDerivedStateFromError(error) { return { error }; }
-    componentDidCatch(error) { (this.props.said).push(error.message); }
+    componentDidCatch(error) { said.push(error.message); caught.resolve(); }
     render() { return this.state?.error ? h("em") : this.props.children; }
   }
-  const said = [], router = site(at)("a", 60, () => { throw new Error("broken"); });
+  const router = site(at)("a", 60, () => { throw new Error("broken"); });
   t.mock.method(console, "error", () => {});
-  drawn(t, h(PageDraw, null, h(Safe, { said }, router.props.children)));
+  drawn(t, h(PageDraw, null, h(Safe, null, router.props.children)));
+  await caught.promise;
+  // Watch for a second report after React has committed the first one.
   await wait(450);
   assert.deepEqual(said, ["broken"]);
 });

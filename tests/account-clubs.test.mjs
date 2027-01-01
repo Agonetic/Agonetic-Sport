@@ -1,6 +1,7 @@
 // The account's notification settings only need the clubs in the loaded lists.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { memoryStorage } from "./support/memory-storage.mjs";
 import {
   React,
   defaultI18nStub,
@@ -25,12 +26,7 @@ async function fixture(t) {
     "dispatchEvent",
   ])
     window[method] = events[method].bind(events);
-  const data = new Map();
-  window.localStorage = {
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => data.set(key, value),
-    removeItem: (key) => data.delete(key),
-  };
+  window.localStorage = memoryStorage();
 
   const football = { preferences: {}, preferencesReady: true };
   const account = {

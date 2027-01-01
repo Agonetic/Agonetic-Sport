@@ -45,7 +45,6 @@ test("G2 the codes sent back read in plain French", () => {
   const generic = returnErrorMessage("state_mismatch");
   assert.match(generic, /Google/);
   assert.match(generic, /\(state_mismatch\)$/, "an unknown code follows the sentence, in parentheses");
-  assert.notEqual(generic.replace(/\s*\(state_mismatch\)$/, ""), "", "never the code alone");
   assert.match(returnErrorMessage("VERIFICATION_NOT_FOUND"), /\(VERIFICATION_NOT_FOUND\)$/);
   assert.match(returnErrorMessage("session_not_opened"), /\(session_not_opened\)$/);
   // No code at all, or one that is not clean: the generic sentence alone.

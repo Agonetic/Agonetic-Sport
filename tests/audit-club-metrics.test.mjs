@@ -6,25 +6,13 @@
 // as in club-league-cohort.test.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import { buildEuropePoolFromSummary, summarizeEuropeMatches } from "../dashboard/shared/europe-pool.js";
 import { outcomeChances } from "../dashboard/shared/match-outcome.js";
-import { compileSource } from "./support/compile.mjs";
-
-const root = fileURLToPath(new URL("../", import.meta.url)),
-  requireLocal = createRequire(path.join(root, "dashboard/package.json")),
-  React = requireLocal("react");
+import { clubScout } from "./support/club-scout.mjs";
 
 /** club-scout.js; `league` answers the league reads: {league id: {clubs, matches}}. */
 function loadClubScout(league = {}) {
-  const stubs = {
-    react: React,
-    "../hooks/FootballContext.jsx": { useFootball: () => null },
-    "../data-url.js": { apiUrl: (p) => p },
+  return clubScout({
     "./public-api-fetch.js": { publicApiFetch: async () => assert.fail("no other read") },
     "./compact-reads.js": {
       compactGeneration: (manifest) => manifest?.publicationVersion || "",
@@ -38,24 +26,7 @@ function loadClubScout(league = {}) {
         return assert.fail("unexpected read " + kind);
       },
     },
-  };
-  const cache = new Map();
-  const load = (file) => {
-    if (cache.has(file)) return cache.get(file).exports;
-    const mod = { exports: {} };
-    cache.set(file, mod);
-    const code = compileSource(fs.readFileSync(file, "utf8"), file);
-    vm.runInThisContext("(function(require,module,exports,process){" + code + "\n})", { filename: file })(
-      (name) => {
-        if (name in stubs && (file.endsWith("club-scout.js") || name === "react")) return stubs[name];
-        if (!name.startsWith(".")) return requireLocal(name);
-        return load(path.resolve(path.dirname(file), name));
-      },
-      mod, mod.exports, process,
-    );
-    return mod.exports;
-  };
-  return load(path.join(root, "dashboard/frontend/src/services/club-scout.js"));
+  });
 }
 
 const scout = loadClubScout();

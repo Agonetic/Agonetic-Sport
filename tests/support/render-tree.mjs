@@ -9,7 +9,7 @@ import { React, root } from "./render-component.mjs";
 const src = path.join(root, "dashboard/frontend/src");
 
 // A CSS module: every class name is its key (Babel's interop reads `default`, not `__esModule`).
-const css = new Proxy(
+export const css = new Proxy(
   {},
   {
     get: (_, key) =>
@@ -17,8 +17,9 @@ const css = new Proxy(
   },
 );
 
-/** `stubs` by path in dashboard/frontend/src, or by package name. Returns `(file) => its exports`. */
-export function tree(stubs = {}) {
+/** `stubs` by path in dashboard/frontend/src or by package name. `from` overrides only a particular
+ * file's own imports, by exact specifier. Other files in the tree still get the real dependency. */
+export function tree(stubs = {}, { from, fallback } = {}) {
   const loaded = new Map();
   const load = (file) => {
     const name = path.relative(src, file);
@@ -30,12 +31,14 @@ export function tree(stubs = {}) {
     const mod = { exports: {} };
     loaded.set(file, mod);
     const code = compileSource(fs.readFileSync(file, "utf8"), file);
-    const wantedBy = (wanted) =>
-      wanted in stubs
-        ? stubs[wanted]
-        : wanted.startsWith(".")
-          ? load(path.resolve(path.dirname(file), wanted))
-          : requireLocal(wanted);
+    const own = from?.[name.replaceAll(path.sep, "/")];
+    const wantedBy = (wanted) => {
+      if (own && Object.hasOwn(own, wanted)) return own[wanted];
+      if (wanted in stubs) return stubs[wanted];
+      return fallback?.(wanted) ?? (wanted.startsWith(".")
+        ? load(path.resolve(path.dirname(file), wanted))
+        : requireLocal(wanted));
+    };
     vm.runInThisContext(
       `(function(require,module,exports,process,React,later){${code.replace(/\bimport\(/g, "later(")}\n})`,
       { filename: file },

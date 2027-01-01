@@ -6,6 +6,7 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import * as publications from "../dashboard/frontend/src/services/publication-change.js";
+import { tree } from "./support/render-tree.mjs";
 import { compileSource } from "./support/compile.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -251,42 +252,19 @@ function loadClubScoutEnv({ apiFetch, context, hooks }) {
     wasPublicApiThrottle: () => false,
   };
   const stubs = {
-    "club-scout.js": {
+    "services/club-scout.js": {
       react: ReactWithEffects,
       "../hooks/FootballContext.jsx": { useFootball: () => context },
       "./publication-change.js": publications,
       "../data-url.js": { apiUrl: (p) => p },
       "./public-api-fetch.js": network,
     },
-    "compact-reads.js": {
+    "services/compact-reads.js": {
       "../data-url.js": { apiUrl: (p) => p },
       "./public-api-fetch.js": network,
     },
   };
-  const cache = new Map();
-  const load = (file) => {
-    if (cache.has(file)) return cache.get(file).exports;
-    const mod = { exports: {} };
-    cache.set(file, mod);
-    const code = compileSource(fs.readFileSync(file, "utf8"), file);
-    const own = stubs[path.basename(file)] || {};
-    vm.runInThisContext(
-      "(function(require,module,exports,process){" + code + "\n})",
-      { filename: file },
-    )(
-      (name) => {
-        if (name in own) return own[name];
-        if (name === "react") return React;
-        if (!name.startsWith(".")) return requireLocal(name);
-        return load(path.resolve(path.dirname(file), name));
-      },
-      mod,
-      mod.exports,
-      process,
-    );
-    return mod.exports;
-  };
-  return load(path.join(SERVICES, "club-scout.js"));
+  return tree({}, { from: stubs })("services/club-scout.js");
 }
 
 async function resolveHook(fn, maxTicks = 500) {

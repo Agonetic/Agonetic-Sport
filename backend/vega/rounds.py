@@ -107,23 +107,35 @@ def round_state(matches, now, ranked_at=None, pending=()):
     HARD_CAP) without altering `played`, `excused`, or `end`.
     Closure readiness is judged on on-time matches, while `played` counts every finished
     match of the round so a postponed match played later triggers `amended`."""
-    all_kicks = sorted(k for _, k in (*matches, *pending) if k is not None)
+    return closure([(None, s, k) for s, k in matches], now, {None: ranked_at}, pending)
+
+
+def closure(matches, now, rankings, pending):
+    """Dispatch and publication wait for each on-time match's own grading run.
+
+    A round can straddle August 1, even when two matches kick off at the same instant.
+    A year whose games have all ended need not wait for the other year's last game.
+    """
+    all_kicks = sorted([k for _, _, k in matches if k is not None] + [k for _, k in pending if k is not None])
     if not all_kicks:
         return None
     median = all_kicks[(len(all_kicks) - 1) // 2]
-    on_time = [(s, k) for s, k in matches if k is None or k <= median + ON_TIME]
+    on_time = [(m, s, k) for m, s, k in matches if k is None or k <= median + ON_TIME]
     pending_on_time = [(s, k) for s, k in pending if k is None or k <= median + ON_TIME]
-    played_on_time = [k for s, k in on_time if s == "finished" and k is not None]
-    all_played = [k for s, k in matches if s == "finished" and k is not None]
+    played_on_time = [(m, k) for m, s, k in on_time if s == "finished" and k is not None]
+    all_played = [(m, k) for m, s, k in matches if s == "finished" and k is not None]
     if not all_played:
         return None
-    excused = sum(1 for s, _ in on_time if s in EXCUSED)
+    excused = sum(1 for _, s, _ in on_time if s in EXCUSED)
     done = all(
         s in OVER or s in EXCUSED or (s in ("not_started", "in_play") and k is not None and k < now - STALE)
-        for s, k in on_time
+        for _, s, k in on_time
     ) and all(k is not None and k < now - STALE for _, k in pending_on_time)
-    end = (max(played_on_time) if played_on_time else max(all_played)) + MATCH_LENGTH
-    ready = done and now >= end + GRACE and ranked_at is not None and ranked_at >= end
+    played = played_on_time or all_played
+    end = max(k for _, k in played) + MATCH_LENGTH
+    ready = done and now >= end + GRACE and all(
+        rankings.get(m) is not None and rankings[m] >= k + MATCH_LENGTH for m, k in played
+    )
     return ("closed" if ready or now >= median + HARD_CAP else "open", len(all_played), excused, end)
 
 
@@ -447,19 +459,31 @@ def pending_round_matches(rows, by_edition, *, closed_keys=frozenset()):
         candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4]))
         # A rebooked fixture supersedes a postponement only in its nearest eligible round.
         # Keep the original reservation against other opponents and later return legs.
-        nearest = {}
-        scheduled = set()
-        for _, excused, _, match, key, _, home, away in candidates:
+        nearest, scheduled, postponed = {}, {}, {}
+        for gap, excused, _, match, key, status, home, away in candidates:
             if match not in nearest:
-                nearest[match] = key
+                slot = key, home, away
+                nearest[match] = slot
                 if not excused:
-                    scheduled.add((key, home, away))
+                    scheduled.setdefault(slot, match)
+                elif status == "postponed":
+                    postponed.setdefault(slot, gap)
+        # A replacement inherits the earlier claim and keeps its own kick-off.
+        # At equal distance it takes priority. Other ties keep their original order.
+        reservations = {(scheduled[slot], slot[0]): gap for slot, gap in postponed.items() if slot in scheduled}
+        if reservations:
+            def priority(candidate):
+                gap, _, _, match, key, *_ = candidate
+                booked = reservations.get((match, key))
+                return (gap, True) if booked is None else (min(gap, booked), False)
+
+            candidates.sort(key=priority)
         used_matches = set()
         seen_teams = {key: set(round_teams[key]) for key in anchors}
         for _gap, _excused, kickoff, match, key, status, home_team, away_team in candidates:
             if match in used_matches:
                 continue
-            if status == "postponed" and (nearest[match], home_team, away_team) in scheduled:
+            if status == "postponed" and nearest[match] in scheduled:
                 continue
             if home_team in seen_teams[key] or away_team in seen_teams[key]:
                 continue
@@ -492,13 +516,6 @@ def match_rankings(conn, season, rows):
             day = row[8] if len(row) > 8 and row[8] is not None else row[5].astimezone(timezone.utc).date()
             grades[row[1]] = runs.get(award_season_of(day))
     return grades
-
-
-def closure(matches, now, rankings, pending):
-    """Dispatch and publication both wait for the ranking of the last finished match."""
-    last = max(((k, m) for m, status, k in matches if status == "finished" and k), default=None)
-    ran = rankings.get(last[1]) if last else None
-    return round_state([(s, k) for _, s, k in matches], now, ran, pending=pending)
 
 
 GRADES = """

@@ -5,7 +5,7 @@ import { xgName } from "../services/match-xg.js";
 import { number as num } from "../services/format.js";
 import { useAccess } from "../hooks/useAccess.js";
 import useMatchSection from "../hooks/useMatchSection.js";
-import { minuteOf } from "../services/match-clock.js";
+import { clock, sides, stepMinute } from "../services/match-lens.js";
 import { matchPhases } from "../services/match-phases.js";
 import { Markings, TeamKey } from "./MatchStudio.jsx";
 import { clubLabel } from "./HomeCommon.jsx";
@@ -14,25 +14,8 @@ import { shotCount } from "./MatchSummaryShots.jsx";
 import { Media, Skeleton } from "./UI.jsx";
 import SelectPill from "./SelectPill.jsx";
 
-const sides = ["home", "away"],
-  kinds = ["recovery", "tackle", "intercept"];
+const kinds = ["recovery", "tackle", "intercept"];
 const actionKey = (kind) => `match.mx.${kind}`;
-const PERIODS = [
-  null,
-  "first_half",
-  "second_half",
-  "extra_first_half",
-  "extra_second_half",
-];
-// The event clock runs on past the end of a half before it resets at the interval.
-const stepMinute = (step) =>
-  minuteOf({
-    minute: Math.floor(step.at / 60),
-    period: PERIODS[step.period],
-  });
-const eventMinute = (step) => `${stepMinute(step)}′`;
-const clock = (step) =>
-  `${stepMinute(step)}:${String(step.at % 60).padStart(2, "0")}`;
 const position = (step, side, end = false) => {
   const x = end ? step.ex : step.x,
     y = end ? step.ey : step.y;
@@ -436,12 +419,10 @@ export function Route({ entry, match }) {
         button.offsetTop - (list.clientHeight - button.offsetHeight) / 2;
   }, [index]);
   const step = steps[index];
-  const origin = steps.find((e) => e.side === end.side) ?? steps[0],
+  const origin = steps.find((e) => e.side === end.side),
     duration = end.at - origin.at;
   const speed = duration
-    ? (((end.complete && end.ex != null ? end.ex : end.x) -
-        position(origin, end.side)[0]) *
-        1.05) /
+    ? (((end.complete && end.ex != null ? end.ex : end.x) - origin.x) * 1.05) /
       duration
     : null;
   const passes = steps.filter((e) => e.side === end.side && e.complete).length;
@@ -623,7 +604,7 @@ function Sequences({ match, data, selected }) {
                 onClick={() => select(f.id)}
               >
                 <i style={{ height: `${4 + (f.row.shotXg ?? 0) * 46}px` }} />
-                <span>{eventMinute(f.end)}</span>
+                <span>{stepMinute(f.end)}′</span>
               </button>
             ))}
           </div>

@@ -7,15 +7,14 @@ const threat = (items, key) =>
   items.some((e) => e[key] === null) ? null : sum(items, key);
 export const bySide = (events, side) => events.filter((e) => e.side === side);
 export const limits = [0, 45, 90, 105, 120];
-export function clock({ at, period }) {
+// The event clock runs on past the end of a half before it resets at the interval.
+export function stepMinute({ at, period }) {
   const end = limits[period];
   const minute = Math.floor(at / 60);
-  return (
-    (minute > end ? `${end}+${minute - end}` : minute) +
-    ":" +
-    String(at % 60).padStart(2, "0")
-  );
+  return minute > end ? `${end}+${minute - end}` : minute;
 }
+export const clock = (step) =>
+  `${stepMinute(step)}:${String(step.at % 60).padStart(2, "0")}`;
 const cell = (x, y) =>
   Math.min(11, Math.floor(x * 0.12)) + 12 * Math.min(7, Math.floor(y * 0.08));
 const box = (x, y) =>

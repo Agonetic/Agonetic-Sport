@@ -23,6 +23,24 @@ export function periodLabel(td, match, mode) {
   const team = sides.includes(mode) ? clubLabel(match[mode].name) : null;
   return td(vk(team ? "lead" : mode === "all" ? "full" : mode), { team });
 }
+function modes(attribute, items, current, choose, label) {
+  return (
+    <div className="vx-modes">
+      {items.map((item) => (
+        <button
+          type="button"
+          key={item}
+          {...{ [attribute]: item }}
+          aria-pressed={current === item}
+          onClick={() => choose(item)}
+        >
+          {label(item)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function LensTools({
   layers,
   layer,
@@ -37,19 +55,7 @@ export function LensTools({
   if (!lens && !layers.length) return null;
   return (
     <div className="vx-tools vx-head">
-      <div className="vx-modes">
-        {layers.map((k) => (
-          <button
-            type="button"
-            key={k}
-            data-layer={k}
-            aria-pressed={layer === k}
-            onClick={() => onLayer(k)}
-          >
-            {td(vk(k))}
-          </button>
-        ))}
-      </div>
+      {modes("data-layer", layers, layer, onLayer, (k) => td(vk(k)))}
       {lens && (
         <div className="vx-clock">
           <select
@@ -109,6 +115,9 @@ export function LensTools({
   );
 }
 
+const withUnit = (value, digits, unit) =>
+  fmt(value, digits) + (unit && Number.isFinite(value) ? unit : "");
+
 export function Pairs({ match, title, figures, help }) {
   const { td } = useI18n();
   return (
@@ -122,15 +131,9 @@ export function Pairs({ match, title, figures, help }) {
       </header>
       {figures.map(([k, a, b, d, unit]) => (
         <div key={k}>
-          <b>
-            {fmt(a, d)}
-            {unit && Number.isFinite(a) ? unit : ""}
-          </b>
+          <b>{withUnit(a, d, unit)}</b>
           <span>{td(vk(k))}</span>
-          <b>
-            {fmt(b, d)}
-            {unit && Number.isFinite(b) ? unit : ""}
-          </b>
+          <b>{withUnit(b, d, unit)}</b>
         </div>
       ))}
     </section>
@@ -541,32 +544,10 @@ export function Momentum({ match, view, maxTime, compact = false }) {
     <div className={"mx-studio vx-momentum" + (compact ? " vx-compact" : "")}>
       <section>
         <div className="vx-tools">
-          <div className="vx-modes">
-            {metrics.map((k) => (
-              <button
-                type="button"
-                key={k}
-                data-metric={k}
-                aria-pressed={metric === k}
-                onClick={() => setMetric(k)}
-              >
-                {td(vk(k === "tilt" ? "field" : k))}
-              </button>
-            ))}
-          </div>
-          <div className="vx-modes">
-            {[5, 10, 15].map((n) => (
-              <button
-                type="button"
-                data-span={n}
-                key={n}
-                aria-pressed={span === n}
-                onClick={() => setSpan(n)}
-              >
-                {n}′
-              </button>
-            ))}
-          </div>
+          {modes("data-metric", metrics, metric, setMetric, (k) =>
+            td(vk(k === "tilt" ? "field" : k)),
+          )}
+          {modes("data-span", [5, 10, 15], span, setSpan, (n) => n + "′")}
         </div>
         <div className="vx-chart">
           {sides.map((s, i) => (

@@ -137,7 +137,7 @@ A budget only mails, hours late. This function runs every minute, reads what was
 
 Without the web ACL (SSM `/vega/v2/waf-deploy` off, below), closing takes minutes instead of seconds, and it closes the API to the site's server too: the pages keep their last data, and signed-in readers lose what the account API gives. The guard marks the distribution's comment `[closed by vega-v2-guard]` and enables again only what it marked, so a distribution disabled by hand stays disabled.
 
-In December 2026 the busiest day served 6.5 GB and 584 k requests. Each change is mailed through `vega-v2-alerts`, and the alarm `vega-v2-guard-down` mails when the guard fails or stops. It costs about $1 a month.
+In December 2026 the busiest day served 6.5 GB and 584 k requests. The guard reports each change through `vega-v2-alerts`. It retries a failed publish once if time permits. If delivery still fails or there is too little time left to send, `vega-v2-guard-notice-failed` alerts on the first missed notice. Look for `GuardNoticeFailed` in the guard log to see what changed. A lost acknowledgement can cause duplicate mail. The separate `vega-v2-guard-down` alarm detects sustained failures and missed runs.
 
 The owner deploys it once with his own credentials, after the live stack and the web ACL (the workflow's roles cannot change it, and `deploy.sh` never touches it). Do it first with `Mode=watch`, which only logs the figures (`aws logs tail /aws/lambda/vega-v2-guard --since 10m`), then again with `Mode=cut`:
 

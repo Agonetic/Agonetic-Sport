@@ -59,6 +59,88 @@ function pages(t, { level = 1, season = "2017/2018", events = [], passData, hist
   };
 }
 
+test("the move card uses the same stoppage-time minute as the board", () => {
+  const { GoalMoves } = tree({
+    "components/UI.jsx": { Media: () => null },
+    "components/HomeCommon.jsx": { lastName: String },
+  })("components/MatchBoardBall.jsx");
+  const moves = [[47, "FirstHalf"], [94, "SecondHalf"], [45, "FirstHalf", 2]].map(([minute, period, minuteAdded], id) => ({
+    id, side: "home", row: { minute, period, minuteAdded, player: "One", score: "1–0" }, legs: [],
+  }));
+  const html = render(React.createElement(GoalMoves, { moves, match: fixture, photo: () => null, w: text, number: text }));
+  assert.deepEqual([...html.matchAll(/<small>([^<>]+)′/g)].map((hit) => hit[1]), ["45+2", "90+4", "45+2"]);
+});
+
+test("the board separates the extra-time halves even when both were labelled ExtraTime", async (t) => {
+  const { board } = pages(t);
+  const match = { ...fixture, away: team("Away", 1), shots: [
+    attempt(107, "ExtraTime"),
+    attempt(106, "extra_time", { teamId: "Away" }),
+  ] };
+  const page = await board(match);
+  const { moments, head } = props(page, "Controls");
+  assert.deepEqual(moments.map((m) => [m.minute, m.score]), [[107, "1–0"], [106, "1–1"]]);
+  assert.ok(moments[0].at < moments[1].at);
+  await React.act(async () => head.go(moments[0].at));
+  assert.equal(props(page, "Controls").score, "1–0");
+  await React.act(async () => head.go(moments[1].at));
+  assert.equal(props(page, "Controls").score, "1–1");
+});
+
+test("a missing shot minute cannot certify zero attempts during playback or hide a known card", async (t) => {
+  const { board } = pages(t, { events: [{ ...goal, event_type: "yellowcard" }] });
+  const miss = { type: "Miss", isGoal: false, isOnTarget: false, insideBox: true };
+  const draw = { ...fixture, home: team("Home", 0) };
+  for (const [minute, expected] of [[null, null], [12, 1]]) {
+    const page = await board({ ...draw, shots: [attempt(minute, "first_half", miss)] });
+    await React.act(async () => props(page, "Controls").head.go(75));
+    const { shots, box, cards } = props(page, "SoFar").totals.home;
+    assert.deepEqual([shots, box, cards], [expected, expected, 1]);
+  }
+});
+
+test("the board withholds partial shots and xG when the goals cannot make the final score", async (t) => {
+  const { board } = pages(t);
+  const page = await board({ ...fixture, home: team("Home", 2), shots: [attempt(12, "first_half")] });
+  const { shots, box, framed, xg } = props(page, "SoFar").totals.home;
+  assert.deepEqual([shots, box, framed, xg], [null, null, null, null]);
+});
+
+test("two late goals fit on the timeline without changing the last minute", async (t) => {
+  const { board } = pages(t);
+  const page = await board({ ...fixture, home: team("Home", 2), shots: [
+    attempt(90, "second_half", { minuteAdded: 4 }),
+    attempt(90, "second_half", { minuteAdded: 7 }),
+  ] });
+  const controls = page.find(byName("Controls"));
+  const positions = [...render(controls).matchAll(/<g transform="translate\(([\d.]+) [^>]+><rect [^>]*width="32"/g)].map((m) => +m[1]);
+  assert.equal(positions.length, 2);
+  assert.ok(positions[0] + 32 <= positions[1] && positions[1] + 32 <= 640);
+  assert.equal(controls.props.end, 92.7);
+});
+
+for (const equalizer of [false, true]) {
+  test("stoppage-time changes use the unshifted probabilities and one beneficiary, equalizer " + equalizer, async (t) => {
+    const { board } = pages(t);
+    const added = equalizer ? 1 : 4;
+    const match = { ...fixture, shots: [attempt(90, "second_half", { minuteAdded: added })] };
+    const events = [{ minute: 90, added, side: "home", kind: "goal" }];
+    if (equalizer) {
+      match.away = team("Away", 1);
+      match.shots.push(attempt(90, "second_half", { minuteAdded: 2, teamId: "Away" }));
+      events.push({ minute: 90, added: 2, side: "away", kind: "goal" });
+    }
+    const points = [
+      { minute: 89, home: 0.11, draw: 0.81, away: 0.08, score: [0, 0] },
+      { minute: 90, home: equalizer ? 0 : 1, draw: equalizer ? 1 : 0, away: 0, score: [1, +equalizer] },
+    ];
+    const page = await board(match, shotReview(match), { points, events });
+    const html = render(page.find(byName("Moment")));
+    if (equalizer) assert.doesNotMatch(html, /→/);
+    else assert.match(html, /11 → 100 %/);
+  });
+}
+
 test("the public board replays the goals a match without shots tells through events, and leaves xG unknown", async (t) => {
   const { board } = pages(t, { events: [goal] });
   const timeline = matchTimeline([goal], fixture);

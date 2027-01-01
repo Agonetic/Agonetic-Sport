@@ -259,13 +259,6 @@ function replayExcept(review, counts, skip, byPossession = false) {
   const home = distribution(chances.home),
     away = distribution(chances.away);
   const { home: actualHome, away: actualAway } = goals;
-  if (
-    !Number.isInteger(actualHome) ||
-    !Number.isInteger(actualAway) ||
-    home[actualHome] == null ||
-    away[actualAway] == null
-  )
-    return null;
   const result = {
     home: 0,
     draw: 0,
@@ -278,7 +271,6 @@ function replayExcept(review, counts, skip, byPossession = false) {
       score: `${actualHome}–${actualAway}`,
       probability: home[actualHome] * away[actualAway],
     },
-    mode: { score: null, probability: 0 },
     likely: [],
     matrix: Array.from({ length: 6 }, () => Array(6).fill(0)),
   };

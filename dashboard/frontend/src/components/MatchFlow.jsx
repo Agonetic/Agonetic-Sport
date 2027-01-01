@@ -60,11 +60,7 @@ export default function MatchFlow({
   const has = {
     probability: Boolean(chart),
     xg: hasXgLine(match),
-    momentum: Boolean(
-      momentumPanels(momentum.data?.points, events.data?.events, {
-        homeId: match.home.id,
-      }),
-    ),
+    momentum: Boolean(momentumPanels(momentum.data?.points, [])),
   };
   const offered = FLOW_VIEWS.filter(([key]) => has[key]).map(([key]) => [
     key,

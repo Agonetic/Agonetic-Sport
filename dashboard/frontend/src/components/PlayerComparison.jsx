@@ -570,25 +570,25 @@ function ComparisonContent({
     const medians = tableMedians[index] || [];
     const counts = samples.map((_, i) => metric(i, key).count);
     const inverse = basis !== "centiles" && SCOUT_METRICS[key].lowerIsBetter;
-    const ordered = values
+    // Compare the values a reader sees in both the leader gap and the reference column.
+    const shown = values.map((v) =>
+      isNumber(v)
+        ? Number(
+            formatLocalizedNumber(v, precision(key), "en").replaceAll(",", ""),
+          )
+        : null,
+    );
+    const ordered = shown
       .map((v, i) => ({ v, i }))
-      .filter(({ v }) => isNumber(v))
+      .filter(({ v }) => v !== null)
       .sort((a, b) => (inverse ? a.v - b.v : b.v - a.v));
-    // Display a gap that reconciles with the precision of the two visible values.
-    const shown = (n) =>
-      Number(
-        formatLocalizedNumber(n, precision(key), "en").replaceAll(",", ""),
-      );
-    const gap =
-      ordered.length > 1
-        ? Math.abs(shown(ordered[0].v) - shown(ordered[1].v))
-        : 0;
+    const gap = ordered.length > 1 ? Math.abs(ordered[0].v - ordered[1].v) : 0;
     const best = gap ? ordered[0].i : -1;
     const scale = [0, ...values, ...medians].filter(isNumber);
     const min = Math.min(...scale) * 1.1;
     const range = Math.max(...scale) * 1.1 - min || 1;
     const width = (v) => `${isNumber(v) ? (100 * (v - min)) / range : 0}%`;
-    return { key, values, medians, best, gap, width, counts };
+    return { key, values, shown, medians, best, gap, width, counts };
   });
   const leads = rows.filter((row) => row.best >= 0);
   const table = !duel && (
@@ -608,7 +608,7 @@ function ComparisonContent({
           </tr>
         </thead>
         <tbody>
-          {rows.map(({ key, values, medians, best, width }) => (
+          {rows.map(({ key, values, shown, medians, best, width }) => (
             <tr
               key={key}
               className={active === key ? c.rowOn : ""}
@@ -624,9 +624,9 @@ function ComparisonContent({
                 const delta =
                   reference >= 0 &&
                   i !== reference &&
-                  isNumber(v) &&
-                  isNumber(values[reference])
-                    ? v - values[reference]
+                  shown[i] != null &&
+                  shown[reference] != null
+                    ? shown[i] - shown[reference]
                     : null;
                 return (
                   <td key={i}>

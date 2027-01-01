@@ -457,6 +457,7 @@ function ShotPanel({ e, first, last, turned, names, side, match, images, on }) {
     (1 - (v - Math.min(scored, e.base)) / Math.max(0.0001, Math.abs(e.stake))) *
       (FORK - 40);
   const expected = e.own ? null : e.base + e.stake * e.xg;
+  const wide = !e.goal && e.row.onTarget === false;
   const arm = (v, share, taken, label) => (
     <g data-off={!taken || undefined}>
       <path
@@ -489,14 +490,12 @@ function ShotPanel({ e, first, last, turned, names, side, match, images, on }) {
           : [
               [
                 td("analysis.turns.strike"),
-                e.xgot === 0
-                  ? td("club.shots.outcome.off")
-                  : `xGOT ${fmt(e.xgot, 2)}`,
+                wide ? td("club.shots.outcome.off") : `xGOT ${fmt(e.xgot, 2)}`,
                 e.strike,
               ],
               [
                 td("analysis.line.goal"),
-                e.xgot === 0
+                wide
                   ? "–"
                   : td(
                       e.goal

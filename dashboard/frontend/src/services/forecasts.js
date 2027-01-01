@@ -570,16 +570,20 @@ export function probabilityLines(answer) {
   const points = answer?.points || [];
   if (points.length < 2) return null;
   const extra = answer.extraTime === true;
-  const running = answer.status === "in_play" && !extra;
-  const events = (answer.events || []).map((e) => ({
-    ...e,
-    minute: running ? regulationMinute(e.minute, e.added) : e.minute,
-    at: minuteOf({
-      minute: e.minute,
-      minuteAdded: e.added,
-      period: e.minute > 90 && (extra ? "extra_time" : "second_half"),
-    }),
-  }));
+  const running = answer.status === "in_play" && !extra && !answer.shootout;
+  const events = (answer.events || [])
+    .map((e) => ({
+      ...e,
+      minute: running ? regulationMinute(e.minute, e.added) : e.minute,
+      at: minuteOf({
+        minute: e.minute,
+        minuteAdded: e.added,
+        period: e.minute > 90 && (extra ? "extra_time" : "second_half"),
+      }),
+    }))
+    .sort((a, b) => a.minute - b.minute);
+  if (!running)
+    for (const e of events) e.minute = Math.min(e.minute, extra ? 120 : 90);
   const byMinute = new Map(points.map((p) => [p.minute, p]));
   const score = [0, 0];
   const goals = events

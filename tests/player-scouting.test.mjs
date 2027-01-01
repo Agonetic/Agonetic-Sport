@@ -49,6 +49,51 @@ test("a shared extra period keeps event order when stoppage time overlaps the ne
   assert.deepEqual(game.shots.map(s => [s.id, s.lead]), [["a", 0], ["b", 1]]);
 });
 
+test("an untimed first-half goal precedes second-half attempts, even if the feed delivers it last", () => {
+  const goal = shot("goal", { minute: null, isGoal: true, xg: 0.35 });
+  const miss = shot("miss", { period: "second_half", minute: 60, xg: 0.27 });
+  for (const shots of [[goal, miss], [miss, goal]]) {
+    const [game] = scoutingGames([match("m", "2030-01-01", shots, [1, 0])], [{ ...row("m"), shots: 2, goals: 1 }], "p");
+    assert.equal(game.measured, true);
+    assert.deepEqual(game.shots.map(s => [s.id, s.lead]), [["goal", 0], ["miss", 1]]);
+    assert.equal(totalsOf(game.shots.filter(passes("ahead"))).xg, 0.27);
+  }
+});
+
+test("only shots whose score depends on the missing clock lose their lead", () => {
+  const goal = shot("goal", { minute: null, isGoal: true, teamId: "o", playerId: "x", period: "SecondHalf" });
+  const shots = [shot("early"), goal, shot("late", { minute: 60, period: "second_half" })];
+  const replay = () => scoutingGames([match("m", "2030-01-01", shots, [0, 1])], [row("m")], "p")[0].shots.filter(s => s.mine);
+  assert.deepEqual(replay().map(s => s.lead), [0, null]);
+  goal.period = null;
+  assert.deepEqual(replay().map(s => s.lead), [null, null]);
+  goal.minute = 65;
+  shots[2].minute = null;
+  assert.deepEqual(replay().map(s => s.lead), [0, null]);
+});
+
+test("an unattributed penalty cannot turn evidence of an attempt into a measured zero", () => {
+  const saved = shot("saved", { playerId: null, period: null, type: "saved", situation: "Penalty", xg: 0.35, xgot: 0.42 });
+  const appearance = { ...row("m"), shots: null, goals: 0, npxg: 0 };
+  const measure = stats => scoutingGames([match("m", "2030-01-01", [saved], [0, 0])], [{ ...appearance, ...stats }], "p")[0];
+  for (const stats of [{ shotsOnTarget: 1 }, { xg: 0.35 }, { xgot: 0.42 }]) {
+    const game = measure(stats);
+    assert.equal(game.measured, false);
+    assert.equal(game.shots[0].mine, false);
+  }
+  saved.playerId = "p";
+  assert.equal(measure({ xg: 0.35, shotsOnTarget: 1 }).measured, true);
+});
+
+test("an unplaced shot cannot reverse known periods around it", () => {
+  const [game] = scoutingGames([match("m", "2030-01-01", [
+    shot("late", { minute: 60, period: "second_half" }),
+    shot("unknown", { minute: null, period: null }),
+    shot("early", { minute: null, isGoal: true }),
+  ], [1, 0])], [row("m")], "p");
+  assert.deepEqual(game.shots.map(s => [s.id, s.lead]), [["early", 0], ["late", 1], ["unknown", null]]);
+});
+
 test("an unattributed chance is not a measured zero when the appearance proves an attempt", () => {
   const game = match("m", "2030-01-01", [shot("a", { playerId: null, isGoal: true })], [1, 0]);
   const measured = changes => scoutingGames([game], [{ ...row("m"), ...changes }], "p")[0].measured;

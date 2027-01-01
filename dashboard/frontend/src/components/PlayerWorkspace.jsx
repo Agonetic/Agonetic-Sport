@@ -3,6 +3,7 @@ import { Modal, Skeleton } from "./UI.jsx";
 import React, { useId, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 import { useStaticQuery } from "../hooks/useStaticRender.js";
+import { keptState } from "../hooks/useEntryState.js";
 import PlayerDirectory, {
   DirectoryFilters,
   setForm,
@@ -126,7 +127,7 @@ export default function PlayerWorkspace({
     const url = new URL(window.location.href);
     url.searchParams.set("playersView", value);
     if (value !== "compare") url.searchParams.delete("duel");
-    window.history.replaceState(null, "", url.pathname + url.search);
+    window.history.replaceState(keptState(), "", url.pathname + url.search);
   };
   return (
     <>

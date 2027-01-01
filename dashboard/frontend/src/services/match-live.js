@@ -4,7 +4,13 @@
  * page shows. Pure: the state in, rows out.
  */
 
-import { byClock, halfOf, minuteOf, placeOf } from "./match-clock.js";
+import {
+  byClock,
+  halfOf,
+  minuteOf,
+  placeOf,
+  restartChange,
+} from "./match-clock.js";
 
 export const LIVE_PERIODS = {
   first_half: "1re mi-temps",
@@ -347,6 +353,10 @@ const isExtraEvent = (e, inExtra) =>
   (inExtra && e.period == null && (e.minute ?? 0) > 90);
 const phaseOf = (e, inExtra, live) =>
   inFirstHalf(e, live) ? 1 : isExtraEvent(e, inExtra) ? 3 : 2;
+// While the first half is still in progress (or just ended), sort a minute-only
+// change with the other stoppage-time events. Leave the source period alone.
+const liveOrder = (e, live) =>
+  beforeSecondHalf(live) && restartChange(e) ? { ...e, firstHalf: true } : e;
 function rawFeedEvents(live) {
   const list = (live?.events || []).filter(
     (e) => EVENT_LABELS[e.type] && e.period !== "penalties",
@@ -355,7 +365,7 @@ function rawFeedEvents(live) {
   list.sort(
     (a, b) =>
       phaseOf(a, inExtra, live) - phaseOf(b, inExtra, live) ||
-      byClock(a, b) ||
+      byClock(liveOrder(a, live), liveOrder(b, live)) ||
       a.seq - b.seq,
   );
   return { list, inExtra };
@@ -830,7 +840,7 @@ export function liveEventsToLineupEvents(live) {
       });
     }
   }
-  return out;
+  return out.map((e) => liveOrder(e, live));
 }
 
 function compareLiveDocOrder(prev, next) {

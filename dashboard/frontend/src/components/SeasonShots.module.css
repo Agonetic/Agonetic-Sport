@@ -1,7 +1,4 @@
 .shots {
-  --pitch-surface: light-dark(#e0eee5, #18382e);
-  --pitch-line: light-dark(#769a87, #709585);
-  --pitch-contrast: light-dark(#244437, #eff9f2);
   max-inline-size: 64rem;
   margin-block-start: 28px;
 }
@@ -91,33 +88,33 @@
   flex: 0 0 8px;
   inline-size: 8px;
   block-size: 8px;
+  border: 1.5px solid var(--shot-line);
   border-radius: 50%;
-  background: var(--shot-color);
+  background: var(--shot-fill, transparent);
 }
 
-.all {
-  --shot-color: var(--ink-strong);
+/* Filled: a goal. A ring: no goal, the club's colour on target and grey off it. */
+.all,
+.own {
+  --shot-line: var(--ink-strong);
+  --shot-fill: var(--ink-strong);
 }
 .goal {
-  --shot-color: light-dark(#a95b16, #f4b764);
+  --shot-line: var(--club);
+  --shot-fill: var(--club);
 }
 .target {
-  --shot-color: light-dark(#1664af, #79b8f4);
-}
-.miss {
-  --shot-color: light-dark(#7351a5, #bb9ce9);
-}
-.blocked {
-  --shot-color: light-dark(#b04743, #ed908a);
+  --shot-line: var(--club);
 }
 .post {
-  --shot-color: light-dark(#1a7868, #6bcbb7);
+  --shot-line: var(--ink-strong);
 }
-.own {
-  --shot-color: light-dark(#9e3f70, #f4a2c7);
-}
+.miss,
 .unknown {
-  --shot-color: light-dark(#586674, #aebbc8);
+  --shot-line: var(--chart-other);
+}
+.blocked {
+  --shot-line: var(--chart-rest);
 }
 
 .layout {
@@ -178,13 +175,7 @@
 }
 
 .field {
-  fill: var(--pitch-surface);
-}
-
-.stripes {
-  fill: none;
-  stroke: light-dark(rgb(255 255 255 / 0.24), rgb(160 216 184 / 0.048));
-  stroke-width: 7.5;
+  fill: var(--pitch);
 }
 
 .lines {
@@ -215,9 +206,9 @@
 }
 
 .dot {
-  fill: var(--shot-color);
-  stroke: var(--pitch-surface);
-  stroke-width: 1.15;
+  fill: var(--shot-fill, var(--pitch));
+  stroke: var(--shot-line);
+  stroke-width: 1.5;
 }
 
 .marker .dot {
@@ -226,7 +217,7 @@
 
 .halo {
   fill: none;
-  stroke: var(--pitch-contrast);
+  stroke: var(--ink-strong);
   stroke-width: 1.6;
 }
 
@@ -235,7 +226,7 @@
 }
 
 .marker:focus-visible .hit {
-  stroke: var(--pitch-contrast);
+  stroke: var(--ink-strong);
   stroke-width: 1.5;
   stroke-dasharray: 3 2;
 }
@@ -338,7 +329,7 @@
   }
 
   .marker:hover .dot {
-    stroke: var(--pitch-contrast);
+    stroke: var(--ink-strong);
     stroke-width: 1.6;
   }
 }

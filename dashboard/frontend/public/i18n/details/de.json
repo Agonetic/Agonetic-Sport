@@ -387,7 +387,7 @@
   "club.kpi.goalsPerMatch": "{gf} – {ga} / Spiel",
   "club.kpi.matchesCount": "{count} Spiele",
   "club.lastMatches.allMatches": "Alle Spiele",
-  "club.lastMatches.text": "Alle Wettbewerbe · Balken: eigene xG (Blau) und gegnerische (Orange)",
+  "club.lastMatches.text": "Alle Wettbewerbe · Balken: eigene xG (Vereinsfarbe) und gegnerische (Grau)",
   "club.lastMatches.title": "Letzte Spiele",
   "club.leagueMedian": "Liga-Median",
   "club.leagueTable.actual": "Real",

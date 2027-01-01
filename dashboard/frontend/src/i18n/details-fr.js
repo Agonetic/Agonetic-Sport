@@ -1312,7 +1312,7 @@ const detailsFr = {
   "club.perf.seeStyle": "Voir le style de jeu",
   "club.lastMatches.title": "Derniers matchs",
   "club.lastMatches.text":
-    "Toutes compétitions · barres : xG pour (bleu) et contre (orange)",
+    "Toutes compétitions · barres : xG pour (couleur du club) et contre (gris)",
   "club.lastMatches.allMatches": "Tous les matchs",
   "club.upcoming.title": "Prochains matchs",
   "club.upcoming.text":

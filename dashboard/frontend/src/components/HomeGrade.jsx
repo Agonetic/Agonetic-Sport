@@ -13,7 +13,7 @@ export const tally = (t, goals, assists) =>
     goals > 0 && countLabel(t, "common.goal", goals),
     assists > 0 && countLabel(t, "common.assist", assists),
   ].filter(Boolean);
-/** A 69.6 rounds to GRADE_HIGH (70) and displays as a green 7.0 (FAILURE_MODES § 80). */
+/** A 69.6 rounds to GRADE_HIGH (70) and displays as a filled 7.0 (FAILURE_MODES § 80). */
 export function GradePill({ grade }) {
   const { t } = useI18n();
   const known = Number.isFinite(grade);

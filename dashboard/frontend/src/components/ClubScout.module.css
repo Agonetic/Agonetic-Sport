@@ -164,10 +164,10 @@
   font-size: var(--text-xs);
 }
 .up {
-  color: var(--accent);
+  color: var(--win);
 }
 .down {
-  color: light-dark(#aa3d43, #e98c91);
+  color: var(--danger);
 }
 
 /* ------------------------------------------------------------------ form */
@@ -188,12 +188,12 @@
   font-weight: 650;
 }
 .form [data-result="V"] {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--win) 18%, transparent);
+  color: var(--win);
 }
 .form [data-result="D"] {
-  background: color-mix(in srgb, #e98c91 16%, transparent);
-  color: light-dark(#aa3d43, #e98c91);
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger);
 }
 
 /* --------------------------------------------------------- metric table */
@@ -329,7 +329,7 @@
   position: relative;
   height: 10px;
   border-radius: 0;
-  background: var(--surface-subtle);
+  background: var(--mq-track);
 }
 .mirrorTrack i {
   position: absolute;
@@ -339,11 +339,11 @@
 }
 .mirrorTrack[data-side="own"] i {
   right: 0;
-  background: var(--accent);
+  background: var(--club);
 }
 .mirrorTrack[data-side="opp"] i {
   left: 0;
-  background: var(--mq-series-2);
+  background: var(--chart-other);
 }
 .mirrorTrack b {
   position: absolute;
@@ -456,8 +456,8 @@
   height: 38px;
   margin: -19px 0 0 -19px;
   box-shadow:
-    0 0 0 2px var(--accent),
-    0 0 0 6px color-mix(in srgb, var(--accent) 22%, transparent);
+    0 0 0 2px var(--club),
+    0 0 0 6px color-mix(in srgb, var(--club) 22%, transparent);
 }
 .plotDot[data-self="true"] :global(.crest) {
   width: var(--media-28);
@@ -494,10 +494,10 @@
   font-weight: 600;
 }
 .plotTip b.up {
-  color: var(--accent);
+  color: var(--win);
 }
 .plotTip b.down {
-  color: light-dark(#aa3d43, #e98c91);
+  color: var(--danger);
 }
 .plotTipRule {
   display: block;
@@ -593,8 +593,8 @@
   height: 32px;
   margin: -16px 0 0 -16px;
   box-shadow:
-    0 0 0 2px var(--accent),
-    0 0 0 5px color-mix(in srgb, var(--accent) 22%, transparent);
+    0 0 0 2px var(--club),
+    0 0 0 5px color-mix(in srgb, var(--club) 22%, transparent);
 }
 .spectrumSelf :global(.crest) {
   width: var(--media-24);
@@ -708,10 +708,10 @@
   border-radius: 0;
 }
 .periodBars i:first-child {
-  background: var(--accent);
+  background: var(--club);
 }
 .periodBars i:last-child {
-  background: var(--mq-series-2);
+  background: var(--chart-other);
 }
 .periodValues {
   color: var(--ink);
@@ -790,21 +790,21 @@
   position: relative;
   overflow: hidden;
   border-radius: 0;
-  background: var(--surface-subtle);
+  background: var(--mq-track);
 }
 .xgBar > span:first-child i {
   position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
-  background: var(--accent);
+  background: var(--club);
 }
 .xgBar > span:last-child i {
   position: absolute;
   top: 0;
   bottom: 0;
   left: 0;
-  background: var(--mq-series-2);
+  background: var(--chart-other);
 }
 .matchComp {
   overflow: hidden;
@@ -894,10 +894,10 @@
   font-weight: 600;
 }
 .chancesBar [data-result="V"] {
-  background: var(--accent);
+  background: var(--win);
 }
 .chancesShares [data-result="V"] {
-  color: var(--accent);
+  color: var(--win);
 }
 .chancesBar [data-result="N"] {
   background: var(--muted);
@@ -907,19 +907,19 @@
   color: var(--muted);
 }
 .chancesBar [data-result="D"] {
-  background: light-dark(#aa3d43, #e98c91);
+  background: var(--danger);
 }
 .chancesShares [data-result="D"] {
-  color: light-dark(#aa3d43, #e98c91);
+  color: var(--danger);
 }
 .difficulty i {
   width: 6px;
   height: 12px;
   border-radius: 0;
-  background: var(--surface-subtle);
+  background: var(--mq-track);
 }
 .difficulty i[data-on="true"] {
-  background: var(--mq-neg-2);
+  background: var(--ink-strong);
 }
 
 /* ----------------------------------------------------------- shot maps */
@@ -1037,13 +1037,13 @@
   border-radius: 0;
 }
 .stateBar i:nth-child(1) {
-  background: var(--accent);
+  background: var(--club);
 }
 .stateBar i:nth-child(2) {
   background: var(--mq-mid);
 }
 .stateBar i:nth-child(3) {
-  background: var(--mq-series-2);
+  background: var(--chart-other);
 }
 .stateLegend {
   display: flex;
@@ -1102,12 +1102,12 @@
   height: 6px;
   overflow: hidden;
   border-radius: 0;
-  background: var(--surface-subtle);
+  background: var(--mq-track);
 }
 .share i {
   display: block;
   height: 100%;
-  background: var(--accent);
+  background: var(--club);
 }
 .player {
   display: inline-flex;
@@ -1415,12 +1415,12 @@
   font-size: 11px;
 }
 :global(.team-page) .form [data-result="V"] {
-  background: color-mix(in srgb, #2fb172 24%, transparent);
-  color: light-dark(#13804c, #47c98a);
+  background: color-mix(in srgb, var(--win) 18%, transparent);
+  color: var(--win);
 }
 :global(.team-page) .form [data-result="D"] {
-  background: color-mix(in srgb, #e5484d 24%, transparent);
-  color: light-dark(#c0272d, #f06a6e);
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger);
 }
 :global(.team-page) .tag {
   height: 28px;

@@ -387,7 +387,7 @@
   "club.kpi.goalsPerMatch": "{gf} – {ga} / wed.",
   "club.kpi.matchesCount": "{count} wed.",
   "club.lastMatches.allMatches": "Alle wedstrijden",
-  "club.lastMatches.text": "Alle competities · balken: xG voor (blauw) en tegen (oranje)",
+  "club.lastMatches.text": "Alle competities · balken: xG voor (clubkleur) en tegen (grijs)",
   "club.lastMatches.title": "Laatste wedstrijden",
   "club.leagueMedian": "Competitiemediaan",
   "club.leagueTable.actual": "Echt",

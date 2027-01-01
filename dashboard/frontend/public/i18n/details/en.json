@@ -387,7 +387,7 @@
   "club.kpi.goalsPerMatch": "{gf} – {ga} / match",
   "club.kpi.matchesCount": "{count} matches",
   "club.lastMatches.allMatches": "All matches",
-  "club.lastMatches.text": "All competitions · bars: xG for (blue) and against (orange)",
+  "club.lastMatches.text": "All competitions · bars: xG for (club colour) and against (grey)",
   "club.lastMatches.title": "Recent matches",
   "club.leagueMedian": "League median",
   "club.leagueTable.actual": "Actual",

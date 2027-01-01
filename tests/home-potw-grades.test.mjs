@@ -10,6 +10,7 @@ const stub = {
   "../hooks/useImageIntent.js": { __esModule: true, ...(await src("hooks/useImageIntent.js")) },
   "next/link": { __esModule: true, default: ({ prefetch, ...props }) => React.createElement("a", props) },
   "./Icon.jsx": { __esModule: true, default: () => null },
+  "../hooks/useCrestColours.js": { __esModule: true, default: () => ({}) },
   "./UI.jsx": { Media: () => null },
   "./HomeFollowing.jsx": { FollowPlayer: () => null },
   "../services/resources.js": { json: async () => null, useResource: () => ({}) },

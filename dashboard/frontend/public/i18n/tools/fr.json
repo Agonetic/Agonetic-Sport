@@ -111,7 +111,7 @@
   "record.findDoubt": "de chances qu’un modèle parfait fasse pire",
   "record.findGain": "d’erreur par rapport à quelqu’un qui ne connaît que les moyennes",
   "record.findRight": "de favoris gagnants, sur {count} matchs",
-  "record.off": "En orange, l’écart dépasse le hasard. Au-dessus de la diagonale, nous sommes trop prudents.",
+  "record.off": "En rouge, l’écart dépasse le hasard. Au-dessus de la diagonale, nous sommes trop prudents.",
   "record.true": "Aucun écart ne dépasse ce que le hasard donnerait à un modèle parfait.",
   "record.note": "Pronostics du coup d’envoi, recalculés le {date} avec le modèle actuel : ils n’ont pas été archivés avant les matchs.",
   "record.quiz": "Faites mieux que le modèle",

@@ -6,9 +6,8 @@
   padding: 0;
 }
 .calendar-page .calendar {
-  --cal-blue: light-dark(#2267aa, #8dc8ff);
-  --cal-gold: light-dark(#996006, #ffc875);
-  --cal-green: light-dark(#138066, #6dddbb);
+  --cal-home: var(--ink-strong);
+  --cal-away: var(--muted);
   --cal-live: light-dark(#bd192c, #ff7982);
   font-size: 12px;
   font-weight: 480;
@@ -101,7 +100,7 @@
   color: var(--muted);
 }
 .calendar-day.is-today:not([aria-current]) {
-  color: var(--cal-blue);
+  color: var(--cal-home);
 }
 .calendar-arrow {
   width: 26px;
@@ -152,9 +151,7 @@
 }
 .calendar-day-live,
 .calendar-live-filter i,
-.calendar-live i,
-.calendar-cap::before {
-  content: "";
+.calendar-live i {
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -166,9 +163,6 @@
   bottom: 1px;
   width: 4px;
   height: 4px;
-}
-.calendar-cap::before {
-  background: var(--cal-green);
 }
 .calendar-board {
   display: grid;
@@ -331,7 +325,7 @@
   color: var(--muted);
 }
 .calendar-row[aria-current] .calendar-open {
-  color: var(--cal-blue);
+  color: var(--cal-home);
 }
 .calendar-outcome {
   display: grid;
@@ -368,16 +362,16 @@
   height: 3px;
 }
 .calendar-track i {
-  background: light-dark(#8995a4, #737e91);
+  background: var(--chart-rest);
   height: 5px;
 }
 .calendar-track i:first-child {
   border-radius: 8px 0 0 8px;
-  background: var(--cal-blue);
+  background: var(--cal-home);
 }
 .calendar-track i:last-child {
   border-radius: 0 8px 8px 0;
-  background: var(--cal-gold);
+  background: var(--cal-away);
 }
 .calendar-probability [data-share] {
   white-space: nowrap;
@@ -394,25 +388,24 @@
   letter-spacing: 0.02em;
   color: var(--ink-strong);
 }
-.calendar-scoreline [data-side="home"],
 :is(.calendar-model, .calendar-final-xg) [data-club-side="home"],
 .calendar [data-share="home"] {
-  color: var(--cal-blue);
+  color: var(--cal-home);
 }
-.calendar-scoreline [data-side="away"],
 :is(.calendar-model, .calendar-final-xg) [data-club-side="away"],
 .calendar [data-share="away"] {
-  color: var(--cal-gold);
+  color: var(--cal-away);
 }
 .calendar-row:hover {
   background: var(--pill-track);
 }
 .calendar-row[aria-current] {
-  background: light-dark(#e2ebf5, #1d2228);
-  box-shadow: inset 2px 0 var(--cal-blue);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  box-shadow: inset 2px 0 var(--cal-home);
 }
 .calendar-row.is-favourite .calendar-time {
-  color: var(--cal-gold);
+  color: var(--ink-strong);
+  font-weight: 600;
 }
 /* Shared columns align the forecasts with the names above them. */
 .calendar-pair,

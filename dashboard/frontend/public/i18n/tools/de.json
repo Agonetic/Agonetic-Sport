@@ -111,7 +111,7 @@
   "record.findDoubt": "Chance, dass ein perfektes Modell schlechter aussähe",
   "record.findGain": "Fehler gegenüber jemandem, der nur die Durchschnitte kennt",
   "record.findRight": "der Favoriten gewannen, in {count} Spielen",
-  "record.off": "In Orange übersteigt die Abweichung den Zufall. Über der Diagonale sind wir zu vorsichtig.",
+  "record.off": "In Rot übersteigt die Abweichung den Zufall. Über der Diagonale sind wir zu vorsichtig.",
   "record.true": "Keine Abweichung übersteigt, was der Zufall einem perfekten Modell gäbe.",
   "record.note": "Prognosen zum Anpfiff, am {date} mit dem heutigen Modell neu berechnet: Sie wurden nicht vor den Spielen gespeichert.",
   "record.quiz": "Schlage das Modell",

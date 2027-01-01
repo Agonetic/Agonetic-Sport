@@ -115,7 +115,7 @@ function Finishing({ leaders, scopeIds, favourites = null }) {
                       style={{ left: `${(p.xg / max) * 100}%` }}
                     />
                     <i
-                      className={`home-dumbbell-goals${delta < 0 ? " is-below" : ""}`}
+                      className="home-dumbbell-goals"
                       style={{ left: `${(p.goals / max) * 100}%` }}
                     />
                   </span>
@@ -547,10 +547,7 @@ const styles = /* CSS */ `
   background: var(--surface);
 }
 .home-dumbbell-goals {
-  background: var(--home-win);
-}
-.home-dumbbell-goals.is-below {
-  background: var(--home-loss);
+  background: var(--ink-strong);
 }
 .home-dumbbells .is-up {
   color: var(--home-win);
@@ -760,7 +757,7 @@ const styles = /* CSS */ `
     line-height: 1.02;
     letter-spacing: -0.055em;
     font-weight: 660;
-    color: var(--home-win);
+    color: var(--ink-strong);
   }
   .home-record :is(strong, a) {
     display: block;
@@ -792,7 +789,7 @@ const styles = /* CSS */ `
     margin: 8px 0 0;
   }
   .home-defence .home-record b {
-    color: var(--overview-blue);
+    color: var(--ink-strong);
     font-size: clamp(31px, 2.7vw, 39px);
     font-weight: 550;
   }

@@ -97,10 +97,10 @@
   background: #ef4444;
 }
 .on {
-  color: light-dark(#0f8a5f, #86efac);
+  color: var(--win);
 }
 .off {
-  color: light-dark(#c0263c, #fda4af);
+  color: var(--danger);
 }
 .own {
   filter: grayscale(1);
@@ -156,8 +156,8 @@
 }
 .shotPitch,
 .zonePitch {
-  --pitch-ground: light-dark(#f3f6f9, #12151a);
-  --pitch-mark: light-dark(#cdd5df, #2e333b);
+  --pitch-ground: var(--pitch);
+  --pitch-mark: var(--pitch-line);
   display: block;
   width: 100%;
   height: auto;

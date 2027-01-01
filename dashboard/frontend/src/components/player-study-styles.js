@@ -1,13 +1,13 @@
 // Loaded with the player profile and scoped to the report.
 export const playerStudyStyles = `
 .ps-page {
- --ps-blue:light-dark(#2262aa,#8bbdff); --ps-gold:light-dark(#995f08,#eebf7e);
+ --ps-blue:var(--club); --ps-gold:var(--chart-other);
  --ps-line:color-mix(in srgb,var(--ink) 13%,transparent);
  --ps-tint:color-mix(in srgb,var(--ink) 5%,transparent);
 }
 :root .players-page .ps-page .player-head.card {padding:0;background:transparent;box-shadow:none;border:0;border-radius:0;gap:10px;overflow:visible}
 .ps-page .player-head .ps-identity{
- background:linear-gradient(112deg,light-dark(#d8e6f4,#1e354f),light-dark(#e9ecef,#1b212c) 64%,light-dark(#efe6e4,#252125));
+ background:linear-gradient(110deg,color-mix(in srgb,var(--club) 14%,transparent),color-mix(in srgb,var(--club) 5%,transparent));
  border-radius:14px;position:relative;overflow:hidden;isolation:isolate;padding:0 20px;gap:18px;min-height:132px;
 }
 .ps-page .ps-identity .ps-crest,.ps-outline{position:absolute;pointer-events:none;z-index:-1}
@@ -20,8 +20,8 @@ export const playerStudyStyles = `
 .ps-page .ps-metrics {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:0;padding:13px 0;background:none;border-block:1px solid var(--ps-line)}
 .ps-page .ps-metrics>div{padding:0 14px;min-width:0;border-left:1px solid var(--ps-line)}
 .ps-page .ps-metrics>div:first-child{padding-left:0;border-left:none}
-.ps-page .ps-metrics>div:nth-child(4) strong,.ps-overview .ps-table td:last-child,.ps-selected b:first-of-type{color:var(--ps-blue)}
-.ps-page .ps-metrics>div:nth-child(6) strong,.ps-selected b:last-of-type{color:var(--ps-gold)}
+.ps-overview .ps-table td:last-child{color:var(--ink-strong)}
+.ps-selected b:first-of-type{color:var(--ps-blue)}.ps-selected b:last-of-type{color:var(--muted)}
 .ps-kpi-tools,.ps-heading,.ps-key,.ps-tabs,.ps-selected,.ps-table button{display:flex;align-items:center;gap:9px}
 .ps-page .ps-overview{font-variant-numeric:tabular-nums;font-size:12px}
 .ps-kpi-tools{min-height:48px;justify-content:space-between}
@@ -31,8 +31,7 @@ export const playerStudyStyles = `
 .ps-cols.ps-lead{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
 .ps-heading{min-height:50px;justify-content:space-between}
 .ps-heading h3{margin:0;display:flex;align-items:center;gap:8px;font-size:15px;letter-spacing:-.016em;color:var(--ink-strong);font-weight:540}
-.ps-heading h3::before,.ps-key span::before{display:block;content:"";width:6px;height:6px;border-radius:50%;background:var(--ps-blue);flex:none}
-.ps-cols>section:last-child h3::before{background:light-dark(#0d7e5a,#73deb8)}
+.ps-key span::before{display:block;content:"";width:6px;height:6px;border-radius:50%;background:var(--ps-blue);flex:none}
 .ps-heading small{text-align:right}
 .ps-tabs {justify-content:center;min-height:74px}
 .ps-page .ps-overview .segmented-control {flex:none;max-width:100%;overflow-x:auto}
@@ -51,7 +50,7 @@ export const playerStudyStyles = `
 .ps-trend button[aria-pressed=true],.ps-selected,.ps-table thead{background:var(--ps-tint)}
 .ps-selected a{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
 .ps-selected a::after{content:"";position:absolute;inset:0;border-radius:8px}
-.ps-selected a:focus-visible::after{outline:2px solid var(--ps-blue)}
+.ps-selected a:focus-visible::after{outline:2px solid var(--accent)}
 .ps-selected svg{width:15px;height:15px;flex:none;color:var(--muted)}
 .ps-selected:has(a):hover{background:var(--surface-hover)}
 .ps-selected{position:relative;border:1px solid var(--ps-line);border-radius:8px;padding:8px 11px;min-height:42px}
@@ -66,7 +65,7 @@ export const playerStudyStyles = `
 .ps-table thead th{height:30px;font-size:11px;color:var(--muted)}
 .ps-table button,.ps-heading>button{padding:0;border:0;background:none;cursor:pointer;font:inherit;color:inherit;text-align:left}
 .ps-table button{height:33px;width:100%}
-.ps-table button:hover,.ps-heading>button:hover{color:var(--ps-blue)}
+.ps-table button:hover,.ps-heading>button:hover{color:var(--ink-strong)}
 .ps-table time{width:44px;flex:none}
 .ps-table tr[data-active=true]{background:color-mix(in srgb,var(--ps-blue) 11%,transparent);box-shadow:inset 2px 0 var(--ps-blue)}
 .ps-role>section>div>div:first-child{min-width:0}
@@ -133,11 +132,11 @@ export const playerStudyStyles = `
 .ps-role-history a:is([data-lead=true],:hover,:focus-visible):before{opacity:1}
 .ps-role-analysis [data-role-parts]>div{align-content:center}
 @media(min-width:640px){.ps-page .ps-role-analysis ul{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px}}
-.ps-page .ps-selected .ps-open,.ps-duel{font:inherit;background:none;border:0;color:var(--ps-blue);cursor:pointer;padding:0}
+.ps-page .ps-selected .ps-open,.ps-duel{font:inherit;background:none;border:0;color:var(--ink-strong);cursor:pointer;padding:0}
 .ps-page .ps-selected .ps-open{position:relative;white-space:nowrap;min-height:32px}
 .ps-game{position:relative;transform:translate(0);clip-path:inset(0)}
 .ps-game a:after{content:"";position:absolute;inset:0}
-.ps-game:has(a:focus-visible){outline:2px solid var(--ps-blue);outline-offset:-2px}
+.ps-game:has(a:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
 .ps-table .ps-game a{display:flex;align-items:center;gap:8px;min-height:34px}
 .ps-game time{white-space:nowrap}
 .ps-upcoming .ps-game:hover{background:var(--ps-tint)}
@@ -161,7 +160,7 @@ export const playerStudyStyles = `
 .ps-reading select{min-width:0;max-width:85%;color:var(--ink-strong);background:var(--ps-tint);border:1px solid var(--ps-line);padding:0 10px;border-radius:22px;font:inherit;min-height:40px}
 .ps-reading .segmented-control{margin:6px 0 12px;max-width:100%}
 .ps-reading .segmented-control button{font-size:12px;padding-inline:12px;white-space:normal;line-height:1.2}
-.ps-reading td:nth-child(2) strong,.ps-reading-footer a,.ps-chain b{color:var(--ps-blue);font-weight:550}
+.ps-reading td:nth-child(2) strong,.ps-reading-footer a,.ps-chain b{color:var(--ink-strong);font-weight:550}
 .ps-reading-footer,.ps-pass-yield{display:flex;align-items:center;gap:6px 15px;flex-wrap:wrap;justify-content:space-between;margin:10px 0 14px}
 .ps-pass-yield{justify-content:flex-start}
 .ps-reading-footer small,.ps-chain p,.ps-pass-yield small{font-size:11.5px;color:var(--muted)}
@@ -170,7 +169,7 @@ export const playerStudyStyles = `
 .ps-events{max-height:232px;overflow:auto}
 .ps-page .ps-step{color:inherit;background:none;border:0;padding:0;width:100%;text-align:left;cursor:pointer;display:grid;grid-template-columns:auto 72px 1fr auto;align-items:center;gap:8px;min-height:56px;border-bottom:1px solid var(--ps-line);font-size:12px}
 .ps-step[aria-pressed=true],.ps-zones button[aria-pressed=true]{background:color-mix(in srgb,var(--ps-blue) 16%,transparent)}
-.ps-page .ps-step[aria-pressed=true]{color:var(--ps-blue)}
+.ps-page .ps-step[aria-pressed=true]{color:var(--ink-strong)}
 .ps-page .ps-duel{display:inline-block;margin-bottom:16px}
 .ps-pass-map .ps-cols{margin-top:16px;align-items:center}
 .ps-zones{position:absolute;inset:0;display:grid;grid-template-columns:repeat(3,1fr)}

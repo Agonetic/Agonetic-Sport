@@ -34,6 +34,7 @@ const stubs = {
   "../services/format.js": await src("services/format.js"),
   "../services/player-leaderboard.js": await src("services/player-leaderboard.js"),
   "../hooks/useBoxWidth.js": (await src("hooks/useBoxWidth.js")).default,
+  "../hooks/useCrestColours.js": { __esModule: true, default: () => ({}) },
   "../services/home-race.js": await src("services/home-race.js"),
   "./HomeCommon.jsx": { ChartTip: () => null, Kicker: ({ children }) => children, FormDots: () => null, clubLabel: (name) => name, ordinal: (n) => `${n}e`, relativeDay: () => "Demain", fixtureHref: () => "#" },
   "./HomeGrade.jsx": { countLabel: String },
@@ -44,11 +45,14 @@ const stubs = {
 const draw = (component, props, taken) =>
   renderToStaticMarkup(h(ResourceBootstrapContext.Provider, { value: { resources: {}, pointsTaken: { [SEASON]: { [LEAGUE]: taken } } } }, h(component, props)));
 
-/** What the race writes and draws, club by club: points, gap read aloud, the heights of its curve and of its dot. */
+/** What the race writes and draws, club by club: points, gap read aloud, the heights of its curve. */
 async function race(taken, rows = ROWS) {
   const { default: TitleRace } = await compile("components/HomeTitleRace.jsx", stubs);
   const markup = draw(TitleRace, { tables: [{ leagueId: LEAGUE, played: 14, rows }], competitions: new Map(), initial: LEAGUE }, taken);
-  const curves = [...markup.matchAll(/<path d="([^"]+)"[^>]*><\/path><circle[^>]*cy="([\d.-]+)"/g)];
+  const curves = [...markup.matchAll(/<path d="([^"]+)"[^>]*stroke="([^"]+)"/g)];
+  // The leader alone has its club's colour, and its line is drawn last, over the others.
+  assert.deepEqual(curves.map(([, , stroke]) => stroke === "var(--club)"), rows.map((_, i) => i === rows.length - 1));
+  curves.unshift(curves.pop());
   const written = [...markup.matchAll(/title="(t_\w+)">t_\w+<span class="sr-only">([^<]*)<[\s\S]*?<b>(-?\d+)<\/b>/g)];
   assert.equal(written.length, rows.length);
   return written.map(([, id, gap, points], i) => ({
@@ -56,7 +60,6 @@ async function race(taken, rows = ROWS) {
     gap,
     points: Number(points),
     curve: curves[i][1].split(/[ML]/).filter(Boolean).map((at) => Number(at.split(",")[1])),
-    dot: Number(Number(curves[i][2]).toFixed(1)),
   }));
 }
 const behind = (diff) => t("home.pointsBehind", { diff });
@@ -65,9 +68,9 @@ test("HP-1: a point taken leaves the race's figure, the end of its curve, its or
   const [first, docked, third] = await race({ t_docked: 1 });
   assert.deepEqual([first.points, docked.points, third.points], [35, 26, 24]);
   assert.deepEqual([docked.gap, third.gap], [behind(9), behind(11)]);
-  // On one scale: 26 is two elevenths of the way from 24 to 35. The dot closes the curve.
-  assert.ok(Math.abs((third.dot - docked.dot) / (third.dot - first.dot) - 2 / 11) < 0.01, `${third.dot} ${docked.dot} ${first.dot}`);
-  assert.equal(docked.curve.at(-1), docked.dot);
+  // On one scale: 26 is two elevenths of the way from 24 to 35.
+  const [top, middle, bottom] = [first, docked, third].map(({ curve }) => curve.at(-1));
+  assert.ok(Math.abs((bottom - middle) / (bottom - top) - 2 / 11) < 0.01, `${bottom} ${middle} ${top}`);
   const raw = await race({});
   assert.deepEqual(docked.curve.slice(0, -1), raw[1].curve.slice(0, -1));
 
@@ -116,8 +119,7 @@ test("the chart keeps zero, a prior high, and a negative final total inside the 
   const results = await race({ t_docked: 6 }, rows);
   const last = results.at(-1);
   assert.equal(last.points, -6);
-  assert.equal(last.curve.at(-1), last.dot);
-  assert.ok(last.dot > last.curve[0]);
+  assert.ok(last.curve.at(-1) > last.curve[0]);
   // The unmeasured plot is 254 high with 12 above, 22 below.
   assert.ok(results.flatMap((r) => r.curve).every((y) => y >= 12 && y <= 232), JSON.stringify(results));
 });

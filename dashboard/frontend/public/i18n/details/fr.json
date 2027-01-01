@@ -1164,7 +1164,7 @@
   "club.perf.watchOut": "À surveiller",
   "club.perf.seeStyle": "Voir le style de jeu",
   "club.lastMatches.title": "Derniers matchs",
-  "club.lastMatches.text": "Toutes compétitions · barres : xG pour (bleu) et contre (orange)",
+  "club.lastMatches.text": "Toutes compétitions · barres : xG pour (couleur du club) et contre (gris)",
   "club.lastMatches.allMatches": "Tous les matchs",
   "club.upcoming.title": "Prochains matchs",
   "club.upcoming.text": "Difficulté : centile de l’adversaire parmi les clubs du championnat (différence de xG, ou Elo hors championnat)",

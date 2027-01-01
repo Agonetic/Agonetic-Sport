@@ -65,10 +65,6 @@ function PitchEnd() {
   return (
     <>
       <path
-        className={styles.stripes}
-        d="M0 3.75h68M0 18.75h68M0 33.75h68M0 48.75h68"
-      />
-      <path
         className={styles.lines}
         d="M13.84 0v16.5h40.32V0M24.84 0v5.5h18.32V0M26.69 16.5a9.15 9.15 0 0 0 14.62 0M30.34 0v-2h7.32v2"
       />
@@ -299,9 +295,9 @@ const shotStyle = `
 .ps-shot-line{display:grid;grid-template-columns:minmax(0,1fr) 12% 12% 18% 19%;align-items:center;width:100%;text-align:right;padding:8px 4px;color:var(--muted)}
 .ps-shot-line>:first-child{text-align:left;overflow-wrap:anywhere}
 button.ps-shot-line{border:0;border-top:1px solid var(--border);background:none;min-height:38px;color:inherit;font:inherit;cursor:pointer}
-button.ps-shot-line:is([aria-pressed=true],:hover){background:var(--ps-tint);color:var(--ps-blue)}
+button.ps-shot-line:is([aria-pressed=true],:hover){background:var(--ps-tint);color:var(--ink-strong)}
 .ps-shot-compare{color:var(--muted);font-size:12px;padding:8px 0;border-top:1px solid var(--border);font-variant-numeric:tabular-nums}
-.ps-shot-compare strong{color:var(--ps-gold)}
+.ps-shot-compare strong{color:var(--muted)}
 .ps-shot-plot{display:flex;align-items:stretch;height:98px;border-bottom:1px solid var(--border);margin-block:12px}
 .ps-shot-plot button{position:relative;display:flex;justify-content:center;align-items:end;gap:4%;padding:0;min-width:0;flex:1;background:none;border:0;cursor:pointer}
 .ps-shot-plot button:is(:hover,[aria-pressed=true]){background:var(--ps-tint)}
@@ -385,10 +381,10 @@ function XgComparison({ games, matchId, onMatch }) {
   return (
     <>
       <div style={{ display: "flex", justifyContent: "space-between" }}>
-        <span style={{ color: "var(--ps-blue)" }}>{td("player.x.totals")}</span>
-        <span style={{ color: "var(--ps-gold)" }}>
-          {td("player.x.shotMap")}
+        <span style={{ color: "var(--ink-strong)" }}>
+          {td("player.x.totals")}
         </span>
+        <span style={{ color: "var(--muted)" }}>{td("player.x.shotMap")}</span>
       </div>
       <div className="ps-shot-plot">
         {games.map((g) => (

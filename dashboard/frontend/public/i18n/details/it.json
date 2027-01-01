@@ -387,7 +387,7 @@
   "club.kpi.goalsPerMatch": "{gf} – {ga} / partita",
   "club.kpi.matchesCount": "{count} partite",
   "club.lastMatches.allMatches": "Tutte le partite",
-  "club.lastMatches.text": "Tutte le competizioni · barre: xG a favore (blu) e contro (arancio)",
+  "club.lastMatches.text": "Tutte le competizioni · barre: xG a favore (colore del club) e contro (grigio)",
   "club.lastMatches.title": "Ultime partite",
   "club.leagueMedian": "Mediana del campionato",
   "club.leagueTable.actual": "Reale",

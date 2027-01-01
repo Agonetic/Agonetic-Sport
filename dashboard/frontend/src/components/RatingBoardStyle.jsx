@@ -7,7 +7,7 @@ export default function BoardStyle() {
   );
 }
 const styles = `
-.rb {--blue:light-dark(#276aba,#8bbdff);--mint:light-dark(#08795a,#70d8b2);--rose:light-dark(#ac3831,#ff8b82);--line:color-mix(in srgb,var(--ink) 13%,transparent);--tint:color-mix(in srgb,var(--ink) 5%,transparent);color:var(--ink-strong);font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;min-width:0}
+.rb {--blue:var(--ink-strong);--mint:var(--win);--rose:var(--danger);--line:color-mix(in srgb,var(--ink) 13%,transparent);--tint:color-mix(in srgb,var(--ink) 5%,transparent);color:var(--ink-strong);font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;min-width:0}
 .rb .rb-columns{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(345px,1fr);gap:20px 28px;align-items:start}
 .rb>*+*{margin-top:20px}
 .rb .rb-panel{min-width:0;border-top:1px solid var(--line);scroll-margin-top:100px}
@@ -16,8 +16,6 @@ const styles = `
 .rb .rb-heading,.rb .rb-tools,.rb .rb-nav{justify-content:space-between}
 .rb .rb-heading{min-height:53px;padding:6px 0;color:var(--muted);flex-wrap:wrap}
 .rb .rb-heading h2{display:flex;align-items:center;gap:10px;font-size:15px;line-height:1.25;font-weight:550;letter-spacing:-.02em;color:var(--ink-strong);margin:0}
-.rb .rb-heading h2:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--blue)}
-.rb .rb-panel[data-rb-accent="true"]>.rb-heading h2:before{background:var(--mint)}
 .rb .rb-table{width:100%;text-align:right;font-size:12px;border-collapse:collapse;line-height:1.25;table-layout:auto;background:transparent;white-space:nowrap;color:inherit}
 .rb .rb-table :is(td,th){border:0;border-bottom:1px solid var(--line);padding:0 6px;font-size:inherit;text-align:right;font-weight:400;height:42px}
 .rb .rb-table th{color:var(--muted);background:var(--tint);font-size:11px;height:32px}
@@ -40,9 +38,8 @@ const styles = `
 .rb .rb-close svg{width:16px;height:16px}
 .rb .rb-close:hover,.rb .rb-pager button:enabled:hover{background:var(--line)}
 .rb .rb-pager button:disabled{opacity:.42;cursor:default}
-.rb .rb-banner{isolation:isolate;position:relative;overflow:hidden;border-radius:13px;background:linear-gradient(110deg,light-dark(#dce9f7,#233955),var(--surface) 85%);box-shadow:inset 0 0 0 1px var(--veil-line)}
+.rb .rb-banner{isolation:isolate;position:relative;overflow:hidden;border-radius:13px;background:linear-gradient(110deg,color-mix(in srgb,var(--ink) 10%,transparent),color-mix(in srgb,var(--ink) 4%,transparent));box-shadow:inset 0 0 0 1px var(--veil-line)}
 .rb .rb-banner{padding:0 16px;justify-content:space-between;min-height:92px}
-.rb .rb-banner[data-medal="1"]{background:linear-gradient(110deg,light-dark(#f5ebd7,#48341d),var(--surface) 84%)}
 .rb .rb-profile{align-self:stretch;gap:15px;flex:1}
 .rb .rb-banner .rb-watermark{position:absolute;z-index:-1;right:0;width:58%;height:auto;max-height:none;opacity:.10;transform:rotate(-12deg);pointer-events:none}
 .rb .rb-banner .rb-big{width:50px;height:50px;flex:none}
@@ -267,7 +264,7 @@ const styles = `
 .rb .rb-balance span{color:var(--muted);font-size:11.5px}
 .rb .rb-balance b{font-weight:500;text-align:left}
 .rb .rb-balance b:last-child{text-align:right}
-.rb .rb-balance meter{width:100%;height:4px;appearance:none;border:0;border-radius:4px;background:var(--line);--fill:light-dark(#a36814,#edbf78)}
+.rb .rb-balance meter{width:100%;height:4px;appearance:none;border:0;border-radius:4px;background:var(--line);--fill:var(--chart-other)}
 .rb .rb-balance meter:first-of-type{transform:scaleX(-1);--fill:var(--blue)}
 .rb .rb-balance meter::-webkit-meter-bar{background:transparent;height:4px;border:0}
 .rb .rb-balance meter::-webkit-meter-optimum-value{background:var(--fill);border-radius:4px}

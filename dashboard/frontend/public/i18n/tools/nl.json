@@ -111,7 +111,7 @@
   "record.findDoubt": "kans dat een perfect model er slechter uitziet",
   "record.findGain": "fout tegenover iemand die alleen de gemiddelden kent",
   "record.findRight": "van de favorieten won, over {count} wedstrijden",
-  "record.off": "In oranje is het verschil groter dan toeval. Boven de diagonaal zijn we te voorzichtig.",
+  "record.off": "In rood is het verschil groter dan toeval. Boven de diagonaal zijn we te voorzichtig.",
   "record.true": "Geen verschil is groter dan wat toeval een perfect model zou geven.",
   "record.note": "Voorspellingen bij de aftrap, op {date} opnieuw berekend met het huidige model: ze zijn niet vóór de wedstrijden bewaard.",
   "record.quiz": "Versla het model",

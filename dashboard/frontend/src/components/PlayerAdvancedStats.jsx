@@ -176,7 +176,7 @@ function MatchLeaders({ metric, rows }) {
         <Link
           key={row.matchId}
           prefetch={false}
-          style={{ color: "var(--ps-blue)", paddingBlock: 6 }}
+          style={{ color: "var(--ink-strong)", paddingBlock: 6 }}
           href={href(row)}
         >
           {formatShortIsoDate(row.date, locale)} ·{" "}
@@ -211,7 +211,7 @@ function Synthesis({ profile, cohorts, sections, metrics }) {
       values: Object.fromEntries(
         roles.map((role) => [role.id, Math.round(role.value)]),
       ),
-      color: "var(--mq-series-1)",
+      color: "var(--club)",
     },
     {
       name: td("player.x.mark50"),
@@ -258,7 +258,7 @@ function Synthesis({ profile, cohorts, sections, metrics }) {
                       background: "none",
                       padding: 0,
                       border: 0,
-                      color: active === role ? "var(--ps-blue)" : "inherit",
+                      color: active === role ? "var(--ink-strong)" : "inherit",
                       font: "inherit",
                       textAlign: "left",
                       cursor: "pointer",

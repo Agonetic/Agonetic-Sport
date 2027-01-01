@@ -812,17 +812,15 @@ input[type="date"] {
   min-width: 40px;
   height: 22px;
   padding: 0 6px;
-  border: 1px solid var(--accent-line);
   border-radius: var(--radius-sm);
-  background: var(--accent-soft);
-  color: var(--accent-dark);
+  background: var(--pill-quiet);
+  color: var(--ink-strong);
   font-size: var(--text-sm);
   font-weight: 600;
 }
 .rating-high {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--on-accent);
+  background: var(--pill-fill);
+  color: var(--pill-ink);
 }
 :root :is(.players-page, .competitions-page, .match-table-view) .rating-pill {
   min-width: 42px;
@@ -839,8 +837,8 @@ input[type="date"] {
 :root
   :is(.players-page, .competitions-page, .match-table-view)
   .rating-pill.rating-high {
-  background: light-dark(#0f8a5f, #34d399);
-  color: light-dark(#fff, #052e1f);
+  background: var(--pill-fill);
+  color: var(--pill-ink);
 }
 
 /* Match rows */
@@ -2069,7 +2067,7 @@ input[type="date"] {
   color: var(--muted);
 }
 .match-forecast-elevens [data-tone="up"] {
-  color: light-dark(#1f7a4d, #6fd3a0);
+  color: var(--win);
 }
 .match-forecast-elevens [data-tone="down"] {
   color: var(--warning-ink);

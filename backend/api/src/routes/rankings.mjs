@@ -75,7 +75,7 @@ import { reject, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
 import { confirmedEvents, GOAL_READS } from "../confirmed-goals.mjs";
 import { KEPT_PLAN, seasonPlan } from "../publication.mjs";
-import { SETTLING_TTL } from "./matches.mjs";
+import { finalPenalties, SETTLING_TTL } from "./matches.mjs";
 import { rates as inplayRates, regulationMinute, scoreGrid, timeline as inplayTimeline } from "../../../../dashboard/shared/inplay.js";
 import { ownRate, replace as replacePlayer } from "../lineup.mjs";
 
@@ -665,8 +665,7 @@ async function liveProbability(read, id, s) {
     const end = points.at(-1), [h, a] = end.score;
     Object.assign(end, { home: h > a ? 1 : 0, draw: h === a ? 1 : 0, away: h < a ? 1 : 0 });
   }
-  const shootOut = finished && (s.home_penalty_score ?? null) !== null && (s.away_penalty_score ?? null) !== null
-    ? [s.home_penalty_score, s.away_penalty_score] : null;
+  const shootOut = finished ? finalPenalties(s.home_penalty_score, s.away_penalty_score) : null;
   return {
     match: id, status: s.status,
     // Four decimals: the site draws a live match's minutes from them (shared/inplay.js).

@@ -1001,17 +1001,30 @@ export default function MatchDetail({ match: initialMatch }) {
       live.penalties)
       ? liveShootout(live, match)
       : null;
-  // The timeline knows about extra time and penalties. Without goal minutes
-  // there may be no timeline, but the calendar can still report a shoot-out.
-  const past = useMatchWinProbability(
+  // A result does not need a goal timeline. Older summaries can still rely on
+  // the timeline and calendar, but keep a corrected or withdrawn shoot-out.
+  const finalScore =
+    core.status === "finished" && (!running || live?.status === "finished")
+      ? core
+      : null;
+  const curve = useMatchWinProbability(
     match.id,
     match.status === "finished" && !running,
   );
+  const decision = finalScore?.penalties;
+  const past = useMemo(
+    () =>
+      curve && decision !== undefined && curve.penalties !== decision
+        ? { ...curve, penalties: decision }
+        : curve,
+    [curve, decision],
+  );
+  const finalPenalties = decision === undefined ? past?.penalties : decision;
   const afterNote = shootout
     ? `${td("match.shootoutTitle")} ${shootout.score}`
-    : past?.penalties
-      ? `${td("match.shootoutTitle")} ${past.penalties[0]}–${past.penalties[1]}`
-      : past?.extraTime
+    : finalPenalties
+      ? `${td("match.shootoutTitle")} ${finalPenalties[0]}–${finalPenalties[1]}`
+      : ((held ? live.extraTime : finalScore?.extraTime) ?? past?.extraTime)
         ? td("match.afterExtraTime")
         : null;
   const coreLiveAbandonedLabel =
@@ -1239,7 +1252,11 @@ export default function MatchDetail({ match: initialMatch }) {
                   picker={picker}
                   phoneTitle={phoneTitle}
                   afterNote={
-                    !past && !shootout && !running && penalties
+                    !past &&
+                    !shootout &&
+                    finalScore &&
+                    finalScore.penalties === undefined &&
+                    penalties
                       ? `${td("match.shootoutTitle")} ${penalties[0]}–${penalties[1]}`
                       : afterNote
                   }

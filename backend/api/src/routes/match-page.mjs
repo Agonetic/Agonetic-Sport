@@ -19,7 +19,7 @@ const KEEP = /^\/api\/ops\/match-pages\/(m_(?:[A-Za-z0-9]{6}|v\d{7}))$/;
  * renames a field, or says another thing with the same one: the kept pages are then read again, live until they are.
  * MK-B6 (match-pages.test.mjs) fails when the shape moves without it.
  */
-export const MATCH_PAGE_FORM = "5";
+export const MATCH_PAGE_FORM = "6";
 /** A page nobody renews any more (the worker reads one again at 30 days at most) is read live. */
 const KEPT_MAX_DAYS = 45;
 /** An answer the edge would keep less than this is still being filled: the worker does not keep it either. */

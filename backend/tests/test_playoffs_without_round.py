@@ -97,6 +97,21 @@ class BracketTest(unittest.TestCase):
         games = [Match(i, START + timedelta(days=d), h, a, False) for i, (d, h, a) in enumerate(knockouts, len(league))]
         self.assertEqual(playoffs(matches + games), {m.id for m in games})
 
+    def test_delayed_returns_can_look_like_a_final_and_third_place(self):
+        from vega.playoffs import Match, playoffs
+
+        delayed = [(1, 2), (3, 4), (1, 3), (2, 4), (5, 6), (6, 5)]
+        for size in (6, 8):
+            clubs = range(1, size + 1)
+            omitted = delayed + ([(7, 8), (8, 7)] if size == 8 else [])
+            league = [(h, a) for h in clubs for a in clubs if h != a and (h, a) not in omitted]
+            for named in (True, False):
+                with self.subTest(size=size, named=named):
+                    games = [Match(i, START + timedelta(days=i), h, a, named and i <= len(league))
+                             for i, (h, a) in enumerate(league + omitted, 1)]
+                    self.assertEqual(playoffs(games[:len(league) + 5]), set())
+                    self.assertEqual(playoffs(games), set())
+
 
 class PastSeason(Base):
     def test_po3_between_two_tournaments(self):

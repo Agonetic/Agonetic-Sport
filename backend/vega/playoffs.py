@@ -105,10 +105,6 @@ def _after_their_rounds(matches):
     ties = _ties(tail)
     if level and _are_playoffs(ties, True):
         return candidates  # a relegation decider beside a bracket counts only with the bracket removed
-    # A full home-and-away calendar for at least one club, with no repeated fixture anywhere:
-    # missing games elsewhere must not turn delayed league returns into a knockout bracket.
-    if not level and max(totals.values()) == 2 * (len(totals) - 1) and len({(m.home, m.away) for m in matches}) == len(matches):
-        return set()
     phases = _phases(ties)
     found = {match for ties in phases if _is_knockout(ties) for match in _matches(ties)}
     played, others = _played(m for m in matches if m not in found), before[-1].day
@@ -242,7 +238,12 @@ def _two_legs_between_tournaments(matches):
 def playoffs(matches):
     """The ids of the matches of one edition that are its play-offs. `matches`: those its table counts, in the order they were played."""
     matches, found = list(matches), set()
-    if min(_played(matches).values(), default=0) < FEWEST or complete_round_robin(matches):
+    played = _played(matches)
+    if min(played.values(), default=0) < FEWEST or complete_round_robin(matches):
+        return found
+    # A club has already played every opponent once at each venue. Without a repeat
+    # anywhere, a delayed return can look like a play-off, even after a level round.
+    if max(played.values()) == 2 * (len(played) - 1) and len({(m.home, m.away) for m in matches}) == len(matches):
         return found
     for rule in (_after_their_rounds, _between_two_tournaments, _two_legs_between_tournaments, _at_the_end, _by_who_met):
         found |= rule([match for match in matches if match not in found])

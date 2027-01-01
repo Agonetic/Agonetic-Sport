@@ -1233,6 +1233,7 @@ ROUND_GAP = 7
 KNOCKOUT_SIZES = {64: "r64", 32: "r32", 16: "r16", 8: "qf", 4: "sf", 2: "final", 1: "win"}
 # The cups' matches of a season: (edition, cup key, home, away, status, home goals, away goals, home
 # penalties, away penalties, day, round name).
+SETTLED = ("finished", "awarded")  # a result, once the base holds its score
 CUP_MATCHES = """
 SELECT m.competition_season_id, cs.cup_key, m.home_team_id, m.away_team_id, m.status::text, m.home_score, m.away_score,
   m.home_penalty_score, m.away_penalty_score, coalesce(m.match_date, m.kickoff_at::date), r.name
@@ -1278,12 +1279,12 @@ def knockout_round(rows):
         begun = False
         for r in sorted(items, key=lambda r: (r[9] is None, r[9] or 0)):
             pair = frozenset((r[2], r[3]))
-            played = r[4] == "finished" and r[5] is not None and r[6] is not None
+            played = r[4] in SETTLED and r[5] is not None and r[6] is not None
             if pair not in pairs:
                 if played and first is not None and r[9] is not None and (first - r[9]).days <= ROUND_GAP:
                     begun = True
                 continue
-            if r[4] not in ("finished", "not_started"):
+            if r[4] not in SETTLED and r[4] != "not_started":
                 continue
             tie = ties.setdefault(pair, {"teams": (r[2], r[3]), "legs": []})
             tie["legs"].append((r[2], r[3], r[5], r[6], r[7], r[8]) if played else (r[2], r[3], None, None, None, None))
@@ -1381,7 +1382,7 @@ def nations_groups(rows):
     for edition, _, group, home, away, status, hs, as_, *_ in sorted(group_rows, key=lambda r: (r[0], str(r[2]), r[8] is None, r[8])):
         g = out[edition][group]
         g["members"].update((home, away))
-        if status == "finished" and hs is not None and as_ is not None:
+        if status in SETTLED and hs is not None and as_ is not None:
             g["results"].append((home, away, hs, as_))
         elif status == "not_started":
             g["fixtures"].append((home, away))
@@ -1592,7 +1593,7 @@ def nations_leagues(rows):
     draws = defaultdict(list)
     for r in sorted((r for r in rows if r[2] is None), key=lambda r: (r[8] is None, r[8] or 0)):
         _, _, _, home, away, status, hs, as_ = r[:8]
-        played = status == "finished" and hs is not None and as_ is not None
+        played = status in SETTLED and hs is not None and as_ is not None
         if played or status == "not_started":
             draws[frozenset((home, away))].append((home, away, hs, as_, r[11], r[12]) if played else (home, away, None, None, None, None))
     if "A" in out:
@@ -1767,7 +1768,7 @@ SELECT m.id, m.competition_season_id, m.home_team_id, m.away_team_id, coalesce(m
          AND c.kind IS DISTINCT FROM 'cup' AND c.kind IS DISTINCT FROM 'international'
        ELSE cs.cup_key LIKE 'open-matchday:%%' AND split_part(cs.cup_key, ':', 2) NOT LIKE '%%\\_CUP\\_%%' END,
   coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC'), cs.cup_key IS NOT NULL,
-  cs.competition_id, coalesce(th.is_national, false), coalesce(r.stage, 'regular') IN ('regular', 'group')
+  cs.competition_id, coalesce(th.is_national, false), r.stage IN ('regular', 'group')
 FROM core.matches m
 JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL
 JOIN core.competitions c ON c.id = cs.competition_id
@@ -1837,12 +1838,11 @@ def league_ledger(rows, held=frozenset(), phases=frozenset()):
 
 
 LEDGER = ("played", "to_play", "superseded", "canceled", "outside")
-SETTLED = ("finished", "awarded")  # a result, once the base holds its score
 
 
 def _league_matches(rows, held, phases):
     """Each regular match of a domestic league or of a league phase, once, in the rows' order: [[edition, how it
-    counts, home, away, home goals, away goals, kick-off, match id, neutral]].
+    counts, home, away, home goals, away goals, kick-off, match id, neutral, phase priority]].
     - "played": finished or awarded with its score, outside an open round (`held`);
     - "to_play": not started, or a result of an open round;
     - "canceled": never a result, never to play;
@@ -1852,15 +1852,18 @@ def _league_matches(rows, held, phases):
       so left out as soon as the other is listed: no rule tells them apart without the edition's format."""
     out, unsettled, listed = [], [], defaultdict(set)
     for match, edition, home, away, neutral, status, hs, as_, regular, domestic, *rest in rows:
+        phase = rest[4] if len(rest) > 4 else None
         if edition in phases:
-            regular = rest[4] if len(rest) > 4 else regular
+            if len(rest) > 4:
+                regular = phase is not False  # an unknown round remains eligible
         elif not domestic:
             continue
         if not regular:
             continue
         result = status in SETTLED and hs is not None and as_ is not None
         how = "canceled" if status == "canceled" else "played" if result and match not in held else "to_play" if result or status == "not_started" else None
-        item = [edition, how, home, away, hs, as_, rest[0] if rest else None, match, bool(neutral)]
+        priority = (phase is not True, not result)
+        item = [edition, how, home, away, hs, as_, rest[0] if rest else None, match, bool(neutral), priority]
         if how is None:
             unsettled.append(item)
         elif how != "canceled":
@@ -1884,10 +1887,11 @@ def _leagues(rows, held=frozenset(), phases=frozenset()):
     for edition, games in by_edition.items():
         cap = phase_caps.get(edition)
         if cap is not None:
-            # A knockout match without its round looks regular, both before and after the result.
-            games.sort(key=lambda g: (g[5] is None, g[5], g[6]))
+            # Prefer named phase matches, then confirmed scores (even when held).
+            # An undated result must not yield its place to a pending knockout leg.
+            games.sort(key=lambda g: (g[8], g[5] is None, g[5], g[6]))
             count = Counter()
-        for how, home, away, hs, as_, _, _, neutral in games:
+        for how, home, away, hs, as_, _, _, neutral, _ in games:
             if cap is not None and how in ("played", "to_play"):
                 if count[home] >= cap or count[away] >= cap:
                     ledgers[edition]["outside"] += 1

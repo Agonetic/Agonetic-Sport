@@ -57,6 +57,7 @@ if modal.is_local():
         "forecast_trial",
         "inplay",
         "forecast",
+        "league_rounds",
         "power",
     ):
         image = image.add_local_file(

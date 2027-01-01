@@ -445,6 +445,8 @@ class ForecastTest(unittest.TestCase):
         before = project()
         rows.append(r(4, 3, day=28))
         self.assertEqual(before, project())
+        rows[0] = r(1, 2, "awarded", 3, 0, day=1)
+        self.assertEqual(before, project())
 
     def test_a_knockout_cup_is_projected_once_its_clubs_are_all_in(self):
         # A cup whose later rounds bring clubs in (the FA Cup's third round, the Coppa Italia's round of 16) is
@@ -475,6 +477,14 @@ class ForecastTest(unittest.TestCase):
         from datetime import date
 
         return (edition, key, group, h, a, status, hs, as_, date(2026, 9, day), None, None, *pens)
+
+    def test_awarded_nations_matches_keep_their_score_in_groups_and_draws(self):
+        for group in ("1", None):
+            with self.subTest(group=group):
+                def league(status):
+                    return forecast.nations_leagues([self.unl("1", 3, 4, 1, 1), self.unl(group, 1, 2, 3, 0, status)])
+
+                self.assertEqual(league("awarded"), league("finished"))
 
     def test_a_nations_league_group_and_its_matches_left(self):
         # A group plays home and away: the legs a source gives no fixture for are the ones not played yet.
@@ -800,13 +810,24 @@ class SeasonReplayTest(unittest.TestCase):
                       for h in range(1, 37) for j in range(1, cap // 2 + 1)]
             expected = forecast.league_state(season, phases=phase)[3]
             self.assertEqual({row[3] for row in expected[0].values()}, {cap})
-            for status, match, day in (("not_started", 900, 2), ("finished", 900, 1), ("awarded", 0, 2)):
-                with self.subTest(cap=cap, status=status):
+            for status, match, day in (("not_started", 900, 0), ("not_started", 900, 2), ("finished", 900, 1), ("awarded", 0, 2)):
+                with self.subTest(cap=cap, status=status, day=day):
                     extra = (*phase_row(match, 1, 25, status, 3, 1), day)
                     rows = [extra, *reversed(season)]
                     self.assertEqual(self.ledger(rows, edition=3, phases=phase), (18 * cap, 0, 0, 0, 1))
                     self.assertEqual(forecast.league_state(rows, phases=phase)[3], expected)
                     self.assertEqual(self.ledger(rows, edition=3, phases=phase, held={1}), (18 * cap - 1, 1, 0, 0, 1))
+
+            undated = [(*season[0][:-1], None), *season[1:]]
+            pending = (*phase_row(901, 2, 1, "not_started"), 2)
+            self.assertEqual(forecast.league_state([*undated, pending], phases=phase)[3], expected)
+            self.assertEqual(forecast.league_state([*undated, pending], held={1}, phases=phase)[3][1], [(1, 2)])
+
+            # A named league fixture takes priority even over a result without a round.
+            named = (*phase_row(1, 1, 2, "not_started"), 3, True, 1, False, True)
+            result = (*phase_row(901, 2, 1, "finished", 3, 0), 2)
+            actual = forecast.league_state([*season[1:], named, result], phases=phase)[3]
+            self.assertEqual(actual, forecast.league_state(season, held={1}, phases=phase)[3])
 
     def test_91f_a_league_is_not_replayed_without_a_club_s_strength(self):
         with self.assertRaisesRegex(ValueError, r"\b2\b"):

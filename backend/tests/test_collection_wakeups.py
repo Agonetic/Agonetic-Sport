@@ -302,6 +302,26 @@ class EloWakeTest(CollectionBase):
         self.assertEqual(self.state()[2:], (runs, stored))
 
 
+def results_pass(collect, folder, at, goals_csv, *, fail=None):
+    """Run the International Results adapter and return the outcomes and URLs for this pass alone."""
+    from vega import sources
+
+    log, csv, goals = folder / "fetch.log", folder / "results.csv", folder / "goalscorers.csv"
+    before = len(log.read_text().splitlines()) if log.exists() else 0
+    csv.write_text(RESULTS_CSV)
+    goals.write_text(goals_csv)
+    env = {"NODE_OPTIONS": f"--import={RESULTS_PRELOAD.as_uri()}", "VEGA_TEST_RESULTS_CSV": str(csv), "VEGA_TEST_FETCH_LOG": str(log),
+           "VEGA_TEST_GOALSCORERS_CSV": str(goals)}
+    with patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()):
+        for name in ("VEGA_TEST_RESULTS_FAIL", "VEGA_TEST_GOALSCORERS_FAIL"):
+            os.environ.pop(name, None)
+        if fail:
+            os.environ[fail] = "1"
+        done = sources.run_due(collect, None, at, names={"international_results"})
+    lines = log.read_text().splitlines() if log.exists() else []
+    return {scope: outcome for (_, scope), outcome in done.items()}, lines[before:]
+
+
 @required(DSN and psycopg and NODE, "requires a disposable local collection DB (VEGA_V2_COLLECTION_TEST_DSN), psycopg and node")
 class SharedReadTest(CollectionBase):
     """37g–37j (48i, 50j): the International Results editions due together read results.csv once."""
@@ -309,24 +329,7 @@ class SharedReadTest(CollectionBase):
     NOW = datetime(2026, 11, 19, 12, tzinfo=timezone.utc)
 
     def run_due(self, at, *, fail=False):
-        from vega import sources
-
-        log = self.tmp / "fetch.log"
-        before = len(log.read_text().splitlines()) if log.exists() else 0
-        csv, goals = self.tmp / "results.csv", self.tmp / "goalscorers.csv"
-        csv.write_text(RESULTS_CSV)
-        goals.write_text(GOALS_CSV)
-        env = {"NODE_OPTIONS": f"--import={RESULTS_PRELOAD.as_uri()}", "VEGA_TEST_RESULTS_CSV": str(csv), "VEGA_TEST_FETCH_LOG": str(log),
-               "VEGA_TEST_GOALSCORERS_CSV": str(goals)}
-        with patch.dict(os.environ, env):
-            if fail:
-                os.environ["VEGA_TEST_RESULTS_FAIL"] = "1"
-            else:
-                os.environ.pop("VEGA_TEST_RESULTS_FAIL", None)
-            with contextlib.redirect_stdout(io.StringIO()):
-                done = sources.run_due(self.collect, None, at, names={"international_results"})
-        lines = log.read_text().splitlines() if log.exists() else []
-        return {scope: outcome for (_, scope), outcome in done.items()}, lines[before:]
+        return results_pass(self.collect, self.tmp, at, GOALS_CSV, fail="VEGA_TEST_RESULTS_FAIL" if fail else None)
 
     def editions(self):
         return {key: rest for key, *rest in self.x(
@@ -380,25 +383,9 @@ class InternationalGoalsTest(CollectionBase):
         self.goals_csv = GOALS_CSV
 
     def run_due(self, *, fail=None):
-        """One pass of the International Results adapter, every scope due; {scope: outcome}, the URLs fetched."""
-        from vega import sources
-
-        log, csv, goals = self.tmp / "fetch.log", self.tmp / "results.csv", self.tmp / "goalscorers.csv"
-        before = len(log.read_text().splitlines()) if log.exists() else 0
-        csv.write_text(RESULTS_CSV)
-        goals.write_text(self.goals_csv)
-        env = {"NODE_OPTIONS": f"--import={RESULTS_PRELOAD.as_uri()}", "VEGA_TEST_RESULTS_CSV": str(csv), "VEGA_TEST_FETCH_LOG": str(log),
-               "VEGA_TEST_GOALSCORERS_CSV": str(goals)}
-        with patch.dict(os.environ, env):
-            for name in ("VEGA_TEST_RESULTS_FAIL", "VEGA_TEST_GOALSCORERS_FAIL"):
-                os.environ.pop(name, None)
-            if fail:
-                os.environ[fail] = "1"
-            with contextlib.redirect_stdout(io.StringIO()):
-                done = sources.run_due(self.collect, None, self.clock, names={"international_results"})
+        result = results_pass(self.collect, self.tmp, self.clock, self.goals_csv, fail=fail)
         self.clock += timedelta(days=8)  # every scope due at the next pass
-        lines = log.read_text().splitlines() if log.exists() else []
-        return {scope: outcome for (_, scope), outcome in done.items()}, lines[before:]
+        return result
 
     def stored(self):
         return self.x(self.GOALS).fetchall()
@@ -861,7 +848,7 @@ class InternationalsEloTest(CollectionBase):
         self.daily({})
         self.assertFalse(elo_due(self.calc))
 
-    def test_56i_the_pass_that_redoes_the_elo_ranks_again_the_years_that_read_the_earlier_one(self):
+    def published_rankings(self, *, level_players):
         from psycopg.types.json import Jsonb
         from vega import level, power
         from vega.store import Store
@@ -874,8 +861,16 @@ class InternationalsEloTest(CollectionBase):
         # A year ranked with players on that Elo, as refresh_players leaves it, its level of the present version.
         x("""INSERT INTO agg.power_runs(kind, season_id, method_version, status, started_at, finished_at, players)
              VALUES ('players', %s, %s, 'published', clock_timestamp(), clock_timestamp(), 3)""", (year, power.METHOD_VERSION))
-        x("""INSERT INTO agg.level_runs(season_id, version, status, started_at, finished_at, players, settings)
-             VALUES (%s, %s, 'published', clock_timestamp(), clock_timestamp(), 0, %s)""", (year, level.LEVEL_VERSION, Jsonb(level.SETTINGS)))
+        level_run = x("""INSERT INTO agg.level_runs(season_id, version, status, started_at, finished_at, players, settings)
+                         VALUES (%s, %s, 'published', clock_timestamp(), clock_timestamp(), %s, %s) RETURNING id""",
+                      (year, level.LEVEL_VERSION, level_players, Jsonb(level.SETTINGS))).fetchone()[0]
+        return year, level_run
+
+    def test_56i_the_pass_that_redoes_the_elo_ranks_again_the_years_that_read_the_earlier_one(self):
+        from vega import power
+
+        x = self.x
+        year, _ = self.published_rankings(level_players=0)
         self.assertEqual(power.stale_rankings(self.calc), [])
         elo = "SELECT status FROM agg.power_runs WHERE kind = 'elo' ORDER BY id"
         rankings = "SELECT status FROM agg.power_runs WHERE kind = 'players' AND season_id = %s ORDER BY id"
@@ -902,19 +897,10 @@ class InternationalsEloTest(CollectionBase):
         # present version has players and whose race (agg.award_runs) is missing, of another version or of other
         # settings, or started before that level; the real worker's pass computes it, the next lists nothing.
         from psycopg.types.json import Jsonb
-        from vega import award, level, power
-        from vega.store import Store
+        from vega import award, power
 
         x = self.x
-        first = self.native(2019)
-        self.assertEqual(self.daily({}), [first])
-        with self.db.transaction():
-            year = Store(self.db).season("2021/2022")
-        x("""INSERT INTO agg.power_runs(kind, season_id, method_version, status, started_at, finished_at, players)
-             VALUES ('players', %s, %s, 'published', clock_timestamp(), clock_timestamp(), 3)""", (year, power.METHOD_VERSION))
-        level_run = x("""INSERT INTO agg.level_runs(season_id, version, status, started_at, finished_at, players, settings)
-                         VALUES (%s, %s, 'published', clock_timestamp(), clock_timestamp(), 3, %s) RETURNING id""",
-                      (year, level.LEVEL_VERSION, Jsonb(level.SETTINGS))).fetchone()[0]
+        year, level_run = self.published_rankings(level_players=3)
         race = x("""INSERT INTO agg.award_runs(season_id, version, status, started_at, finished_at, level_run_id, reference_season, players,
                       settings, spreads)
                     VALUES (%s, 'vega-award-v0', 'published', clock_timestamp(), clock_timestamp(), %s, %s, 3, %s, '{}') RETURNING id""",

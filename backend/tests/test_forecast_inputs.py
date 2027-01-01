@@ -3,7 +3,6 @@
 cup's amateurs entered the Elo at a professional club's level, and their cups' matches flattened the two slopes every
 forecast is drawn with. §98: every projection of clubs starts from the points the official table gives and from a part
 of each club's form."""
-from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from math import exp
 import os
@@ -21,6 +20,11 @@ sys.path.insert(0, str(ROOT / "tools"))
 import evaluate_forecast
 from vega import forecast, inplay, power, signing
 from vega.panna import catalog, reconcile
+
+if __package__:
+    from .forecast_fixtures import Base
+else:
+    from forecast_fixtures import Base
 
 try:
     import psycopg
@@ -98,41 +102,6 @@ class GroupTest(unittest.TestCase):
         rows, _ = self.played()
         self.assertAlmostEqual(self.levels(rows + [row(300, "A1", "A2", CUP)])[0][FIELD], power.ELO_INITIAL)
         self.assertEqual(power.field_levels(rows, {t: LEAGUE for m in rows for t in m[3:5]}, {LEAGUE: 1500.0}), {})
-
-
-class Rows:
-    def __init__(self, rows=(), copies=None):
-        self.rows, self.copies = list(rows), copies
-
-    def fetchall(self):
-        return list(self.rows)
-
-    def fetchone(self):
-        return self.rows[0] if self.rows else None
-
-    @contextmanager
-    def copy(self, sql):
-        written = self.copies.setdefault(" ".join(sql.split()), [])
-        yield type("Copy", (), {"write_row": staticmethod(written.append)})
-
-
-class Base:
-    """A connection that answers what `reads` holds ({a piece of a statement: its rows}) and keeps what is written."""
-
-    def __init__(self, reads):
-        self.reads, self.statements, self.copies = reads, [], {}
-
-    @contextmanager
-    def transaction(self):
-        yield
-
-    def cursor(self):
-        return Rows(copies=self.copies)
-
-    def execute(self, sql, params=None):
-        text = " ".join(sql.split())
-        self.statements.append((text, params))
-        return Rows(next((rows for piece, rows in self.reads.items() if piece in text), ()))
 
 
 COMPETITIONS = {"FROM core.competitions": [

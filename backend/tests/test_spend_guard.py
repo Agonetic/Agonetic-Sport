@@ -24,7 +24,6 @@ Failure modes, and what is expected:
 - the workflow's roles could change the guard -> deploy.sh does not know it.
 """
 import datetime
-import json
 import re
 import textwrap
 import types

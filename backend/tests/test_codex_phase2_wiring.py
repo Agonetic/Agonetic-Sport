@@ -39,21 +39,20 @@ class TestCodexPR415Wiring(unittest.TestCase):
         calc_conn.execute.side_effect = fake_exec
         store.conn = calc_conn
         w = Worker(store, MagicMock(), calc_conn=calc_conn)
-        with (
-            patch.object(calculator, "process_dirty", side_effect=lambda *a, **kw: order.append("process_dirty") or 0),
-            patch.object(models, "process_cohorts", return_value=0),
-        ):
-            w.calculate()
-        self.assertEqual(order, ["drain_dirty_editions", "process_dirty"])
         # When process_dirty actually refreshes scopes, calculate() drains dirty_editions again afterward
         # so resource_versions bumps from process_dirty do not leave /api/read/home on dirty_ranked.
-        order.clear()
-        with (
-            patch.object(calculator, "process_dirty", side_effect=lambda *a, **kw: order.append("process_dirty") or 3),
-            patch.object(models, "process_cohorts", return_value=0),
+        for refreshed, expected in (
+            (0, ["drain_dirty_editions", "process_dirty"]),
+            (3, ["drain_dirty_editions", "process_dirty", "drain_dirty_editions"]),
         ):
-            w.calculate()
-        self.assertEqual(order, ["drain_dirty_editions", "process_dirty", "drain_dirty_editions"])
+            order.clear()
+            with (
+                self.subTest(refreshed=refreshed),
+                patch.object(calculator, "process_dirty", side_effect=lambda *a, **kw: order.append("process_dirty") or refreshed),
+                patch.object(models, "process_cohorts", return_value=0),
+            ):
+                w.calculate()
+                self.assertEqual(order, expected)
 
     def test_cc_415_10_normalize_opta_shot_coords_uses_piecewise_opta_to_meters(self):
         # Opta penalty spot is (88.5, 50.0) -> exact FIFA 11m from 105m goal line = (94.0, 34.0), NOT linear 92.925!

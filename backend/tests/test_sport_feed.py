@@ -16,6 +16,29 @@ from unittest.mock import patch
 from vega import sport_feed as feed
 
 
+def action(kind, player, second=0, period=2, minute=60, qualifiers="{}"):
+    return dict(team_id="h" * 24, player_id=f"h{player:023d}", type_id=kind, period_id=period,
+                minute=minute, second=second, x=85, y=50, qualifier_json=qualifiers)
+
+
+def history(actions, *, home_score=0, day="2026-12-09", sizes=(12, 12), sub_minute=0, weights=None):
+    """Run the private feed's F24 projection and completed-row validation."""
+    teams = {side: side * 24 for side in "ha"}
+    squads = [
+        dict(team=teams[side], player=f"{side}{i:023d}", opta_player_key=f"{side}{i:023d}",
+             position="Goalkeeper" if i == 0 else "Defender", formation_place=i + 1,
+             is_starter=i < 11, sub_on_minute=0 if i < 11 else sub_minute)
+        for side, size in zip("ha", sizes, strict=True) for i in range(size)
+    ]
+    match = dict(match_id="m" * 24, home_team_id=teams["h"], away_team_id=teams["a"],
+                 competition="EPL", venue_neutral="False", match_date=day,
+                 home_score=home_score, away_score=0)
+    if weights is None:
+        weights = [0.0] * 12
+    config = dict(geometric_xg={"2026-H2": dict(trained_through="2026-06-30", coefficients=weights)})
+    return feed.history(match, actions, squads, config, datetime(2026, 12, 15, tzinfo=UTC))
+
+
 class Source(unittest.TestCase):
     def test_pins(self):
         manifest = dict(
@@ -26,9 +49,8 @@ class Source(unittest.TestCase):
         )
         now = datetime(2026, 12, 15, tzinfo=UTC)
         self.assertEqual(len(feed.pins(manifest, now, None)), 6)
-        for previous in ("2026-12-15T00:00:00Z",):
-            with self.assertRaises(ValueError):
-                feed.pins(manifest, now, previous)
+        with self.assertRaises(ValueError):
+            feed.pins(manifest, now, "2026-12-15T00:00:00Z")
         with self.assertRaises(ValueError):
             feed.pins(manifest, datetime(2026, 12, 14, tzinfo=UTC), None)
         for bad in (
@@ -128,7 +150,8 @@ class Source(unittest.TestCase):
             feed.fit(shots[:20], "2026-07-01")
 
     def test_an_assisted_shot_and_the_whole_match_of_rounded_stints(self):
-        from vega.ml_opta_history import DESIGN_VERSION, _shot, completed
+        from vega import ml_matchnet_inputs
+        from vega.ml_opta_history import DESIGN_VERSION, _shot
 
         weights = [0.0] * 12
         weights[10] = 1.0
@@ -141,22 +164,12 @@ class Source(unittest.TestCase):
         self.assertGreater(shot({"154"}), shot(set()))
         # Eight cards shown to the bench, each a second later: every stint's length rounds upwards, by more than 0.002
         # minute together. The stints must still add up to the match, and nobody on the pitch changes.
-        squads = [
-            dict(team=s, player=f"{s}{i}", opta_player_key=f"{s}{i}", position="Goalkeeper" if i == 0 else "Defender",
-                 formation_place=i + 1 if i < 11 else None, is_starter=i < 11, sub_on_minute=0)
-            for s in "ha"
-            for i in range(20 if s == "h" else 11)
-        ]
         actions = [
-            dict(period_code=1, minute=i * 5, second=i, type_code=17, qualifiers='{"33":1}', team="h", player=f"h{10 + i}")
+            action(17, 10 + i, i, period=1, minute=i * 5, qualifiers='{"33":1}')
             for i in range(1, 9)
-        ] + [dict(period_code=p, minute=45 * p, second=0, type_code=30) for p in (1, 2)]
-        with patch("vega.ml_matchnet_inputs._completed") as checked:
-            row, lineage = completed(
-                dict(match_id="fixture", match_date="2026-12-09", home_team_id="h", away_team_id="a"),
-                datetime(2026, 12, 15, tzinfo=UTC), squads, actions,
-                dict(geometric_xg={"2026-H2": dict(trained_through="2026-06-30", coefficients=weights)}),
-            )
+        ] + [action(30, 0, period=p, minute=45 * p) for p in (1, 2)]
+        with patch.object(ml_matchnet_inputs, "_completed", wraps=ml_matchnet_inputs._completed) as checked:
+            row, lineage = history(actions, sizes=(20, 11), weights=weights)
         checked.assert_called_once()
         stints = row["match"]["stints"]
         self.assertEqual(len(stints), 9)
@@ -164,35 +177,17 @@ class Source(unittest.TestCase):
         self.assertEqual({(s["n_h"], s["n_a"]) for s in stints}, {(11, 11)})
         self.assertEqual(lineage["design_version"], DESIGN_VERSION)
 
-    def _history(self, second, *, card_delay=None):
-        # Exercise the private feed's real F24 projection and completed-row validation.
-        teams = {side: side * 24 for side in "ha"}
-        squads = [
-            dict(team=team, player=f"{side}{i:023d}", opta_player_key=f"{side}{i:023d}",
-                 position="Goalkeeper" if i == 0 else "Defender", formation_place=i + 1,
-                 is_starter=i < 11, sub_on_minute=0 if i < 11 else 60)
-            for side, team in teams.items() for i in range(12)
-        ]
-        match = dict(match_id="m" * 24, home_team_id=teams["h"], away_team_id=teams["a"],
-                     competition="EPL", venue_neutral="False", match_date="2026-12-09",
-                     home_score=1, away_score=0)
-
-        def action(kind, player, at, period=2, minute=60):
-            return dict(team_id=teams["h"], player_id=f"h{player:023d}", type_id=kind, period_id=period,
-                        minute=minute, second=at, x=85, y=50,
-                        qualifier_json='{"33":1}' if kind == 17 else '{}')
-
+    def _change(self, second, *, card_delay=None):
         actions = [action(30, 0, 0, 1, 45), action(16, 1, second), action(18, 1, second), action(19, 11, second)]
         if card_delay is not None:
-            actions.append(action(17, 1, second + card_delay))
+            actions.append(action(17, 1, second + card_delay, qualifiers='{"33":1}'))
         actions.extend([action(13, 11, second + 1), action(30, 0, 0, minute=90)])
-        config = dict(geometric_xg={"2026-H2": dict(trained_through="2026-06-30", coefficients=[0.0] * 12)})
-        return feed.history(match, actions, squads, config, datetime(2026, 12, 15, tzinfo=UTC))
+        return history(actions, home_score=1, sub_minute=60)
 
     def test_a_withdrawn_players_card_in_the_same_change_group_is_off_the_pitch(self):
         for delay in range(7):
             with self.subTest(delay=delay):
-                row, _ = self._history(0, card_delay=delay)
+                row, _ = self._change(0, card_delay=delay)
                 before, after = row["match"]["stints"]
                 self.assertEqual((before["n_h"], after["n_h"]), (11, 11))
                 self.assertNotIn(f"h{1:023d}", after["h_players"])
@@ -201,7 +196,7 @@ class Source(unittest.TestCase):
     def test_the_shot_at_a_change_belongs_to_the_ending_stint_before_rounding(self):
         for second in range(6):
             with self.subTest(second=second):
-                row, _ = self._history(second)
+                row, _ = self._change(second)
                 before, after = row["match"]["stints"]
                 self.assertEqual(before["t1"], round(60 + second / 60, 3))
                 self.assertEqual((before["hg"], after["hg"]), (1, 0))
@@ -210,57 +205,15 @@ class Source(unittest.TestCase):
 
     def test_sent_off_after_substitution(self):
         # A red to an already withdrawn starter must leave the on-field eleven intact.
-        from vega.ml_opta_history import completed
-
-        rows = [
-            dict(
-                opta_player_key=f"{s}{i}",
-                team=s,
-                player=f"{s}{i}",
-                formation_place=i,
-                position="Defender",
-                is_starter=i < 11,
-                sub_on_minute=0,
-            )
-            for i in range(12)
-            for s in "ha"
-        ]
-        actions = [
-            dict(
-                period_code=p,
-                minute=m,
-                second=0,
-                team="h",
-                player=f"h{i}",
-                type_code=t,
-                qualifiers=q,
-            )
-            for p, m, i, t, q in [
-                (1, 46, 0, 30, "{}"),
-                (2, 88, 1, 18, "{}"),
-                (2, 88, 11, 19, "{}"),
-                (2, 97, 1, 17, '{"33":null}'),
-                (2, 98, 0, 30, "{}"),
-            ]
-        ]
-        with patch("vega.ml_matchnet_inputs._completed"):
-            result, _ = completed(
-                dict(
-                    match_id="fixture",
-                    match_date="2026-12-08",
-                    home_team_id="h",
-                    away_team_id="a",
-                ),
-                datetime(2026, 12, 15, tzinfo=UTC),
-                rows,
-                actions,
-                dict(
-                    geometric_xg={
-                        "2026-H2": dict(
-                            trained_through="2026-06-30", coefficients=[0] * 12
-                        )
-                    }
-                ),
-            )
-        self.assertEqual(len(result["match"]["stints"]), 2)
-        self.assertEqual(result["match"]["stints"][-1]["n_h"], 11)
+        result, _ = history([
+            action(30, 0, period=1, minute=46),
+            action(18, 1, minute=88),
+            action(19, 11, minute=88),
+            action(17, 1, minute=97, qualifiers='{"33":null}'),
+            action(30, 0, minute=98),
+        ], day="2026-12-08", sub_minute=88, weights=[0] * 12)
+        stints = result["match"]["stints"]
+        self.assertEqual(len(stints), 2)
+        self.assertEqual(stints[-1]["n_h"], 11)
+        self.assertNotIn(f"h{1:023d}", stints[-1]["h_players"])
+        self.assertIn(f"h{11:023d}", stints[-1]["h_players"])

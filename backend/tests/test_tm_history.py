@@ -31,7 +31,6 @@ from pathlib import Path
 import sys
 import unittest
 from unittest import mock
-from urllib.parse import urlparse
 
 import urllib3
 
@@ -75,11 +74,11 @@ def appearance(ident, player, club, day, name, code, yellow="0", red="0", goals=
     return [f"{ident}_{player}", ident, player, club, club, day, name, code, yellow, red, goals, assists, minutes]
 
 
-def fixture(games=None, appearances=None, clubs=None):
+def fixture():
     """{file name: its rows}: Ligue 1 2015/16 (two games), the Premier League 2020/21 (one), and what is ignored: Ligue 1
     2011/12 and 2021/22, Ligue 2 (FR2) and the Champions League (CL) of 2015/16."""
     return {
-        "games": games if games is not None else [
+        "games": [
             game("1", "FR1", "2015", "2015-08-07", "1082", "583"),
             game("2", "FR1", "2015", "2016-01-10", "583", "244"),
             game("3", "FR1", "2011", "2012-01-01", "583", "1082"),
@@ -88,7 +87,7 @@ def fixture(games=None, appearances=None, clubs=None):
             game("6", "CL", "2015", "2015-10-01", "583", "11"),
             game("7", "FR1", "2021", "2021-08-08", "583", "244"),
         ],
-        "appearances": appearances if appearances is not None else [
+        "appearances": [
             appearance("1", "3455", "583", "2015-08-07", "Zlatan Ibrahimovic", "FR1", yellow="1", goals="1"),
             appearance("2", "3455", "583", "2016-01-10", "Zlatan Ibrahimović", "FR1", goals="2", assists="1", minutes="80"),
             appearance("3", "3455", "583", "2012-01-01", "Zlatan Ibrahimović", "FR1", goals="1"),
@@ -103,7 +102,7 @@ def fixture(games=None, appearances=None, clubs=None):
             # A malformed number in an ignored game: never read.
             appearance("4", "9999", "244", "2015-09-01", "Ignored", "FR2", goals="x"),
         ],
-        "clubs": clubs if clubs is not None else [
+        "clubs": [
             ["583", "paris-saint-germain", "Paris Saint-Germain", "FR1"], ["1082", "losc-lille", "LOSC Lille", "FR1"],
             ["244", "olympique-marseille", "Olympique Marseille", "FR1"], ["11", "fc-arsenal", "Arsenal FC", "GB1"],
             ["631", "fc-chelsea", "Chelsea FC", "GB1"], ["12", "as-rom", "Associazione Sportiva Roma", "IT1"],
@@ -163,7 +162,6 @@ class PureTest(unittest.TestCase):
 
         def changed(index, column, value):
             rows = fixture()
-            rows["appearances"][index] = list(rows["appearances"][index])
             rows["appearances"][index][APPEARANCES.index(column)] = value
             return rows
 
@@ -318,7 +316,8 @@ class LoadTest(unittest.TestCase):
 
             # A new revision whose games file is not the pinned one: SOURCE_CHANGED, the rows stay.
             before = self.table()
-            changed = files({**fixture(), "games": fixture()["games"][:2]})
+            pristine = fixture()
+            changed = files({**pristine, "games": pristine["games"][:2]})
             with mock.patch.object(tm_history, "FILES", dict(pins(bodies), games="0" * 64)):
                 self.assertEqual(self.run_due(Files(changed), NOW + timedelta(days=24)), {RUN: "SOURCE_CHANGED"})
             self.assertEqual(self.table(), before)
@@ -326,7 +325,6 @@ class LoadTest(unittest.TestCase):
 
             # A malformed file (pinned as it is): INVALID_SOURCE, the rows stay.
             rows = fixture()
-            rows["appearances"][0] = list(rows["appearances"][0])
             rows["appearances"][0][APPEARANCES.index("goals")] = "1.0"
             bad = files(rows)
             with mock.patch.object(tm_history, "FILES", pins(bad)):
@@ -336,7 +334,7 @@ class LoadTest(unittest.TestCase):
             # A league the base does not hold: COMPETITION_UNKNOWN, the rows stay.
             with self.db.transaction(force_rollback=True):
                 x("DELETE FROM core.provider_ids WHERE entity_type = 'competition' AND provider_key = 'l_4WFCIZ'")
-                newer = files({**fixture(), "appearances": fixture()["appearances"][:1]})
+                newer = files({**pristine, "appearances": pristine["appearances"][:1]})
                 with mock.patch.object(tm_history, "FILES", pins(newer)):
                     self.assertEqual(self.run_due(Files(newer), NOW + timedelta(days=40)), {RUN: "COMPETITION_UNKNOWN"})
                 self.assertEqual(x("SELECT count(*) FROM core.league_player_seasons").fetchone()[0], 5)
@@ -344,7 +342,7 @@ class LoadTest(unittest.TestCase):
             # A new revision replaces the five leagues' rows of 2012–2020, and those only: a row of another league stays.
             x("""INSERT INTO core.league_player_seasons(competition_id, season_id, player_key, player_name, club_key, club_name,
                    matches, minutes, goals, assists, yellow_cards, red_cards) VALUES (6, 2015, '1', 'Other', '1', 'Ajax', 1, 90, 0, 0, 0, 0)""")
-            newer = files({**fixture(), "appearances": fixture()["appearances"][:2]})
+            newer = files({**pristine, "appearances": pristine["appearances"][:2]})
             with mock.patch.object(tm_history, "FILES", pins(newer)):
                 self.assertEqual(self.run_due(Files(newer), NOW + timedelta(days=48)), {RUN: "ok"})
             self.assertEqual(self.table(), sorted([

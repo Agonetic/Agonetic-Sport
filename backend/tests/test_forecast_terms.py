@@ -1,7 +1,6 @@
 """A forecast read everywhere as it was published (FAILURE_MODES.md §92): the terms a forecast is written with
 (vega/forecast.py), without a database. Written before the code. The base's cases are in test_models.py."""
 
-from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from math import exp
 from pathlib import Path
@@ -12,6 +11,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vega import forecast
+
+if __package__:
+    from .forecast_fixtures import lineup_base
+else:
+    from forecast_fixtures import lineup_base
 
 MODEL = {"home": (0.26, 0.93), "away": (0.32, 0.91), "rho": -0.03, "matches": 1000}
 AD = {"league_mu": {7: 0.20}, "attack": {1: 0.35, 2: -0.10}, "defense": {1: -0.25, 2: 0.15}, "home_adv": 0.22, "rho": -0.08}
@@ -76,46 +80,16 @@ class PublishedTermsTest(unittest.TestCase):
             (7002, 100, 5, 6, False, "not_started", None, None, True, True, kickoff, False, 10, False),
         ]
 
-        class FakeCopy:
-            def __init__(self, sink): self.sink = sink
-            def __enter__(self): return self
-            def __exit__(self, *exc): return False
-            def write_row(self, row): self.sink.append(row)
-
-        class FakeCursor:
-            def __init__(self, rows=None, sink=None): self._rows = list(rows or []); self._sink = sink
-            def fetchall(self): return list(self._rows)
-            def fetchone(self): return self._rows[0] if self._rows else None
-            def copy(self, sql): self._sink.setdefault(sql, []); return FakeCopy(self._sink[sql])
-
-        class FakeConn:
-            def __init__(self, probable=()): self.copies = {}; self.statements = []; self.probable = probable; self.version = None
-            @contextmanager
-            def transaction(self): yield
-            def cursor(self): return FakeCursor(sink=self.copies)
-            def execute(self, sql, params=None):
-                s = " ".join(sql.split())
-                self.statements.append(s)
-                if "FROM core.matches m JOIN agg.team_elo eh" in s: return FakeCursor(observed)
-                if "th.is_national IS TRUE" in s: return FakeCursor([])
-                if sql is forecast.SEASON:
-                    return FakeCursor(season_rows)
-                if "FROM agg.team_power" in s: return FakeCursor(list(elos.items()))
-                if s == "SELECT now()": return FakeCursor([(now,)])
-                if "FROM agg.lineup_models" in s: return FakeCursor([(45.0,)] if self.probable else [])
-                if "FROM agg.lineup_usuals" in s: return FakeCursor([(1, 10, 20.0)])
-                if "FROM agg.match_probable_lineup_players" in s: return FakeCursor(self.probable)
-                if "INSERT INTO agg.forecast_models" in s:
-                    self.version = params[0]
-                    return FakeCursor([(99,)])
-                return FakeCursor([])
+        def connection(probable=()):
+            return lineup_base(observed, season_rows, list(elos.items()), now, 99,
+                               enabled=bool(probable), usuals=[(1, 10, 20.0)], starters=probable)
 
         fake_identity = types.SimpleNamespace(pairs=lambda _conn: ([],))
         fake_sources = types.SimpleNamespace(identity=fake_identity)
         fake_rounds = types.SimpleNamespace(open_league_matches=lambda _conn, _season, now=None: frozenset())
-        conn = FakeConn()
+        conn = connection()
         # Two more passes with a fit that has a slope: without, then with club 1's probable eleven, worth less than its usual one (273).
-        without, probable = FakeConn(), FakeConn([(7001, 1, player) for player in range(1, 12)])
+        without, probable = connection(), connection([(7001, 1, player) for player in range(1, 12)])
         with patch.object(forecast, "MIN_FIT", 20), \
              patch.dict(sys.modules, {"vega.sources": fake_sources, "vega.sources.identity": fake_identity, "vega.rounds": fake_rounds}):
             self.assertEqual(forecast.refresh(conn, 2026)[0], 2)
@@ -126,7 +100,8 @@ class PublishedTermsTest(unittest.TestCase):
             ad = forecast.fit_attack_defense(
                 [(r[9], r[5], r[6], r[2], r[3], r[4], r[10], r[7], r[8]) for r in observed], as_of=now.date(),
                 ridge=forecast.AD_CLUB_RIDGE, scope="clubs", xg_weight=forecast.AD_XG_WEIGHT)
-        self.assertEqual(conn.version, "forecast-v4")
+        (version,) = [params[0] for sql, params in conn.statements if "INSERT INTO agg.forecast_models" in sql]
+        self.assertEqual(version, "forecast-v4")
         (sql, staged), = [(sql, rows) for sql, rows in conn.copies.items() if "_mf_stage" in sql]
         self.assertIn("model_id, rho, home_scale, away_scale", " ".join(sql.split()))
         rows = {row[0]: row for row in staged}

@@ -94,9 +94,6 @@ class ReadAheadTest(unittest.TestCase):
     def setUp(self):
         from test_worker import AWAY, HOME, PLAYER, details, match
         from vega import planner
-        from vega.pitchapi import DbPacer, PitchClient
-        from vega.store import Store
-        from vega.worker import Worker
 
         self.db = fresh(DSN)
         self.addCleanup(self.db.close)
@@ -113,14 +110,22 @@ class ReadAheadTest(unittest.TestCase):
         self.api.routes["/players/" + PLAYER["id"]] = PLAYER
         day = self.kickoff.date().isoformat()
         self.api.routes["/date/" + day] = {"date": day, "matches": [dict(m, status="in_play") for m in self.matches.values()]}
-        # 0.5 s, the pace of one call at a time, is too long for a test: 0.2 s here.
-        self.client = PitchClient("pk_test_synthetic", interval=0.2, transport=self.api, pacer=DbPacer(self.db))
-        self.worker = Worker(Store(self.db), self.client, lanes=("score", "details"), ahead_interval=0.05)
+        self.worker = self._worker(self.db)
+        self.client = self.worker.client
         self.worker._step = 2  # as after good answers; it begins at 0 (test_it_begins_at_the_usual_pace...)
         planner.enqueue(self.db, "score", "calendar", target_date=self.kickoff.date())
         self.quiet(self.worker.step)
         self.db.execute("DELETE FROM ops.fetch_jobs")
         self.api.asked.clear()
+
+    def _worker(self, db):
+        from vega.pitchapi import DbPacer, PitchClient
+        from vega.store import Store
+        from vega.worker import Worker
+
+        # 0.5 s, the pace of one call at a time, is too long for a test: 0.2 s here.
+        client = PitchClient("pk_test_synthetic", interval=0.2, transport=self.api, pacer=DbPacer(db))
+        return Worker(Store(db), client, lanes=("score", "details"), ahead_interval=0.05)
 
     def quiet(self, call, *args, **kwargs):
         with contextlib.redirect_stdout(io.StringIO()) as self.log:
@@ -485,10 +490,6 @@ class ReadAheadTest(unittest.TestCase):
         self.assertEqual((self.states(), len(self.asked()), len(set(self.asked()))), ({"done": 18}, 18, 18))
 
     def test_a_refusal_brings_back_the_usual_pace_for_hours_and_a_restart_does_not_forget_it(self):
-        from vega.pitchapi import DbPacer, PitchClient
-        from vega.store import Store
-        from vega.worker import Worker
-
         self.queue("events", "lineups", "player_stats")
         bad = f"/matches/{self.keys[0]}/lineups"
         self.api.wrong = {bad: [lambda: (429, {"Retry-After": "1"}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}')]}
@@ -504,8 +505,7 @@ class ReadAheadTest(unittest.TestCase):
         self.assertLess(self.db.execute("SELECT extract(epoch FROM slowed_until - now())::float FROM ops.rate_bucket WHERE bucket = 'pitchapi'").fetchone()[0], 61)
         self.db.execute("DELETE FROM ops.rate_bucket WHERE bucket = 'pitchapi'")
         self.api.most = 0
-        self.worker = Worker(Store(self.db), PitchClient("pk_test_synthetic", interval=0.2, transport=self.api, pacer=DbPacer(self.db)),
-                             lanes=("score", "details"), ahead_interval=0.05)
+        self.worker = self._worker(self.db)
         self.queue("momentum", "team_stats")
         self.drain()
         self.assertEqual((self.api.most, self.pace(), self.states()), (1, [("1", "300", "switched_off")], {"done": 15}))
@@ -806,15 +806,12 @@ class ReadAheadTest(unittest.TestCase):
         self.assertEqual(self.states(), {"done": 2})
 
     def test_two_workers_share_the_queue_and_the_pace(self):
-        from vega.pitchapi import DbPacer, PitchClient
-        from vega.store import Store, connect_local
-        from vega.worker import Worker
+        from vega.store import connect_local
 
         self.queue("events", "lineups", "player_stats", "shots", "momentum", "team_stats")
         other = connect_local(DSN)
         self.addCleanup(other.close)
-        second = Worker(Store(other), PitchClient("pk_test_synthetic", interval=0.2, transport=self.api, pacer=DbPacer(other)),
-                        lanes=("score", "details"), ahead_interval=0.05)
+        second = self._worker(other)
         second._step = 2
         thread = threading.Thread(target=lambda: [None for _ in iter(second.step, False)])
         with contextlib.redirect_stdout(io.StringIO()):

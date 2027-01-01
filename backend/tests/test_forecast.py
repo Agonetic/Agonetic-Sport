@@ -12,7 +12,10 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vega import forecast
-from test_level import poisson_draw
+if __package__:
+    from .score_draws import poisson_draw
+else:
+    from score_draws import poisson_draw
 
 MODEL = {"home": (0.26, 0.93), "away": (0.32, 0.91), "rho": -0.03, "matches": 1000}
 
@@ -109,18 +112,12 @@ class ForecastTest(unittest.TestCase):
 
         rng = random.Random(5)
 
-        def drawn(mean):
-            limit, k, p = exp(-mean), 0, rng.random()
-            while p > limit:
-                k += 1
-                p *= rng.random()
-            return k
-
         cases = []
         for _ in range(8000):
             d, xg, luck = rng.uniform(-0.6, 0.6), rng.gauss(0, 0.8), rng.gauss(0, 0.65)
             x = d + 0.07 * xg - 0.05 * luck
-            cases.append((d, xg, luck, drawn(exp(MODEL["home"][0] + MODEL["home"][1] * x)), drawn(exp(MODEL["away"][0] - MODEL["away"][1] * x))))
+            cases.append((d, xg, luck, poisson_draw(rng, exp(MODEL["home"][0] + MODEL["home"][1] * x)),
+                          poisson_draw(rng, exp(MODEL["away"][0] - MODEL["away"][1] * x))))
         found = forecast.fit_form(cases, MODEL)
         self.assertAlmostEqual(found[0], 0.07, delta=0.025)
         self.assertAlmostEqual(found[1], -0.05, delta=0.03)

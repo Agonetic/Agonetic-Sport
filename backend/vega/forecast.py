@@ -1973,6 +1973,13 @@ ON CONFLICT (match_id) DO UPDATE SET season_id = EXCLUDED.season_id, home_win = 
 TERMS_GONE = """DELETE FROM agg.match_forecast_terms t
 WHERE NOT EXISTS (SELECT 1 FROM agg.match_forecasts f WHERE f.match_id = t.match_id AND f.model_id = t.model_id)"""
 
+# A removed or merged fixture can leave a forecast behind in any season (PN-78).
+ORPHAN_FORECASTS = """DELETE FROM agg.match_forecasts mf
+WHERE NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.id = mf.match_id)"""
+UNUSED_MODELS = """DELETE FROM agg.forecast_models f
+WHERE NOT EXISTS (SELECT 1 FROM agg.match_forecasts m WHERE m.model_id = f.id)
+  AND NOT EXISTS (SELECT 1 FROM agg.season_projections s WHERE s.model_id = f.id)"""
+
 LOG_EDITIONS = LOG.replace(
     "WHERE f.season_id = %s AND k.at > clock.at AND k.at <= %s",
     "WHERE f.season_id = %s AND m.competition_season_id = ANY(%s) AND k.at > clock.at AND k.at <= %s",
@@ -2213,12 +2220,7 @@ def refresh(conn, season, *, editions=None):
     with conn.transaction():
         if edition_list is None:
             conn.execute("DELETE FROM agg.match_forecasts WHERE season_id = %s", (season,))
-            # PN-78 / Residual #6: globally prune orphan agg.match_forecasts across all seasons so deleted/merged
-            # fixtures never leak through api.match_forecasts.
-            conn.execute(
-                """DELETE FROM agg.match_forecasts mf
-                   WHERE NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.id = mf.match_id)"""
-            )
+            conn.execute(ORPHAN_FORECASTS)
             conn.execute("DELETE FROM agg.season_projections WHERE season_id = %s", (season,))
         else:
             conn.execute(
@@ -2229,21 +2231,14 @@ def refresh(conn, season, *, editions=None):
                      AND m.competition_season_id = ANY(%s)""",
                 (season, edition_list),
             )
-            conn.execute(
-                """DELETE FROM agg.match_forecasts mf
-                   WHERE NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.id = mf.match_id)"""
-            )
+            conn.execute(ORPHAN_FORECASTS)
             conn.execute(
                 "DELETE FROM agg.season_projections WHERE season_id = %s AND competition_season_id = ANY(%s)",
                 (season, edition_list),
             )
         if not model:
             conn.execute(TERMS_GONE)
-            conn.execute(
-                """DELETE FROM agg.forecast_models f
-                   WHERE NOT EXISTS (SELECT 1 FROM agg.match_forecasts m WHERE m.model_id = f.id)
-                     AND NOT EXISTS (SELECT 1 FROM agg.season_projections s WHERE s.model_id = f.id)"""
-            )
+            conn.execute(UNUSED_MODELS)
             return 0, 0
         fit_dependents_again(conn, model)
         run = conn.execute(
@@ -2317,9 +2312,5 @@ def refresh(conn, season, *, editions=None):
         else:
             conn.execute(LOG_EDITIONS, (season, edition_list, now + FORM_HORIZON))
         _publish_projections(conn, season, run, leagues)
-        # The models no forecast names any more go with what they forecast.
-        conn.execute(
-            """DELETE FROM agg.forecast_models f WHERE NOT EXISTS (SELECT 1 FROM agg.match_forecasts m WHERE m.model_id = f.id)
-                 AND NOT EXISTS (SELECT 1 FROM agg.season_projections s WHERE s.model_id = f.id)"""
-        )
+        conn.execute(UNUSED_MODELS)
     return len(forecasts), len(leagues)

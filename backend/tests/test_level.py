@@ -10,20 +10,15 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vega import level, power
+if __package__:
+    from .score_draws import poisson_draw
+else:
+    from score_draws import poisson_draw
 
 CF, AM, WG, WM = level.CENTRE_FORWARD, level.ATTACKING_MIDFIELDER, level.WINGER, level.WIDE_MIDFIELDER
 CM, DM, FB, CB, GK = level.CENTRAL_MIDFIELDER, level.DEFENSIVE_MIDFIELDER, level.FULL_BACK, level.CENTRE_BACK, level.GOALKEEPER
 NB = len(level.BLOCKS)
 DEFENCE = level.BLOCKS.index("defence")
-
-
-def poisson_draw(rng, mean):
-    limit, k, p = exp(-mean), 0, 1.0
-    while True:
-        p *= rng.random()
-        if p <= limit:
-            return k
-        k += 1
 
 
 def cell(minutes, sums=None, *, keeper=None):

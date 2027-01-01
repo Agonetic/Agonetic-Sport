@@ -7627,51 +7627,33 @@ def _drain_fixture_agg_pending(conn, agg_target, summary: dict) -> int:
             for d_mid, c_mid, sid in grades:
                 if "player_match_grades" in agg_existing_tables:
                     canon_fz_wins = (d_mid, c_mid, sid) in resolved_canon_wins
-                    if canon_fz_wins:
-                        # PN-69: Canonical c_mid's published first_z wins (coalescing NULLs only and deleting d_mid duplicates).
-                        agg_target.execute(
-                            """UPDATE agg.player_match_grades c
-                               SET first_z = coalesce(c.first_z, d.first_z),
-                                   graded_at = CASE
-                                     WHEN c.first_z IS NULL OR d.first_z IS NULL OR c.first_z = d.first_z
-                                       THEN least(c.graded_at, d.graded_at)
-                                     ELSE c.graded_at
-                                   END
-                               FROM agg.player_match_grades d
-                               WHERE c.season_id = %s AND c.match_id = %s
-                                 AND d.season_id = %s AND d.match_id = %s
-                                 AND d.player_id = c.player_id""",
-                            (sid, c_mid, sid, d_mid),
-                        )
-                        agg_target.execute(
-                            """DELETE FROM agg.player_match_grades d
-                               USING agg.player_match_grades c
-                               WHERE d.season_id = %s AND d.match_id = %s
-                                 AND c.season_id = %s AND c.match_id = %s
-                                 AND c.player_id = d.player_id""",
-                            (sid, d_mid, sid, c_mid),
-                        )
-                    else:
-                        agg_target.execute(
-                            """UPDATE agg.player_match_grades c
-                               SET first_z = coalesce(c.first_z, d.first_z),
-                                   graded_at = least(c.graded_at, d.graded_at)
-                               FROM agg.player_match_grades d
-                               WHERE c.season_id = %s AND c.match_id = %s
-                                 AND d.season_id = %s AND d.match_id = %s
-                                 AND d.player_id = c.player_id
-                                 AND (c.first_z IS NULL OR d.first_z IS NULL OR c.first_z = d.first_z)""",
-                            (sid, c_mid, sid, d_mid),
-                        )
-                        agg_target.execute(
-                            """DELETE FROM agg.player_match_grades d
-                               USING agg.player_match_grades c
-                               WHERE d.season_id = %s AND d.match_id = %s
-                                 AND c.season_id = %s AND c.match_id = %s
-                                 AND c.player_id = d.player_id
-                                 AND (c.first_z IS NULL OR d.first_z IS NULL OR c.first_z = d.first_z)""",
-                            (sid, d_mid, sid, c_mid),
-                        )
+                    # PN-69 permits the survivor to keep a different published grade.
+                    # Otherwise leave that conflict intact for review.
+                    pair = (sid, c_mid, sid, d_mid, canon_fz_wins)
+                    agg_target.execute(
+                        """UPDATE agg.player_match_grades c
+                           SET first_z = coalesce(c.first_z, d.first_z),
+                               graded_at = CASE
+                                 WHEN c.first_z IS NULL OR d.first_z IS NULL OR c.first_z = d.first_z
+                                   THEN least(c.graded_at, d.graded_at)
+                                 ELSE c.graded_at
+                               END
+                           FROM agg.player_match_grades d
+                           WHERE c.season_id = %s AND c.match_id = %s
+                             AND d.season_id = %s AND d.match_id = %s
+                             AND d.player_id = c.player_id
+                             AND (%s OR c.first_z IS NULL OR d.first_z IS NULL OR c.first_z = d.first_z)""",
+                        pair,
+                    )
+                    agg_target.execute(
+                        """DELETE FROM agg.player_match_grades d
+                           USING agg.player_match_grades c
+                           WHERE c.season_id = %s AND c.match_id = %s
+                             AND d.season_id = %s AND d.match_id = %s
+                             AND d.player_id = c.player_id
+                             AND (%s OR c.first_z IS NULL OR d.first_z IS NULL OR c.first_z = d.first_z)""",
+                        pair,
+                    )
                     agg_target.execute(
                         """UPDATE agg.player_match_grades d
                            SET match_id = %s
@@ -7709,39 +7691,24 @@ def _drain_fixture_agg_pending(conn, agg_target, summary: dict) -> int:
                     ).fetchall():
                         chunk_rt_conf.append((d_mid, c_mid, str(rem_rk), int(rem_pid)))
                 if "league_round_matches" in agg_existing_tables:
-                    if "league_rounds" in agg_existing_tables:
-                        agg_target.execute(
-                            """INSERT INTO agg.league_round_matches(competition_season_id, round_key, match_id)
-                               SELECT d.competition_season_id, d.round_key, %s
-                               FROM agg.league_round_matches d
-                               JOIN agg.league_rounds lr
-                                 ON lr.competition_season_id = d.competition_season_id
-                                AND lr.round_key = d.round_key
-                               JOIN core.matches cm ON cm.id = %s
-                               WHERE d.match_id = %s
-                                 AND (lr.round_id IS NULL OR lr.round_id = cm.round_id)
-                                 AND NOT EXISTS (
-                                   SELECT 1 FROM agg.league_round_matches x
-                                   WHERE x.competition_season_id = d.competition_season_id
-                                     AND x.match_id = %s
-                                 )
-                               ON CONFLICT DO NOTHING""",
-                            (c_mid, c_mid, d_mid, c_mid),
-                        )
-                    else:
-                        agg_target.execute(
-                            """INSERT INTO agg.league_round_matches(competition_season_id, round_key, match_id)
-                               SELECT d.competition_season_id, d.round_key, %s
-                               FROM agg.league_round_matches d
-                               WHERE d.match_id = %s
-                                 AND NOT EXISTS (
-                                   SELECT 1 FROM agg.league_round_matches x
-                                   WHERE x.competition_season_id = d.competition_season_id
-                                     AND x.match_id = %s
-                                 )
-                               ON CONFLICT DO NOTHING""",
-                            (c_mid, d_mid, c_mid),
-                        )
+                    agg_target.execute(
+                        """INSERT INTO agg.league_round_matches(competition_season_id, round_key, match_id)
+                           SELECT d.competition_season_id, d.round_key, %s
+                           FROM agg.league_round_matches d
+                           JOIN agg.league_rounds lr
+                             ON lr.competition_season_id = d.competition_season_id
+                            AND lr.round_key = d.round_key
+                           JOIN core.matches cm ON cm.id = %s
+                           WHERE d.match_id = %s
+                             AND (lr.round_id IS NULL OR lr.round_id = cm.round_id)
+                             AND NOT EXISTS (
+                               SELECT 1 FROM agg.league_round_matches x
+                               WHERE x.competition_season_id = d.competition_season_id
+                                 AND x.match_id = %s
+                             )
+                           ON CONFLICT DO NOTHING""",
+                        (c_mid, c_mid, d_mid, c_mid),
+                    )
                     agg_target.execute(
                         "DELETE FROM agg.league_round_matches WHERE match_id = %s",
                         (d_mid,),
@@ -7762,45 +7729,24 @@ def _drain_fixture_agg_pending(conn, agg_target, summary: dict) -> int:
                 continue
             tbl_id = sql.Identifier(tbl)
             pk_cols = agg_pks.get(tbl)
-            if tbl in agg_tables_with_season:
-                for sm_chunk in _agg_chunked(dup_sid_mid, 200):
-                    c_sids = [x[0] for x in sm_chunk]
-                    c_mids = [x[1] for x in sm_chunk]
+            seasonal = tbl in agg_tables_with_season
+            where = sql.SQL(
+                "(a.season_id, a.match_id) IN (SELECT * FROM unnest(%s::smallint[], %s::integer[]))"
+                if seasonal else "a.match_id = ANY(%s)"
+            )
+            for chunk in _agg_chunked(dup_sid_mid if seasonal else dup_mids, 200):
+                params = ([s for s, _ in chunk], [m for _, m in chunk]) if seasonal else (chunk,)
 
-                    def _do_del_sm(t_id=tbl_id, pk=pk_cols, s_=c_sids, m_=c_mids):
-                        return _delete_agg_pk_ordered(
-                            agg_target,
-                            sql.Identifier("agg"),
-                            t_id,
-                            "a",
-                            pk,
-                            sql.SQL("(a.season_id, a.match_id) IN (SELECT * FROM unnest(%s::smallint[], %s::integer[]))"),
-                            (s_, m_),
-                        )
+                def delete_chunk(table=tbl_id, pk=pk_cols, condition=where, values=params):
+                    return _delete_agg_pk_ordered(
+                        agg_target, sql.Identifier("agg"), table, "a", pk, condition, values,
+                    )
 
-                    ok, cnt = _run_agg_tx_with_retry(agg_target, _do_del_sm, label=f"fixture_agg_del:{tbl}")
-                    if not ok:
-                        all_chunks_ok = False
-                        break
-                    summary["agg_rows_deleted"] += int(cnt or 0)
-            else:
-                for m_chunk in _agg_chunked(dup_mids, 200):
-                    def _do_del_m(t_id=tbl_id, pk=pk_cols, m_=m_chunk):
-                        return _delete_agg_pk_ordered(
-                            agg_target,
-                            sql.Identifier("agg"),
-                            t_id,
-                            "a",
-                            pk,
-                            sql.SQL("a.match_id = ANY(%s)"),
-                            (m_,),
-                        )
-
-                    ok, cnt = _run_agg_tx_with_retry(agg_target, _do_del_m, label=f"fixture_agg_del:{tbl}")
-                    if not ok:
-                        all_chunks_ok = False
-                        break
-                    summary["agg_rows_deleted"] += int(cnt or 0)
+                ok, cnt = _run_agg_tx_with_retry(agg_target, delete_chunk, label=f"fixture_agg_del:{tbl}")
+                if not ok:
+                    all_chunks_ok = False
+                    break
+                summary["agg_rows_deleted"] += int(cnt or 0)
             if not all_chunks_ok:
                 break
 

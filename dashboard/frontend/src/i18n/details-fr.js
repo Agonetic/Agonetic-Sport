@@ -610,7 +610,7 @@ const detailsFr = {
   "match.preview.over25": "Plus de 2,5 buts",
   "match.preview.bothScore": "Les deux marquent",
   "match.preview.teamStrength": "Force des deux équipes",
-  "match.preview.last10Xg": "10 derniers matchs (xG)",
+  "match.preview.last10Xg": "5–10 derniers matchs avec xG des deux équipes",
   "match.preview.confirmedLineups": "Compositions confirmées",
   "match.preview.probableEleven": "Onze probable",
   "match.preview.viewAria": "Vue du pronostic",
@@ -627,7 +627,7 @@ const detailsFr = {
   "match.preview.stakesShort": "Enjeu",
   "match.preview.forecastSr": "Pronostic",
   "match.preview.withLineups": "Avec les compositions",
-  "match.preview.withoutLineups": "Sans les compositions",
+  "match.preview.withoutLineups": "Sans les compositions confirmées",
   "match.preview.readByModel": "Lu par le modèle",
   "match.preview.scoreGridAria": "Probabilité de chaque score",
   "match.preview.scoreGridCorner": "{home} en lignes, {away} en colonnes",
@@ -2292,7 +2292,7 @@ const detailsFr = {
   "player.swap.ofClub": " de {club}",
   "player.swap.lineTitle": "{inName} à la place de {outName}",
   "player.swap.reasonGk":
-    "Pas d’estimation pour un gardien : l’effet d’un changement de gardien sur les résultats n’a pas pu être mesuré.",
+    "Cette estimation exige des mesures pour les deux gardiens.",
   "player.swap.reasonRole":
     "Pas d’estimation : au classement, {inName} est {inPos} et {outName} {outPos}.",
   "player.swap.reasonMinutes":
@@ -3529,8 +3529,7 @@ const detailsFr = {
   "analysis.preview.sim": "Et si un titulaire probable manquait ?",
   "analysis.preview.simConfirmed": "Et si un titulaire manquait ?",
   "analysis.preview.reset": "Rétablir",
-  "analysis.preview.noSub":
-    "Aucun remplaçant du même poste n’a assez joué pour une estimation",
+  "analysis.preview.noSub": "Pas d’estimation disponible pour ce remplacement",
   "analysis.preview.why": "{club} : d’où viennent ses {share}",
   "analysis.preview.step.even": "Deux équipes égales, terrain neutre",
   "analysis.preview.step.level": "Elo : {own} contre {other}",
@@ -3541,7 +3540,8 @@ const detailsFr = {
   "analysis.preview.costs": "Les absences les plus coûteuses",
   "analysis.preview.costsNote":
     "Points de chances de victoire perdus avec le meilleur remplaçant du même poste.",
-  "analysis.preview.noCost": "Aucune absence ne ferait baisser ses chances",
+  "analysis.preview.noCost":
+    "Aucune des absences évaluées ne réduit ses chances",
   "analysis.preview.findLevel":
     "pour {club} : le poids de l’écart d’Elo dans le pronostic",
   "analysis.preview.findAbsence":

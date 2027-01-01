@@ -32,6 +32,8 @@ class EventEvidence(CupFilesCase):
         self.sync(events=events, raw=[*raw, other])
         for mid in mids.values():
             self.assertEqual(self.scores(mid), ((1, 1),) * 3)
+        self.assertIsNone(self.db.execute("SELECT computed_extra_time FROM core.matches WHERE id=%s",
+                                         (mids["given"],)).fetchone()[0])
         removed = [(k, eid, 84 if k == "pass" else 43, *rest) for k, eid, _, *rest in raw]
         self.sync(raw=[*removed, other])
         for key, mid in mids.items():

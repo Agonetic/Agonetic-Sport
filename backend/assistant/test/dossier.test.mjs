@@ -24,14 +24,52 @@ test("D1: the figures of a match, for the page and for the model, are the same",
   assert.deepEqual(home.table, { place: 9, deserved: 3, expectedPoints: 23.7, clubs: 18, points: 21, played: 14 });
   assert.equal(home.form.length, 6);
   assert.deepEqual([home.form[0].date, home.form.every((r) => r.result === "win" && r.for === 2 && r.against === 1 && r.xgFor === 1.4)], ["2026-12-06", true]);
-  // Five matches: 20 shots of ours, 5 of them scored, 10 conceded. The shootout's fifteen are nowhere.
-  assert.deepEqual([home.shots.matches.length, home.shots.perMatch, home.shots.goals, home.shots.xg, home.shots.taken.length, home.shots.players], [5, 4, 5, 4, 20, ["Buteur 29"]]);
-  assert.deepEqual([home.shots.against.perMatch, home.shots.against.goals, home.shots.inBox], [2, 5, 75]);
+  // The six matches of the form: 24 shots of ours, 12 of them scored, 12 conceded. The shootouts' thirty are nowhere.
+  assert.deepEqual([home.shots.matches.length, home.shots.perMatch, home.shots.goals, home.shots.xg, home.shots.taken.length, home.shots.players], [6, 4, 12, 4.8, 24, ["Buteur 29"]]);
+  assert.deepEqual([home.shots.against.perMatch, home.shots.against.goals, home.shots.inBox], [2, 6, 75]);
   assert.deepEqual(content.meetings, { played: 1, home: 1, draws: 0, away: 0, last: [{ match: "m_met001", date: "2026-02-20", competition: "Ligue 1", homeId: "t_homeA1", homeName: "Stade Brestois 29", awayName: "Olympique de Marseille", home: 2, away: 0 }] });
   assert.deepEqual([told.domicile.nom, told.exterieur.nom], ["Brest", "Marseille"]);
   // A cup played on neutral ground is said by its name: nothing tells where a meeting was played.
   assert.deepEqual(told.confrontations, { matchs: 1, victoires: { Brest: 1, Marseille: 0 }, nuls: 0, dernieres: [{ date: "2026-02-20", competition: "Ligue 1", rencontre: "Brest 2-0 Marseille" }] });
-  assert.deepEqual([told.domicile.tirs.tirs_par_match, told.domicile.forme.points, told.exterieur.forme.xg_total_de_ces_matchs], [4, 18, 13.2]);
+  assert.deepEqual([told.domicile.tirs.tirs_par_match, told.domicile.forme.points, told.domicile.tirs.xg_total], [4, 18, 4.8]);
+  assert.ok(Object.keys(told.domicile.forme).every((key) => !key.includes("xg"))); // One total of xG, the shots'.
+});
+
+test("D14: the shots are those of the matches of the form, each with its goals", async () => {
+  const of = (content) => content.sides.home;
+  const goalsOf = (form) => form.reduce((total, r) => total + r.for, 0);
+  const shotsOf = async (id) => (await readerOf(missing).read(`/api/matches/${id}/shots`));
+  const [last, before] = of((await factsWith()).content).form.map((r) => r.match);
+  // An own goal has no xG and is nobody's shot: its match still counts, and the goal is in the score alone.
+  const own = await shotsOf(last);
+  own.data.periods[0].shots[1] = { ...own.data.periods[0].shots[1], team_id: "t_otherC", event_type: "OwnGoal", is_own_goal: true, expected_goals: null };
+  const withOwn = of((await factsWith({ [`/api/matches/${last}/shots`]: own })).content);
+  assert.deepEqual([withOwn.shots.matches.length, withOwn.shots.goals, goalsOf(withOwn.form), withOwn.shots.against.goals], [6, 11, 12, 6]);
+  // A cup match without the club's xG: its shots have it, and the form says what the shots do.
+  const club = answersOf()["/api/read/club"];
+  const unsaid = (q) => {
+    const answer = club(q);
+    answer.data.matches = answer.data.matches.map((m) => (m.id === last ? { ...m, home: { ...m.home, xg: null }, away: { ...m.away, xg: null } } : m));
+    return answer;
+  };
+  const withCup = await factsWith({ "/api/read/club": unsaid });
+  assert.deepEqual(of(withCup.content).form.map((r) => [r.xgFor, r.xgAgainst]), [[0.8, 0.5], ...Array(5).fill([1.4, 0.8])]);
+  assert.deepEqual([withCup.told.domicile.forme.derniers_matchs[0].xg, withCup.told.domicile.forme.derniers_matchs[0].xg_contre], [0.8, 0.5]);
+  // A goal is missing among the shots (the source has none of an extra time), or a shot has no xG: that match is left out.
+  const short = await shotsOf(before);
+  short.data.periods[1].shots = [];
+  const unmeasured = await shotsOf(last);
+  delete unmeasured.data.periods[0].shots[0].expected_goals;
+  const without = of((await factsWith({ "/api/read/club": unsaid, [`/api/matches/${before}/shots`]: short, [`/api/matches/${last}/shots`]: unmeasured })).content);
+  assert.deepEqual([without.shots.matches.length, without.shots.goals, without.shots.matches.some((m) => [last, before].includes(m.match))], [4, 8, false]);
+  assert.deepEqual([without.form[0].xgFor ?? null, without.form[1].xgFor], [null, 1.4]);
+});
+
+test("D15: a competition goes by its own name where the source's is misspelt", async () => {
+  const answers = answersOf()["/api/fixtures"];
+  answers.data.matches[0].league = { id: "l_tro001", name: "Trophee Champions" };
+  const { content, told } = await factsWith({ "/api/fixtures": answers });
+  assert.deepEqual([content.meetings.last[0].competition, told.confrontations.dernieres[0].competition, content.match.competition.name], ["Trophée des champions", "Trophée des champions", "Ligue 1"]);
 });
 
 test("D2: who is absent is in neither, and no absent player is a key player", async () => {
@@ -70,7 +108,7 @@ const GOOD = {
   chapeau: "Brest est 9e avec 21 points, et serait 3e selon ses occasions. Marseille est 2e avec 26 points.",
   prevision: PART("Marseille part devant, de peu", "Marseille gagne dans 40 % des cas, Brest dans 34 %."),
   forme: PART("Deux séries parfaites", "Les deux équipes restent sur 6 victoires en 6 matchs."),
-  tirs: PART("Brest tire de près", "Sur ses 5 derniers matchs, Brest prend 75 % de ses tirs dans la surface."),
+  tirs: PART("Brest tire de près", "Sur ses 6 derniers matchs, Brest prend 75 % de ses tirs dans la surface."),
   joueurs: PART("Deux buteurs à suivre", "Buteur 29 a 30 % de chances de marquer."),
 };
 

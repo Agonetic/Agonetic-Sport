@@ -361,6 +361,9 @@ class PureTest(unittest.TestCase):
         self.assertEqual(re.findall(r'key: "([a-z-]+)"', archives), list(cups.NATIONAL_CUP_ARCHIVES))
 
     def test_player_facts_read_one_person_per_name(self):
+        for value in ("NaN", "1e309"):
+            with self.subTest(value=value):
+                self.assertIsNone(player_facts.people([person("Q20", ["A Player"], height=value)])["Q20"][2])
         found = player_facts.people([
             person("Q1", ["Jean Dupont", "Dupont, Jean"], "2000-03-04", height=1.82),
             person("Q2", ["Rodri"], "1996-06-22", height=191, unit="Q174728"),
@@ -1086,6 +1089,54 @@ class UefaTest(unittest.TestCase):
             self.assertEqual(x(read).fetchall(), [(47, True), (48, True)])
         finally:
             wikidata.bridge = original
+
+    def test_wikidata_player_failures_leave_the_next_club_due_and_keep_the_error(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("DELETE FROM ops.source_runs WHERE source='wikidata' AND scope='players'")
+            x("UPDATE core.teams SET wikidata_players_at=%s", (NOW,))
+            x("INSERT INTO core.teams(id, name) SELECT i, 'Team ' || i FROM generate_series(81001, 81021) i")
+            x("""INSERT INTO core.provider_ids(entity_type, provider, entity_id, provider_key)
+                 SELECT 'team', 'wikidata', id, 'Q' || id FROM core.teams WHERE id BETWEEN 81001 AND 81021""")
+            asked = []
+
+            def get(url, headers):
+                club = re.search(r"ps:P54 wd:(Q\d+)", parse_qs(urlparse(url).query)["query"][0]).group(1)
+                asked.append(club)
+                if club != "Q81021":
+                    raise SourceError("TRANSPORT_ERROR")
+                return {"results": {"bindings": []}}
+
+            def run(hour):
+                return sources.run_due(self.db, get, NOW + timedelta(hours=hour), names={"wikidata"},
+                                       scopes={"players": timedelta(hours=1)})[("wikidata", "players")]
+
+            self.assertEqual(run(0), "TRANSPORT_ERROR")
+            self.assertEqual(x("SELECT status, error_code FROM ops.source_runs WHERE source='wikidata' AND scope='players'").fetchone(),
+                             ("error", "TRANSPORT_ERROR"))
+            self.assertEqual(len(asked), 20)
+            asked.clear()
+            self.assertEqual(run(1), "ok")
+            self.assertEqual(asked, ["Q81021"])
+            self.assertEqual(run(25), "TRANSPORT_ERROR")
+            self.assertEqual(len(asked), 21)
+
+    def test_a_malformed_player_answer_is_retried_but_a_valid_empty_list_is_complete(self):
+        x = self.db.execute
+        for answer in (None, {}, {"results": {"bindings": None}}, {"results": {"bindings": [None]}},
+                       {"results": {"bindings": [{"p": {"value": 12}}]}}):
+            with self.subTest(answer=answer), self.db.transaction(force_rollback=True):
+                x("DELETE FROM ops.source_runs WHERE source='wikidata' AND scope='players'")
+                x("UPDATE core.teams SET wikidata_players_at=%s", (NOW,))
+                x("INSERT INTO core.teams(id, name) VALUES (81001, 'Missing'), (81002, 'Empty')")
+                x("""INSERT INTO core.provider_ids(entity_type, provider, entity_id, provider_key)
+                     VALUES ('team','wikidata',81001,'Q81001'), ('team','wikidata',81002,'Q81002')""")
+                pages = iter((answer, {"results": {"bindings": []}}))
+                result = sources.run_due(self.db, lambda *a, **k: next(pages), NOW, names={"wikidata"},
+                                         scopes={"players": timedelta(hours=1)})
+                self.assertEqual(result, {("wikidata", "players"): "ok"})
+                stamps = dict(x("SELECT id, wikidata_players_at FROM core.teams WHERE id IN (81001,81002)"))
+                self.assertEqual(stamps, {81001: NOW - player_facts.PERIOD + player_facts.RETRY, 81002: NOW})
 
     def test_wikidata_players_are_linked_inside_their_club(self):
         from vega.store import Store

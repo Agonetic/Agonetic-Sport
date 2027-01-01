@@ -93,7 +93,7 @@ async function imageComponent(
         return transport.imagePermit(options);
       },
     },
-    "./Media.module.css": {
+    "./UI.module.css": {
       __esModule: true,
       default: {
         media: "media",

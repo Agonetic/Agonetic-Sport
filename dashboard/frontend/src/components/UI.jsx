@@ -6,7 +6,7 @@ import DirectMediaImage from "./DirectMediaImage.jsx";
 import { directMediaCopy } from "../services/resolved-media.js";
 import { dialogOpener } from "../services/dialog-opener.js";
 import { useHydrated } from "../hooks/useStaticRender.js";
-import mediaStyles from "./Media.module.css";
+import mediaStyles from "./UI.module.css";
 import React, { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeServiceError } from "../i18n/domain.js";

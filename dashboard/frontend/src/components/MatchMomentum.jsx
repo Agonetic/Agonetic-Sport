@@ -11,7 +11,7 @@ import { momentumPanels } from "../services/match-momentum.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizePeriodLabel } from "../i18n/details-client.js";
 import s from "./MatchMomentum.module.css";
-import tip from "./HoverCard.module.css";
+import tip from "./UI.module.css";
 
 const HOME = "var(--momentum-home)",
   AWAY = "var(--momentum-away)";

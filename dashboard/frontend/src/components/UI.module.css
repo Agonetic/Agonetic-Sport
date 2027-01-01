@@ -1,3 +1,35 @@
+/* Shared media and chart tooltips belong to the first screen. Keeping
+   them together avoids pulling in styles from match and player tabs. */
+.media {
+  display: inline-grid;
+  place-items: center;
+  position: relative;
+}
+.fallback,
+.imagePending,
+.imageReady {
+  grid-area: 1 / 1;
+}
+.imagePending {
+  opacity: 0;
+}
+.imageReady {
+  opacity: 1;
+}
+/* `afterCode="phone"` (UI.jsx): without a box, a lazy image is not asked for. The page's code takes the class away. A
+   browser that knows nothing of « scripting » asks for the image at once. */
+@media (max-width: 480px) and (scripting: enabled) {
+  .later.later img {
+    display: none;
+  }
+}
+
+.empty.empty {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
 .hoverable {
   cursor: default;
   outline: none;

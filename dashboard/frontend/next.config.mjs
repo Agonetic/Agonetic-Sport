@@ -205,7 +205,7 @@ const config = {
     // the match tabs off the home page (home-delivery.e2e.mjs).
     cssChunking: {
       type: "graph",
-      requestCost: 600_000,
+      requestCost: 1_000_000,
       weightDistribution: 1,
     },
     // Balance entry requests and shared chunks against the site-wide gzip

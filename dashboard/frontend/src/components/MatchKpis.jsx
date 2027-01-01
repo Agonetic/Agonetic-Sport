@@ -23,7 +23,7 @@ import {
   localizePeriodLabel,
 } from "../i18n/details-client.js";
 import s from "./MatchTabs.module.css";
-import tip from "./HoverCard.module.css";
+import tip from "./UI.module.css";
 
 const HALVES = [
   ["FirstHalf", "1re mi-temps"],

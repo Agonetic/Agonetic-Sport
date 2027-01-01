@@ -21,7 +21,7 @@ test("PI-1 the image stays in the HTML, lazy, under a class that takes its box a
   // Nothing else of the image changes: a computer draws the one of before.
   assert.equal(html.replace(" later", ""), renderToStaticMarkup(image()));
   assert.ok(!classOf(renderToStaticMarkup(image({ afterCode: false }))).includes("later"));
-  const css = await fs.readFile(path.join(root, "dashboard/frontend/src/components/Media.module.css"), "utf8");
+  const css = await fs.readFile(path.join(root, "dashboard/frontend/src/components/UI.module.css"), "utf8");
   assert.match(css, /@media \(max-width: 480px\) and \(scripting: enabled\) \{\s*\.later\.later img \{\s*display: none;/);
 });
 

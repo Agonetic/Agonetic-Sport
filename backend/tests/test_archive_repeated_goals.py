@@ -357,7 +357,10 @@ class ArchiveRepeatedGoals(unittest.TestCase):
         edition, match = self.french_source()
         other = match | dict(key=VEN+"0", round="New round", team1=match["team2"], team2=match["team1"])
         attached = match | dict(key="r:third-party:8", team1="Vénissieux", team2="Moulins Yzeure")
-        for shifted in (other, attached):
+        redated = match | dict(key=VEN+"5", date="2021-11-28",
+                               goals=[g | dict(date="2021-11-28", sourceRow=5100+i)
+                                      for i, g in enumerate(match["goals"])])
+        for shifted in (other, attached, redated):
             with self.subTest(key=shifted["key"]), self.db.transaction(force_rollback=True):
                 self.x("SET LOCAL ROLE vega_collect")
                 result = archives._season(self.db, "2021/2022", {"matches": [match, shifted], "competitions": [edition]},

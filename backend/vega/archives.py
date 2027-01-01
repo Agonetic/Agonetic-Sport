@@ -39,7 +39,7 @@ import sys
 import tempfile
 
 from . import scope
-from .panna import archive_cup_legs
+from .panna import archive_cup_legs, archive_initial_groups
 from .store import Store
 
 from . import archive_attestations, archive_regulation
@@ -111,6 +111,7 @@ def code_manifest():
                  HERE / "panna/archive_club_proof.py",
                  HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK,
                  HERE / "panna/archive_goal_pairs.py", archive_goal_pairs.BOOK,
+                 HERE / "panna/archive_initial_groups.py",
                  HERE / "panna/archive_stages.py", archive_stages.BOOK, HERE / "panna/archive_stage_proof.py",
                  HERE / "panna/archive_goal_order.py", archive_goal_order.BOOK,
                  HERE / "panna/archive_plans.py", HERE / "panna/archive_repeated_goals.py", archive_repeated_goals.BOOK,
@@ -767,6 +768,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
     paired_goals = archive_goal_pairs.protected_keys()
     sequences = archive_repeated_goals.protected_keys()
     displaced = archive_repeated_goals.displaced_keys(start, matches)
+    blocked_clubs = archive_repeated_goals.missing_club_claims(loader, matches)
+    grouped, moved = {}, set()
     verified_orders = None
     for position, (match, row) in enumerate(zip(matches, rows)):
         key, edition_id = match["key"], editions[match["competitionId"]]
@@ -784,12 +787,18 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                 events_stored[match_id].append(list(event))
                 if event[0] == "goal":
                     goals_stored[match_id].append(tuple(event[EVENT_COLUMNS.index(c)] for c in GOAL_COLUMNS))
+            grouped, moved = archive_initial_groups.prepare(
+                loader, start, competitions, matches, rows, provider_of,
+                not stored and not stored_editions and not removed and not editions_out, write, goal_rows)
         known = stored.get(key)
-        leg = archive_cup_legs.book()["sheets"].get(key)
+        if key in grouped:
+            match, row = grouped[key]
+        leg = None if key in grouped else archive_cup_legs.book()["sheets"].get(key)
         cup_final = known and archive_cup_finals.book()["sheets"].get(key)
         stage = known and archive_stages.book()["sheets"].get(key)
         round_id = None
-        if match.get("round") and key not in paired_goals and key not in sequences and key not in displaced:
+        if (match.get("round") and (key not in paired_goals or key in grouped)
+                and key not in sequences and key not in displaced and key not in moved and key not in blocked_clubs):
             round_id = rounds.get((edition_id, match["round"]))
             if round_id is None:
                 if write and not stage and not cup_final and not leg:
@@ -803,6 +812,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         before = None if known is None else {"row": dict(zip(columns, known[1])), "goals": [list(g) for g in goals_stored.get(known[0], [])],
                                               "events": events_stored.get(known[0], [])}
         reason = held_matches.get(key) or (QUARANTINE.get(key) or {}).get("reason") or (match.get("held") if known is not None else None)
+        if not reason and key in blocked_clubs:
+            reason = "unresolved_archive_club"
         if not reason and known and key in archive_beneficiaries.sheets():
             # The original club spellings can point at *other* owners.
             # Stop before Loader.side can create/rebind a team on a replay.
@@ -818,8 +829,10 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             reason = "reviewed_cup_tie"
         # A partial replay cannot prove where the other fixture's goals went.
         # Keep both keys before side resolution can create or reassign a club.
-        if not reason and key in paired_goals:
+        if not reason and key in paired_goals and key not in grouped:
             reason = "reviewed_goal_pair"
+        if not reason and key in moved:
+            reason = "displaced_reviewed_group"
         if not reason and key in displaced:
             reason = "reviewed_goal_sequence"
         if not reason and key in sequences:

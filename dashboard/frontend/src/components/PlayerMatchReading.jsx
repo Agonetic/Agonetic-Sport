@@ -58,7 +58,7 @@ function Possessions({ match, row, player }) {
   const side = teamSide(match, row);
   const playerActions = data?.actions;
   const kind =
-    Number.isFinite(row.saves) && row.positionId === 11
+    Number.isFinite(row.saves) && [0, 11].includes(row.positionId)
       ? "save"
       : row.dribbles > 0
         ? "dribble"

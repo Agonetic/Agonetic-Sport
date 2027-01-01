@@ -87,20 +87,15 @@ function ReferenceSearch({ season, onPick }) {
     [error, setError] = useState("");
   const listId = useId();
   useEffect(() => {
-    if (query.trim().length < 2) {
-      setResults([]);
-      return undefined;
-    }
+    setResults([]);
+    setError("");
+    setActive(0);
+    if (query.trim().length < 2) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       searchIdentities(query, season, { signal: controller.signal })
-        .then((body) => {
-          setResults(body.players);
-          setActive(0);
-          setError("");
-          setOpen(true);
-        })
-        .catch((e) => e.name !== "AbortError" && setError(e.message));
+        .then((body) => !controller.signal.aborted && setResults(body.players))
+        .catch((e) => !controller.signal.aborted && setError(e.message));
     }, 200);
     return () => {
       clearTimeout(timer);
@@ -110,7 +105,6 @@ function ReferenceSearch({ season, onPick }) {
   const pick = (player) => {
     onPick(player.id);
     setQuery("");
-    setResults([]);
     setOpen(false);
   };
   return (
@@ -126,11 +120,15 @@ function ReferenceSearch({ season, onPick }) {
         }
         placeholder={td("player.repl.searchPlaceholder")}
         value={query}
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={(e) => {
+          setOpen(true);
+          setQuery(e.target.value);
+        }}
         onFocus={() => setOpen(true)}
-        onBlur={() => setTimeout(() => setOpen(false), 150)}
+        onBlur={() => setOpen(false)}
         onKeyDown={(e) => {
-          if (e.key === "ArrowDown")
+          if (!open) return;
+          if (e.key === "ArrowDown" && results.length)
             setActive((i) => Math.min(i + 1, results.length - 1));
           else if (e.key === "ArrowUp") setActive((i) => Math.max(i - 1, 0));
           else if (e.key === "Enter" && results[active]) pick(results[active]);
@@ -413,12 +411,6 @@ export function ProfileRadar({ reference, candidate }) {
       cy + Math.sin(angle) * R * (v / 100),
     ];
   };
-  const polygon = (axes) =>
-    AXES.map(([key], i) =>
-      at(i, axes?.[key] ?? 0)
-        .map((x) => x.toFixed(1))
-        .join(","),
-    ).join(" ");
   const value = (axes, key) => (axes?.[key] == null ? "—" : axes[key]);
   const players = [
     ["reference", reference, s.radarRef],
@@ -454,27 +446,31 @@ export function ProfileRadar({ reference, candidate }) {
             />
           );
         })}
-        {players.map(([who, player, cls]) =>
-          hidden[who] ? null : (
-            <polygon key={who} className={cls} points={polygon(player.axes)} />
-          ),
-        )}
-        {players.map(([who, player, cls]) =>
-          hidden[who]
-            ? null
-            : AXES.map(([key], i) => {
-                const [x, y] = at(i, player.axes?.[key] ?? 0);
-                return (
-                  <circle
-                    key={`${who}${key}`}
-                    className={cls}
-                    cx={x}
-                    cy={y}
-                    r={active === key ? 5 : 3}
-                  />
-                );
-              }),
-        )}
+        {players.map(([who, { axes }, cls]) => {
+          if (hidden[who] || !axes) return null;
+          const points = AXES.map(([key], i) =>
+            axes[key] == null ? null : at(i, axes[key]),
+          );
+          return (
+            <g key={who}>
+              {points.every(Boolean) && (
+                <polygon className={cls} points={points.join(" ")} />
+              )}
+              {points.map(
+                (p, i) =>
+                  p && (
+                    <circle
+                      key={i}
+                      className={cls}
+                      cx={p[0]}
+                      cy={p[1]}
+                      r={active === AXES[i][0] ? 5 : 3}
+                    />
+                  ),
+              )}
+            </g>
+          );
+        })}
         {AXES.map(([key], i) => {
           const label = td(`player.repl.axis.${key}`);
           const [x, y] = at(i, 128);

@@ -349,6 +349,17 @@ class FreshArchiveGroups(unittest.TestCase):
                 self.assertEqual(self.x("SELECT count(*) FROM core.matches").fetchone()[0], 0)
                 self.assertEqual(self.x("SELECT count(*) FROM core.teams").fetchone()[0], 0)
 
+    def test_misfiled_result_headers_alone_cannot_reappear_under_a_different_season(self):
+        a, b = self.pair()
+        group = [m | dict(key=m["key"].replace("1978-79", "1979-80").replace("1978", "1979"),
+                          competitionId=m["competitionId"].replace("1978-79", "1979-80").replace("1978", "1979"),
+                          goals=None) for m in (a, b)]
+        for rows in ([group[0]], [group[1]], group):
+            with self.subTest(rows=len(rows)), self.db.transaction(force_rollback=True):
+                self.load(1979, rows, "partial")
+                self.assertEqual(self.x("SELECT count(*) FROM core.matches").fetchone()[0], 0)
+                self.assertEqual(self.x("SELECT count(*) FROM core.rounds").fetchone()[0], 0)
+
     def test_same_scorer_same_minute_different_score_is_a_distinct_goal(self):
         _, template = self.pair()
         host, away = "1. FSV Mainz 05", "Bayern München"

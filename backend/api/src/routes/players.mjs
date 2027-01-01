@@ -966,7 +966,10 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
   // A page ordered by a number needs names, public ids and photos for ties alone: they are read for the players
   // that can be on it, not for every player of the scope (40,000 for every competition of 2026/2027).
   const lateNames = Boolean(numberOrder) && !filters.whole && !(filters.profiles && fromAppearances) && !needsText;
-  const playerFields = `k.public_id player_id,coalesce(nullif(k.name,''),'Joueur') name,k.name raw_name,k.image_url,
+  // Even a list ordered by name can wait for its photos. Text search
+  // and appearances have their own key and identity sources.
+  const pagePhotos = !fromAppearances && !filters.q && !lateNames;
+  const playerFields = `k.public_id player_id,coalesce(nullif(k.name,''),'Joueur') name,k.name raw_name,${pagePhotos ? "" : "k.image_url,"}
  CASE WHEN k.name IS NULL OR k.name='' THEN 'joueur' ELSE k.search_name END sort_name`;
   // This statement is planned without nested loops: joined to it, the names, clubs and scores are read whole (37,000
   // scores and 129,000 photos for twenty players). A page asks for its own by id (257), in a plan of their own.
@@ -1222,12 +1225,17 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
      WINDOW g AS (PARTITION BY role_group)
    ) r ORDER BY group_minutes DESC,group_first_key,minutes DESC,first_key LIMIT 1
  ) mr ON true`;
-    return `page_records AS (
- SELECT p.result_order,
-   ${recordSql(`json_build_object('image_url',p.image_url,'teams',${teamExpr},'leagues',${leagueExpr},'role_code',${roleExpr},
+    const record = recordSql(`json_build_object('image_url',p.image_url,'teams',${teamExpr},'leagues',${leagueExpr},'role_code',${roleExpr},
      'league_ids',coalesce(a.league_ids,'{}'::text[]),
      'team_ids',coalesce(ti.public_ids,'[]'::jsonb),
-     'identity',${prefIdentityJson(idPrefix, "it", "imk")},'latest',${prefIdentityJson("a.l", "lt", "lmk")})`, averages)} AS record
+     'identity',${prefIdentityJson(idPrefix, "it", "imk")},'latest',${prefIdentityJson("a.l", "lt", "lmk")})`, averages);
+    // Keep the full sort key (including the public id) through LIMIT. Add
+    // the photo only while formatting the record, after the final sort too.
+    const shown = pagePhotos
+      ? `(SELECT ${record} FROM (SELECT p.*,k.image_url FROM api.player_keys k WHERE k.player_id=p.internal_id) p)`
+      : record;
+    return `page_records AS (
+ SELECT p.result_order,${shown} AS record
  FROM page p
  LEFT JOIN LATERAL (
    WITH pe AS MATERIALIZED (

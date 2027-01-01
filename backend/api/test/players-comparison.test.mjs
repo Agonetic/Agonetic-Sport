@@ -36,6 +36,75 @@ before(async () => {
 });
 after(() => owner?.end());
 
+test("a whole group sorted by name reads only the visible photos, including on the next page", { skip }, async () => {
+  const params = new URLSearchParams(ADDRESS);
+  params.delete("minTotalMinutes");
+  params.set("group", "D");
+  const filters = parsePlayerRead(params);
+  const editions = await resolveEditions(context.reader.read, filters.scope);
+  const query = (offset, whole = true) => playerRollupQuery({ ...filters, whole, offset }, params, editions);
+  // Long individual photo URLs must not be copied through either the total or the sort.
+  // Include shared names on both sides of page boundaries, missing photos and a merged player.
+  await owner.query("BEGIN");
+  try {
+    await owner.query(`
+      INSERT INTO core.assets(id,kind,source_url)
+        SELECT 700000+i,'photo','https://photos.example/'||repeat(md5(i::text),20)||'.webp'
+        FROM generate_series(1,${PLAYERS}) i;
+      UPDATE core.players SET name = 'Name '||(id%71), photo_asset_id = CASE WHEN id%17<>0 THEN id END
+        WHERE id BETWEEN 700001 AND 700000+${PLAYERS};
+      UPDATE core.players SET merged_into=101 WHERE id=700344;
+      ANALYZE core.players, core.assets;
+      SET LOCAL jit=off; SET LOCAL work_mem='4MB'; SET LOCAL random_page_cost=1.1;
+      SET LOCAL max_parallel_workers_per_gather=0`);
+    const versions = async () => (await owner.query("SELECT id,xmin::text,updated_at FROM core.players ORDER BY id")).rows;
+    const before = await versions();
+    await owner.query("SET LOCAL ROLE vega_read");
+    const { sql, values } = query(0);
+    const { Plan: plan } = (await owner.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, values)).rows[0]["QUERY PLAN"][0];
+    const nodes = [], walk = n => (nodes.push(n), (n.Plans ?? []).forEach(walk));
+    walk(plan);
+    const tally = type => nodes.filter(n => n["Relation Name"] === type)
+      .reduce((sum, n) => sum + n["Actual Loops"] * (n["Actual Rows"] + (n["Rows Removed by Filter"] || 0)), 0);
+    const page = (await owner.query(sql, values)).rows[0];
+    assert.ok(page.total > filters.limit * 2);
+    assert.equal(page.players.length, filters.limit);
+    assert.ok(page.players.some(r => r.p.image_url) && page.players.some(r => !r.p.image_url));
+    const photos = new Map((await owner.query("SELECT player_id,image_url FROM api.player_keys")).rows.map(r => [r.player_id, r.image_url]));
+    assert.ok(!photos.has(700344));
+    const seen = new Set();
+    for (let offset = 0; offset < page.total; offset += filters.limit) {
+      const current = query(offset);
+      const { players } = offset ? (await owner.query(current.sql, current.values)).rows[0] : page;
+      for (const { p, x } of players) {
+        assert.ok(photos.has(p.internal_id) && !seen.has(p.internal_id));
+        seen.add(p.internal_id);
+        assert.equal(p.image_url, photos.get(p.internal_id));
+        assert.equal(x.image_url, photos.get(p.internal_id));
+      }
+    }
+    assert.equal(seen.size, page.total);
+    const filtered = nodes.find(n => n["Subplan Name"] === "CTE filtered");
+    assert.ok(filtered && filtered["Actual Rows"] === page.total);
+    assert.ok(tally("assets") <= page.players.length + 20, `read ${tally("assets")} photos for ${page.players.length} players`);
+    assert.equal(plan["Temp Written Blocks"], 0);
+    assert.ok(!nodes.some(n => /^(?:player_match_stats|match_actions|shots|lineup_players|matches)(?:_|$)/.test(n["Relation Name"]) && n["Actual Loops"]));
+    // LIMIT/OFFSET and absolute rank must agree on every field and the order, even past the last player.
+    for (const offset of [0, filters.limit, page.total - 10, page.total]) {
+      const current = query(offset), reference = query(offset, false);
+      assert.deepEqual(current.values, reference.values);
+      const result = await owner.query(`WITH a AS (SELECT to_jsonb(s) FROM (${current.sql}) s),
+        b AS (SELECT to_jsonb(s) FROM (${reference.sql}) s)
+        SELECT count(*) n FROM ((TABLE a EXCEPT ALL TABLE b) UNION ALL (TABLE b EXCEPT ALL TABLE a)) d`, current.values);
+      assert.equal(Number(result.rows[0].n), 0, `offset ${offset}`);
+    }
+    await owner.query("RESET ROLE");
+    assert.deepEqual(await versions(), before);
+  } finally {
+    await owner.query("ROLLBACK");
+  }
+});
+
 test("a comparison with thirty clubs gives the whole group's profiles, those of these clubs alone", { skip }, async () => {
   const { response, body } = await get(`/api/read/players?${ADDRESS}&teams=${TEAMS.join(",")}`);
   assert.equal(response.status, 200);

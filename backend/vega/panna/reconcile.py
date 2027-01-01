@@ -10987,10 +10987,12 @@ def _repair_duplicate_entities_impl(
         )
     }
 
-    def check_league(source, target):
-        return _rebuildable_overlap(conn, agg_target, source, target, pending.get(source), only is not None)
+    def check_league(source, target, reader=agg_target):
+        return _rebuildable_overlap(conn, reader, source, target, pending.get(source), only is not None)
 
-    held = [pair for pair in comp_merge_pairs if not check_league(*pair)]
+    preview = getattr(calc_conn, "league_preview", None) if dry_run and comp_merge_pairs else None
+    with preview(conn) if preview else contextlib.nullcontext(agg_target) as reader:
+        held = [pair for pair in comp_merge_pairs if not check_league(*pair, reader=reader)]
     if held:
         summary["held_competitions"] = [list(pair) for pair in held]
         comp_merge_pairs = [pair for pair in comp_merge_pairs if pair not in held]

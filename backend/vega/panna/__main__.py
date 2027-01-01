@@ -47,6 +47,7 @@ from .ownership import (
     repair_stranded_merged_pfo,
 )
 from .reconcile import (
+    _can_use_agg,
     purge_merged_team_agg,
     purge_orphan_match_forecasts,
     repair_duplicate_entities,
@@ -121,6 +122,17 @@ class _LazyCalcConn:
         if self._conn is None or getattr(self._conn, "closed", False):
             self._conn = self._connect_fn(self._dsn)
         return self._conn
+
+    def league_preview(self, primary):
+        """Only borrow a calculator slot while validating overlapping editions."""
+        if self._conn is not None and not self._conn.closed:
+            return nullcontext(self)
+        if _can_use_agg(primary) and primary.execute(
+            """SELECT has_table_privilege('agg.league_rounds', 'SELECT')
+                  AND has_table_privilege('agg.standings', 'SELECT')"""
+        ).fetchone()[0]:
+            return nullcontext(primary)
+        return self
 
     def close(self) -> None:
         if self._conn is not None:

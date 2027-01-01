@@ -403,6 +403,41 @@ class Competitions(clubs.Base):
     def minutes(self, player):
         return self.x("SELECT competition_season_id, minutes FROM agg.player_season_stats WHERE player_id=%s", player).fetchall()
 
+    def test_preview_releases_the_calculator_before_scanning_clubs(self):
+        from vega.panna import __main__ as cli, reconcile
+
+        source = self.one("SELECT id FROM core.competition_seasons WHERE competition_id=%s AND season_id=2025", self.left["IRL"])
+        self.assertEqual(self.x("UPDATE agg.standings SET points=points+1 WHERE competition_season_id=%s", source).rowcount, 4)
+        before = self.state()
+        for role, expected in (("owner", 0), ("vega_collect", 1)):
+            opened = []
+
+            def connect(dsn):
+                calc = clubs.psycopg.connect(dsn, autocommit=True)
+                calc.execute("SET ROLE vega_calc")
+                opened.append(calc)
+                return calc
+
+            identities = reconcile._club_identities
+
+            def clubs_after_leagues(*args, **kwargs):
+                self.assertEqual(len(opened), expected)
+                self.assertTrue(all(calc.closed for calc in opened))
+                return identities(*args, **kwargs)
+
+            with self.subTest(role=role), cli._LazyCalcConn(clubs.DSN, connect_fn=connect) as calc:
+                if role == "vega_collect":
+                    self.x("SET ROLE vega_collect")
+                try:
+                    with patch.object(reconcile, "_club_identities", side_effect=clubs_after_leagues) as scan:
+                        result = reconcile.repair_duplicate_entities(self.db, calc_conn=calc, dry_run=True)
+                    self.assertTrue(scan.called)
+                    self.assertEqual(result["competitions_found"], 1)
+                    self.assertEqual(result["held_competitions"], [[self.left["IRL"], self.kept["IRL"]]])
+                finally:
+                    self.x("RESET ROLE")
+                self.assertEqual(self.state(), before)
+
     def test_interrupted_table_publication_can_finish_only_the_selected_pair(self):
         departing, retained = self.left["IRL"], self.kept["IRL"]
         source, player = self.add_appearance(2025)

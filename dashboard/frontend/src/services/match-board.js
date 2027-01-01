@@ -37,6 +37,7 @@ const CARDS = { yellowcard: "yellow", secondyellow: "red", redcard: "red" };
 export function boardExtraTime(review, events, past) {
   const extra = (row) => END[periodKey(row?.period)] > 90;
   return Boolean(
+    review?.match?.extraTime ||
     past?.extraTime ||
     review?.timeline?.extraTime ||
     review?.rows?.some(extra) ||

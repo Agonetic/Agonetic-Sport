@@ -1004,6 +1004,46 @@ class SharedCupSheetTest(SnapshotDatabase):
                 self.assertEqual(self.read_shared(self.TEXT + self.MORE, day), "SHARED_MATCH")
                 self.assertEqual((self.matches(self.KEY), self.edition(self.KEY)), before)
 
+    def test_only_a_late_kickoff_can_confirm_the_owners_next_day(self):
+        self.stage()
+        before = self.matches(self.KEY), self.edition(self.KEY)
+        for day, slot in enumerate(("19:00", "20:59", "25:00", ""), 1):
+            with self.subTest(slot=slot):
+                self.assertEqual(self.read_shared(self.TEXT.replace("21:30", slot, 1), day), "SHARED_MATCH")
+                self.assertEqual((self.matches(self.KEY), self.edition(self.KEY)), before)
+        # A previous day's last time is never carried to a new date.
+        self.x("""UPDATE core.matches SET source='opta',match_date=match_date+1
+                  WHERE competition_season_id=%s AND archive_position=2""", (self.edition_id,))
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  SELECT 'match','opta','third',id FROM core.matches
+                  WHERE competition_season_id=%s AND archive_position=2""", (self.edition_id,))
+        self.assertEqual(self.read_shared(self.TEXT.replace("21:30  Deportivo Cuenca", "       Deportivo Cuenca"), 5), "SHARED_MATCH")
+
+    def test_one_time_slot_can_cover_several_matches_on_the_same_day(self):
+        self.stage()
+        self.x("""UPDATE core.matches SET match_date=match_date+1
+                  WHERE competition_season_id=%s AND archive_position=0""", (self.edition_id,))
+        before = self.matches(self.KEY)
+        same_time = self.TEXT.replace("21:30  Deportivo Garcilaso", "       Deportivo Garcilaso").replace("19:00", "21:00")
+        self.assertEqual(self.read_shared(same_time, 1), "ok")
+        self.assertEqual(self.matches(self.KEY), before)
+        # A clock change on the next read must not be hidden by yesterday's digest.
+        self.assertEqual(self.read_shared(same_time.replace("21:00", "19:00"), 2), "SHARED_MATCH")
+        self.assertEqual(self.matches(self.KEY), before)
+
+    def test_an_extra_listing_on_the_owners_day_cannot_duplicate_a_shared_game(self):
+        self.stage()
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                  SELECT 'team','openfootball','name:AD Tarma',away_team_id,false FROM core.matches
+                  WHERE competition_season_id=%s AND archive_position=1""", (self.edition_id,))
+        before = self.matches(self.KEY), self.edition(self.KEY)
+        for day, (team, result) in enumerate((("AD Tarma (PER)", "4-3 pen. (0-0)"), ("AD Tarma", "3-0 (0-0)")), 1):
+            with self.subTest(team=team):
+                duplicate = f"    21:30  Deportivo Garcilaso (PER) v {team}      {result}\n"
+                text = self.TEXT.replace("# Matches 3", "# Matches 4") + duplicate
+                self.assertEqual(self.read_shared(text, day), "SHARED_MATCH")
+                self.assertEqual((self.matches(self.KEY), self.edition(self.KEY)), before)
+
 
 class CupApiScoreTest(SnapshotDatabase):
     """22c: the 90-minute score is never invented: source -> cups.save -> PostgreSQL -> the real /api/cups/edition."""

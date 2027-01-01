@@ -1,12 +1,7 @@
 import { fetchFantasyHistory } from "../../../../src/server/fantasy-sync.js";
+import { fantasyReply } from "../../../../src/server/fantasy-http.js";
 
 export const dynamic = "force-dynamic";
-
-const HEADERS = {
-  "content-type": "application/json; charset=utf-8",
-  "cache-control": "no-store",
-  "x-content-type-options": "nosniff",
-};
 
 export async function GET(request) {
   const { searchParams } = new URL(request.url);
@@ -14,8 +9,5 @@ export async function GET(request) {
     providerId: searchParams.get("providerId") || "",
     teamId: searchParams.get("teamId") || "",
   });
-  return new Response(JSON.stringify(result), {
-    status: result.ok ? 200 : result.status || 400,
-    headers: HEADERS,
-  });
+  return fantasyReply(result);
 }

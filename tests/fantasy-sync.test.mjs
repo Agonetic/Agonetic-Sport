@@ -410,6 +410,27 @@ test("without a season, the players are looked for in the site's own, read from 
   }
 });
 
+test("sync and manual rosters count JSON bytes, with separate limits and no cache", async () => {
+  for (const [name, limit] of [["sync", 16 * 1024], ["resolve", 32 * 1024]]) {
+    const { POST } = await import(`../dashboard/frontend/app/api/fantasy/${name}/route.js`);
+    const valid = JSON.stringify({ providerId: "inconnu", text: "é" });
+    const full = valid + " ".repeat(limit - Buffer.byteLength(valid));
+    for (const [body, type, status, code] of [
+      [full, "APPLICATION/JSON; charset=utf-8", 400, "INVALID_PROVIDER"],
+      [full + " ", "application/json", 413, "BODY_TOO_LARGE"],
+      ["{", "application/json", 400, "INVALID_JSON"],
+      ["{}", "text/plain", 415, "UNSUPPORTED_MEDIA_TYPE"],
+    ]) {
+      const response = await POST(new Request(`https://site.test/api/fantasy/${name}`, {
+        method: "POST", headers: { "content-type": type }, body,
+      }));
+      assert.deepEqual([response.status, (await response.json()).code], [status, code], name);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    }
+  }
+});
+
 test("a market that cannot be read is not kept by the browser", async (t) => {
   const { GET } = await import("../dashboard/frontend/app/api/fantasy/market/route.js");
   const ask = () => GET(new Request("https://site.example/api/fantasy/market?providerId=fpl"));

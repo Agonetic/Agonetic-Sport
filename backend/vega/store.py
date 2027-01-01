@@ -1217,8 +1217,7 @@ class Store:
                     "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('competition','pitchapi',%s,%s) ON CONFLICT DO NOTHING",
                     (key, ident),
                 )
-        was_new = ident is None or linked_existing_opta
-        changed = was_new
+        changed = ident is None or linked_existing_opta
         if ident is None:
             if kind == "player" and row.get("name") is None:
                 # An observed provider ID is a fact even if its profile is absent.
@@ -1362,7 +1361,7 @@ class Store:
                 ):
                     self._bump("competition_season", edition)
             self._bump("home", 1)
-        if was_new and kind in ("team", "player"):
+        if kind in ("team", "player"):
             from .profiles import queue_first_seen
 
             queue_first_seen(self.conn, kind, ident)
@@ -1475,7 +1474,10 @@ class Store:
                     """SELECT p.provider_key, p.entity_id, {opta}{cols}
                        FROM core.provider_ids p JOIN core.{table} e ON e.id = p.entity_id
                        WHERE p.entity_type=%s AND p.provider='pitchapi' AND p.provider_key = ANY(%s)
-                         AND p.is_current{live}"""
+                         AND p.is_current{live}
+                         AND (p.entity_type NOT IN ('team','player') OR EXISTS (
+                             SELECT 1 FROM ops.reference_state r WHERE r.provider=p.provider
+                               AND r.entity_type=p.entity_type AND r.entity_id=p.entity_id))"""
                 ).format(
                     opta=sql.SQL(
                         """EXISTS(SELECT 1 FROM core.provider_ids o

@@ -74,11 +74,16 @@ export function mediaImageSource(
   fallbackUrl,
   primaryFailed = false,
   fallbackFailed = false,
+  direct = "",
 ) {
+  // A direct copy still passes the same allowlist. Only encode the API
+  // address when we actually need it, including on a failed first attempt.
+  if (direct && !primaryFailed && acceptedImageSource(url)) return direct;
   const primary = safeImageUrl(url),
     fallback = safeImageUrl(fallbackUrl);
   if (primary && !primaryFailed) return primary;
-  if (fallback && fallback !== primary && !fallbackFailed) return fallback;
+  if (fallback && fallback !== primary && !fallbackFailed)
+    return direct || fallback;
   return "";
 }
 

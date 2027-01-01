@@ -151,8 +151,13 @@ function MediaSource({
   const [served] = useState(!hydrated);
   const source = failed ? fallbackUrl : url;
   const direct = directMediaCopy(source);
-  const legacy = mediaImageSource(url, fallbackUrl, failed, fallbackFailed);
-  const src = !directFailed && direct && legacy ? direct : legacy;
+  const src = mediaImageSource(
+    url,
+    fallbackUrl,
+    failed,
+    fallbackFailed,
+    !directFailed && direct,
+  );
   // Only the matching viewport needs a head start. Let native lazy loading
   // (or the API's visibility observer on failure) handle the actual image.
   const media = priority?.media;
@@ -187,6 +192,8 @@ function MediaSource({
             sampleColours && src === direct ? "anonymous" : undefined
           }
           priority={eager}
+          {...(!eager &&
+            className.includes("home-crest-xs") && { fetchPriority: "low" })}
           dimension={
             size ||
             (/season-player-portrait|pc-portrait/.test(className)

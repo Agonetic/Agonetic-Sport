@@ -2,12 +2,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
   applyLive,
-  forgetLiveConfig,
   liveConfigured,
-  loadLiveConfig,
   missing,
   newer,
-  peekLiveConfig,
   peekLiveMatch,
   peekLiveScore,
   pendingLiveScores,
@@ -16,17 +13,19 @@ import {
   rememberLiveMatch,
   subscribeLive,
 } from "../services/live-client.js";
+import {
+  REFRESH_MS,
+  initialSettings,
+  useLiveSettings,
+  visible,
+} from "./useLiveSettings.js";
 
-// The full state is read again every 30 s: a missed broadcast never lasts.
-const REFRESH_MS = 30_000;
 // After a gap or 503, the full read is retried with bounded attempts (CloudFront 2 s).
 const RETRY_MS = 2_000,
   RETRIES = 3,
   MAX_PENDING = 100,
   PROBE_CAP_MS = 1_800;
 
-const visible = () =>
-  typeof document === "undefined" || document.visibilityState !== "hidden";
 const isTerminalSettled = (doc, scoreOnly = false) => {
   if (!doc) return false;
   const f = doc.families;
@@ -53,28 +52,11 @@ export function useLiveMatchState(id, enabled, { scoreOnly = false } = {}) {
         ? peekLiveMatch(matchId, opts)
         : null;
   };
-  const [config, setConfig] = useState(() =>
-    wanted && typeof peekLiveConfig === "function" ? peekLiveConfig() : null,
-  );
-  const [state, setState] = useState(() =>
-    readSeed(
-      id,
-      wanted && typeof peekLiveConfig === "function" ? peekLiveConfig() : null,
-    ),
-  );
+  const [config, setConfig] = useState(() => initialSettings(wanted));
+  const [state, setState] = useState(() => readSeed(id, config));
   // Deterministic across SSR & cold hydration (no window check): both initialize settling=true when wanted
   // and unseeded, avoiding SSR/client hydration mismatch; capped by PROBE_CAP_MS in effect below.
-  const [settling, setSettling] = useState(() =>
-    Boolean(
-      wanted &&
-      !readSeed(
-        id,
-        wanted && typeof peekLiveConfig === "function"
-          ? peekLiveConfig()
-          : null,
-      ),
-    ),
-  );
+  const [settling, setSettling] = useState(() => Boolean(wanted && !state));
   useEffect(() => {
     if (!wanted || !settling) return undefined;
     const cap = setTimeout(() => setSettling(false), PROBE_CAP_MS);
@@ -82,71 +64,13 @@ export function useLiveMatchState(id, enabled, { scoreOnly = false } = {}) {
   }, [wanted, settling, id]);
   const current = useRef(state);
   const opening = useRef(true);
-  const refreshConfigRef = useRef(null);
-  const refusedConfigRef = useRef(null);
   const settled = Boolean(
     state &&
     state.match === id &&
     !state._scoreOnlySeed &&
     isTerminalSettled(state, onlyScore),
   );
-  useEffect(() => {
-    if (!wanted) {
-      setSettling(false);
-      refreshConfigRef.current = null;
-      refusedConfigRef.current = null;
-      return undefined;
-    }
-    if (settled) {
-      setSettling(false);
-      refreshConfigRef.current = null;
-      refusedConfigRef.current = null;
-      return undefined;
-    }
-    let live = true,
-      checkSeq = 0;
-    const check = () => {
-      const seq = ++checkSeq;
-      if (refusedConfigRef.current) forgetLiveConfig(refusedConfigRef.current);
-      return loadLiveConfig().then((settings) => {
-        if (!live || seq !== checkSeq) return settings;
-        const sig = settings ? JSON.stringify(settings) : null;
-        if (
-          refusedConfigRef.current &&
-          (!liveConfigured(settings) ||
-            JSON.stringify(refusedConfigRef.current) !== sig)
-        ) {
-          refusedConfigRef.current = null;
-        }
-        setConfig((old) => (JSON.stringify(old) === sig ? old : settings));
-        if (!liveConfigured(settings)) setSettling(false);
-        return settings;
-      });
-    };
-    refreshConfigRef.current = check;
-    check();
-    // A hidden tab does not ask (RD-3); it does as soon as it is seen again, if it missed a turn.
-    let missed = false;
-    const timer = setInterval(() => {
-      if (visible()) check();
-      else missed = true;
-    }, REFRESH_MS);
-    const onSeen = () => {
-      if (!missed || !visible()) return;
-      missed = false;
-      check();
-    };
-    if (typeof document !== "undefined")
-      document.addEventListener("visibilitychange", onSeen);
-    return () => {
-      live = false;
-      refreshConfigRef.current = null;
-      refusedConfigRef.current = null;
-      clearInterval(timer);
-      if (typeof document !== "undefined")
-        document.removeEventListener("visibilitychange", onSeen);
-    };
-  }, [wanted, settled]);
+  const refused = useLiveSettings(wanted && !settled, setConfig, setSettling);
   const active = wanted && liveConfigured(config);
   useEffect(() => {
     if (!active) {
@@ -422,11 +346,7 @@ export function useLiveMatchState(id, enabled, { scoreOnly = false } = {}) {
       }
     };
     const onRefused = () => {
-      if (!live) return;
-      refusedConfigRef.current = config;
-      const refresh = refreshConfigRef.current;
-      if (refresh) refresh();
-      else forgetLiveConfig(config);
+      if (live) refused(config);
     };
     const start = () => {
       if (timer || isSettled(current.current)) return;
@@ -471,7 +391,7 @@ export function useLiveMatchState(id, enabled, { scoreOnly = false } = {}) {
       if (typeof document !== "undefined")
         document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [id, active, config, onlyScore]);
+  }, [id, active, config, onlyScore, refused]);
   const data =
     active && state?.match === id && !(settling && state._scoreOnlySeed)
       ? state

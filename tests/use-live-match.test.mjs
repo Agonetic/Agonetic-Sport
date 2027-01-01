@@ -210,9 +210,13 @@ async function mountHook(liveClientStub, fn, file = "hooks/useLiveMatch.js") {
   globalThis.setInterval = clock.setInterval;
   globalThis.clearInterval = clock.clearInterval;
 
-  const { default: useLiveMatch } = await compile(file, {
+  const dependencies = {
     react: React,
     "../services/live-client.js": liveClientStub,
+  };
+  const { default: useLiveMatch } = await compile(file, {
+    ...dependencies,
+    "./useLiveSettings.js": await compile("hooks/useLiveSettings.js", dependencies),
   });
 
   const rootInstance = createRoot(container);
@@ -1399,8 +1403,11 @@ for (const [file, watched] of [
           doc.visibilityState = state;
           await React.act(async () => doc.emit("visibilitychange"));
         };
+        doc.visibilityState = "hidden";
         await render(watched, true);
         await flush();
+        assert.equal(asked, 0);
+        await turn("visible");
         assert.equal(asked, 1);
         await clock.advanceBy(30_000);
         assert.equal(asked, 2);

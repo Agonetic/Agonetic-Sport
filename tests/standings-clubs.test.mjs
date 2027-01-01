@@ -4,6 +4,17 @@ import { matchStandingsClubs } from "../dashboard/frontend/src/services/standing
 import { fixtureClub } from "../dashboard/frontend/src/services/club-fixtures.js";
 import { mergeCompetitionSeasons } from "../dashboard/frontend/src/services/competition-selector.js";
 
+function checkPairs(pairs) {
+  const rows = pairs.map(([name]) => ({ name }));
+  const matches = pairs.map(([, name], i) => ({
+    home_team: { id: `club-${i}`, name },
+  }));
+  assert.deepEqual(
+    matchStandingsClubs(rows, matches).map((team) => team?.id),
+    pairs.map((_, i) => `club-${i}`),
+  );
+}
+
 test("matches the reported French and German clubs to fixture IDs", () => {
   const pairs = [
     ["Havre Athletic Club", "Le Havre"],
@@ -23,14 +34,7 @@ test("matches the reported French and German clubs to fixture IDs", () => {
     ["RC Deportivo", "Deportivo A Coruña"],
     ["New York Red Bulls", "Red Bull New York"],
   ];
-  const rows = pairs.map(([name]) => ({ name }));
-  const matches = pairs.map(([, name], i) => ({
-    home_team: { id: `club-${i}`, name },
-  }));
-  assert.deepEqual(
-    matchStandingsClubs(rows, matches).map((team) => team?.id),
-    pairs.map((_, i) => `club-${i}`),
-  );
+  checkPairs(pairs);
 });
 
 test("does not confuse teams with similar names, reserve sides or missing fixtures", () => {
@@ -91,11 +95,7 @@ test("matches UEFA's abbreviated historic club names to the fixture teams", () =
     ["L. Red Imps", "Lincoln Red Imps FC"],
     ["Breiðablik", "Breidablik"],
   ];
-  const matches = pairs.map(([, name], i) => ({ home_team: { id: `club-${i}`, name } }));
-  assert.deepEqual(
-    matchStandingsClubs(pairs.map(([name]) => ({ name })), matches).map((team) => team?.id),
-    pairs.map((_, i) => `club-${i}`),
-  );
+  checkPairs(pairs);
 });
 
 test("inference never crosses a youth age group or resolves two empty keys", () => {

@@ -168,8 +168,6 @@ export function ZoneLegend({ zones, places, observed = false }) {
     </div>
   );
 }
-const followedTeam = (row, club, followed) =>
-  followed.length > 0 && isMatchTeam(row, club, followed);
 function clubHref(f, competition, season, cup, row, club) {
   const bucket = seasonLabel(season);
   return f.href("/clubs/", {
@@ -319,7 +317,7 @@ function ResultStandings({
                       isMatchTeam(row, null, highlightTeams) || undefined
                     }
                     data-followed={
-                      followedTeam(row, null, followed) || undefined
+                      isMatchTeam(row, null, followed) || undefined
                     }
                     data-zone={zones[index] || undefined}
                     title={
@@ -462,7 +460,7 @@ function SportscoreTable({
                   data-match-team={
                     isMatchTeam(row, club, highlightTeams) || undefined
                   }
-                  data-followed={followedTeam(row, club, followed) || undefined}
+                  data-followed={isMatchTeam(row, club, followed) || undefined}
                   data-zone={zones[i] || undefined}
                   title={zones[i] ? zoneLabel(zones[i], t) : undefined}
                 >
@@ -618,7 +616,7 @@ export default function CompetitionStandings({
   useEffect(() => {
     if (external.value) onStandings?.(incomplete ? null : external.value);
   }, [external.value, incomplete, onStandings]);
-  if (enabled && external.loading)
+  function loading() {
     return expectTable ? (
       <StandingsTableSkeleton label={t("competitions.loadingStandings")} />
     ) : (
@@ -629,6 +627,8 @@ export default function CompetitionStandings({
         lines={8}
       />
     );
+  }
+  if (enabled && external.loading) return loading();
   if (enabled && incomplete)
     return <Empty>{t("competitions.noSeasonStandings")}</Empty>;
   if (enabled && readable) {
@@ -729,17 +729,20 @@ export default function CompetitionStandings({
       </div>
     );
   }
+  function retry(message, action) {
+    return (
+      <div className="standings-unavailable">
+        <p role="status">{message}</p>
+        <button className="button button-secondary" onClick={action}>
+          {t("errors.retry")}
+        </button>
+      </div>
+    );
+  }
   // A 404 for a league with no publishable table is an absence, not an outage.
   function unavailable() {
     if (enabled && external.error && (cup || external.errorStatus !== 404))
-      return (
-        <div className="standings-unavailable">
-          <p role="status">{t("competitions.standingsTempUnavailable")}</p>
-          <button className="button button-secondary" onClick={external.retry}>
-            {t("errors.retry")}
-          </button>
-        </div>
-      );
+      return retry(t("competitions.standingsTempUnavailable"), external.retry);
     return (
       <Empty>
         {!current
@@ -749,26 +752,8 @@ export default function CompetitionStandings({
     );
   }
   if (tableError) return unavailable();
-  if (fixturesLoading)
-    return expectTable ? (
-      <StandingsTableSkeleton label={t("competitions.loadingStandings")} />
-    ) : (
-      <Skeleton
-        data-page-loading=""
-        label={t("competitions.loadingStandings")}
-        kind="table"
-        lines={8}
-      />
-    );
-  if (fixturesError)
-    return (
-      <div className="standings-unavailable">
-        <p role="status">{fixturesError}</p>
-        <button className="button button-secondary" onClick={onRetry}>
-          {t("errors.retry")}
-        </button>
-      </div>
-    );
+  if (fixturesLoading) return loading();
+  if (fixturesError) return retry(fixturesError, onRetry);
   // A fallback after a missing response must not promote a partial past
   // schedule to a final table, even on the preview or custom league layout.
   if (!current && !completeLeagueResults(competition.id, matches))

@@ -266,7 +266,9 @@ export function hasCompleteHomeAwaySchedule(
   fixtures,
   { results = false, meetings = 2 } = {},
 ) {
-  const matches = new Map();
+  const seen = new Set(),
+    teams = new Set(),
+    pairs = new Map();
   for (const match of fixtures || []) {
     if (
       !match?.id ||
@@ -275,11 +277,8 @@ export function hasCompleteHomeAwaySchedule(
       match.home_team.id === match.away_team.id
     )
       return false;
-    if (!matches.has(match.id)) matches.set(match.id, match);
-  }
-  const teams = new Set(),
-    pairs = new Map();
-  for (const match of matches.values()) {
+    if (seen.has(match.id)) continue;
+    seen.add(match.id);
     if (
       results &&
       (!settled(match) ||
@@ -338,7 +337,6 @@ export function standingsOfSeason(body, season) {
 export const standingsKey = (id, season, manifest) =>
   `sportscore-standings:${id}:${season}:${manifest?.publicationVersion || manifest?.scouting?.sourceDigest || ""}`;
 
-// Moved from CompetitionStandings.jsx so the preview of a match (§ 81.2, 81.6) applies the same rule.
 /** A table the base computed from the results, as the standings read marks it. */
 export const resultDerived = (body) => body?.source === "Vega";
 // A European league phase since 2024/2025 (FAILURE_MODES § 65): one table, eight matches a club at most.
@@ -349,8 +347,8 @@ export const leaguePhaseTable = (competition, season, tables) =>
   tables.length === 1 &&
   tables[0].rows.length >= 3 &&
   tables[0].rows.every((row) => (row.played || 0) <= LEAGUE_PHASE_MATCHES);
-/** Outside known plain leagues, require a complete round-robin. The API also
- * checks the actual pairings of historical Armenian editions and flags gaps. */
+/** Outside known leagues and UEFA phases, compare each club's games played
+ * with the expected total. Only fixtures can verify the actual pairings. */
 export function plainLeagueTable(competition, tables, season) {
   if (tables.some((table) => table.incomplete)) return false;
   if (
@@ -455,7 +453,12 @@ export function localizeStandingsStage(stage, t) {
   return translated === key ? String(stage || "") : translated;
 }
 
-const OVERALL_STAGE_PRIORITY = { clausura: 0, regular: 1, apertura: 2 };
+const OVERALL_STAGE_PRIORITY = {
+  clausura: 0,
+  regular: 1,
+  apertura: 2,
+  playoffs: 3,
+};
 
 /**
  * Order standings tables so overall / single-phase league tables come before split playoff pools.
@@ -466,19 +469,8 @@ export function preferredOverallTables(tables) {
   const list = Array.isArray(tables)
     ? tables.filter((table) => !table?.incomplete)
     : [];
-  if (list.length <= 1) return list;
-  const overall = [];
-  const playoff = [];
-  for (const table of list) {
-    if (table?.stage === "playoffs") playoff.push(table);
-    else overall.push(table);
-  }
-  overall.sort((a, b) => {
-    const pa = a?.stage != null ? (OVERALL_STAGE_PRIORITY[a.stage] ?? 1) : 1;
-    const pb = b?.stage != null ? (OVERALL_STAGE_PRIORITY[b.stage] ?? 1) : 1;
-    return pa - pb;
-  });
-  return [...overall, ...playoff];
+  const priority = (table) => OVERALL_STAGE_PRIORITY[table?.stage] ?? 1;
+  return list.sort((a, b) => priority(a) - priority(b));
 }
 
 /** Localize canonical SportScore split group labels ('Title Play-offs', 'Relegation Play-offs', 'Europe Play-offs', 'Group N'). */

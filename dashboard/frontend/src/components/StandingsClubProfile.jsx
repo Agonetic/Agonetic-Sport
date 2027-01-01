@@ -17,6 +17,18 @@ import { AsyncState, Card, Empty, Media } from "./UI.jsx";
 import { Term } from "./Hint.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
+const columns = [
+  ["position", "Position", "club.standings.colPos"],
+  ["points", "Pts", "club.leagueTable.pts"],
+  ["played", "J", "club.standings.colPlayed"],
+  ["wins", "V", "club.standings.colWon"],
+  ["draws", "N", "club.standings.colDrawn"],
+  ["losses", "D", "club.standings.colLost"],
+  ["goalsFor", "BP", "club.standings.colGf"],
+  ["goalsAgainst", "BC", "club.standings.colGa"],
+  ["difference", "Diff.", "club.leagueTable.diff"],
+];
+
 export default function StandingsClubProfile({
   leagueId,
   leagueName,
@@ -95,58 +107,18 @@ export default function StandingsClubProfile({
                     <table className="data-table club-record-table">
                       <thead>
                         <tr>
-                          <th>
-                            <Term label="Position">
-                              {td("club.standings.colPos")}
-                            </Term>
-                          </th>
-                          <th>
-                            <Term label="Pts">
-                              {td("club.leagueTable.pts")}
-                            </Term>
-                          </th>
-                          <th>
-                            <Term label="J">
-                              {td("club.standings.colPlayed")}
-                            </Term>
-                          </th>
-                          <th>
-                            <Term label="V">{td("club.standings.colWon")}</Term>
-                          </th>
-                          <th>
-                            <Term label="N">
-                              {td("club.standings.colDrawn")}
-                            </Term>
-                          </th>
-                          <th>
-                            <Term label="D">
-                              {td("club.standings.colLost")}
-                            </Term>
-                          </th>
-                          <th>
-                            <Term label="BP">{td("club.standings.colGf")}</Term>
-                          </th>
-                          <th>
-                            <Term label="BC">{td("club.standings.colGa")}</Term>
-                          </th>
-                          <th>
-                            <Term label="Diff.">
-                              {td("club.leagueTable.diff")}
-                            </Term>
-                          </th>
+                          {columns.map(([field, label, key]) => (
+                            <th key={field}>
+                              <Term label={label}>{td(key)}</Term>
+                            </th>
+                          ))}
                         </tr>
                       </thead>
                       <tbody>
                         <tr>
-                          <td>{display(row.position)}</td>
-                          <td>{display(row.points)}</td>
-                          <td>{display(row.played)}</td>
-                          <td>{display(row.wins)}</td>
-                          <td>{display(row.draws)}</td>
-                          <td>{display(row.losses)}</td>
-                          <td>{display(row.goalsFor)}</td>
-                          <td>{display(row.goalsAgainst)}</td>
-                          <td>{display(row.difference)}</td>
+                          {columns.map(([field]) => (
+                            <td key={field}>{display(row[field])}</td>
+                          ))}
                         </tr>
                       </tbody>
                     </table>

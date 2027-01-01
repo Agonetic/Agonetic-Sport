@@ -21,12 +21,13 @@ class EventEvidence(CupFilesCase):
     def test_withdrawal_of_the_only_extra_play_revisits_inferred_but_not_reported_duration(self):
         from vega.panna.extra_time import repair_opta_extra_time
 
-        cases = {"pass": 1, "card": CARD, "other": 1, "given": CARD}
+        cases = {"pass": 1, "card": CARD, "other": 1, "given": CARD, "late": 1}
         mids = {key: self.match(key, days=i + 2, competition_season_id=self.ed,
                                 **(dict(home_score_90=1, away_score_90=1, home_score_et=1, away_score_et=1)
                                    if key == "given" else {})) for i, key in enumerate(cases)}
         events = [event for key in cases for event in (goal(key, 30, H, "h1"), goal(key, 80, A, "a1"))]
         events.extend(card(key, 104) for key in ("card", "given"))
+        events.append(card("late", 118))
         raw = [(key, 100 + i, kind, 3, 104, 0, H, "h4") for i, (key, kind) in enumerate(cases.items())]
         other = ("other", 222, 1, 4, 113, 0, H, "h2")
         self.sync(events=events, raw=[*raw, other])
@@ -41,7 +42,12 @@ class EventEvidence(CupFilesCase):
                 expected = self.as_filed(1, 1) if key in ("pass", "card") else ((1, 1),) * 3
                 self.assertEqual(self.scores(mid), expected)
         self.assertNotEqual(self.events(mids["card"])[-1][2], "extra_time")
+        self.assertEqual(self.events(mids["given"])[-1][2], "extra_time")
+        self.assertEqual(self.events(mids["late"])[-1][2], "extra_time")
         self.assertEqual(repair_opta_extra_time(self.db, dry_run=True)["matches"], 0)
+        before = self.state(*mids.values())
+        self.sync(raw=[*removed, other])
+        self.assertEqual(self.state(*mids.values()), before)
 
     def test_deleted_raw_actions_do_not_turn_added_time_into_extra_time(self):
         from vega.panna.extra_time import repair_opta_extra_time

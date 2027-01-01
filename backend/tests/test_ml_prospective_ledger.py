@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from prerequisites import required  # noqa: E402
 from ml_matchnet_release import BUNDLE_ROOT, FrozenRunner  # noqa: E402
-from test_ml_shadow_registry import ReleaseFixture, _gate, _GATES  # noqa: E402
+from test_ml_shadow_registry import ReleaseFixture, _digest as _sha, _gate, _GATES  # noqa: E402
 from vega import forecast, migrate, ml_archive, ml_evaluation, ml_grid, ml_ledger, ml_observations, ml_registry, ml_settlement  # noqa: E402
 
 try:
@@ -58,10 +58,6 @@ ONE_SECOND = timedelta(seconds=1)
 UTC = timezone.utc
 
 _FROZEN_MODEL = {"home": (0.28, 0.95), "away": (-0.02, 0.92), "rho": -0.06}
-
-
-def _sha(label: str) -> bytes:
-    return hashlib.sha256(label.encode("utf-8")).digest()
 
 
 def _make_poisson_grid(lh: float, la: float, size: int) -> tuple[tuple[float, ...], ...]:
@@ -702,13 +698,21 @@ class GateDProspectiveLedgerE2ETest(ProspectiveLedgerFixture):
             WHERE issue_id IN (%s,%s) AND NOT included_in_primary AND ll_1x2 IS NOT NULL""",
             (f_inc["issue_id"], f_ch["issue_id"])).fetchone()[0], 2)
         with self.role("evaluator"):
-            day = self.now().date()
-            digest = ml_ledger.export_daily_ledger_digest(self.db, for_date=day, archive=self.archive)
-            data = (self.root / f"daily-digests/{day}.json").read_bytes()
-            self.assertEqual(hashlib.sha256(data).hexdigest(), digest["digest_sha256"])
-            self.assertEqual(json.loads(data)["issue_count"], digest["issue_count"])
-            self.assertGreaterEqual(digest["issue_count"], 8)
-            self.assertEqual(digest, ml_ledger.export_daily_ledger_digest(self.db, for_date=day, archive=self.archive))
+            recorded = dict(self.db.execute("""
+                SELECT issue_id::text, (recorded_at AT TIME ZONE 'UTC')::date
+                FROM ml_shadow.forecast_issues WHERE experiment_id=%s""", (self.exp,)).fetchall())
+            self.assertEqual(len(recorded), 9)
+            for day in sorted(set(recorded.values())):
+                digest = ml_ledger.export_daily_ledger_digest(self.db, for_date=day, archive=self.archive)
+                data = (self.root / f"daily-digests/{day}.json").read_bytes()
+                self.assertEqual(hashlib.sha256(data).hexdigest(), digest["digest_sha256"])
+                payload = json.loads(data)
+                self.assertEqual(payload["issue_count"], digest["issue_count"])
+                self.assertCountEqual(
+                    [e["issue_id"] for e in payload["entries"] if e["issue_id"] in recorded],
+                    [issue for issue, recorded_day in recorded.items() if recorded_day == day],
+                )
+                self.assertEqual(digest, ml_ledger.export_daily_ledger_digest(self.db, for_date=day, archive=self.archive))
 
         # Exercise the production callback on each actual stored pair, then run
         # both horizons as the provisioned evaluator. Only advance its read clock

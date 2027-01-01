@@ -324,6 +324,39 @@ class ScorePaceTest(unittest.TestCase):
         self.now += timedelta(minutes=2)
         self.assertUsual(self.round(ad, empty), "nobody_there")
 
+    def test_reading_the_same_view_does_not_restart_the_half_hour(self):
+        ad = self.adapter(25)
+        states = self.afternoon(unopened=1, opened=1)
+        self.assertFaster(self.round(ad, states))
+        self.now += timedelta(seconds=90)
+        self.assertEqual(self.round(ad, states)["hot_in_play"], 1)
+        self.now = SATURDAY + timedelta(seconds=1799)
+        self.assertFaster(self.round(ad, states))
+        self.now += timedelta(seconds=1)
+        self.assertUsual(self.round(ad, states), "nobody_there")
+
+    def test_a_single_opened_match_is_remembered_after_its_priority_expires(self):
+        ad = self.adapter(25)
+        states = self.afternoon(unopened=0, opened=1)
+        self.assertEqual(self.round(ad, states)["hot_in_play"], 1)
+        self.now += timedelta(seconds=100)
+        profile = self.round(ad, states)
+        self.assertEqual(profile["hot_in_play"], 0)
+        self.assertFaster(profile)
+
+    def test_the_latest_valid_view_wins_even_if_an_older_view_is_read_last(self):
+        ad = self.adapter(25)
+        active = self.afternoon(opened=0)
+        self.now += timedelta(seconds=105)
+        recent = {**in_play("m_open00"), "detail_viewed_at": (SATURDAY + timedelta(seconds=6)).isoformat()}
+        invalid = in_play("m_open01", opened=self.now + timedelta(seconds=61))
+        self.assertUsual(self.round(ad, active + [invalid]), "nobody_there")
+        self.assertFaster(self.round(ad, active + [recent, in_play("m_open02", opened=SATURDAY)]))
+        self.now = SATURDAY + timedelta(seconds=1805)
+        self.assertFaster(self.round(ad, active))
+        self.now += timedelta(seconds=1)
+        self.assertUsual(self.round(ad, active), "nobody_there")
+
     def test_it_is_switched_off_and_on_without_a_deploy(self):
         ad = self.adapter(50)
         self.assertFaster(self.round(ad))

@@ -297,7 +297,6 @@ class LiveV2SchedulerAndEnrichmentTests(unittest.TestCase):
                 offsets.add(int(off_s))
             self.assertGreaterEqual(len(offsets), 10, f"40 simultaneous matches must stagger across multiple seconds: {offsets}")
 
-            # 3. Repeated 503 LIVE_UNAVAILABLE past kickoff + 10 min backs off 30 -> 60 -> 120 -> 300 s!
             fx_503 = Fixture("m_503exp", KICKOFF, "H", "A")
             now["t"] = KICKOFF + timedelta(minutes=12)
             delays = []

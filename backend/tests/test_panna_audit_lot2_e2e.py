@@ -42,6 +42,7 @@ except ImportError:
     pa = None
     pq = None
 
+from cli_signals import run_cli  # noqa: E402
 from template_base import fresh, is_disposable_local_dsn  # noqa: E402
 
 DSN = os.environ.get("VEGA_V2_PANNADATA_E2E_DSN") or os.environ.get("VEGA_V2_PANNA_TEST_DSN")
@@ -150,7 +151,7 @@ class Lot2StaticContractTest(unittest.TestCase):
              patch.object(worker_mod, "connect", side_effect=lambda d: (opened.append(d), FakeConn(d))[1]), \
              patch.object(worker_mod, "SideProcess", FakeSideProcess), \
              patch.object(worker_mod.Worker, "run", fake_run):
-            rc = worker_mod.main(["--side-work", "ecs", "--calc-work", "process"])
+            rc = run_cli(worker_mod.main, ["--side-work", "ecs", "--calc-work", "process"])
         self.assertEqual(rc, 0)
         self.assertEqual(len(captured), 1)
         self.assertIsNone(captured[0]._calc_conn)

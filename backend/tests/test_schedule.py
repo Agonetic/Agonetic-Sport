@@ -10,6 +10,11 @@ import types
 import unittest
 from unittest.mock import patch
 
+if __package__:
+    from .cli_signals import run_cli
+else:
+    from cli_signals import run_cli
+
 from vega import forecast, rounds, schedule, worker as worker_mod
 from vega.store import Store
 
@@ -469,13 +474,13 @@ class ScopedRefreshAndDispatcherTest(unittest.TestCase):
         with patch.dict(os.environ, {**base_env, "VEGA_SCHEDULE_WINDOWS": "1"}, clear=True), \
              patch.object(worker_mod, "connect", return_value=FakeConn()), \
              patch.object(worker_mod, "run_daily_once", side_effect=fake_run_once):
-            self.assertEqual(worker_mod.main(["--side-work", "once", "--calc-work", "off"]), 0)
-            self.assertEqual(worker_mod.main(["--side-work", "once", "--calc-work", "off", "--no-schedule-windows"]), 0)
+            self.assertEqual(run_cli(worker_mod.main, ["--side-work", "once", "--calc-work", "off"]), 0)
+            self.assertEqual(run_cli(worker_mod.main, ["--side-work", "once", "--calc-work", "off", "--no-schedule-windows"]), 0)
         with patch.dict(os.environ, base_env, clear=True), \
              patch.object(worker_mod, "connect", return_value=FakeConn()), \
              patch.object(worker_mod, "run_daily_once", side_effect=fake_run_once):
-            self.assertEqual(worker_mod.main(["--side-work", "once", "--calc-work", "off"]), 0)
-            self.assertEqual(worker_mod.main(["--side-work", "once", "--calc-work", "off", "--schedule-windows"]), 0)
+            self.assertEqual(run_cli(worker_mod.main, ["--side-work", "once", "--calc-work", "off"]), 0)
+            self.assertEqual(run_cli(worker_mod.main, ["--side-work", "once", "--calc-work", "off", "--schedule-windows"]), 0)
         self.assertEqual(seen, [True, False, False, True])
 
 

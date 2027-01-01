@@ -35,7 +35,7 @@ import { TEAM_STAT_KEYS, teamStats } from "../team-stats.mjs";
 import { outcomeColumn, scoringColumn, sideScoring } from "../match-record.mjs";
 import { HOME_KEPT_HEADER, keptAnswer } from "./home.mjs";
 import { EUROPE_FOCUS } from "../../../../dashboard/shared/competition-scope.js";
-import { summarizeEuropeMatches } from "../../../../dashboard/shared/europe-pool.js";
+import { CLUB_STATS, summarizeEuropeMatches } from "../../../../dashboard/shared/europe-pool.js";
 import { chancesOfGoals, outcomeChances } from "../../../../dashboard/shared/match-outcome.js";
 
 export const POOL_LEAGUES = EUROPE_FOCUS.filter((c) => c.country !== "UEFA");
@@ -49,17 +49,7 @@ const MATCHES_SHAPE = "europe-matches-4";
 const SUMMARY_SHAPE = "europe-summary-4";
 const SUMMARY_STALE = { revalidate: 3600, error: 86400 };
 
-// The team statistics the club profiles rank (scripts/demo-europe-clubs.mjs, KEEP).
-const KEPT = new Set([
-  "expected_goals", "expected_goals_non_penalty", "expected_goals_open_play", "expected_goals_set_play",
-  "expected_goals_on_target", "total_shots", "ShotsOnTarget", "shots_inside_box", "shots_outside_box", "big_chance",
-  "big_chance_missed_title", "BallPossesion", "passes", "accurate_passes", "opposition_half_passes", "own_half_passes",
-  "long_balls_accurate", "accurate_crosses", "touches_opp_box", "dribbles_succeeded", "duel_won", "ground_duels_won",
-  "aerials_won", "matchstats.headers.tackles", "interceptions", "clearances", "shot_blocks", "fouls", "yellow_cards",
-  "red_cards", "corners", "Offsides", "keeper_saves",
-  "physical_metrics_distance_covered", "physical_metrics_running", "physical_metrics_sprinting",
-  "physical_metrics_walking", "physical_metrics_number_of_sprints",
-]);
+const KEPT = new Set(Object.values(CLUB_STATS));
 export const POOL_STAT_KEYS = TEAM_STAT_KEYS.filter(([key]) => KEPT.has(key));
 
 const MATCH_IDS = "ANY(ARRAY(SELECT match_id FROM f))";

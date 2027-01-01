@@ -286,6 +286,7 @@ function CalendarBar() {
 }
 
 const OFF_KEYS = {
+  awarded: "calendar.awarded",
   postponed: "calendar.postponed",
   canceled: "calendar.canceled",
   abandoned: "calendar.abandoned",
@@ -355,22 +356,17 @@ function fixtureView(
       : null;
   const liveOver = Boolean(tick?.isOver);
   const liveAbandoned =
-    (state === "live" || provisionalPast || liveForSuspended) &&
-    tick?.tone === "over" &&
-    !liveOver;
+    tick?.tone === "over" && liveData?.status === "abandoned";
   const sh = liveOver && tick.scores ? tick.scores[0] : fixture.score_home,
     sa = liveOver && tick.scores ? tick.scores[1] : fixture.score_away,
     ph = tick?.penalties ? tick.penalties[0] : fixture.score_penalty_home,
     pa = tick?.penalties ? tick.penalties[1] : fixture.score_penalty_away;
-  const scored =
-    (state === "over" || liveOver) &&
-    Number.isFinite(sh) &&
-    Number.isFinite(sa);
-  const coreSuspendedScored =
-    state === "suspended" &&
+  const complete = Number.isFinite(sh) && Number.isFinite(sa);
+  const scored = (state === "over" || liveOver) && complete;
+  const stoppedScore =
     !tick &&
-    Number.isFinite(fixture.score_home) &&
-    Number.isFinite(fixture.score_away);
+    (state === "suspended" || fixture.status === "awarded") &&
+    complete;
   const livePenalties = Boolean(
     tick?.penalties && tick?.scores && tick.scores[0] === tick.scores[1],
   );
@@ -380,10 +376,10 @@ function fixtureView(
   const penText = penalties
     ? t("calendar.penalties", { home: ph, away: pa })
     : undefined;
-  const rowState = liveOver
-    ? "over"
-    : liveAbandoned
-      ? "off"
+  const rowState = liveAbandoned
+    ? "off"
+    : liveOver
+      ? "over"
       : liveForSuspended
         ? "live"
         : liveScheduled
@@ -403,20 +399,20 @@ function fixtureView(
       forecast.away,
       rowState === "live" || fixture.forecast?.isLive,
     );
-  const scores = scored
-    ? [sh, sa]
-    : coreSuspendedScored
-      ? [fixture.score_home, fixture.score_away]
+  const scores =
+    scored || stoppedScore
+      ? [sh, sa]
       : rowState === "live"
         ? tick?.scores
         : null;
-  const status = scored
-    ? t("calendar.ft")
-    : rowState === "live" || liveAbandoned
-      ? tick?.clock || t("common.live")
-      : OFF_KEYS[fixture.status]
-        ? t(OFF_KEYS[fixture.status])
-        : null;
+  const status =
+    scored && !liveAbandoned
+      ? t("calendar.ft")
+      : rowState === "live" || liveAbandoned
+        ? tick?.clock || t("common.live")
+        : OFF_KEYS[fixture.status]
+          ? t(OFF_KEYS[fixture.status])
+          : null;
   const href = f.href("/matchs/", {
     id: fixture.id,
     competition: fixture.league?.id || "",
@@ -799,12 +795,22 @@ function DayCard({
     if (picked && !entries.some((entry) => entry.fixture.id === picked))
       setPicked(null);
   }, [entries, picked]);
-  const zone = new Intl.DateTimeFormat("en-GB", {
-    timeZone,
-    timeZoneName: "short",
-  })
-    .formatToParts(new Date(day + "T12:00:00Z"))
-    .find((part) => part.type === "timeZoneName")?.value;
+  const zones = useMemo(() => {
+    const formatter = new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      timeZoneName: "short",
+    });
+    const names = new Map();
+    for (const { kickoff } of entries)
+      if (kickoff != null && !names.has(kickoff))
+        names.set(
+          kickoff,
+          formatter
+            .formatToParts(kickoff)
+            .find((part) => part.type === "timeZoneName")?.value,
+        );
+    return names;
+  }, [entries, timeZone]);
   const open = entries.find(({ fixture }) => fixture.id === picked);
   const time = useMatchTime(clock, now, open);
   const selected =
@@ -825,6 +831,10 @@ function DayCard({
           firstRow += list.length;
           const competition = fixtureCompetition(list[0].fixture, index),
             round = sharedRound(list),
+            offsets = new Set(
+              list.map((entry) => zones.get(entry.kickoff)).filter(Boolean),
+            ),
+            zone = offsets.size === 1 ? [...offsets][0] : null,
             isFolded = foldedIds.has(id),
             rowsId = `${uid}-rows-${position}`;
           return (
@@ -918,7 +928,8 @@ function DayCard({
       {selected && (
         <CalendarCentre
           view={selected}
-          zone={zone}
+          timeZone={timeZone}
+          zone={zones.get(selected.kickoff)}
           competition={fixtureCompetition(selected.fixture, index)}
           today={parisDay(now)}
           onClose={close}
@@ -1194,7 +1205,8 @@ export default function CalendarPage({ saved = false, record = false }) {
     [entries, isEntryLive],
   );
   const live = liveEntries.length;
-  const activeLiveOnly = liveOnly && live > 0;
+  const analysis = !aside && search.get("dayView") === "analysis";
+  const activeLiveOnly = liveOnly && live > 0 && !analysis;
   const again = () => {
     setAttempt((n) => n + 1);
     void Promise.resolve(f.refreshManifest?.()).catch(() => {});
@@ -1203,7 +1215,8 @@ export default function CalendarPage({ saved = false, record = false }) {
     bounds && (today < bounds.start || today > bounds.end)
       ? null
       : week.start <= today && today <= week.end;
-  const analysis = !aside && search.get("dayView") === "analysis";
+  const previousWeek = shiftDay(week.start, -7);
+  const nextWeek = shiftDay(week.start, 7);
   const href = (params) =>
     f.href("/matchs/", {
       ...(analysis ? { dayView: "analysis" } : {}),
@@ -1285,6 +1298,10 @@ export default function CalendarPage({ saved = false, record = false }) {
       target = later || earlier,
       // A week cut before its end is never declared empty: its days not read stay in the strip.
       weekEmpty = Boolean(read) && !target && read.complete;
+    // Keep moving through empty weeks. At a season boundary the arrows still work both ways.
+    const from = search.get("fromWeek");
+    const back = from === nextWeek || (bounds && nextWeek > bounds.end);
+    const jump = back ? previousWeek : nextWeek;
     body = (
       <Empty
         text={
@@ -1301,19 +1318,14 @@ export default function CalendarPage({ saved = false, record = false }) {
             {dayTitle(target, today, lang, todayLabel)}
             <Icon name="right" />
           </SamePageLink>
-        ) : weekEmpty ? (
+        ) : weekEmpty &&
+          jump !== from &&
+          (!back || !bounds || week.start > bounds.start) ? (
           <SamePageLink
             className="calendar-pill is-filled"
-            href={href({
-              week: shiftDay(
-                week.start,
-                bounds && week.start >= bounds.end ? -7 : 7,
-              ),
-            })}
+            href={href({ week: jump, fromWeek: week.start })}
           >
-            {bounds && week.start >= bounds.end
-              ? t("calendar.prevWeek")
-              : t("calendar.nextWeek")}
+            {back ? t("calendar.prevWeek") : t("calendar.nextWeek")}
             <Icon name="right" />
           </SamePageLink>
         ) : null}
@@ -1390,7 +1402,7 @@ export default function CalendarPage({ saved = false, record = false }) {
           <SamePageLink
             className="calendar-arrow"
             aria-label={t("calendar.prevWeek")}
-            href={href({ week: shiftDay(week.start, -7) })}
+            href={href({ week: previousWeek })}
           >
             <Icon name="left" />
           </SamePageLink>
@@ -1435,7 +1447,7 @@ export default function CalendarPage({ saved = false, record = false }) {
           <SamePageLink
             className="calendar-arrow"
             aria-label={t("calendar.nextWeek")}
-            href={href({ week: shiftDay(week.start, 7) })}
+            href={href({ week: nextWeek })}
           >
             <Icon name="right" />
           </SamePageLink>
@@ -1452,7 +1464,7 @@ export default function CalendarPage({ saved = false, record = false }) {
               <span>{todayLabel}</span>
             </SamePageLink>
           )}
-          {live > 0 && !aside && (
+          {live > 0 && !aside && !analysis && (
             <button
               type="button"
               className={`calendar-pill calendar-live-filter${activeLiveOnly ? " is-filled" : ""}`}

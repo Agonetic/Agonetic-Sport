@@ -65,6 +65,18 @@ function player(i, group) {
   };
 }
 
+test("the overview distinguishes rates per 90 from a ratio of 48 completed passes out of 60", async (t) => {
+  const players = Array.from({ length: 30 }, (_, i) => player(i, "D"));
+  const profile = players[0];
+  Object.assign(profile.ratios.passAccuracy, { numerator: 48, denominator: 60 });
+  const tab = await openPage(t).mount(Overview, { profile, cohorts: buildCohorts(players), ready: true });
+  const { items } = tab.find(({ props }) => props.size === 440).props;
+  const accuracy = items.find(item => item.key === "passAccuracy");
+  assert.equal(accuracy.value, 80);
+  assert.equal(accuracy.per90, false);
+  assert.equal(items.find(item => item.key === "passesAccurate").per90, true);
+});
+
 test("unranked scores do not read any peer's statistics", async (t) => {
   const players = Array.from({ length: 80 }, (_, i) => player(i, "M"));
   const cohorts = buildCohorts(players);

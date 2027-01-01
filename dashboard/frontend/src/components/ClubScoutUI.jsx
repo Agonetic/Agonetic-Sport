@@ -7,7 +7,7 @@ import { Grade, Media, Skeleton } from "./UI.jsx";
 import { useCardFold } from "./PhoneFold.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useBoxWidth from "../hooks/useBoxWidth.js";
-import { PercentileBar } from "./PlayerScoutCharts.jsx";
+import { nearestIndex, PercentileBar } from "./PlayerScoutCharts.jsx";
 import { RankingTrigger } from "./RankingDialog.jsx";
 import { Hint, Term } from "./Hint.jsx";
 import { explain } from "../services/glossary.js";
@@ -1059,12 +1059,7 @@ export function XgTrend({ rows, previous, window = 5 }) {
   }
   const pick = (event) => {
     const box = event.currentTarget.getBoundingClientRect();
-    const vx = event.clientX - box.left;
-    let best = 0;
-    days.forEach((d, i) => {
-      if (Math.abs(x(d) - vx) < Math.abs(x(days[best]) - vx)) best = i;
-    });
-    setActive(best);
+    setActive(nearestIndex(days, x, event.clientX - box.left));
   };
   const row = active == null ? null : usable[active];
   return (

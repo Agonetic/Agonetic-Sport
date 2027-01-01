@@ -1057,6 +1057,7 @@ export default function PlayerScoutOverview({
       (rank) => ({
         ...rank,
         label: localizedLabel(rank.key, t, td),
+        per90: !SCOUT_METRICS[rank.key].ratio,
         decimals: SCOUT_METRICS[rank.key].unit ? 1 : 2,
         unit: SCOUT_METRICS[rank.key].unit || "",
       }),

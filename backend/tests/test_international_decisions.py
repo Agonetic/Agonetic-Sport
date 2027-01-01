@@ -144,8 +144,110 @@ class InternationalDecisions(unittest.TestCase):
         self.assertFalse(self.x("SELECT 1 FROM core.match_events").fetchone())
         self.assertFalse(self.x("SELECT 1 FROM core.international_goals").fetchone())
 
+    def test_scorer_totals_may_agree_while_regulation_minutes_contradict_the_decision(self):
+        self.x("""INSERT INTO core.international_goals(match_id,position,side,minute,own_goal,penalty)
+                  SELECT id,1,'away',30,false,false FROM core.matches WHERE home_team_name='Morocco'""")
+        self.x("""INSERT INTO core.international_goals(match_id,position,side,minute,own_goal,penalty)
+                  SELECT id,1,'home',117,false,false FROM core.matches WHERE home_team_name='United States'""")
+        plan = self.command("--dry-run")
+        self.assertEqual((plan["matches"], plan["held"]), (2, {FINAL: "score"}))
+        self.x("UPDATE core.international_goals SET minute=17 WHERE minute=117")
+        before = self.snapshot()
+        self.apply(plan, "changed")
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(self.command("--dry-run")["held"], {FINAL: "score", EXTRA: "score"})
+
+    def test_bad_namespace_duplicate_or_unparsed_periods_do_not_hide_behind_the_same_digest(self):
+        before = self.snapshot()
+        for incoming in ([dict(self.final, key="gold-cup:" + FINAL)],
+                         [dict(self.final, periods={"ft": [3, 0], "p": [3, 5]})],
+                         [dict(self.final, score=[9, 1]), self.final]):
+            with self.subTest(incoming=incoming), self.assertRaises(SourceError):
+                self.save(AFCON, incoming)
+            self.assertEqual(self.snapshot(), before)
+
+    def test_feed_replay_cannot_transfer_a_decision_or_restore_a_key_held_elsewhere(self):
+        self.apply(self.command("--dry-run"))
+        changes = (
+            """UPDATE core.matches SET home_team_id=(SELECT id FROM core.teams WHERE name='Mexico')
+               WHERE home_team_name='Peru'""",
+            """UPDATE core.provider_ids SET entity_id=(SELECT id FROM core.teams WHERE name='New owner')
+               WHERE entity_type='team' AND provider='international_results' AND provider_key='Peru'""",
+            """UPDATE core.matches SET round_id=(SELECT id FROM core.rounds WHERE name='Gold Cup')
+               WHERE home_team_name='Peru'""",
+            """UPDATE core.matches SET competition_season_id=(SELECT id FROM core.competition_seasons
+               WHERE cup_key='nations-results:afcon:2021'),round_id=NULL WHERE home_team_name='Peru'""",
+        )
+        self.x("INSERT INTO core.teams(name) VALUES ('New owner')")
+        self.save(("afcon", "2021"), [fixture("2022-01-17|Cameroon|Cape Verde", (1, 1))])
+        for change in changes:
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                self.x(change)
+                before = self.snapshot()
+                with self.assertRaises(SourceError):
+                    self.save(GENERIC, self.body, "Replayed")
+                self.assertEqual(self.snapshot(), before)
+
     def test_a_changed_feed_must_not_erase_a_previously_reviewed_decision(self):
         self.x("""UPDATE core.matches SET home_score=0,away_score=1,home_score_90=0,away_score_90=0,
                   home_score_et=0,away_score_et=1 WHERE home_team_name='Morocco'""")
         self.assertEqual(self.save(AFCON, [self.final], "Updated"), 0)
         self.assertEqual(self.read()[FINAL], (0, 1, 0, 0, 0, 1, *NONE))
+
+    def test_check_new_holders_after_waiting_for_the_match_lock(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from time import monotonic
+
+        preview = self.command("--dry-run")
+        with ThreadPoolExecutor(1) as pool:
+            with self.db.transaction():
+                self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                          SELECT 'match','open_matchday','late',id FROM core.matches WHERE home_team_name='Peru'""")
+                before = self.snapshot()
+                job = pool.submit(self.apply, preview, status="changed")
+                deadline = monotonic() + 10
+                while not job.done() and monotonic() < deadline:
+                    if self.x("""SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND
+                                 pg_backend_pid()=ANY(pg_blocking_pids(pid)))""").fetchone()[0]:
+                        break
+                else:
+                    self.fail("the collector never waited for the other match key")
+            job.result()
+        self.assertEqual(before, self.snapshot())
+
+    def test_reviewed_opta_results_survive_an_unrelated_edition_refresh(self):
+        # A local date the next day in UTC, an extended score and a scoreless direct shoot-out.
+        cases = [
+            ("2025-08-13|United States Virgin Islands|Turks and Caicos Islands", "Outrigger Challenge Cup",
+             "8whi9e2hacmol6tp9oaim6psk", "75wey07xf5dwm5t76drg6k4k9", "cc0hi2guykoqjj15atvrsmgs5",
+             "2025-08-14", (1, 1, 1, 1, *NONE, 5, 4)),
+            ("2025-11-23|Papua New Guinea|Vanuatu", "MSG Prime Minister's Cup",
+             "1rmowvnllzenvx67whnyd2zo4", "dxkrra8pxq7wy09y0hxfpeead", "f0344s2niojuif82uraklztg5",
+             "2025-11-23", (2, 2, 1, 1, 2, 2, 4, 5)),
+            ("2026-03-28|Namibia|Comoros", "FIFA Series",
+             "41if76vggya67ps47svns94b8", "1c4abhllx6kisec6sbrm6olth", "i9syypvx4y58uy9r2oxzuisd",
+             "2026-03-28", (0, 0, 0, 0, *NONE, 5, 4)),
+        ]
+        season = "internationals", "2025/2026"
+        body = [fixture(key, result[:2], stage) for key, stage, *_, result in cases]
+        self.save(season, body)
+        for key, stage, game, h, a, stored_day, result in cases:
+            mid, home, away = self.x("""UPDATE core.matches SET source='opta',match_date=%s,home_score_90=%s,away_score_90=%s,
+                                     home_score_et=%s,away_score_et=%s,home_penalty_score=%s,away_penalty_score=%s
+                                     WHERE home_team_name=%s RETURNING id,home_team_id,away_team_id""",
+                                     (stored_day, *result[2:], key.split("|")[1])).fetchone()
+            for kind, external, local in (("match", game, mid), ("team", h, home), ("team", a, away)):
+                self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                          VALUES(%s,'opta',%s,%s)""", (kind, external, local))
+        self.x("""UPDATE core.matches SET home_score_ht=0,away_score_ht=1
+                  WHERE home_team_name='United States Virgin Islands'""")
+        body[1]["neutral"] = False
+        before = self.snapshot()
+        self.assertEqual(self.save(season, body, "Another title"), 0)
+        self.assertEqual(before[0], self.snapshot()[0])
+        self.assertEqual(before[2:5], self.snapshot()[2:5])
+        for issue in ({"score": [3, 0]}, {"penalties": [3, 1]}, {"date": "2025-08-15"}, {"homeId": "Morocco"},
+                      {"round": "Another round"}, {"home": "Morocco"}):
+            with self.subTest(issue=issue), self.assertRaises(SourceError):
+                self.save(season, [dict(body[0], **issue), *body[1:]], "Conflict")
+        self.assertEqual(before[0], self.snapshot()[0])

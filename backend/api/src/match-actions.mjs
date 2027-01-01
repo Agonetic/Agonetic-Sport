@@ -16,7 +16,7 @@ export function flags(raw) {
   try { return JSON.parse(raw) ?? {}; } catch { return {}; }
 }
 function onTarget(row) {
-  return row.type_code === 16 || (row.type_code === 15 && !Object.hasOwn(flags(row.flags), "82"));
+  return (row.type_code === 16 && !row.own_goal) || (row.type_code === 15 && !Object.hasOwn(flags(row.flags), "82"));
 }
 function timeline(rows, f, people) {
   const ref = references[f.season.slice(0, 4)];
@@ -71,6 +71,7 @@ function timeline(rows, f, people) {
         if (code === 1 && player && step.complete != null) located = true;
       }
     }
+    // The timeline must still pair an own goal with its scoring event.
     if (kind === "shot") {
       if (!r.shot_id || ids.has(r.shot_id)) {
         incompleteShots = true;
@@ -83,7 +84,7 @@ function timeline(rows, f, people) {
     }
     const zone = Math.min(5, Math.floor(x * .06)) + 6 * Math.min(3, Math.floor(y * .04));
     const value = code === 16 ? 1 : ref?.values[`${code}:${Number(ok)}`]?.[zone];
-    if (value != null && ref) {
+    if (value != null && ref && !r.own_goal) {
       const prior = previous && !restart && continuous ? previous.value * (previous.side === side ? 1 : -1) : 0;
       step.localValue = Number((value - prior).toFixed(6));
     }
@@ -107,7 +108,7 @@ async function shotHistory(read, f) {
   )
   SELECT p.*, a.* FROM picked_matches p
   CROSS JOIN LATERAL (
-    SELECT team_id, type_code, flags, x, y FROM api.match_analysis_actions
+    SELECT team_id, type_code, flags, x, y, own_goal FROM api.match_analysis_actions
     WHERE season_id=$1::smallint AND match_id=p.match_id
       AND period_code BETWEEN 1 AND 4 AND type_code BETWEEN 13 AND 16
       AND x BETWEEN 0 AND 100 AND y BETWEEN 0 AND 100
@@ -119,7 +120,7 @@ async function shotHistory(read, f) {
     for (const r of rows) {
       if (r.home_team_id !== id && r.away_team_id !== id) continue;
       if (!games.has(r.match_id)) games.set(r.match_id, []);
-      if (r.team_id === id) games.get(r.match_id).push([r.x, r.y, r.type_code === 16, onTarget(r)]);
+      if (r.team_id === id && !r.own_goal) games.get(r.match_id).push([r.x, r.y, r.type_code === 16, onTarget(r)]);
     }
     prior[side] = [...games.values()];
   }
@@ -134,7 +135,7 @@ export async function serveMatchActions(read, req, id) {
   let data = null;
   if (f.status === "finished" && f.home_internal_id && f.away_internal_id) {
     const rows = await read(`SELECT ordinal, team_id, player_name, shot_id, type_code, period_code,
-        minute, second, x, y, end_x, end_y, outcome_code, flags, player_key
+        minute, second, x, y, end_x, end_y, outcome_code, flags, player_key, own_goal
       FROM api.match_analysis_actions WHERE season_id=$1::smallint AND match_id=$2
       ORDER BY ordinal LIMIT 5001`, [f.season_id, f.match_id]);
     if (rows.length <= 5000) {

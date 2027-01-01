@@ -14,9 +14,9 @@ import json
 import re
 from urllib.parse import urlencode
 
-from . import SourceError, cup_periods, euro_regulation, international_goals, snapshot
+from . import SourceError, cup_periods, euro_regulation, international_goals, reviewed_cup_phases, snapshot
 from ..period_scores import SCORE_FIELDS, consistent
-from ..seasons import sporting_season
+from ..seasons import season_id as season_start, sporting_season
 from ..store import Store
 
 WORLD_CUP_YEARS = ("1930", "1934", "1938", "1950", "1954", "1958", "1962", "1966", "1970", "1974", "1978", "1982",
@@ -427,18 +427,21 @@ def save(conn, kind, competition, season, body, now):
     if review:
         rows = euro_regulation.supplement(season, body, rows, digest, review)
         digest = rows_digest(body["name"], rows)
-        if stored:
-            changes = euro_regulation.replay(conn, season, rows, stored, digest, review)
-            updated = conn.execute(
-                """UPDATE core.competition_seasons SET cup_checked_at=%s,
-                       cup_updated_at=CASE WHEN %s THEN %s ELSE cup_updated_at END, cup_digest=%s, updated_at=now()
-                   WHERE id=%s AND cup_key=%s AND season_id=%s AND native_label=%s AND cup_digest=%s AND cup_name=%s""",
-                (now, bool(changes), now, digest, stored[0], cup_key, int(season) - 1, season, stored[1], stored[2]),
-            )
-            euro_regulation.require(updated.rowcount == 1, cup_key)
-            if changes:
-                _notify_edition(conn, stored[0])
-            return changes
+    if stored and (review or (cup_key, stored[1]) == reviewed_cup_phases.LEGACY_EDITION):
+        reviewed_cup_phases.require(len(source_rows) == len(rows), cup_key)
+        sid = season_start(label)
+        changes = (euro_regulation.replay(conn, season, rows, stored, digest, review) if review else
+                   reviewed_cup_phases.repair_legacy(conn, stored, sid, body, rows, digest))
+        updated = conn.execute(
+            """UPDATE core.competition_seasons SET cup_checked_at=%s,
+                   cup_updated_at=CASE WHEN %s THEN %s ELSE cup_updated_at END, cup_digest=%s, updated_at=now()
+               WHERE id=%s AND cup_key=%s AND season_id=%s AND native_label=%s AND cup_digest=%s AND cup_name=%s""",
+            (now, bool(changes), now, digest, stored[0], cup_key, sid, season, stored[1], stored[2]),
+        )
+        reviewed_cup_phases.require(updated.rowcount == 1, cup_key)
+        if changes:
+            _notify_edition(conn, stored[0])
+        return changes
     before, renumbered = {}, {}
     if stored is None or stored[1] != digest:
         before = snapshot.stored(conn, provider, stored and stored[0])

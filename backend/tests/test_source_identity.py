@@ -269,6 +269,57 @@ class SourceIdentityTest(unittest.TestCase):
         self.assertEqual(recorded[0], len(results))
         self.assertGreater(recorded[1], 0)
 
+    def test_a_league_size_change_retires_only_the_current_calculated_zones(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO agg.standings(competition_season_id,team_id,position,points)
+                 SELECT 1, id, id-100, 200-id FROM core.teams WHERE id BETWEEN 101 AND 120""")
+            x("""INSERT INTO core.competition_zones(competition_season_id,zone,position_from,position_to,source)
+                 VALUES (1,'champions_league',1,1,'pitchapi')""")
+
+            def refresh():
+                x("SET LOCAL ROLE vega_collect")
+                written, _ = curated.league_zones(self.db)
+                x("RESET ROLE")
+                return written
+
+            def rows():
+                return x("SELECT ctid::text, xmin::text, z.* FROM core.competition_zones z WHERE competition_season_id=1 ORDER BY zone").fetchall()
+
+            def labeled():
+                return x("SELECT position, zone::text FROM api.standings WHERE competition_season_id=1 AND zone IS NOT NULL ORDER BY 1").fetchall()
+
+            refresh()
+            expected = [(1, "champions_league"), (18, "relegation"), (19, "relegation"), (20, "relegation")]
+            self.assertEqual(labeled(), expected)
+            before = rows()
+            with self.subTest("unchanged replay"):
+                self.assertEqual(refresh(), 0)
+                self.assertEqual(rows(), before)
+            x("INSERT INTO core.team_seasons(team_id,competition_season_id) VALUES (4,1)")
+            x("INSERT INTO agg.standings(competition_season_id,team_id,position,points) VALUES (1,4,21,0)")
+            refresh()
+            self.assertEqual(labeled(), expected[:1])
+            self.assertEqual(rows(), before[:1])
+            x("DELETE FROM core.team_seasons WHERE team_id=4 AND competition_season_id=1")
+            x("DELETE FROM agg.standings WHERE team_id=4 AND competition_season_id=1")
+            refresh()
+            self.assertEqual(labeled(), expected)
+
+    def test_a_cup_logo_already_in_place_is_not_reported_as_written(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.competitions(id,name,kind) VALUES (9701,'Euro','cup')")
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                 VALUES ('competition','vega','cup:open-cups:euro',9701)""")
+            x("SET LOCAL ROLE vega_collect")
+            self.assertGreater(curated.cup_logos(self.db)[0], 0)
+            query = "SELECT ctid::text, xmin::text, logo_asset_id FROM core.competitions WHERE id=9701"
+            before = x(query).fetchone()
+            self.assertIsNotNone(before[2])
+            self.assertEqual(curated.cup_logos(self.db)[0], 0)
+            self.assertEqual(x(query).fetchone(), before)
+
     def test_shared_site_data_as_rows(self):
         with self.db.transaction():
             curated.league_zones(self.db)

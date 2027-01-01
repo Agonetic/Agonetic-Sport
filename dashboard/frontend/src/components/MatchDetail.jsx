@@ -1024,7 +1024,7 @@ export default function MatchDetail({ match: initialMatch }) {
     ? `${td("match.shootoutTitle")} ${shootout.score}`
     : finalPenalties
       ? `${td("match.shootoutTitle")} ${finalPenalties[0]}–${finalPenalties[1]}`
-      : finalScore?.extraTime || past?.extraTime
+      : ((held ? live.extraTime : finalScore?.extraTime) ?? past?.extraTime)
         ? td("match.afterExtraTime")
         : null;
   const coreLiveAbandonedLabel =

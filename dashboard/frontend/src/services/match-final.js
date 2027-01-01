@@ -71,11 +71,15 @@ export function feedAfterResult(feed, match) {
   const { home, away } = match;
   if (home.score == null || away.score == null) return feed;
   const resolved = finalShootout(feed, match);
-  // Keep the duration even when the last period was a withdrawn shoot-out.
+  // Equal scores at 90 and full time cannot exclude scoreless extra time.
+  // A new event in that period can precede the summary. A kick cannot.
+  const extraTime =
+    eventsAhead(resolved) &&
+    resolved.events.some((e) => !e.cancelled && e.period === "extra_time")
+      ? true
+      : match.extraTime;
   const result =
-    typeof match.extraTime === "boolean"
-      ? { ...resolved, extraTime: match.extraTime }
-      : resolved;
+    typeof extraTime === "boolean" ? { ...resolved, extraTime } : resolved;
   if (match.summaryState === "pending") return result;
   if (
     feed.families?.score === "core" &&

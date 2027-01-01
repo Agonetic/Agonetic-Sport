@@ -495,7 +495,7 @@ const scoreSheet = `(SELECT true FROM api.league_score_sheets s
   WHERE s.season_id=f.season_id AND s.match_id=f.match_id LIMIT 1)`;
 
 const summarySql = `WITH f AS MATERIALIZED (SELECT * FROM api.match_detail_fixtures WHERE match_id=api.internal_id('match',$1))
-SELECT g.version||':'||f.revision AS version,row_to_json(f) AS fixture, ${scoreSheet} AS sheet_only,
+SELECT g.version||':'||f.revision AS version,row_to_json(f) AS fixture, sheet.match_id IS NOT NULL AS sheet_only, sheet.half_time,
  (SELECT json_agg(s ORDER BY s.side DESC) FROM api.match_sides s WHERE s.season_id=f.season_id AND s.match_id=f.match_id) sides,
  (SELECT coalesce(json_agg(json_build_object('id',x.id,
    'team_id',CASE WHEN x.team_id=f.home_internal_id THEN f.home_team_id WHEN x.team_id=f.away_internal_id THEN f.away_team_id ELSE x.team_public_id END,
@@ -520,7 +520,10 @@ SELECT g.version||':'||f.revision AS version,row_to_json(f) AS fixture, ${scoreS
    ORDER BY a.grade_z DESC,1 LIMIT 5) l) leaders,
  f.referee AS referee,
  f.stadium AS stadium
-FROM (${publication}) g,f`;
+FROM (${publication}) g, f LEFT JOIN LATERAL (
+ SELECT match_id, half_time FROM api.league_sheet_scores s
+ WHERE s.season_id=f.season_id AND s.match_id=f.match_id LIMIT 1
+) sheet ON true`;
 
 const camel = (k) => k.replace(/_([a-z])/g, (_, v) => v.toUpperCase());
 const camelRow = (row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [camel(k), v]));
@@ -540,6 +543,7 @@ export function summaryMatch(r) {
         date: x.date,
         timeUtc: x.time_utc,
         status: x.status,
+        ...(r.sheet_only && r.half_time ? { halfTime: r.half_time } : {}),
         home: { ...x.home_team, imageUrl: x.home_team.image_url, score: x.score_home },
         away: { ...x.away_team, imageUrl: x.away_team.image_url, score: x.score_away },
         shots: [],

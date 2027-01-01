@@ -83,6 +83,7 @@ test("league scoring models reflect distinct authentic criteria across countries
   // Player has 6G vs 8 xG -> negative delta (due a haul!)
   assert.ok(fpl.expectedPerMatch > fpl.perMatch);
   assert.ok(fpl.expectedDelta < 0);
+  assert.equal(fplCap.expectedDelta, fplCap.effectivePerMatch - fplCap.effectiveExpected);
 
   const mpg = scoreFantasyPlayer("mpg", sp, row);
   assert.ok(mpg.perMatch >= 6 && mpg.perMatch <= 9);

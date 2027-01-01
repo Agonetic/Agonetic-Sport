@@ -277,7 +277,7 @@ def main(argv=None) -> int:
             "repair-incompatible-merges", "unmerge-false-positives",
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
             "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-kick-periods", "repair-shootout-xg", "repair-shot-clocks",
-            "repair-league-results", "link-league-archives", "restore-season-results", "restore-league-goals", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
+            "repair-league-results", "link-league-archives", "restore-season-results", "restore-league-goals", "restore-missing-details", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
             "repair-reviewed-results", "repair-cup-overlap", "restore-reviewed-goals", "restore-matchday-goals",
             "restore-goal-attributions",
             "settle-match-reports", "settle-namesakes", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
@@ -460,7 +460,7 @@ def main(argv=None) -> int:
                              at_most=args.at_most, plan_sha256=args.plan_sha256, **kwargs)
         print(json.dumps(summary))
         return 0 if summary["status"] == "ok" else 1
-    if args.mode in ("restore-season-results", "restore-league-goals", "restore-reviewed-goals", "restore-matchday-goals",
+    if args.mode in ("restore-season-results", "restore-league-goals", "restore-missing-details", "restore-reviewed-goals", "restore-matchday-goals",
                      "restore-goal-attributions"):
         allowed = {"--mode", "--database-url", "--season", "--dry-run", "--at-most", "--plan-sha256"}
         scope = {}
@@ -473,6 +473,8 @@ def main(argv=None) -> int:
             from ..sources.reviewed_league_goals import repair
             allowed.add("--provider-key")
             scope["league"] = args.provider_key
+        elif args.mode == "restore-missing-details":
+            from ..sources.missing_league_details import repair
         elif args.mode == "restore-league-goals":
             from ..sources.league_goals import repair
         else:

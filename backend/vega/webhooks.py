@@ -115,14 +115,12 @@ class DynamoWebhookQueue:
 
 
 def resolve_match_id(conn, match_key):
-    """Map an opaque PitchAPI match key (`m_xxxxxx`) to `core.matches.id`, preferring current keys."""
+    """Map a current or retired PitchAPI match key (`m_xxxxxx`) to `core.matches.id`."""
     if not isinstance(match_key, str) or not MATCH_KEY_RE.fullmatch(match_key):
         return None
     row = conn.execute(
         """SELECT entity_id FROM core.provider_ids
-           WHERE entity_type = 'match' AND provider = 'pitchapi' AND provider_key = %s
-           ORDER BY is_current DESC, entity_id ASC
-           LIMIT 1""",
+           WHERE entity_type = 'match' AND provider = 'pitchapi' AND provider_key = %s""",
         (match_key,),
     ).fetchone()
     return int(row[0]) if row else None

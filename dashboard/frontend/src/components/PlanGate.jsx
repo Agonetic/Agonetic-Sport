@@ -62,7 +62,14 @@ export function LockMark({ feature }) {
   return (
     <span className={s.mark} data-plan-mark={feature}>
       <LockIcon />
-      <span className="sr-only">{t("account.plan.only", { plan })}</span>
+      <span className="sr-only">
+        {t(
+          FEATURES[feature].weekly
+            ? "account.plan.weekly"
+            : "account.plan.only",
+          { plan },
+        )}
+      </span>
     </span>
   );
 }

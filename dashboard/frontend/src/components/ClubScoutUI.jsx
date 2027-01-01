@@ -274,13 +274,13 @@ export function MetricTable({ dossier, keys, club = dossier.self, caption }) {
             </th>
             <th scope="col">{club.name}</th>
             <th scope="col">
-              <Term label="Médiane">{td("club.col.median")}</Term>
+              <Term label="Médiane des clubs">{td("club.col.median")}</Term>
             </th>
             <th scope="col">
               <Term label="Rang">{td("club.col.rank")}</Term>
             </th>
             <th scope="col">
-              <Term label="Centile">{td("club.col.centile")}</Term>
+              <Term label="Centile du club">{td("club.col.centile")}</Term>
             </th>
           </tr>
         </thead>
@@ -300,7 +300,15 @@ export function MetricTable({ dossier, keys, club = dossier.self, caption }) {
                     {label}
                     {metric.better === -1 ? " ↓" : ""}
                   </RankingTrigger>
-                  <Info text={info} label={metric.label} name={label} />
+                  <Info
+                    text={info}
+                    label={
+                      metric.family === "physical"
+                        ? "Suivi du club"
+                        : metric.label
+                    }
+                    name={label}
+                  />
                 </th>
                 <td>{format(club.values[key])}</td>
                 <td className={s.muted}>
@@ -362,7 +370,13 @@ export function PhaseBars({
               <RankingTrigger target={{ type: "phase", key: phase.key, base }}>
                 {name}
               </RankingTrigger>
-              <Hint text={explain(phase.label, glossary)} label={name} />
+              <Hint
+                text={explain(
+                  phase.key === "defence" ? "Défense du club" : phase.label,
+                  glossary,
+                )}
+                label={name}
+              />
               <small>
                 <PhaseRank clubs={dossier.clubs} phase={phase} value={value} />
               </small>

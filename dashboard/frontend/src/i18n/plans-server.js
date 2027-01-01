@@ -126,7 +126,7 @@ export const PLAN_PLACES = {
   follow: [PLAYER, "player.tab.games"],
   alike: [PLAYER, "player.tab.similar"],
   finds: ["nav.players"],
-  fit: [PLAYER],
+  fit: [PLAYER, "player.tab.projection"],
   replacements: ["nav.players", "players.replacementTab"],
   swap: [PLAYER, ANALYSIS],
   transfer: ["nav.players", "nav.transfer"],
@@ -278,7 +278,7 @@ const COPY = {
       ],
       scouting: [
         "Scouting",
-        "Finition, création, passes et jeu sans ballon, sur le terrain",
+        "Finition, création et jeu sans ballon. Les cartes de passes sont réservées à Pro.",
       ],
       roles: [
         "Profil statistique",
@@ -547,7 +547,7 @@ const COPY = {
       ],
       scouting: [
         "Scouting",
-        "Finishing, creation, passing and off-ball play, on the pitch",
+        "Finishing, chance creation and off-ball play. Pass maps require Pro.",
       ],
       roles: [
         "Statistical profile",
@@ -801,7 +801,7 @@ const COPY = {
       ],
       scouting: [
         "Scouting",
-        "Definición, creación, pases y juego sin balón, sobre el campo",
+        "Definición, creación y juego sin balón. Los mapas de pases requieren Pro.",
       ],
       roles: [
         "Perfil estadístico",
@@ -1070,7 +1070,7 @@ const COPY = {
       ],
       scouting: [
         "Scouting",
-        "Abschluss, Chancen, Pässe und Spiel ohne Ball, auf dem Feld",
+        "Abschluss, Chancen und Spiel ohne Ball. Passkarten gibt es mit Pro.",
       ],
       roles: [
         "Statistikprofil",
@@ -1327,7 +1327,7 @@ const COPY = {
       ],
       scouting: [
         "Scouting",
-        "Finalizzazione, creazione, passaggi e gioco senza palla, sul campo",
+        "Finalizzazione, creazione e gioco senza palla. Le mappe dei passaggi richiedono Pro.",
       ],
       roles: [
         "Profilo statistico",
@@ -1599,7 +1599,7 @@ const COPY = {
       ],
       scouting: [
         "Scouting",
-        "Afwerking, creatie, passes en spel zonder bal, op het veld",
+        "Afwerking, kansen creëren en spel zonder bal. Passkaarten vereisen Pro.",
       ],
       roles: [
         "Statistisch profiel",
@@ -1856,7 +1856,7 @@ const COPY = {
       ],
       scouting: [
         "Scouting",
-        "Finalização, criação, passes e jogo sem bola, no campo",
+        "Finalização, criação e jogo sem bola. Os mapas de passes exigem Pro.",
       ],
       roles: [
         "Perfil estatístico",
@@ -2110,7 +2110,7 @@ const COPY = {
       ],
       scouting: [
         "Скаутинг",
-        "Завершение, созидание, передачи и игра без мяча, на поле",
+        "Завершение, создание моментов и игра без мяча. Карты передач доступны с Pro.",
       ],
       roles: [
         "Статистический профиль",

@@ -13,7 +13,7 @@ async function draw(name, props, { level, match = null, weekly = null, tl = text
     "./PlansLink.jsx": await compile("components/PlansLink.jsx", { "next/link": link, "../services/plan-access.js": plans }),
     "../../../shared/plan-access.js": await import("../dashboard/shared/plan-access.js"),
     "../hooks/useAccess.js": {
-      MatchOfPage: React.createContext(match), useAccess: () => "open", useDepth: () => ({}), useLevel: () => level,
+      MatchOfPage: React.createContext(match), useAccess: (feature) => plans.accessTo(feature, level, { match, weekly }), useDepth: () => ({}), useLevel: () => level,
       useWeekly: () => (weekly ? { match: weekly } : null), usePlayedPlan: () => null,
     },
     "../i18n/I18nProvider.jsx": defaultI18nStub,
@@ -57,4 +57,16 @@ test("P20 while the locks' sentences are on their way, a page repeats no link an
   assert.equal(lock.split("Se connecter").length, 2, lock);
   assert.match(await draw("PlanLock", { feature: "matchAnalysis", title: "T", says: "turns" }, { level: 0, match: "m_a" }), /lock\.weeklyJoin/);
   assert.match(await count([null, "matchAnalysis"], late), /^\|1 /);
+});
+
+test("the spoken lock gives the minimum tier and only offers a free match for eligible features", async () => {
+  const mark = (feature, level = 1, weekly) =>
+    draw("LockMark", { feature }, { level, match: "m_a", weekly });
+  for (const feature of ["matchAnalysis", "matchStyle"]) {
+    assert.match(await mark(feature), /Dès Plus.*un match gratuit par semaine/);
+    assert.equal(await mark(feature, 1, "m_a"), "");
+    assert.equal(await mark(feature, 3), "");
+  }
+  assert.equal(await mark("playerStats"), "|Dès Plus|");
+  assert.equal(await mark("passMaps", 2), "|Dès Pro|");
 });

@@ -22,14 +22,9 @@ const freeze = (value) => {
 /** The contract with nothing chosen. */
 export const NOT_CHOSEN = freeze(validateContract({ v: 1 }));
 
-const COLLECTIONS = new Set([
-  "lists",
-  "activeList",
-  "views",
-  "templates",
-  "onboarded",
-  "fantasy",
-]);
+const WHOLE_VALUES = Object.keys(NOT_CHOSEN).filter(
+  (key) => !["lists", "views", "templates", "fantasy"].includes(key),
+);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const entryKey = (entry) => `${entry.kind}:${entry.id}`;
 const byId = (item) => item.id;
@@ -61,6 +56,15 @@ function boundedFavorites(rows, kind, onFull) {
   return rows.slice(0, LIMITS[kind]);
 }
 
+const combineLists = (onFull) => (first, second) => ({
+  ...first,
+  entries: boundedFavorites(
+    unite(first.entries, second.entries, entryKey),
+    "entries",
+    onFull,
+  ),
+});
+
 function fallbackActive(lists, wanted) {
   return lists.some((list) => list.id === wanted) ? wanted : lists[0].id;
 }
@@ -77,10 +81,9 @@ export function mergeFirstSignIn(
   const a = validateContract(account);
   const b = validateContract(browser);
   const merged = {};
-  for (const key of Object.keys(NOT_CHOSEN)) {
-    if (key === "v") merged.v = a.v;
-    else if (COLLECTIONS.has(key)) continue;
-    else merged[key] = same(a[key], NOT_CHOSEN[key]) ? b[key] : a[key];
+  for (const key of WHOLE_VALUES) {
+    if (key === "activeList" || key === "onboarded") continue;
+    merged[key] = same(a[key], NOT_CHOSEN[key]) ? b[key] : a[key];
   }
   merged.onboarded = a.onboarded || b.onboarded;
   merged.fantasy = cleanFantasyLinks({
@@ -89,14 +92,7 @@ export function mergeFirstSignIn(
   });
   const chosen = (lists) => lists.filter((list) => !untouchedDefault(list));
   let lists = boundedFavorites(
-    unite(chosen(a.lists), chosen(b.lists), byId, (mine, theirs) => ({
-      ...mine,
-      entries: boundedFavorites(
-        unite(mine.entries, theirs.entries, entryKey),
-        "entries",
-        onFull,
-      ),
-    })),
+    unite(chosen(a.lists), chosen(b.lists), byId, combineLists(onFull)),
     "lists",
     onFull,
   );
@@ -138,16 +134,7 @@ export function withAdditions(before, now) {
     unite(before[key], now[key], byId, combine, LIMITS[key]);
   return validateContract({
     ...before,
-    lists: both("lists", (was, is) => ({
-      ...was,
-      entries: unite(
-        was.entries,
-        is.entries,
-        entryKey,
-        undefined,
-        LIMITS.entries,
-      ),
-    })),
+    lists: both("lists", combineLists()),
     views: both("views"),
     templates: both("templates"),
   });
@@ -180,10 +167,8 @@ export function mergeThreeWay(base, local, remote, onFull) {
   const l = validateContract(local);
   const r = validateContract(remote);
   const merged = {};
-  for (const key of Object.keys(NOT_CHOSEN)) {
-    if (key === "v") merged.v = r.v;
-    else merged[key] = same(l[key], o[key]) ? r[key] : l[key];
-  }
+  for (const key of WHOLE_VALUES)
+    merged[key] = pickValue(o[key], l[key], r[key]);
   let lists = boundedFavorites(
     mergeSet(o.lists, l.lists, r.lists, byId, (b, mine, theirs) => ({
       id: theirs.id,
@@ -194,7 +179,7 @@ export function mergeThreeWay(base, local, remote, onFull) {
           mine.entries,
           theirs.entries,
           entryKey,
-          (be, me, te) => pickValue(be, me, te),
+          pickValue,
         ),
         "entries",
         onFull,
@@ -222,18 +207,14 @@ export function mergeThreeWay(base, local, remote, onFull) {
     ...Object.keys(l.fantasy || {}),
     ...Object.keys(r.fantasy || {}),
   ]);
-  if (fantasyKeys.size) {
-    const nextFantasy = {};
-    for (const provider of fantasyKeys) {
-      const bv = o.fantasy?.[provider];
-      const lv = l.fantasy?.[provider];
-      const rv = r.fantasy?.[provider];
-      const chosen = lv !== bv ? lv : rv;
-      if (chosen) nextFantasy[provider] = chosen;
-    }
-    merged.fantasy = cleanFantasyLinks(nextFantasy);
-  } else {
-    merged.fantasy = null;
+  const nextFantasy = {};
+  for (const provider of fantasyKeys) {
+    const bv = o.fantasy?.[provider];
+    const lv = l.fantasy?.[provider];
+    const rv = r.fantasy?.[provider];
+    const chosen = lv !== bv ? lv : rv;
+    if (chosen) nextFantasy[provider] = chosen;
   }
+  merged.fantasy = nextFantasy;
   return validateContract(merged);
 }

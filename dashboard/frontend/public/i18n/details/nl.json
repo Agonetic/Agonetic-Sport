@@ -479,7 +479,7 @@
   "club.passing.triangle": "Meest gebruikte driehoek",
   "club.perMatchSuffix": " / wed.",
   "club.perf.foldToggle": "Spelfasen, sterke & zwakke punten",
-  "club.perf.phasesHeading": "Percentielen per spelfase",
+  "club.perf.phasesHeading": "Gemiddeld percentiel per spelfase",
   "club.perf.seeStyle": "Bekijk speelstijl",
   "club.perf.strengths": "Sterke punten",
   "club.perf.text": "Percentielen tegen de {total} clubs in de referentie ({league}). Tegen-statistieken zijn omgekeerd: groter is beter.",

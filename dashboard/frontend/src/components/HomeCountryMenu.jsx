@@ -1,5 +1,6 @@
 "use client";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo } from "react";
+import { useChoiceMenu } from "../hooks/useChoiceMenu.js";
 import Icon from "./Icon.jsx";
 import NationalFlag from "./NationalFlag.jsx";
 import {
@@ -10,26 +11,17 @@ import {
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeCountry } from "../i18n/countries.js";
 
-/**
- * The visitor's country (VI-48): the button and its menu (the header menus' panel), the
- * manifest's countries then « Aucun pays » (none: the cards choose as without a country).
- * A line of the home's preferences panel; the cards follow the choice at once. With `auto` (the account's
- * settings, /compte), « Automatique » leads the menu: no manual choice (""), the detected country applies.
- */
+/** Account country setting. An empty choice follows detection, unlike “no country”. */
 export default function HomeCountryMenu({
   country,
   choice = "",
   countries,
   onChoose,
   id,
-  auto = false,
 }) {
   const { t, lang, locale } = useI18n();
-  const [open, setOpen] = useState(false),
-    root = useRef(null),
-    button = useRef(null),
-    panel = useRef(null),
-    automatic = auto && !choice,
+  const { open, root, button, panel, toggle, choose } = useChoiceMenu(onChoose);
+  const automatic = !choice,
     countryDisplay = (code, fallback) => {
       if (!code) return fallback || "";
       if (lang === "fr") return fallback || homeCountryName(code);
@@ -54,32 +46,6 @@ export default function HomeCountryMenu({
     }
     return items;
   }, [countries, lang, locale]);
-  useEffect(() => {
-    if (!open) return undefined;
-    panel.current
-      ?.querySelector('[aria-checked="true"]')
-      ?.scrollIntoView({ block: "nearest" });
-    const onPointer = (event) => {
-      if (!root.current?.contains(event.target)) setOpen(false);
-    };
-    const onKey = (event) => {
-      if (event.key !== "Escape") return;
-      // Inside the preferences dialog, Escape closes the menu only, not the dialog.
-      event.preventDefault();
-      setOpen(false);
-      button.current?.focus();
-    };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-  const choose = (code) => {
-    setOpen(false);
-    onChoose(code);
-  };
   return (
     <div className="home-country-picker" ref={root}>
       <button
@@ -90,7 +56,7 @@ export default function HomeCountryMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={t("shared.countryAria", { name })}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggle}
       >
         {country && <NationalFlag code={countryFlag(country)} name={name} />}
         <span>{name}</span>
@@ -104,17 +70,15 @@ export default function HomeCountryMenu({
           ref={panel}
         >
           <div className="nav-menu-list">
-            {auto && (
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={automatic}
-                className="nav-menu-item home-country-auto"
-                onClick={() => choose("")}
-              >
-                <span>{t("account.countryAuto")}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={automatic}
+              className="nav-menu-item home-country-auto"
+              onClick={() => choose("")}
+            >
+              <span>{t("account.countryAuto")}</span>
+            </button>
             {sortedCountries.map((c) => (
               <button
                 key={c.code}

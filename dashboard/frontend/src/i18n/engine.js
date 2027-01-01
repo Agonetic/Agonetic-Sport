@@ -117,11 +117,47 @@ export function t(key, vars) {
   return translate(getActiveMessages(), key, vars);
 }
 
-const numberFormatters = new Map();
-function numberFormatKey(locale, options) {
-  if (!options) return locale;
-  return `${locale}|${options.style ?? ""}|${options.currency ?? ""}|${options.notation ?? ""}|${options.signDisplay ?? ""}|${options.useGrouping ?? ""}|${options.minimumFractionDigits ?? ""}|${options.maximumFractionDigits ?? ""}|${options.minimumIntegerDigits ?? ""}`;
+// Cache only plain options we can key without changing how Intl reads them.
+function formatter(Format, fields) {
+  const keys = new Set(fields.split(" "));
+  const cache = new Map();
+  return (locale, options) => {
+    if (!options || Object.getPrototypeOf(options) !== Object.prototype)
+      return new Format(locale, options);
+    let key = locale;
+    for (const name of Object.getOwnPropertyNames(options)) {
+      const field = Object.getOwnPropertyDescriptor(options, name);
+      if (!keys.has(name) || !("value" in field))
+        return new Format(locale, options);
+      const value = field.value;
+      if (value === undefined) continue;
+      const type = typeof value;
+      if (
+        type !== "boolean" &&
+        type !== "number" &&
+        (type !== "string" || value.includes("|"))
+      )
+        return new Format(locale, options);
+      key += `|${name}:${type}:${value}`;
+    }
+    let fmt = cache.get(key);
+    if (!fmt) {
+      fmt = new Format(locale, options);
+      cache.set(key, fmt);
+    }
+    return fmt;
+  };
 }
+
+const numberFormatter = formatter(
+  Intl.NumberFormat,
+  "style currency notation signDisplay useGrouping minimumFractionDigits maximumFractionDigits minimumIntegerDigits unit unitDisplay",
+);
+const dateFormatter = formatter(
+  Intl.DateTimeFormat,
+  "year month day weekday hour minute second timeZone hour12 hourCycle",
+);
+
 export function formatLocaleNumber(
   value,
   lang = getActiveLanguage(),
@@ -129,21 +165,9 @@ export function formatLocaleNumber(
 ) {
   const num = Number(value);
   if (!Number.isFinite(num)) return "—";
-  const locale = localeOf(lang);
-  const key = numberFormatKey(locale, options);
-  let fmt = numberFormatters.get(key);
-  if (!fmt) {
-    fmt = new Intl.NumberFormat(locale, options);
-    numberFormatters.set(key, fmt);
-  }
-  return fmt.format(num);
+  return numberFormatter(localeOf(lang), options).format(num);
 }
 
-const dateFormatters = new Map();
-function dateFormatKey(locale, options) {
-  if (!options) return locale;
-  return `${locale}|${options.year ?? ""}|${options.month ?? ""}|${options.day ?? ""}|${options.weekday ?? ""}|${options.hour ?? ""}|${options.minute ?? ""}|${options.timeZone ?? ""}`;
-}
 export function formatLocaleDate(
   value,
   lang = getActiveLanguage(),
@@ -155,14 +179,7 @@ export function formatLocaleDate(
   },
 ) {
   if (!value || Number.isNaN(Date.parse(value))) return "—";
-  const locale = localeOf(lang);
-  const key = dateFormatKey(locale, options);
-  let fmt = dateFormatters.get(key);
-  if (!fmt) {
-    fmt = new Intl.DateTimeFormat(locale, options);
-    dateFormatters.set(key, fmt);
-  }
-  return fmt.format(
+  return dateFormatter(localeOf(lang), options).format(
     new Date(
       typeof value === "string" && !value.includes("T")
         ? `${value}T12:00:00Z`

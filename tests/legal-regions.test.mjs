@@ -12,6 +12,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { GET as visitorCountry } from "../dashboard/frontend/app/api/visitor-country/route.js";
 
 const regions = await import("../dashboard/frontend/src/content/legal-regions.js");
 const { STATIC_PAGES } = await import("../dashboard/frontend/src/services/route-data.js");
@@ -42,7 +43,16 @@ test("G2: the country picks the version", () => {
   for (const c of ["GB", "IM", "JE", "GG"]) assert.equal(pick(c), "uk", c);
   for (const c of ["US", "PR", "GU", "VI", "AS", "MP"]) assert.equal(pick(c), "us", c);
   for (const c of ["CH", "CA", "BR", "AU", "JP", "MA", "SN"]) assert.equal(pick(c), "intl", c);
-  for (const c of [undefined, null, "", "XX", "F", "FRA", 12]) assert.equal(pick(c), "eu", String(c));
+  for (const c of [undefined, null, "", "XX", " zz ", "F", "FRA", 12]) assert.equal(pick(c), "eu", String(c));
   assert.equal(pick(" gb "), "uk");
   assert.equal(pick("us"), "us");
+});
+
+test("G3: the unknown country marker selects the same sales page as an absent country", async () => {
+  for (const header of ["x-vercel-ip-country", "cf-ipcountry"]) {
+    for (const [code, region] of [["ZZ", "eu"], ["XX", "eu"], ["ZA", "intl"]]) {
+      const { country } = await (await visitorCountry({ headers: new Headers({ [header]: code }) })).json();
+      assert.equal(regions.saleTermsRegion(country), region, header + " " + code);
+    }
+  }
 });

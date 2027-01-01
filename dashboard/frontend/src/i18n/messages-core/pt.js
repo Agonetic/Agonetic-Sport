@@ -955,7 +955,9 @@ export default {
     "O portal do cliente não abriu. Tente novamente dentro de instantes.",
   "account.plan.upgrade": "Passar para {plan}",
   "account.plan.month": "{price} / mês",
-  "account.plan.only": "Reservado ao plano {plan}",
+  "account.plan.only": "A partir do plano {plan}",
+  "account.plan.weekly":
+    "A partir do plano {plan} ou um jogo grátis por semana com uma conta",
   "account.plan.failed": "Não foi possível ler o seu plano.",
   "account.unsavedWarning":
     "Não foi possível salvar suas últimas alterações na conta.",

@@ -484,7 +484,9 @@ export default function PlayerScoutCareer({
                           <Term label="PD">{td("player.games.colAst")}</Term>
                         </th>
                         <th className={s.num}>
-                          <Term label="Note /10">{t("common.matchGrade")}</Term>
+                          <Term label="Note / match">
+                            {t("common.matchGrade")}
+                          </Term>
                         </th>
                       </tr>
                     </thead>

@@ -199,8 +199,8 @@ export default function GlobalSearch({
   // Effect 7: at equal relevance, the visitor's favourite clubs and players first.
   const favourites = useFavourites();
   const localResults = useMemo(
-    () => searchIndex(index, deferred, { favourites }),
-    [index, deferred, favourites],
+    () => searchIndex(index, deferred),
+    [index, deferred],
   );
   const currentRemote = ready ? remoteResult : null;
   const loading =

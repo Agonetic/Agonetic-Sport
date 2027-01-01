@@ -1,5 +1,5 @@
 // What an analysis tool shows, in the address (docs/FAILURE_MODES_TOOLS.md § 7).
-// A shape gives each parameter its default: a text, or a number as [default, least, most].
+// A numeric setting has [default, least, most] and optionally a whole-number slider step.
 
 /** The state an address asks for; what is missing or out of bounds is the default. */
 export const readState = (shape, params) =>
@@ -7,8 +7,13 @@ export const readState = (shape, params) =>
     Object.entries(shape).map(([key, start]) => {
       const raw = params?.get(key);
       if (!Array.isArray(start)) return [key, raw || start];
-      const n = raw ? Number(raw) : NaN;
-      return [key, n >= start[1] && n <= start[2] ? n : start[0]];
+      const [fallback, min, max, step] = start;
+      const n = raw?.trim() ? Number(raw) : NaN;
+      const valid =
+        n >= min &&
+        n <= max &&
+        (step === undefined || (Number.isInteger(n) && (n - min) % step === 0));
+      return [key, valid ? n : fallback];
     }),
   );
 

@@ -1,7 +1,7 @@
 "use client";
 // « Attaquer ou défendre »: when to open a match up, before it is played or once it is. Figures:
 // services/bench.js; failure modes: docs/FAILURE_MODES_TOOLS.md § 2 and 8.
-import React, { useDeferredValue, useMemo, useState } from "react";
+import React, { useDeferredValue, useMemo } from "react";
 import useToolState from "../../hooks/useToolState.js";
 import { useTools } from "../../i18n/tools.js";
 import {
@@ -32,8 +32,12 @@ const GAPS = [3, 2, 1, 0, -1, -2, -3];
 const SHAPE = {
   cote: "home",
   enjeu: "league",
-  minute: [60, 0, 90],
-  ecart: [null, -3, 3],
+  minute: [60, 0, 90, 1],
+  ecart: [null, -3, 3, 1],
+  rougesDom: [0, 0, 2, 1],
+  rougesExt: [0, 0, 2, 1],
+  attaque: [30, 0, 100, 5],
+  risque: [50, 0, 150, 5],
 };
 const COLOR = {
   close: "var(--an-b)",
@@ -163,14 +167,13 @@ function Policy({ plan, steps, minute, gap, onPick }) {
 function BenchTool({ match, live }) {
   const { tl } = useTools();
   const [state, patch] = useToolState(SHAPE),
-    { minute } = state,
+    { minute, attaque: more, risque: risk } = state,
     away = state.cote === "away",
     side = away ? "away" : "home",
     worth = state.enjeu === "cup" ? "cup" : "league",
     played = live.status === "finished",
-    [sent, setSent] = useState([0, 0]),
-    [more, setMore] = useState(30),
-    [risk, setRisk] = useState(50);
+    cards = away ? ["rougesExt", "rougesDom"] : ["rougesDom", "rougesExt"],
+    [mine, theirs] = cards.map((key) => state[key]);
   const [me, other] = away
     ? [match.away, match.home]
     : [match.home, match.away];
@@ -178,13 +181,21 @@ function BenchTool({ match, live }) {
       () => (played ? scorePath(live.events, side) : null),
       [played, live.events, side],
     ),
-    real = steps ? held(steps.findLast((s) => s.from <= minute)?.gap ?? 0) : 0,
-    gap = state.ecart ?? real;
+    gap = state.ecart ?? steps?.findLast((s) => s.from <= minute)?.gap ?? 0;
   // A deferred closure can keep the previous render's model alive, and all
   // the ones before it. Defer the inputs and build the lookup afterwards.
   const inputs = useMemo(
-    () => ({ live, played, side, away, sent, worth, more, risk }),
-    [live, played, side, away, sent, worth, more, risk],
+    () => ({
+      live,
+      played,
+      side,
+      away,
+      sent: [mine, theirs],
+      worth,
+      more,
+      risk,
+    }),
+    [live, played, side, away, mine, theirs, worth, more, risk],
   );
   const deferred = useDeferredValue(inputs);
   /** The model with so many men sent off; on a played match those off the pitch at that minute (PL-9). */
@@ -313,7 +324,7 @@ function BenchTool({ match, live }) {
             <Range
               label={tl("bench.gap")}
               text={gap ? signed(gap, 0) : "0"}
-              value={gap}
+              value={held(gap)}
               min={-3}
               max={3}
               step={1}
@@ -336,14 +347,14 @@ function BenchTool({ match, live }) {
                 {[me, other].map((team, i) => (
                   <button
                     type="button"
-                    key={i}
-                    aria-pressed={sent[i] > 0}
+                    key={cards[i]}
+                    aria-pressed={state[cards[i]] > 0}
                     onClick={() =>
-                      setSent(sent.map((n, k) => (k === i ? (n + 1) % 3 : n)))
+                      patch({ [cards[i]]: (state[cards[i]] + 1) % 3 })
                     }
                   >
                     <Crest team={team} />
-                    <i /> {sent[i]}
+                    <i /> {state[cards[i]]}
                     <span className="sr-only">
                       {tl("bench.reds", { team: label(team) })}
                     </span>
@@ -360,7 +371,7 @@ function BenchTool({ match, live }) {
                 min={0}
                 max={100}
                 step={5}
-                onChange={setMore}
+                onChange={(attaque) => patch({ attaque })}
               />
               <Range
                 label={tl("bench.risk")}
@@ -369,7 +380,7 @@ function BenchTool({ match, live }) {
                 min={0}
                 max={150}
                 step={5}
-                onChange={setRisk}
+                onChange={(risque) => patch({ risque })}
               />
               <p className="an-note">{tl("bench.effectNote")}</p>
             </details>

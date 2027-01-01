@@ -4,43 +4,33 @@
 // club, then took the club's name out of the address.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createRequire } from "node:module";
-import path from "node:path";
-import { compile, React, root } from "./support/render-component.mjs";
+import { compile, React } from "./support/render-component.mjs";
+import { openPage } from "./support/drive-component.mjs";
+import { tree } from "./support/render-tree.mjs";
 import * as toolState from "../dashboard/frontend/src/services/tool-state.js";
+import * as format from "../dashboard/frontend/src/services/format.js";
+import { bench } from "../dashboard/frontend/src/services/bench.js";
 
-const local = createRequire(path.join(root, "dashboard/package.json"));
 const h = React.createElement;
 const SHAPE = { equipe: "", minute: [60, 0, 90] };
 
-/** A page that renders nothing, on a real root: only the document APIs React asks for an empty output. */
 function open(t, address) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const quiet = { addEventListener() {}, removeEventListener() {} };
-  const document = { ...quiet, nodeType: 9, activeElement: null };
-  const element = (name) => ({ ...quiet, nodeType: 1, nodeName: name, tagName: name, ownerDocument: document, namespaceURI: "http://www.w3.org/1999/xhtml", style: {}, textContent: "", setAttribute() {}, removeAttribute() {}, getRootNode: () => document });
-  document.createElement = element;
-  document.documentElement = element("HTML");
-  document.body = element("BODY");
-  const go = (to) => {
-    const { pathname, search, hash } = new URL(to, "https://site.example");
-    window.location = { pathname, search, hash };
-  };
-  const before = { window: globalThis.window, document: globalThis.document, act: globalThis.IS_REACT_ACT_ENVIRONMENT };
-  globalThis.window = { ...quiet, document, HTMLIFrameElement: class {}, HTMLElement: class {}, history: { replaceState: (_state, _title, to) => go(to) } };
-  document.defaultView = globalThis.window;
-  globalThis.document = document;
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const page = openPage(t);
+  const go = (to) => { page.window.location = new URL(to, "https://site.example"); };
   go(address);
-  const close = () => Object.assign(globalThis, { window: before.window, document: before.document, IS_REACT_ACT_ENVIRONMENT: before.act });
-  return { go, close, here: () => window.location.pathname + window.location.search, container: element("DIV") };
+  page.window.history.replaceState = (_state, _title, to) => go(to);
+  return {
+    ...page, go,
+    here: () => page.window.location.pathname + page.window.location.search,
+    wait: () => React.act(() => t.mock.timers.tick(400)),
+  };
 }
 
 async function site(t, address) {
   const page = open(t, address);
   const { default: useToolState } = await compile("hooks/useToolState.js", { "../services/tool-state.js": toolState });
-  const { createRoot } = local("react-dom/client");
-  const renderer = createRoot(page.container);
+  const render = page.place();
   let tool;
   const Tool = () => ((tool = useToolState(SHAPE)), null);
   // As next/dist/client/components/app-router.js, HistoryUpdater.
@@ -48,12 +38,8 @@ async function site(t, address) {
     React.useInsertionEffect(() => page.go(to), [to]);
     return children;
   };
-  const visit = (to) => React.act(() => renderer.render(h(Router, { to }, to.startsWith("/analyses") ? h(Tool) : null)));
-  t.after(async () => {
-    await React.act(() => renderer.unmount());
-    page.close();
-  });
-  return { ...page, visit, state: () => tool[0], patch: (change) => React.act(() => tool[1](change)), wait: () => React.act(() => t.mock.timers.tick(400)) };
+  const visit = (to) => render(h(Router, { to }, to.startsWith("/analyses") ? h(Tool) : null));
+  return { ...page, visit, state: () => tool[0], patch: (change) => React.act(() => tool[1](change)) };
 }
 
 test("LK-1 LK-2 opened from a second club, the map is that club's and its address keeps it", async (t) => {
@@ -85,4 +71,92 @@ test("LK-2 a choice made on the tool is still written once the hand has stopped"
   await wait();
   assert.equal(here(), "/analyses?outil=carte&equipe=t_inter&minute=30");
   assert.deepEqual(state(), { equipe: "t_inter", minute: 30 });
+});
+
+const { default: Bench } = tree({
+  "i18n/tools.js": { useTools: () => ({ tl: (key, vars) => vars?.count ? key + " " + vars.count : key }) },
+  "components/HomeCommon.jsx": { clubLabel: String },
+  "components/ToolView.jsx": () => null,
+  "components/UI.jsx": { Segments: () => null },
+  "components/analysis-kit.jsx": { ...format, fmt: n => n },
+})("components/tools/Bench.jsx");
+
+const rates = { home: 1.55, away: 1.25 };
+const inplay = { profile: [0.135, 0.141, 0.156, 0.183, 0.16, 0.165, 0.06], down: 0.545, up: 1.605 };
+
+async function tactics(page, events) {
+  const match = { home: { name: "North" }, away: { name: "South" } };
+  const live = { status: events ? "finished" : "not_started", rates, inplay, events };
+  const { type, props } = Bench({ match, live }).props.children;
+  const tool = await page.mount(type, props);
+  const named = key => el => el.props.label === "bench." + key;
+  const cards = () => tool.all(el => el.type === "button");
+  return {
+    move: (name, value) => tool.fire(named(name), "onChange", value),
+    sendOff: i => React.act(() => cards()[i].props.onClick()),
+    cards: () => cards().map(el => el.props["aria-pressed"]),
+    setting: name => tool.find(named(name)).props.value,
+    points: () => tool.find(el => el.type === "output").props.children,
+    verdict: () => tool.find(el => el.props.when).props,
+  };
+}
+
+test("a dismissal stays with the same club when changing sides", async t => {
+  const tool = await tactics(open(t, "/matchs?preview=bench"));
+  await tool.sendOff(0);
+  assert.deepEqual(tool.cards(), [true, false]);
+  await tool.move("side", "away");
+  assert.deepEqual(tool.cards(), [false, true]);
+  await tool.sendOff(1);
+  await tool.sendOff(1);
+  assert.deepEqual(tool.cards(), [false, false]);
+});
+
+test("reopening a shared bench restores the cards, tempo and advice", async t => {
+  const page = open(t, "/matchs?preview=bench#choice");
+  const tool = await tactics(page);
+  await tool.move("minute", 57);
+  await tool.move("more", 0);
+  await tool.move("risk", 0);
+  await tool.sendOff(0);
+  await page.wait();
+  assert.equal(page.window.location.hash, "#choice");
+  assert.equal(page.window.location.searchParams.get("preview"), "bench");
+  const reopened = await tactics(page);
+  assert.equal(reopened.setting("minute"), 57);
+  assert.deepEqual(reopened.cards(), [true, false]);
+  assert.equal(reopened.setting("more"), 0);
+  assert.equal(reopened.setting("risk"), 0);
+  assert.equal(reopened.verdict().title, tool.verdict().title);
+  assert.equal(reopened.points(), tool.points());
+});
+
+const goals = [9, 17, 28, 47].map(minute => ({ kind: "goal", side: "home", minute }));
+
+for (const query of ["minute=50.5", "ecart=1.5", "ecart=-1e-16", "minute=%20"]) {
+  test("invalid bench settings fall back to the real score and default minute: " + query, async t => {
+    const page = open(t, "/matchs?preview=bench&" + query);
+    const tool = await tactics(page, goals.slice(0, 2));
+    assert.equal(tool.setting("minute"), 60);
+    assert.equal(tool.setting("gap"), 2);
+    await page.wait();
+    assert.equal(page.here(), "/matchs?preview=bench");
+  });
+}
+
+test("the verdict follows the played margin and event cards beyond the seven chart rows", async t => {
+  const tool = await tactics(open(t, "/matchs?cote=away&rougesExt=2"),
+    [...goals, { kind: "red", side: "home", minute: 40 }]);
+  assert.deepEqual(tool.cards(), []);
+  const model = bench({
+    rates: [rates.away, rates.home], model: inplay, reds: [0, 1],
+    tempo: { open: [1.3, 1.5], close: [1 / 1.3, 1 / 1.5] },
+  });
+  assert.match(tool.verdict().when, /bench.now.down 4/);
+  assert.equal(tool.points(), model.best(60, -4).value);
+  assert.equal(tool.setting("gap"), -3);
+  await tool.move("gap", 0);
+  assert.equal(tool.points(), model.best(60, 0).value);
+  await tool.move("minute", 61);
+  assert.equal(tool.points(), model.best(61, -4).value);
 });

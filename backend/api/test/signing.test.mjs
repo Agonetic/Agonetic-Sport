@@ -155,6 +155,23 @@ test("one transfer: the nearest past ones, one per player, never his own, and a 
   assert.deepEqual((await get(`${EXAMPLE}?club=t_aaaaa1`)).body, body);
 });
 
+test("retired club ids keep their rankings and both signing destinations, including the own-club exclusion", { skip }, async (t) => {
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  try {
+    await db.query(`INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+      VALUES ('team','pitchapi','t_old52a',1,false)`);
+    for (const path of ["/api/rankings/club?club=", PLAYER + "p_aaaab3&club=", EXAMPLE + "?club="]) await t.test(path, async () => {
+      const current = await get(path + "t_aaaaa1");
+      const old = await get(path + "t_old52a");
+      assert.equal(current.response.status, 200);
+      assert.equal(old.response.status, 200);
+      assert.deepEqual(old.body, current.body);
+    });
+    assert.equal((await get(PLAYER + "p_aaaab4&club=t_old52a")).response.status, 404);
+  } finally { await db.end(); }
+});
+
 test("what cannot be answered", { skip }, async () => {
   for (const [path, status] of [
     ["/api/forecasts/signing", 400], [`${PLAYER}bad`, 400], [`${PLAYER}p_aaaab3&club=bad`, 400], [`${PLAYER}p_aaaab3&fee=3`, 400],

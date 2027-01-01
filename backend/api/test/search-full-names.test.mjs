@@ -3,8 +3,8 @@
  * The global search and the players stored as "J. Last": who answers a full name, in what order, and what does not change.
  */
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import pg from "pg";
+import { before, test } from "node:test";
+import { asOwner } from "./owner.mjs";
 import { counting, get, skip } from "./context.mjs";
 
 const SEASON = "2025/2026", path = (q, season = SEASON) => `/api/search?season=${encodeURIComponent(season)}&q=${encodeURIComponent(q)}`;
@@ -24,20 +24,18 @@ const PEOPLE = [
   [9111, "p_absent", "D. Ricer", "Declan Ricer", null, null],
   [9112, "p_dorelx", "D. Morel", "Didier Morel", 3, 2],
 ];
-let owner;
 before(async () => {
   if (skip) return;
-  owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-  for (const [id, key, name, fuller, team, match] of PEOPLE) {
-    await owner.query("INSERT INTO core.players(id,name) VALUES ($1,$2)", [id, name]);
-    await owner.query("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('player','pitchapi',$1,$2)", [key, id]);
-    if (fuller) await owner.query("INSERT INTO core.entity_names(entity_type,entity_id,name,normalized,kind,source) VALUES ('player',$1,$2,lower($2),'source_spelling','opta')", [id, fuller]);
-    if (team) await owner.query("INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter) VALUES (2025,$1,$2,$3,true)", [match, team, id]);
-  }
-  for (const { id } of (await owner.query("SELECT id FROM core.competition_seasons WHERE season_id=2025")).rows) await owner.query("SELECT agg.refresh_player_list($1)", [id]);
+  await asOwner(async (owner) => {
+    for (const [id, key, name, fuller, team, match] of PEOPLE) {
+      await owner.query("INSERT INTO core.players(id,name) VALUES ($1,$2)", [id, name]);
+      await owner.query("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('player','pitchapi',$1,$2)", [key, id]);
+      if (fuller) await owner.query("INSERT INTO core.entity_names(entity_type,entity_id,name,normalized,kind,source) VALUES ('player',$1,$2,lower($2),'source_spelling','opta')", [id, fuller]);
+      if (team) await owner.query("INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter) VALUES (2025,$1,$2,$3,true)", [match, team, id]);
+    }
+    for (const { id } of (await owner.query("SELECT id FROM core.competition_seasons WHERE season_id=2025")).rows) await owner.query("SELECT agg.refresh_player_list($1)", [id]);
+  });
 });
-after(() => owner?.end());
 
 test("A1, A2, A5: full-name matching, case, accents and separators", { skip }, async () => {
   const { players: matches } = (await get(path("JUDÉ  BÉRRIN"))).body;

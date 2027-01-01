@@ -2,7 +2,7 @@
 // aws-app.js on main) on the seed of test/seed.py.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
+import { asOwner } from "./owner.mjs";
 import { context, get, skip } from "./context.mjs";
 import { standingsBody } from "../src/routes/reference.mjs";
 
@@ -39,9 +39,7 @@ test("matchdays: round of each match", { skip }, async () => {
 
 // Failure modes D1, D7: docs/audits/2026-12-24/FAILURE_MODES_LEAGUES_WITHOUT_TABLE.md. Cyprus, eight clubs: a double round-robin, then two groups.
 test("standings: a league that splits, from its matches", { skip }, async () => {
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  try {
+  await asOwner(async (db) => {
     await db.query(`INSERT INTO core.countries(code) VALUES ('CYP') ON CONFLICT DO NOTHING;
       INSERT INTO core.competitions(id,name,country_code,kind) VALUES (286,'Cyprus First','CYP','league');
       INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (9286,286,2025,'2025-2026');
@@ -65,9 +63,7 @@ test("standings: a league that splits, from its matches", { skip }, async () => 
         [92861 + h, 92861 + a, h < a ? 2 : 0, h < a ? 0 : 2, week * 2],
       );
     await db.query("SELECT ops.refresh_editions()");
-  } finally {
-    await db.end();
-  }
+  });
   const { response, body } = await get("/api/standings?competition=l_v0000286&season=2025-2026");
   assert.equal(response.status, 200);
   assert.deepEqual([body.source, body.format, body.season, body.competition], ["Vega", "split", "2025-2026", "Cyprus First"]);
@@ -81,10 +77,8 @@ test("standings: a league that splits, from its matches", { skip }, async () => 
 
 // docs/audits/2026-12-28/FAILURE_MODES_GROUP_TABLES.md, GT-1, GT-5, GT-11: Slovakia, twelve clubs, a double round-robin, then two groups of six.
 test("standings: a finished season played in groups, from its matches, once none is missing", { skip }, async () => {
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
   const url = "/api/standings?competition=l_4MU9Yh&season=2025-2026";
-  try {
+  await asOwner(async (db) => {
     await db.query(`INSERT INTO core.countries(code) VALUES ('SVK') ON CONFLICT DO NOTHING;
       INSERT INTO core.competitions(id,name,country_code,kind) VALUES (9490,'1. liga','SVK','league');
       INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current) VALUES ('competition','pitchapi','l_4MU9Yh',9490,true);
@@ -111,9 +105,7 @@ test("standings: a finished season played in groups, from its matches, once none
       [94900 + h, 94900 + a, day],
     );
     await db.query("SELECT ops.refresh_editions()");
-  } finally {
-    await db.end();
-  }
+  });
   const { response, body } = await get(url);
   assert.equal(response.status, 200);
   assert.deepEqual([body.source, body.format, body.season, body.competition], ["Vega", "split", "2025-2026", "1. liga"]);
@@ -129,9 +121,7 @@ test("standings: a finished season played in groups, from its matches, once none
 // A season marked current and a later one without a result must both lose to the latest with a result.
 // The older season has tied scores and names. Insert the same-day games in reverse order.
 test("standings: a split table reads the matches of one edition only", { skip }, async () => {
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  try {
+  await asOwner(async (db) => {
     await db.query(`INSERT INTO core.seasons(id,label) VALUES (2024,'2024/2025'),(2026,'2026/2027') ON CONFLICT DO NOTHING;
       INSERT INTO core.competitions(id,name,kind) SELECT 310+i,'League '||i,'league' FROM generate_series(0,35) i;
       INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label,is_current)
@@ -174,7 +164,5 @@ test("standings: a split table reads the matches of one edition only", { skip },
       assert.equal(visited, 66, "one edition, including rows filtered out by the scan");
     }
     assert.deepEqual(await versions(), before);
-  } finally {
-    await db.end();
-  }
+  });
 });

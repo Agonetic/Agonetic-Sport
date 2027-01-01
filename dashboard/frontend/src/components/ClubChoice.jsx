@@ -29,6 +29,7 @@ function ClubList({ onPick }) {
         <Search size={16} aria-hidden="true" />
         <input
           type="search"
+          disabled={!onPick}
           value={query}
           placeholder={t("signin.searchClub")}
           aria-label={t("signin.searchClub")}
@@ -41,6 +42,7 @@ function ClubList({ onPick }) {
             type="button"
             key={club.id}
             data-club={club.id}
+            disabled={!onPick}
             onClick={() => onPick({ ...club, label: clubLabel(club.name) })}
           >
             <ClubCrest club={club} />
@@ -99,7 +101,7 @@ function ClubPreview({ club, onPick }) {
             !settled && <p aria-hidden="true">{"\u00a0"}</p>
           )}
         </div>
-        <button type="button" onClick={() => onPick(null)}>
+        <button type="button" disabled={!onPick} onClick={() => onPick(null)}>
           {t("signin.changeClub")}
         </button>
       </header>

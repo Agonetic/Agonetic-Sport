@@ -134,7 +134,10 @@ export async function GET(request) {
           : source.format === "continental-text"
           ? {
               name: source.name + " " + season,
-              matches: parseOpenCupText(await response.text(), Number(season.slice(0, 4)), {}, { calendar: source.calendar }),
+              matches: parseOpenCupText(await response.text(), Number(season.slice(0, 4)), {}, {
+                calendar: source.calendar,
+                timeSlots: source.repo === "south-america" && url.searchParams.get("slots") === "1",
+              }),
             }
           : source.format === "cup-text"
           ? {
@@ -166,6 +169,7 @@ export async function GET(request) {
         date: match.date,
         team1: match.team1 === UNDECIDED ? null : match.team1,
         team2: match.team2 === UNDECIDED ? null : match.team2,
+        ...(source.repo === "south-america" && match.slot && { slot: match.slot }),
         ...(score && { score }),
         ...(typeof status === "string" && status && { status }),
         ...(nativeAward && { sourceStatus: "[awarded]" }),

@@ -2,19 +2,14 @@
    to second, then each number placed against players of the same line. */
 .player-performance {
   width: min(880px, calc(100vw - 40px));
-  border-color: var(--border-strong);
   border-radius: 0;
-  background: var(--surface-raised);
-  box-shadow: var(--shadow-overlay);
 }
 .player-performance::backdrop {
-  background: var(--backdrop);
   backdrop-filter: blur(9px);
 }
 .player-performance .modal-custom-header {
   padding: 20px 24px 0;
   background: transparent;
-  border-bottom: 1px solid var(--border);
 }
 .pc-head {
   display: flex;
@@ -35,10 +30,8 @@
   height: var(--media-64);
   border-radius: 0;
   border: 1px solid var(--border-strong);
-  background: var(--surface-subtle);
 }
 .pc-portrait img {
-  object-fit: cover;
   object-position: top;
 }
 .pc-identity {
@@ -403,7 +396,6 @@
 @media (max-width: 640px) {
   .player-performance {
     width: calc(100vw - 16px);
-    max-height: calc(100dvh - 16px);
     border-radius: var(--radius-xl);
   }
   .player-performance .modal-custom-header {
@@ -424,7 +416,6 @@
   .pc-portrait {
     width: var(--media-48);
     height: var(--media-48);
-    border-radius: 0;
   }
   .pc-identity h2 {
     font-size: 20px;

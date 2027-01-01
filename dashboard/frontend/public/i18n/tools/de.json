@@ -504,5 +504,6 @@
   "lock.bench": "Die bessere Wahl in jeder Minute, je nach Spielstand",
   "lock.matchModels": "Unsere Prognosen vor dem Spiel im Vergleich zum Verlauf",
   "lock.free": "{count} Tabs kostenlos",
-  "lock.preStyle": "Vor dem Spiel: wo jedes Team angreift, und was das andere zulässt"
+  "lock.preStyle": "Vor dem Spiel: wo jedes Team angreift, und was das andere zulässt",
+  "scout.passesUnknown": "Passkarten erfordern Pro. Es ist unklar, ob für diesen Spieler Pässe erfasst wurden."
 }

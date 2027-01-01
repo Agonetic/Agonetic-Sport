@@ -3156,5 +3156,6 @@
   "match.goalTimesMissing": "De doelpuntminuten zijn niet beschikbaar.",
   "analysis.player.unclassifiedShots": "Van sommige meegetelde schoten is de spelsituatie onbekend. Daar kunnen strafschoppen bij zijn.",
   "player.peers.A": "aanvallers",
-  "player.proj.roleGap": "De rolindex van de geselecteerde speler min die van de speler in deze rij. Beide scores worden vóór het aftrekken afgerond."
+  "player.proj.roleGap": "De rolindex van de geselecteerde speler min die van de speler in deze rij. Beide scores worden vóór het aftrekken afgerond.",
+  "cup.seriesAria": "Uitslagen van de best-of-three in de getoonde teamvolgorde"
 }

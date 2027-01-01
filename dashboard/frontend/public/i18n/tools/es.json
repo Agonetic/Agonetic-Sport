@@ -504,5 +504,6 @@
   "lock.bench": "La mejor opción en cada minuto, según el marcador",
   "lock.matchModels": "Nuestros pronósticos previos frente a lo que pasó",
   "lock.free": "{count} pestañas gratis",
-  "lock.preStyle": "Antes del partido: dónde ataca cada equipo, y qué concede el otro"
+  "lock.preStyle": "Antes del partido: dónde ataca cada equipo, y qué concede el otro",
+  "scout.passesUnknown": "Los mapas de pases requieren Pro. No sabemos si se registraron los pases de este jugador."
 }

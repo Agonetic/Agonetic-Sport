@@ -504,5 +504,6 @@
   "lock.bench": "Le meilleur choix à chaque minute, selon le score",
   "lock.matchModels": "Nos pronostics d’avant-match face à ce qui s’est passé",
   "lock.free": "{count} onglets gratuits",
-  "lock.preStyle": "Avant le match : où chaque équipe attaque, et ce que l’autre concède"
+  "lock.preStyle": "Avant le match : où chaque équipe attaque, et ce que l’autre concède",
+  "scout.passesUnknown": "Les cartes de passes sont réservées aux abonnés Pro. On ignore si les passes de ce joueur ont été enregistrées."
 }

@@ -7,8 +7,11 @@ import useWidth from "../hooks/useWidth.js";
 import { actorReadParams } from "../services/actor-reads.js";
 import { clubLabel } from "../services/club-names.js";
 import { clockOf, halfOf, minuteOf } from "../services/match-clock.js";
-import { finishedReadAppearances } from "../services/season-player.js";
-import { advancedMetric } from "../services/scouting.js";
+import {
+  finishedReadAppearances,
+  seasonMetric,
+} from "../services/season-player.js";
+import { advancedMetric, completeMetric } from "../services/scouting.js";
 import {
   averageFinisher,
   finishingRun,
@@ -23,7 +26,6 @@ import {
   passesByMatch,
   useSeasonPasses,
 } from "../services/player-passes.js";
-import { json, useResource } from "../services/resources.js";
 import { Media, Missing, Segments, Skeleton } from "./UI.jsx";
 import PlanGate, { LockMark } from "./PlanGate.jsx";
 import PlayerPassing from "./PlayerPassing.jsx";
@@ -136,6 +138,7 @@ function MatchStrip({ games, value, chosen, onChoose, onRead }) {
   );
 }
 
+const shotKey = (shot) => `${shot.matchId}:${shot.id}`;
 const across = (y) => 68 - y;
 const minute = (shot) =>
   Number.isFinite(shot.minute) ? `${minuteOf(shot)}′` : "";
@@ -147,11 +150,11 @@ function ShotMap({ shots, read, onRead }) {
   const drawn = shots
     .filter((shot) => shot.spot)
     .sort((a, b) => a.goal - b.goal || b.xg - a.xg);
-  const lit = drawn.find((shot) => shot.id === read);
+  const lit = drawn.find((shot) => shotKey(shot) === read);
   const path = (shot) =>
     shot.mouth && (
       <line
-        key={shot.id}
+        key={shotKey(shot)}
         x1={across(shot.spot.y)}
         y1={105 - shot.spot.x}
         x2={across(shot.mouth.y)}
@@ -180,20 +183,20 @@ function ShotMap({ shots, read, onRead }) {
       {lit && <g className={s.flight}>{path(lit)}</g>}
       {drawn.map((shot) => (
         <circle
-          key={shot.id}
+          key={shotKey(shot)}
           className={s.shot}
           data-goal={shot.goal || undefined}
           data-framed={shot.framed || undefined}
-          data-lit={shot.id === read || undefined}
+          data-lit={shotKey(shot) === read || undefined}
           cx={across(shot.spot.y)}
           cy={105 - shot.spot.x}
           r={0.55 + 1.45 * Math.sqrt(shot.xg)}
           tabIndex={0}
           role="img"
           aria-label={`${minute(shot)} ${outcome(shot, w)}`}
-          onPointerEnter={() => onRead(shot.id)}
-          onFocus={() => onRead(shot.id)}
-          onClick={() => onRead(shot.id)}
+          onPointerEnter={() => onRead(shotKey(shot))}
+          onFocus={() => onRead(shotKey(shot))}
+          onClick={() => onRead(shotKey(shot))}
         />
       ))}
     </svg>
@@ -256,16 +259,16 @@ function GoalMouth({ shots, read, onRead }) {
         const at = place(shot);
         return (
           <circle
-            key={shot.id}
+            key={shotKey(shot)}
             className={s.shot}
             data-goal={shot.goal || undefined}
             data-framed=""
-            data-lit={shot.id === read || undefined}
+            data-lit={shotKey(shot) === read || undefined}
             cx={at.x}
             cy={at.y}
             r="0.1"
-            onPointerEnter={() => onRead(shot.id)}
-            onClick={() => onRead(shot.id)}
+            onPointerEnter={() => onRead(shotKey(shot))}
+            onClick={() => onRead(shotKey(shot))}
           />
         );
       })}
@@ -473,10 +476,12 @@ function Peers({ keys, profile, cohorts, ready, className }) {
     ? keys.map((key) => advancedMetric(profile, key, cohorts)).filter(Boolean)
     : [];
   if (ready && !rows.length) return null;
+  const shared =
+    rows.length > 0 && rows.every((row) => row.peers === rows[0].peers);
   return (
     <Tile
       title={w("peers")}
-      aside={rows.length ? w("ofPeers", { count: rows[0].peers }) : null}
+      aside={shared ? w("ofPeers", { count: rows[0].peers }) : null}
       className={className}
     >
       {!ready ? (
@@ -493,7 +498,14 @@ function Peers({ keys, profile, cohorts, ready, className }) {
                 {metric.unit && ` ${metric.unit}`}
               </b>
               <DistributionStrip metric={metric} showLabels={false} />
-              <em>{formatOrdinal(metric.rank)}</em>
+              <em
+                title={
+                  shared ? undefined : w("ofPeers", { count: metric.peers })
+                }
+              >
+                {formatOrdinal(metric.rank)}
+                {!shared && ` / ${metric.peers}`}
+              </em>
             </li>
           ))}
         </ul>
@@ -571,7 +583,7 @@ function Finishing({
   const totals = totalsOf(shots);
   const gap = totals.xg == null ? null : totals.goals - totals.xg;
   const average = averageFinisher(shots);
-  const reading = shots.find((shot) => shot.id === read);
+  const reading = shots.find((shot) => shotKey(shot) === read);
   const gameOf = (shot) => games.find((game) => game.id === shot.matchId);
   const seasons = [
     ...before.filter((season) => season?.games.length).reverse(),
@@ -762,7 +774,7 @@ function Supply({ scope, profile, cohorts, ready }) {
             <span
               key={part.key}
               data-rank={i}
-              style={{ flexGrow: part.xg || 0.001 }}
+              style={{ flexGrow: own.xg ? part.xg / own.xg : 0 }}
             />
           ))}
         </div>
@@ -853,11 +865,18 @@ function Figures({
   zones,
 }) {
   const { w, number, t, td } = useScoutWords();
-  const rows = keys.map((key) => ({
-    key,
-    peer: ready ? advancedMetric(profile, key, cohorts) : null,
-    values: chosen ? perMatch(chosen.row, key) : null,
-  }));
+  const rows = keys.map((key) => {
+    const metric = seasonMetric(profile, key, "per90");
+    return {
+      key,
+      peer: ready ? advancedMetric(profile, key, cohorts) : null,
+      value: chosen
+        ? perMatch(chosen.row, key)
+        : completeMetric(profile, metric)
+          ? metric.value
+          : null,
+    };
+  });
   return (
     <>
       <Tile
@@ -866,7 +885,7 @@ function Figures({
         className={s.figuresTile}
       >
         <ul className={`${s.figures} ${chartTokens}`}>
-          {rows.map(({ key, peer, values }) => (
+          {rows.map(({ key, peer, value }) => (
             <li key={key}>
               <button
                 type="button"
@@ -875,9 +894,10 @@ function Figures({
               >
                 <span>{localizePlayerMetricShort(key, t, td, key)}</span>
                 <b>
-                  {chosen
-                    ? number(values, key === "xa" ? 2 : 0)
-                    : number(peer?.value, peer?.decimals ?? 2)}
+                  {number(
+                    value,
+                    chosen ? (key === "xa" ? 2 : 0) : RATIOS[key] ? 1 : 2,
+                  )}
                   {RATIOS[key] && " %"}
                 </b>
                 <span className={s.figureStrip}>
@@ -894,24 +914,6 @@ function Figures({
       <div className={`${s.tile} ${s.zonesTile}`}>{zones(chosen?.row)}</div>
     </>
   );
-}
-
-const READ_FOR_LOCK = 3;
-/** Whether the base has this player's passes, said by the public read of a few of his matches: a lock sells no empty view. */
-function usePassesExist(games, asked) {
-  const step = Math.max(1, Math.ceil(games.length / READ_FOR_LOCK));
-  const ids = games.filter((_, i) => i % step === 0).map((game) => game.id);
-  const { value } = useResource(
-    `passes-exist:${ids.join()}`,
-    async () => {
-      const read = await Promise.all(
-        ids.map((id) => json(`/api/matches/${id}/territory`).catch(() => null)),
-      );
-      return read.some((body) => body?.data?.topics?.momentum === true);
-    },
-    asked && ids.length > 0,
-  );
-  return value;
 }
 
 /** The scouting report: every block follows the same filter and the same match. */
@@ -932,6 +934,7 @@ export default function PlayerScouting({
   );
   const [chosen, setChosen] = useState(null);
   const [filter, setFilter] = useState("all");
+  const [passFilter, setPassFilter] = useState("all");
   const [readGame, setReadGame] = useState(null);
   const [metric, setMetric] = useState({
     creating: "xa",
@@ -948,7 +951,7 @@ export default function PlayerScouting({
     passing && access === "open" ? id : "",
   );
   const byMatch = useMemo(() => {
-    const data = read.value;
+    const data = access === "open" ? read.value : null;
     if (
       (data?.id && data.id !== id) ||
       (data?.season && data.season !== f.season)
@@ -960,8 +963,7 @@ export default function PlayerScouting({
         .filter((game) => available.has(game.id))
         .map((game) => [game.id, available.get(game.id)]),
     );
-  }, [read.value, games, id, f.season]);
-  const exist = usePassesExist(games, passing && access === "locked");
+  }, [read.value, games, id, f.season, access]);
   if (texts.failed)
     return <Missing read={{ error: true, retry: texts.retry }} />;
   if (pending || !texts.ready)
@@ -995,12 +997,12 @@ export default function PlayerScouting({
     passing: (game) => {
       if (!byMatch.has(game.id)) return { part: null };
       const own = passTotals(
-        (byMatch.get(game.id) || []).filter(PASS_FILTERS.all),
+        byMatch.get(game.id).filter(PASS_FILTERS[passFilter]),
       );
       return {
         whole: own.passes,
         part: own.done,
-        goals: passTotals(byMatch.get(game.id) || []).assists,
+        goals: own.assists,
         digits: 0,
       };
     },
@@ -1055,21 +1057,24 @@ export default function PlayerScouting({
       </div>
       {passing && !byMatch.size ? (
         <div className={s.locked}>
-          <PlanGate
-            feature="passMaps"
-            says="passMaps"
-            art="network"
-            title={w("passTitle")}
-            parts={["passMap", "directions", "zones", "byLength"].map((key) =>
-              w(key),
-            )}
-            none={exist === false}
-          >
-            <Missing
-              read={read.value ? { ...read, value: null } : read}
+          {access === "locked" ? (
+            <p className={s.none}>{w("passesUnknown")}</p>
+          ) : (
+            <PlanGate
+              feature="passMaps"
+              says="passMaps"
+              art="network"
               title={w("passTitle")}
-            />
-          </PlanGate>
+              parts={["passMap", "directions", "zones", "byLength"].map((key) =>
+                w(key),
+              )}
+            >
+              <Missing
+                read={read.value ? { ...read, value: null } : read}
+                title={w("passTitle")}
+              />
+            </PlanGate>
+          )}
         </div>
       ) : (
         <Tile
@@ -1102,7 +1107,11 @@ export default function PlayerScouting({
         </Tile>
       )}
       {passing && byMatch.size > 0 && measured.length > 0 && (
-        <PlayerPassing {...{ games, scope: measured, byMatch }} />
+        <PlayerPassing
+          {...{ games, scope: measured, byMatch }}
+          filter={passFilter}
+          setFilter={setPassFilter}
+        />
       )}
       {part === "finishing" && measured.length > 0 && (
         <Finishing

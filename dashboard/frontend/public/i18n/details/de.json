@@ -3156,5 +3156,6 @@
   "match.goalTimesMissing": "Die Spielminuten der Tore sind nicht verfügbar.",
   "analysis.player.unclassifiedShots": "Bei einigen Schüssen ist die Spielsituation unbekannt. Darunter können Elfmeter sein.",
   "player.peers.A": "Stürmern",
-  "player.proj.roleGap": "Rollenindex des ausgewählten Spielers minus Rollenindex des Spielers in dieser Zeile. Beide Werte werden vor der Subtraktion gerundet."
+  "player.proj.roleGap": "Rollenindex des ausgewählten Spielers minus Rollenindex des Spielers in dieser Zeile. Beide Werte werden vor der Subtraktion gerundet.",
+  "cup.seriesAria": "Ergebnisse der Best-of-three-Serie in der angezeigten Teamreihenfolge"
 }

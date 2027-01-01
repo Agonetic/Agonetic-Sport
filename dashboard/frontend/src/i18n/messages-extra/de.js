@@ -374,7 +374,7 @@ export default {
   "fantasyClub.ruleset.fpl_standard.title":
     "Standard-Wertung (FPL / Pulselive)",
   "fantasyClub.ruleset.fpl_standard.primaryKpi": "Startelf-Projektion / ST",
-  "fantasyClub.ruleset.mpg_notes.title": "MPG-Wertung (Noten & echte Tore)",
+  "fantasyClub.ruleset.mpg_notes.title": "MPG · Schätzungen von Agonetic",
   "fantasyClub.ruleset.mpg_notes.primaryKpi": "Ø Note der Startelf",
   "fantasyClub.ruleset.laliga_stats.title": "LaLiga Fantasy / Biwenger Wertung",
   "fantasyClub.ruleset.laliga_stats.primaryKpi": "Startelf-Projektion / ST",
@@ -396,10 +396,11 @@ export default {
   "fantasyClub.criteria.saves3": "3 Paraden (+1)",
   "fantasyClub.criteria.gradeBonus": "Noten-Bonus ≥ 6,7 (+0,4 bis +2,2)",
   "fantasyClub.criteria.captain2x": "Kapitän ×2",
-  "fantasyClub.criteria.mpgGrade": "Note /10 (Schwelle 5.0 · MPG-Tor ≥ 6.5)",
-  "fantasyClub.criteria.mpgRealGoal": "Echtes Tor = +1 MPG-Tor",
-  "fantasyClub.criteria.mpgAssist": "Vorlage (Noten-Bonus)",
-  "fantasyClub.criteria.mpgMinutes": "Startelf (vermeidet Rotaldo 2.5)",
+  "fantasyClub.criteria.mpgGrade": "Note von 10 (sonst 5,5)",
+  "fantasyClub.criteria.mpgRealGoal": "+ 0,45 × (xG − Tore) pro Spiel",
+  "fantasyClub.criteria.mpgAssist": "+ 0,20 × (xA − Vorlagen) pro Spiel",
+  "fantasyClub.criteria.mpgMinutes":
+    "Nur die erwartete Note ändert sich (3–9,5)",
   "fantasyClub.criteria.shotsOnTarget": "Schuss aufs Tor (+0,5)",
   "fantasyClub.criteria.chances": "Chance kreiert (+0,45)",
   "fantasyClub.criteria.recoveries": "Ballgewinne & Zweikämpfe",
@@ -425,7 +426,7 @@ export default {
   "fantasyClub.criteria.carFSFC": "FS (+0,5) / FC (-0,3)",
   "fantasyClub.rank.title": "Rangliste & Mini-Ligen",
   "fantasyClub.rank.privateNotice":
-    "{league} schützt Ligatabellen hinter einem privaten Login: Agonetic bewertet deinen Kader direkt nach dem offiziellen Punktesystem.",
+    "Die Tabelle von {league} ist nur nach Anmeldung sichtbar. Agonetic schätzt die Punkte deines Teams.",
   "fantasyClub.rank.lastRound": "Letzter Spieltag: {pts} Pkt.",
   "fantasyClub.rank.refreshHint":
     "Aktualisiere dein Team, um Gesamtrang und Mini-Ligen zu laden.",

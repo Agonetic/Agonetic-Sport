@@ -3156,5 +3156,6 @@
   "match.goalTimesMissing": "I minuti dei gol non sono disponibili.",
   "analysis.player.unclassifiedShots": "Sono inclusi tiri di cui non si conosce la situazione di gioco. Potrebbero esserci rigori.",
   "player.peers.A": "attaccanti",
-  "player.proj.roleGap": "Indice di compito del giocatore selezionato meno quello del giocatore in questa riga. I due indici vengono arrotondati prima della sottrazione."
+  "player.proj.roleGap": "Indice di compito del giocatore selezionato meno quello del giocatore in questa riga. I due indici vengono arrotondati prima della sottrazione.",
+  "cup.seriesAria": "Risultati della serie al meglio delle tre partite nell’ordine delle squadre mostrate"
 }

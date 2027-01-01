@@ -758,6 +758,8 @@ const detailsFr = {
   "cup.penaltiesCountAria": "{count} tirs au but",
   "cup.legsAria":
     "Scores des matchs aller et retour dans l’ordre des équipes affichées",
+  "cup.seriesAria":
+    "Scores de la série au meilleur des trois matchs dans l’ordre des équipes affichées",
   "cup.firstLeg": "Aller",
   "cup.secondLeg": "Retour",
   "cup.bracketPending":

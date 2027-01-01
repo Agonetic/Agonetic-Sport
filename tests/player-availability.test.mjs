@@ -68,6 +68,15 @@ test("a player never injured is available", () => {
   assert.deepEqual(availability(injuryRows([], today), today), { count: 0, weeks: 0, current: null, missed: 0 });
 });
 
+test("a future absence starts counting on its first day, never before", () => {
+  const future = { kind: "suspension", start: "2026-11-18", end: "2026-11-20" };
+  const rows = injuryRows([future, { start: "2026-11-20" }], today);
+  assert.deepEqual(availability(rows, today), { count: 0, weeks: 0, current: null, missed: 0 });
+  assert.equal(rows.length, 0);
+  const start = new Date("2026-11-18T00:00Z");
+  assert.equal(availability(injuryRows([future], start), start).current, 1);
+});
+
 // VI-15, two gaps (lot 2 of « Blessés et suspendus »): an episode the source did not class (kind null) is not an
 // injury, and matches missed unknown (null) are neither counted as zero nor written « 0 ».
 test("an unclassified episode is not called an injury; unknown matches missed stay unknown", () => {

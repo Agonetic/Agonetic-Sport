@@ -7,6 +7,155 @@ import {
 } from "../dashboard/frontend/src/services/scouting-history.js";
 import { aggregateSeason } from "../dashboard/frontend/src/services/season-player.js";
 import { UEFA_NATIONS_ID } from "../dashboard/frontend/src/services/uefa-nations-snapshot.js";
+import { playerCompetitionHistory } from "../dashboard/frontend/src/services/player-competition-history.js";
+
+test("career history honors a depth change even within the same publication", async () => {
+  const id = "p_000001",
+    season = "2026/2027",
+    generation = "33";
+  const manifest = {
+    storage: "aws-relational",
+    publicationVersion: generation,
+    capabilities: { compactReads: { player: true } },
+  };
+  const options = {
+    routing: { routes: { [id]: { [season]: ["l_000001"] } } },
+    fetcher: async (path) => {
+      const full =
+        new URL(path, "https://example.test").searchParams.get("depth") ===
+        "full";
+      return Response.json({
+        data: {
+          appearances: [
+            {
+              id: "a1",
+              playerId: id,
+              matchId: "m1",
+              minutes: 90,
+              ...(full && { xg: 0.3 }),
+            },
+          ],
+          matches: [{ id: "m1", status: "finished" }],
+        },
+        meta: { generation },
+        pagination: { generation, page: 1, pages: 1, total: 1, limit: 100 },
+      });
+    },
+  };
+  const full = { ...manifest, depth: "full" };
+  const xg = async (version) =>
+    (await loadPlayerHistory(version, id, options))[0].profile.stats.xg?.sum;
+  assert.equal(await xg(manifest), undefined);
+  assert.equal(await xg(full), 0.3);
+  assert.equal(await xg(manifest), undefined);
+  assert.notEqual(playerHistoryKey(manifest, id), playerHistoryKey(full, id));
+});
+
+test("the Nations League filter retains native appearances and the UEFA supplement, warm or cold", async () => {
+  const id = "p_2e0FPo",
+    season = "2026/2027",
+    native = "l_000001",
+    generation = "33";
+  const manifest = {
+    storage: "aws-relational",
+    publicationVersion: generation,
+    capabilities: { compactReads: { player: true } },
+    competitions: [
+      { id: native, name: "UEFA Nations League" },
+      { id: "l_000002", name: "Liga" },
+    ],
+  };
+  const options = {
+    season,
+    routing: { routes: { [id]: { [season]: [native, "l_000002"] } } },
+    fetcher: async (path) => {
+      const leagues = new URL(path, "https://example.test").searchParams.get(
+        "leagues",
+      );
+      const names = manifest.competitions.filter((c) =>
+        leagues.split(",").includes(c.id),
+      );
+      const appearances = names.map(({ id: leagueId }) => ({
+        id: "a_" + leagueId,
+        playerId: id,
+        matchId: "m_" + leagueId,
+        teamId: "t_486gYN",
+        leagueId,
+        date: "2026-09-29",
+        minutes: 68,
+        xg: 0.9,
+      }));
+      return Response.json({
+        data: {
+          appearances,
+          matches: appearances.map(({ matchId, leagueId }) => ({
+            id: matchId,
+            leagueId,
+            status: "finished",
+          })),
+          competitions: names,
+        },
+        meta: { generation },
+        pagination: {
+          generation,
+          page: 1,
+          pages: 1,
+          total: names.length,
+          limit: 100,
+        },
+      });
+    },
+  };
+  const [whole] = await loadPlayerHistory(manifest, id, options);
+  for (const [competition, cachedSeason] of [
+    [UEFA_NATIONS_ID, () => whole],
+    [UEFA_NATIONS_ID],
+    [native, () => whole],
+  ]) {
+    const [entry] = await loadPlayerHistory(manifest, id, {
+      ...options,
+      competition,
+      cachedSeason,
+    });
+    assert.equal(entry.profile.matches, 4);
+    assert.equal(entry.profile.stats.xg.sum, 0.9);
+    const detail = playerCompetitionHistory([entry], id, competition);
+    assert.equal(detail.rows.length, 4);
+    assert.equal(
+      detail.rows.filter((row) => row.match.id === "m_" + native).length,
+      1,
+    );
+    assert.equal(detail.sections[0].entry.competition.sourceLabel, "UEFA");
+  }
+  assert.equal(whole.profile.matches, 5);
+  const [slim] = await loadPlayerHistory(
+    { ...manifest, competitions: undefined },
+    id,
+    {
+      ...options,
+      competition: UEFA_NATIONS_ID,
+    },
+  );
+  assert.equal(slim.profile.stats.xg?.sum, 0.9);
+  const [byName] = await loadPlayerHistory(manifest, id, {
+    ...options,
+    competition: UEFA_NATIONS_ID,
+    cachedSeason: () => ({
+      season,
+      data: {
+        competitions: [],
+        matches: whole.data.matches,
+        appearances: whole.data.appearances.map((row) =>
+          row.leagueId === native
+            ? { ...row, league: "UEFA Nations League" }
+            : row,
+        ),
+      },
+    }),
+  });
+  assert.equal(byName.profile.matches, 4);
+  assert.equal(byName.profile.stats.xg?.sum, 0.9);
+});
 
 test("selected history season loads only that season and never falls back", async () => {
   const calls = [];

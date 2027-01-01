@@ -209,6 +209,23 @@ def receive(inbox, model, request, pins):
     return key
 
 
+def _later_turns(cursor, pins):
+    """Keep only the previous drain's delay order for still-pinned releases."""
+    try:
+        with cursor.open("rb") as stream:
+            order = json.loads(stream.read(1024))
+    except (FileNotFoundError, ValueError, RecursionError):
+        return {}
+    if not isinstance(order, list):
+        return {}
+    return {
+        pair[0]: []
+        for pair in order
+        if isinstance(pair, list) and len(pair) == 2
+        and isinstance(pair[0], str) and pair[0] in pins and pins[pair[0]] == pair[1]
+    }
+
+
 def drain(inbox, done, pins, score):
     """The inbox has one writer. Results are immutable per request and release."""
     import time
@@ -220,7 +237,20 @@ def drain(inbox, done, pins, score):
     per_model = max(1, 32 // max(1, len(pins)))
     failures = Counter()
     done.mkdir(exist_ok=True)
-    for path in sorted(inbox.glob("*.json"), key=lambda p: p.stat().st_mtime_ns):
+    # The inbox is read-only. Only the single writer's results volume survives
+    # between containers. Its cursor is outside the <request hash>.json namespace.
+    cursor = done / ".retry-order"
+    later = _later_turns(cursor, pins)
+
+    def deliveries():
+        for path in sorted(inbox.glob("*.json"), key=lambda p: p.stat().st_mtime_ns):
+            yield path, True
+        # Hold paths only, never a backlog of inference payloads.
+        for paths in later.values():
+            for path in paths:
+                yield path, False
+
+    for path, first_pass in deliveries():
         if processed + rejected >= 8 or deferred >= 32 or time.monotonic() >= deadline:
             break
         dest = done / path.name
@@ -235,6 +265,9 @@ def drain(inbox, done, pins, score):
             m = data["model"]
             if pins[m] != data["release"]:
                 raise ValueError("release changed")
+            if first_pass and m in later:
+                later[m].append(path)
+                continue
             model = m
             if failures[model] >= per_model:
                 continue
@@ -251,4 +284,12 @@ def drain(inbox, done, pins, score):
             print("Deferred", path.stem, type(exc).__name__)
             deferred += 1
             failures[model] += 1
+    if deferred and time.monotonic() >= deadline:
+        # A slow call can exhaust the deadline before the per-model cap.
+        # Rotate all failed models behind the others, oldest delay first.
+        order = [m for m in later if m not in failures]
+        order.extend(m for m in failures if m in pins)
+        save(cursor, [[m, pins[m]] for m in order])
+    else:
+        cursor.unlink(missing_ok=True)
     return {"processed": processed, "rejected": rejected, "deferred": deferred}

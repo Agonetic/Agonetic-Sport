@@ -327,6 +327,17 @@ class LeagueLevelTest(unittest.TestCase):
         # A women's league is apart: no level on this scale.
         self.assertNotIn(4, power.league_model(rows, leagues, countries=countries, apart={4})[0])
 
+    def test_a_neutral_draw_alone_gives_no_estimate_of_dispersion(self):
+        rows = [self.match(1, "A", "C", 1, 1, 9, international=True),
+                self.match(2, "A", "B", 2, 0, 1), self.match(3, "C", "D", 1, 0, 2)]
+        leagues = power.home_leagues(rows)
+        levels, errors, fit = power.league_model(rows, leagues)
+        self.assertEqual(levels, {1: power.ELO_INITIAL, 2: power.ELO_INITIAL})
+        self.assertEqual(fit["dispersion"], 1.0)
+        # A draw still informs the relative levels even when it matches the expectation exactly.
+        _, isolated, _ = power.league_model(rows[1:], leagues)
+        self.assertLess(errors[1] + errors[2], isolated[1] + isolated[2])
+
     def test_league_levels_ignore_moves_without_a_measurable_spread(self):
         from datetime import date
 

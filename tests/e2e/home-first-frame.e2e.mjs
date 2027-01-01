@@ -25,8 +25,9 @@ for (const [mode, width = 1350] of [
   ["stacked layout", 390],
   ["stacked layout", 979],
   ["first frame", 980],
+  ["calendar"],
 ]) {
-  test(`server home is ready without an extra paint or grace period — ${mode} at ${width}px`, async (t) => {
+  test(`server content is ready without an extra paint or grace period — ${mode} at ${width}px`, async (t) => {
     const page = await browser.newPage({
       viewport: { width, height: 940 },
     });
@@ -73,16 +74,23 @@ for (const [mode, width = 1350] of [
         else for (const tick of timers.splice(0)) tick();
       };
     }, mode);
-    const response = await page.goto(home, { waitUntil: "domcontentloaded" });
+    const url = mode === "calendar" ? new URL("/matchs", home).href : home;
+    const response = await page.goto(url, { waitUntil: "domcontentloaded" });
     assert.equal(response.status(), 200);
     const result = await page.evaluate((mode) => {
-      const match = document.querySelector("[data-server-home] .home-motw");
-      const player = document.querySelector("[data-server-home] .home-potw-id");
-      if (!match || !player)
-        throw new Error("Missing server-rendered match or player");
+      const selectors =
+        mode === "calendar"
+          ? [".calendar-page", ".calendar-strip"]
+          : [
+              "[data-server-home] .home-motw",
+              "[data-server-home] .home-potw-id",
+            ];
+      const nodes = selectors.map((s) => document.querySelector(s));
+      if (nodes.some((node) => !node))
+        throw new Error(`Missing server content for ${mode}`);
       window.advanceHome();
       const shown = () =>
-        [match, player].every(
+        nodes.every(
           (node) => node.isConnected && node.getClientRects().length > 0,
         );
       const ready = shown();
@@ -93,13 +101,13 @@ for (const [mode, width = 1350] of [
       }
       return [
         ready,
-        shown() && document.querySelectorAll("[data-server-home]").length === 1,
+        shown() && document.querySelectorAll(selectors[0]).length === 1,
       ];
     }, mode);
     assert.deepEqual(
       result,
       [true, true],
-      "the match and player should already be on screen",
+      "server-rendered content should already be on screen",
     );
   });
 }

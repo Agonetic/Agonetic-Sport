@@ -21,7 +21,7 @@ from .missing_shot_periods import _LOCK
 
 
 BOOK = sides.BOOK.with_name("reviewed_archive_repeated_goals.json")
-_PROOF = "246b2a49cc071d16b7f85f457e77f238edba817e0872a93d88a95e7a31d4996d"
+_PROOF = "360728fdefbbdf77ba27322d6c79ce898908340687df5e5c7a4bd2e863d00808"
 
 
 @cache

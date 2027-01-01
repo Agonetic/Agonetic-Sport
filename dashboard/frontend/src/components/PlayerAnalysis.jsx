@@ -300,6 +300,7 @@ function PlayerLevel({
   const keeper = position === "goalkeeper" || profile.role?.group === "G";
   const ranking = useWholeRanking(position ? f.season : "", {
     role: position || "",
+    universe: power?.universe,
   });
   const best = useMemo(
     () =>
@@ -315,7 +316,8 @@ function PlayerLevel({
         : [],
     [id, best, power?.score],
   );
-  const curves = useAgeCurves(curveIds);
+  const histories = useAgeCurves(curveIds);
+  const curves = histories && !histories.has(id) ? null : histories;
   const names = useMemo(
     () => new Map([[id, name], ...best.map((r) => [r.playerId, r.name])]),
     [id, name, best],
@@ -426,17 +428,20 @@ function PlayerLevel({
       {nav}
       <Findings
         items={[
-          ranked && {
-            value: fmt(power.score),
-            text: td(
-              first ? "analysis.player.findFirst" : "analysis.player.findScore",
-              {
-                rank: formatOrdinal(power.rank, lang),
-                count: first ? peers.known : others.length || PEERS,
-              },
-            ),
-            to: "player-age",
-          },
+          ranked &&
+            others.length > 0 && {
+              value: fmt(power.score),
+              text: td(
+                first
+                  ? "analysis.player.findFirst"
+                  : "analysis.player.findScore",
+                {
+                  rank: formatOrdinal(power.rank, lang),
+                  count: first ? peers.known : others.length,
+                },
+              ),
+              to: "player-age",
+            },
           spread && {
             value: `${goals} / ${fmt(xg)}`,
             text: td("analysis.player.findGoals", {

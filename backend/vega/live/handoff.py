@@ -138,40 +138,33 @@ def evaluate_comparison(state, events, view, public=None, *, log=None):
         if reason not in skipped_reasons:
             skipped_reasons.append(reason)
 
-    if view is None:
-        _skip("no_core_view")
+    def _result(eligible):
+        compared = bool(compared_families)
+        mismatched = bool(out)
         return {
-            "eligible": False,
-            "compared": False,
-            "matched": False,
-            "mismatched": False,
+            "eligible": eligible,
+            "compared": compared,
+            "matched": compared and not mismatched,
+            "mismatched": mismatched,
             "compared_families": compared_families,
             "skipped_reasons": skipped_reasons,
             "discrepancies": out,
             "matched_fields": matched_fields,
-            "mismatched_fields": [],
+            "mismatched_fields": [f for f, _, _ in out],
         }
+
+    if view is None:
+        _skip("no_core_view")
+        return _result(False)
+    if state.get("forced_finish"):
+        _skip("forced_finish")
+        return _result(True)
 
     eligible = bool(
         view["score"] is not None
         or view["events"]
         or view.get("status") in SETTLED_STATUSES
-        or state.get("forced_finish")
     )
-
-    if state.get("forced_finish"):
-        _skip("forced_finish")
-        return {
-            "eligible": eligible,
-            "compared": False,
-            "matched": False,
-            "mismatched": False,
-            "compared_families": compared_families,
-            "skipped_reasons": skipped_reasons,
-            "discrepancies": out,
-            "matched_fields": matched_fields,
-            "mismatched_fields": [],
-        }
 
     if state.get("live_score_captured"):
         live_h = state.get("live_home_score")
@@ -237,20 +230,7 @@ def evaluate_comparison(state, events, view, public=None, *, log=None):
             if len(out) == event_mismatches_before:
                 matched_fields.append("goals")
 
-    compared = bool(compared_families)
-    mismatched = bool(out)
-    return {
-        "eligible": eligible,
-        "compared": compared,
-        "matched": compared and not mismatched,
-        "mismatched": mismatched,
-        "compared_families": compared_families,
-        "skipped_reasons": skipped_reasons,
-        "discrepancies": out,
-        "matched_fields": matched_fields,
-        "mismatched_fields": [f for f, _, _ in out],
-        "agreements": agreements,
-    }
+    return _result(eligible) | {"agreements": agreements}
 
 
 def merge_audit_history(prev_audit, comparison, *, check_key, now_iso, resolved_rows=(), max_history=50):
@@ -264,20 +244,21 @@ def merge_audit_history(prev_audit, comparison, *, check_key, now_iso, resolved_
         for field, live_val, final_val in comparison.get("discrepancies", ())
     }
 
+    def record(status, field, live, final):
+        history.append({
+            "at": now_iso,
+            "check_key": check_key,
+            "status": status,
+            "field": field,
+            "live_value": live,
+            "final_value": final,
+        })
+
     # Record newly detected or value-changed mismatches.
     for field, live_val, final_val in comparison.get("discrepancies", ()):
         prior = prev_active.get(field)
         if prior is None or prior.get("live_value") != live_val or prior.get("final_value") != final_val:
-            history.append(
-                {
-                    "at": now_iso,
-                    "check_key": check_key,
-                    "status": "detected",
-                    "field": field,
-                    "live_value": live_val,
-                    "final_value": final_val,
-                }
-            )
+            record("detected", field, live_val, final_val)
 
     # Record resolved mismatches (from Postgres DELETE ... RETURNING or diff vs prev_active).
     resolved_by_field = {}
@@ -291,17 +272,7 @@ def merge_audit_history(prev_audit, comparison, *, check_key, now_iso, resolved_
             else:
                 cur_active[field] = prior
     for field in sorted(resolved_by_field):
-        lv, fv = resolved_by_field[field]
-        history.append(
-            {
-                "at": now_iso,
-                "check_key": check_key,
-                "status": "resolved",
-                "field": field,
-                "live_value": lv,
-                "final_value": fv,
-            }
-        )
+        record("resolved", field, *resolved_by_field[field])
 
     if len(history) > max_history:
         history = history[-max_history:]

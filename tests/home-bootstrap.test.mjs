@@ -150,6 +150,27 @@ function localSource(config = {}) {
     },
   };
 }
+test("a local cache lookup outlasting the deadline cannot discard a ready home", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const io = localSource();
+  const { promise, resolve } = Promise.withResolvers();
+  let localSignal;
+  const read = (path, { signal }) => {
+    if (!path.includes("/api/read/home-local")) return io.fetch(path);
+    localSignal = signal;
+    return promise;
+  };
+  const home = prepareHomeBootstrap(new URLSearchParams(), { ...saved, season: "2025/2026" }, read, now, { country: "FR", timeoutMs: 60 });
+  await new Promise(setImmediate);
+  t.mock.timers.tick(60);
+  await new Promise(setImmediate);
+  assert.ok(localSignal.aborted);
+  t.mock.timers.tick(400);
+  const result = await home;
+  resolve(null);
+  assert.equal(result?.homeReady, true);
+  assert.ok(!Object.keys(result.resources).some((key) => key.startsWith("compact:home-local:")));
+});
 test("S1–S5 the strip's country on the server, and its read under the browser's key", async () => {
   const clock = Math.floor(now / 300000);
   const current = { ...saved, season: "2025/2026" };

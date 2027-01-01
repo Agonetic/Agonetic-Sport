@@ -202,6 +202,19 @@ async function readCalendarWeekServer(filters, fetchJson, signal) {
   return { matches, complete, generation, last };
 }
 
+function readPlayerRankings(readJson, season, signal) {
+  const read = (name, params) =>
+    readJson(`/api/rankings/${name}?${new URLSearchParams(params)}`, {
+      revalidate: 300,
+      signal,
+    });
+  // Only a missing award race (404) opens the level ranking. Retry failures in the browser.
+  return Promise.all([
+    read("award", { season, limit: "30" }).catch(() => undefined),
+    quiet(read("breakouts", { season })),
+  ]);
+}
+
 /** The archives' seasons and the list the page opens on: the first page of the latest one. */
 async function readOpeningArchive(readJson, signal) {
   const read = (path) => quiet(readJson(path, { revalidate: 3600, signal }));
@@ -209,7 +222,8 @@ async function readOpeningArchive(readJson, signal) {
     read("/api/archives/index?kind=results"),
     read("/api/archives/index?kind=goals"),
   ]);
-  if (!results && !goals) return {};
+  if (!Array.isArray(results?.seasons) || !Array.isArray(goals?.seasons))
+    return {};
   const seasons = archiveSeasons(results, goals);
   if (!seasons.length) return { seasons };
   const query = openingArchiveQuery(seasons[0].id);
@@ -282,25 +296,11 @@ export async function prepareDirectoryBootstrap(
               ),
             ]);
           } else if (kind === "classement-joueurs") {
-            speculative = Promise.all([
-              quiet(
-                readJson(
-                  "/api/rankings/award?" +
-                    new URLSearchParams({
-                      season: optimisticSeason,
-                      limit: "30",
-                    }),
-                  { revalidate: 300, signal },
-                ),
-              ),
-              quiet(
-                readJson(
-                  "/api/rankings/breakouts?" +
-                    new URLSearchParams({ season: optimisticSeason }),
-                  { revalidate: 300, signal },
-                ),
-              ),
-            ]);
+            speculative = readPlayerRankings(
+              readJson,
+              optimisticSeason,
+              signal,
+            );
           } else if (kind === "nations") {
             speculative = quiet(
               readJson(
@@ -378,50 +378,27 @@ export async function prepareDirectoryBootstrap(
             resources[`power-ranking:clubs:${season}`] = clubsBody.rows;
           }
         } else if (kind === "classement-joueurs") {
-          let rawAward, breakoutsBody;
-          if (speculative && season === optimisticSeason) {
-            [rawAward, breakoutsBody] = await speculative;
-          } else {
-            [rawAward, breakoutsBody] = await Promise.all([
-              quiet(
-                readJson(
-                  "/api/rankings/award?" +
-                    new URLSearchParams({ season, limit: "30" }),
-                  { revalidate: 300, signal },
-                ),
+          const [rawAward, breakoutsBody] =
+            speculative && season === optimisticSeason
+              ? await speculative
+              : await readPlayerRankings(readJson, season, signal);
+          const key = `power-ranking:players:${season}`;
+          if (rawAward?.rows) {
+            resources[key] = awardRows(rawAward);
+          } else if (rawAward === null) {
+            const fallback = await quiet(
+              readJson(
+                "/api/rankings/level?" +
+                  new URLSearchParams({ season, universe: "men", limit: "30" }),
+                { revalidate: 300, signal },
               ),
-              quiet(
-                readJson(
-                  "/api/rankings/breakouts?" + new URLSearchParams({ season }),
-                  { revalidate: 300, signal },
-                ),
-              ),
-            ]);
-          }
-          const awardBody = rawAward?.rows
-            ? { rows: awardRows(rawAward) }
-            : await quiet(
-                readJson(
-                  "/api/rankings/level?" +
-                    new URLSearchParams({
-                      season,
-                      universe: "men",
-                      limit: "30",
-                    }),
-                  { revalidate: 300, signal },
-                ),
-              ).then((fallback) =>
-                fallback?.rows
-                  ? {
-                      rows: fallback.rows.map((row) => ({
-                        ...row,
-                        rankingSource: "level",
-                      })),
-                    }
-                  : null,
-              );
-          if (awardBody?.rows) {
-            resources[`power-ranking:players:${season}`] = awardBody.rows;
+            );
+            if (fallback?.rows) {
+              resources[key] = fallback.rows.map((row) => ({
+                ...row,
+                rankingSource: "level",
+              }));
+            }
           }
           if (breakoutsBody) {
             resources[`power-ranking:breakouts:${season}`] =

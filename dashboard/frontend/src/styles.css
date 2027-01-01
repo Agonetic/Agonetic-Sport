@@ -1,5 +1,3 @@
-/* STATARENA interface: shared primitives and page compositions.
-   Colors, type and spacing come from theme.css tokens only. */
 *,
 *::before,
 *::after {
@@ -1366,7 +1364,7 @@ input[type="date"] {
     flex-wrap: wrap;
   }
 }
-/* The header from 641px (piste B, § 76; it was only under 920px before): the search is its
+/* The header from 641px: the search is its
    icon, a round button like the theme's. Engaged (a click, a tap, « / », the Tab key) it opens
    as a field from the icon leftwards, beside the menus, which slide left to leave it the room
    (§ 76.1, SiteHeader.jsx). */
@@ -1852,7 +1850,6 @@ input[type="date"] {
 :is(.standings-table tr, .standings-legend span)[data-zone="ko-po"] {
   --zone: color-mix(in srgb, var(--accent) 45%, transparent);
 }
-/* The visitor's saved clubs. */
 /* A saved club or player (#69, effects 5 and 6: the same highlight as the standings' saved clubs). */
 .standings-table tr[data-followed="true"],
 .standings-table tr[data-followed="true"] th:nth-child(2),
@@ -1981,7 +1978,7 @@ input[type="date"] {
 /* Match forecast (before kick-off) and season projection */
 .match-forecast-bar,
 .match-forecast-shares {
-  /* One grid for the bar and the shares (MatchForecast.jsx): a small part keeps room for its label. */
+  /* One grid for the bar and the shares: a small part keeps room for its label. */
   --forecast-min: 64px;
 }
 .match-forecast-bar {

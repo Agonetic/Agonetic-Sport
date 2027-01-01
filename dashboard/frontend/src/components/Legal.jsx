@@ -47,19 +47,15 @@ export function typeset(node) {
     : cloneElement(node, props, typeset(children));
 }
 
-/**
- * A fact from src/content/legal-identity.js: its value once filled, else « [À compléter : <label>] », marked so
- * it shows (legal.css) and so the E2E finds it (`data-legal-field`). `before` is the separator that goes with
- * it (« , »): an optional field the owner chose not to publish (false) leaves out both.
- */
 /** « 6,99 € » as an English text writes it: « €6.99 ». Any other value is left as written. */
 function englishAmount(value) {
   const match = /^(\d+)(?:,(\d+))? €$/.exec(value);
   return match ? `€${match[1]}${match[2] ? `.${match[2]}` : ""}` : value;
 }
 
+/** An omitted optional field takes its separator with it. Missing details keep
+ * a visible placeholder so publication checks can find them. */
 export function LegalField({ name, before = "", lang }) {
-  // The owner's four facts, then the sales terms' own (legalSale).
   const sale = !(name in legalFieldLabels) && name in legalSaleLabels;
   if (!(name in legalFieldLabels) && !sale)
     throw new Error(

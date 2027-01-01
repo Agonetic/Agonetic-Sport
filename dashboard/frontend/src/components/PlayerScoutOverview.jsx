@@ -211,7 +211,6 @@ function Pending({ ready, children }) {
   );
 }
 
-/** The season's six figures, for every competition or the one picked in the bar. */
 const SeasonKpis = React.memo(function SeasonKpis({ subject, season, mode }) {
   const { t, td, locale } = useI18n();
   const everyFigure = useAccess("playerStats") === "open";
@@ -484,7 +483,6 @@ function TraitTable({ high, low, metrics }) {
 
 const ordinalP = (value) => `P${Math.round(value)}`;
 
-/** Plain-language summary written from the player's own figures. */
 function ScoutReading({ profile, best, traits }) {
   const { t, td, locale } = useI18n();
   const goals = seasonMetric(profile, "goals", "per90");

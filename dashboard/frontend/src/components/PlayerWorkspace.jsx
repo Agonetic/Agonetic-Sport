@@ -18,7 +18,6 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import PlanGate, { LockMark } from "./PlanGate.jsx";
 import Apart from "./Apart.jsx";
 import { codeOf, part } from "../services/part-code.js";
-/** The code of each view other than the table. */
 const CODE = {
   replace: codeOf(() => import("./PlayerReplacements.jsx")),
   finds: codeOf(

@@ -383,7 +383,6 @@ export function SetPieces({ dossier, detailState }) {
   );
 }
 
-/** Up or down only for a known, non-zero total. */
 const toneOf = (value) =>
   Number.isFinite(value) ? (value >= 0 ? "up" : "down") : undefined;
 

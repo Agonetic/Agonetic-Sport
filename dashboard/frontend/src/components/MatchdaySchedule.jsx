@@ -45,7 +45,6 @@ const liveAt = (match, at) => {
   return isLiveWindow(shaped, at) || isProvisionalFallbackWindow(shaped, at);
 };
 
-/** What the feed says of a match, for its row: nothing before it began, nor once its live window is over. */
 const liveProps = (match, ld, { now, t, inplayModel }) => {
   if (!ld || ld.status === "scheduled") return {};
   const shaped = {

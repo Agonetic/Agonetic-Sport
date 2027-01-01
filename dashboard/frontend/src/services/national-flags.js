@@ -119,7 +119,6 @@ const LABELS = {
   pf: "Tahiti",
   bq: "Bonaire",
 };
-// The teams of the past (the World Cup's archives): a name, no flag.
 const PAST_TEAMS = Object.fromEntries(
   Object.entries({
     "West Germany": "Allemagne de l’Ouest",

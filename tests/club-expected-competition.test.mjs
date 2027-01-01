@@ -1,9 +1,3 @@
-// Competition selector on the club page's « Résultats et attendus » card (ExpectedCard):
-// - Lists every competition in which the club has played finished matches (primary league first).
-// - Switches the 4 KPIs, points curves and expected standings table between engaged competitions,
-//   without requiring the global « Comparer à » referential to leave Europe.
-// - Renders the club's own competition figures synchronously while the chosen competition's
-//   cohort table loads, handles errors with retry, and degrades cleanly when xG is unavailable.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

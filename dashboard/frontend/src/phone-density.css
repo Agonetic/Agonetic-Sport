@@ -6,8 +6,8 @@
    The scale itself is in theme.css (text) and filter-bar.css (pills). Here: the parts whose
    desktop or « 44px everywhere » sizes the pages set themselves: titles 22px, key figures 20px, cards with 14px
    corners, the home's strip of matches, page tabs underlined (not pills), the players' table as a list, the
-   match's scoreboard. Loaded after the pages' sheets; each rule starts with `:root main.workspace` so it
-   outweighs the pages' own `:root .<page> …` rules whatever the order they load in. */
+   match's scoreboard. The `:root main.workspace` prefix gives page overrides
+   priority even when a page loads its own sheet later. */
 @media (max-width: 640px) {
   /* ---------- Titles and figures ---------- */
   :root main.workspace h1:not(.sr-only) {

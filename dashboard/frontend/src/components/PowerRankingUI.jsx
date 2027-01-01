@@ -1,9 +1,4 @@
 "use client";
-/**
- * Shared ranking primitives for /power-ranking/ (Clubs, Joueurs, Nations).
- * Keeps Top 3 podium cards, score pills, square W/D/L marks, and numeric table alignment identical
- * across every ranking surface (GH #445 / VI-229, vercel.com/design.md discipline).
- */
 import React from "react";
 import Link from "next/link";
 import { Card, Media, Pager, Segments } from "./UI.jsx";

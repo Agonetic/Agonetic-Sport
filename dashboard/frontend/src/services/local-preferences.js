@@ -160,7 +160,6 @@ export function readLanguage() {
   return readStoredLanguage();
 }
 
-/** Persists the visitor's language in cookie + localStorage (kept across IP/country changes) and notifies listeners. */
 /** A language for this browser: the cookie the proxy reads, and (`store`) its stored copy, which marks a choice
  *  (I18nProvider, languageCorrection). `store: false` writes only the cookie: the page adopting the language the
  *  browser asks for, which is not a choice. */

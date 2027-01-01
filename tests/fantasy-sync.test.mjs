@@ -6,6 +6,7 @@ import {
   fetchFantasyLeagueStandings,
   fetchFantasyHistory,
   fetchFantasyLiveGameweek,
+  fetchFantasyMarket,
   fetchFantasyRivalSquad,
   matchPlayersToVega,
   parseRosterText,
@@ -29,6 +30,7 @@ function searchResult(url, matches) {
 
 test("Pulselive live sync (FPL & Liga Portugal) matches players and resolves Agonetic club IDs", async () => {
   clearFantasyCache();
+  const news = "x".repeat(150);
   const fetcher = async (url) => {
     const u = String(url);
     if (u.includes("fantasy.premierleague.com/api/bootstrap-static/")) {
@@ -39,7 +41,7 @@ test("Pulselive live sync (FPL & Liga Portugal) matches players and resolves Ago
           { id: 2, name: "Brighton" },
         ],
         elements: [
-          { id: 10, web_name: "Saka", first_name: "Bukayo", second_name: "Saka", team: 1, element_type: 3 },
+          { id: 10, web_name: "Saka", first_name: "Bukayo", second_name: "Saka", team: 1, element_type: 3, minutes: 45, status: "a", news },
           { id: 20, web_name: "Groß", first_name: "Pascal", second_name: "Groß", team: 2, element_type: 3 },
         ],
       });
@@ -90,6 +92,15 @@ test("Pulselive live sync (FPL & Liga Portugal) matches players and resolves Ago
   assert.equal(out.players[1].vegaPlayerId, "p_2QcUKx");
   assert.equal(out.players[1].vegaTeamId, "t_3eV7Ev");
   assert.equal(out.players[1].isBench, true);
+  const deps = { fetchImpl: fetcher, apiOrigin: "https://api.vega.test" };
+  const rival = await fetchFantasyRivalSquad({ providerId: "fpl", rivalId: "21918", season: "2026/2027" }, deps);
+  const market = await fetchFantasyMarket({ providerId: "fpl" }, deps);
+  assert.equal(out.players[0].news, news.slice(0, 140));
+  assert.equal(market.players[0].news, news.slice(0, 120));
+  assert.equal(rival.players[0].externalId, out.players[0].externalId);
+  for (const field of ["availability", "chanceOfPlaying", "news"]) {
+    assert.equal(Object.hasOwn(rival.players[0], field), false);
+  }
 });
 
 test("Cartola FC live sync filters coach, falls back to previous round, and supports team search", async () => {
@@ -139,6 +150,34 @@ test("Cartola FC live sync filters coach, falls back to previous round, and supp
   const search = await searchCartolaTeams("flamengo", { fetchImpl: fetcher });
   assert.equal(search.ok, true);
   assert.equal(search.teams[0].slug, "meu-time-fc");
+});
+
+test("Cartola starts at round one and keeps unknown availability distinct from a confirmed starter", async () => {
+  clearFantasyCache();
+  const reads = [];
+  const fetchImpl = async (url) => {
+    const path = new URL(url).pathname;
+    if (path === "/mercado/status") return mockJsonResponse({});
+    if (path === "/api/search") return mockJsonResponse({ players: [], clubs: [] });
+    if (!path.startsWith("/time/")) return mockJsonResponse({});
+    reads.push(path);
+    if (path !== "/time/id/45") return mockJsonResponse({}, 404);
+    return mockJsonResponse({
+      time: { time_id: 45 },
+      atletas: [{ atleta_id: 1, nome: "João", status_id: "7" }],
+      reservas: [{ atleta_id: 2, nome: "Paulo" }],
+    });
+  };
+  const team = await syncFantasyTeam(
+    { providerId: "cartola", teamId: "45", season: "2026/2027" },
+    { fetchImpl, apiOrigin: "https://api.vega.test" },
+  );
+  assert.deepEqual(reads, ["/time/id/45/1", "/time/id/45"]);
+  assert.deepEqual([team.nextGameweek, team.nextDeadline], [1, ""]);
+  assert.deepEqual(team.players.map((p) => [p.isBench, p.availability, p.chanceOfPlaying]), [
+    [false, "a", 100],
+    [true, "a", null],
+  ]);
 });
 
 async function assertFantraxTeamKept(rosters) {

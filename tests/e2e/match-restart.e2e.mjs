@@ -25,9 +25,15 @@ try {
   if (out) await mkdir(out, { recursive: true });
   for (const width of [390, 1280]) {
     for (const playing of [true, false]) {
-      for (const doubtful of [false, true]) {
-        const status = playing ? "in_play" : "finished";
-        const label = [width, status, doubtful ? "unknown" : "known"].join("-");
+      const cases = ["known", "unknown", "45", "46"];
+      if (playing) cases.push("first", "break");
+      for (const scenario of cases) {
+        const doubtful = scenario === "unknown";
+        const early = scenario === "first" || scenario === "break";
+        const scores = Number(scenario) || 0;
+        const status =
+          scenario === "break" ? "half_time" : playing ? "in_play" : "finished";
+        const label = [width, status, scenario].join("-");
         const page = await browser.newPage({
           locale: "fr",
           viewport: { width, height: 900 },
@@ -67,11 +73,19 @@ try {
         const actions = [
           ["substitution", 46, null, "Dupont"],
           ["yellow_card", 49, "first_half", "Perrin"],
-          ["goal", doubtful ? 46 : 23, doubtful ? null : "first_half", "Roux"],
+          scores
+            ? ["goal", scores, "second_half", "Dupont"]
+            : [
+                "goal",
+                doubtful ? 46 : 23,
+                doubtful ? null : "first_half",
+                "Roux",
+              ],
           ["substitution", 46, "first_half", "Mercier"],
           ["substitution", 45, null, "Laurent", 3],
           ["yellow_card", 48, "second_half", "Girard"],
         ];
+        if (early) actions.pop(); // No second-half card yet.
         const events = actions.map(
           ([type, minute, period, playerName, minuteAdded], i) => ({
             seq: i + 1,
@@ -90,8 +104,12 @@ try {
           match: id,
           status,
           revision: events.length,
-          minute: 48,
-          period: "second_half",
+          minute: early ? 49 : 48,
+          period: early
+            ? scenario === "first"
+              ? "first_half"
+              : null
+            : "second_half",
           score: { home: 1, away: 0 },
           homeTeam: home.id,
           awayTeam: away.id,
@@ -106,8 +124,13 @@ try {
           minute: e.minute,
           minute_added: e.minuteAdded,
           period: e.period,
-          player: { name: e.relatedPlayerName || e.playerName },
-          sub_in_player: e.relatedPlayerName ? { name: e.playerName } : null,
+          player: {
+            id: e.relatedPlayerName || e.playerName,
+            name: e.relatedPlayerName || e.playerName,
+          },
+          sub_in_player: e.relatedPlayerName
+            ? { id: e.playerName, name: e.playerName }
+            : null,
         }));
         await page.route("**" + path + "*", (route) => {
           const key = new URL(route.request().url()).pathname.slice(
@@ -141,12 +164,25 @@ try {
           playing ? "[data-live-timeline]" : "[data-match-timeline]",
         );
         const breakRow = playing ? "[data-marker=half_time]" : "h3";
-        await panel.locator(breakRow).first().waitFor({ timeout: 8000 });
+        await panel
+          .locator("[data-event]")
+          .nth(actions.length - 1)
+          .waitFor({ timeout: 8000 });
         const rows = await panel
           .locator("[data-event], " + breakRow)
           .allTextContents();
         if (playing) rows.reverse();
         const middle = rows.findIndex((s) => /mi-temps/i.test(s));
+        if (early) {
+          if (
+            middle !== (scenario === "first" ? -1 : actions.length) ||
+            rows.findIndex((s) => s.includes("Dupont")) >=
+              rows.findIndex((s) => s.includes("Laurent"))
+          )
+            failures.push([label, rows]);
+          await page.close();
+          continue;
+        }
         const first = rows.slice(0, middle).join(" ");
         const second = rows.slice(middle + 1).join(" ");
         if (
@@ -154,7 +190,7 @@ try {
           middle < 0 ||
           (doubtful
             ? /\d/.test(rows[middle])
-            : !rows[middle].includes("1–0")) ||
+            : !rows[middle].includes(scores ? "0–0" : "1–0")) ||
           !first.includes("Mercier") ||
           !first.includes("Perrin") ||
           !first.includes("Laurent") ||
@@ -163,7 +199,34 @@ try {
           second.indexOf("Dupont") > second.indexOf("Girard")
         )
           failures.push([label, rows]);
-        if (out && !doubtful)
+        if (scores) {
+          const substitutions = playing ? "substitution" : "sub";
+          const kinds = await panel
+            .locator("[data-event]")
+            .evaluateAll((nodes) =>
+              nodes
+                .filter((n) => n.textContent.includes("Dupont"))
+                .map((n) => n.dataset.event),
+            );
+          if (playing) kinds.reverse();
+          if (kinds.join() !== [substitutions, "goal"].join())
+            failures.push([label, kinds]);
+          if (!playing) {
+            await page.goto(
+              new URL("/matchs/?id=" + id + "&view=board", origin).href,
+            );
+            const buttons = page
+              .locator("li button:has(i[data-kind])")
+              .filter({ hasText: "Dupont" });
+            await buttons.nth(1).waitFor({ timeout: 8000 });
+            const board = await buttons
+              .locator("i")
+              .evaluateAll((nodes) => nodes.map((i) => i.dataset.kind));
+            if (board.join() !== "change,goal")
+              failures.push([label, "replay", board]);
+          }
+        }
+        if (out && scenario === "known")
           await panel.screenshot({
             path: join(out, label + ".png"),
             animations: "disabled",

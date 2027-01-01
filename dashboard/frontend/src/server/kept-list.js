@@ -48,15 +48,15 @@ async function json(answer) {
 const running = new Map(),
   failed = new Map();
 /** One read at a time for a name, and none for a minute after a failure. The names are few: see keptAnswer. */
-function once(name, now, read) {
-  if (now < (failed.get(name) || 0))
+function once(name, clock, read) {
+  if (clock() < (failed.get(name) || 0))
     return Promise.reject(new Error(`${name}: failed a moment ago`));
   if (!running.has(name))
     running.set(
       name,
       read()
         .catch((error) => {
-          if (!isAbsent(error)) failed.set(name, now + PAUSE_MS);
+          if (!isAbsent(error)) failed.set(name, clock() + PAUSE_MS);
           throw error;
         })
         .finally(() => running.delete(name)),
@@ -85,17 +85,17 @@ async function readStylesList(season, manifest) {
 }
 
 /** The players of a role (`role` named), the tool's example, or the clubs' styles. Null: nothing the site could keep. */
-async function read({ season: text, role, example }, now, pass) {
+async function read({ season: text, role, example }, clock, pass) {
   const season = seasonAsked(text);
   if (!season || (role !== undefined && !asksFor(text, role))) return null;
-  const manifest = await once("manifest", now, () =>
+  const manifest = await once("manifest", clock, () =>
     json(reader()("/api/dashboard/manifest", { next: { revalidate: 300 } })),
   );
   if (!manifest.seasons?.some((s) => s.id === season)) return null;
   const depth = manifest.capabilities?.depth === true ? "full" : "";
   return once(
     `${season} ${example ? "example" : role || "styles"}`,
-    now,
+    clock,
     async () =>
       example
         ? exampleOf(await readPlayers(season, EXAMPLE.role)) || null
@@ -107,7 +107,7 @@ async function read({ season: text, role, example }, now, pass) {
 
 /** A list for a plan, read with the pass of who asks and held by `keep(name, read)` for the next one. */
 export const keptList = (asked, { clock = Date.now, pass, keep }) => {
-  const ask = () => read(asked, clock(), pass);
+  const ask = () => read(asked, clock, pass);
   const known =
     asked.role === undefined
       ? seasonAsked(asked.season)
@@ -120,13 +120,13 @@ export const keptList = (asked, { clock = Date.now, pass, keep }) => {
 /** The example, as its static route answers it. */
 export async function keptExample(season, { clock = Date.now } = {}) {
   try {
-    const list = await read({ season, example: true }, clock());
+    const list = await read({ season, example: true }, clock);
     return list
       ? Response.json(list)
       : Response.json({ error: "Not found" }, { status: 404 });
   } catch (error) {
-    // Thrown, the last list stays in place. A build has none, and must not fail for it: the browser then asks
-    // the API itself until the next renewal.
+    // At runtime the last list stays in place. A build has none, so let
+    // the public example offer a retry after the next renewal.
     if (process.env.NEXT_PHASE === PHASE_PRODUCTION_BUILD)
       return Response.json({ failed: true });
     throw error;

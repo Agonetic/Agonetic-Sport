@@ -1154,24 +1154,15 @@ class PitchApiLiveAdapter(LiveAdapter):
                 if attempt > 0 and wall_deadline is not None and time.monotonic() >= wall_deadline:
                     break
                 try:
-                    try:
-                        stored = self.store.record_provider_embargo(
-                            pending["paused_until"],
-                            remaining=pending["remaining"],
-                            limit=pending["limit"],
-                            reset_at=pending["reset_at"],
-                            now=pending["now"],
-                            observed_at=pending.get("observed_at"),
-                            remaining_until=pending.get("remaining_until"),
-                        )
-                    except TypeError:
-                        stored = self.store.record_provider_embargo(
-                            pending["paused_until"],
-                            remaining=pending["remaining"],
-                            limit=pending["limit"],
-                            reset_at=pending["reset_at"],
-                            now=pending["now"],
-                        )
+                    stored = self.store.record_provider_embargo(
+                        pending["paused_until"],
+                        remaining=pending["remaining"],
+                        limit=pending["limit"],
+                        reset_at=pending["reset_at"],
+                        now=pending["now"],
+                        observed_at=pending.get("observed_at"),
+                        remaining_until=pending.get("remaining_until"),
+                    )
                     break
                 except Exception as err:
                     self.log(f"live provider=pitchapi outcome=quota_embargo_write_error attempt={attempt + 1} error={type(err).__name__}")
@@ -1666,25 +1657,29 @@ class PitchApiLiveAdapter(LiveAdapter):
             return
         refused, warm, cold = self._spare_pace
         last = self._spare_logged
-        if last is None or last[0] != refused or now - last[1] >= SPARE_LOG_INTERVAL:
-            self._spare_logged = (refused, now)
+        if last is None or last[0] != self._spare_pace or now - last[1] >= SPARE_LOG_INTERVAL:
+            self._spare_logged = (self._spare_pace, now)
             self._prune_dispatch_window(now)
             self.log(
                 f"live provider=pitchapi outcome=score_pace pace={'usual' if refused else 'faster'} reason={refused or 'none'} share={self.spare_share} "
-                f"warm_s={round(warm)} cold_s={round(cold)} calls_minute={len(self._dispatch_times)} calls_day={self._spent_today()} "
+                f"warm_s={warm} cold_s={cold} calls_minute={len(self._dispatch_times)} calls_day={self._spent_today()} "
                 f"quota_left={'unknown' if self._spare_left is None else self._spare_left} fetch_ms={round(self._fetch_seconds * 1000)}"
             )
         self._spare_pace = None
 
-    def _lane_rpm(self, n_norm, n_stop, n_burst, base_lane, cad):
-        if (n_norm + n_stop + n_burst) == 0:
-            return 0.0
+    def _lane_intervals(self, base_lane, cad):
         scale = max(1.0, float(cad) / float(base_lane))
         burst_base = min(base_lane, max(EVENT_BURST_CADENCE, self.base_poll_interval * self._adaptive_mult))
         stop_base = max(EVENT_BURST_CADENCE, round(base_lane / 2.0, 1))
         c_norm = max(MIN_POLL_FLOOR_SECONDS, float(cad))
         c_stop = min(c_norm, max(MIN_POLL_FLOOR_SECONDS, round(stop_base * scale, 1)))
         c_burst = min(c_norm, max(MIN_POLL_FLOOR_SECONDS, round(burst_base * scale, 1)))
+        return c_norm, c_stop, c_burst
+
+    def _lane_rpm(self, n_norm, n_stop, n_burst, base_lane, cad):
+        if (n_norm + n_stop + n_burst) == 0:
+            return 0.0
+        c_norm, c_stop, c_burst = self._lane_intervals(base_lane, cad)
         return n_norm * (60.0 / c_norm) + n_stop * (60.0 / c_stop) + n_burst * (60.0 / c_burst)
 
     def _stretch_lane_cadence(self, n_norm, n_stop, n_burst, base_lane, cur_cad, rem_rpm, *, cap=None):
@@ -1834,7 +1829,8 @@ class PitchApiLiveAdapter(LiveAdapter):
         cold_cad = cold_base
         bounded_overhead = min(float(max(0.0, probe_overhead_rpm)), self.max_rpm * 0.5)
         target_rpm = max(1.0, float(self.max_rpm) * OVERLOAD_TARGET_RATIO - bounded_overhead)
-        if self.spare_share and warm_in_play + cold_in_play > 0:
+        report_pace = self.spare_share and warm_in_play + cold_in_play > 0
+        if report_pace:
             refused = self._spare_refused(now)
             if refused is None:
                 # The shortest cadence that keeps all calls within the share, and within half of what the fetch threads
@@ -1857,7 +1853,6 @@ class PitchApiLiveAdapter(LiveAdapter):
                         if refused is None:
                             warm_cad, cold_cad = warm_try, cold_try
                         break
-            self._spare_pace = (refused, warm_cad, cold_cad)
         if eff_in_play > 0:
             hot_rpm = hot_in_play * (60.0 / hot_cad)
             warm_rpm = self._lane_rpm(warm_norm, warm_stop, warm_burst, warm_base, warm_cad)
@@ -1900,6 +1895,8 @@ class PitchApiLiveAdapter(LiveAdapter):
             in_play_rpm = hot_rpm + warm_rpm + cold_rpm
         else:
             in_play_rpm = 0.0
+        if report_pace:
+            self._spare_pace = (refused, round(warm_cad), round(cold_cad))
         # PL-42 (P1-6) / R4-P2-4: reserve Tier-1 SSE headroom whenever active streams exist, while keeping
         # >= 1 RPM unreserved whenever ANY Tier-2 due probe (503 or newly kicked-off scheduled match) needs a slot!
         stream_headroom_rpm = (
@@ -1985,15 +1982,10 @@ class PitchApiLiveAdapter(LiveAdapter):
         else:
             base_lane = max(MIN_POLL_FLOOR_SECONDS, SCORE_COLD_CADENCE * self._adaptive_mult)
             cad = float(cold_cadence) if cold_cadence is not None else base_lane
-        scale = max(1.0, cad / base_lane)
-        c_norm = max(MIN_POLL_FLOOR_SECONDS, cad)
+        c_norm, c_stop, c_burst = self._lane_intervals(base_lane, cad)
         if self._is_event_burst(state, now):
-            burst_base = min(base_lane, max(EVENT_BURST_CADENCE, self.base_poll_interval * self._adaptive_mult))
-            return min(c_norm, max(MIN_POLL_FLOOR_SECONDS, round(burst_base * scale, 1)))
-        if self._is_stoppage_window(state):
-            stop_base = max(EVENT_BURST_CADENCE, round(base_lane / 2.0, 1))
-            return min(c_norm, max(MIN_POLL_FLOOR_SECONDS, round(stop_base * scale, 1)))
-        return c_norm
+            return c_burst
+        return c_stop if self._is_stoppage_window(state) else c_norm
 
     def _seed_last_poll(self, state):
         key = state.get("provider_match")
@@ -2219,10 +2211,16 @@ class PitchApiLiveAdapter(LiveAdapter):
         age_key = last_poll if last_poll is not None else first_due
         return (tier, age_key, due, state["match"])
 
+    def _local_budget_spent(self, item):
+        return self.daily_budget > 0 and item.get("live_calls", 0) >= self.daily_budget
+
     def _apply_quota_refusal(self, utc_day, quota_item, now):
         item = quota_item or {}
         paused_ts = item.get("provider_paused_until")
-        if not paused_ts:
+        remaining = item.get("provider_remaining")
+        # A healthy provider's reset time does not govern our own UTC call limit.
+        local_only = self._local_budget_spent(item) and (remaining is None or remaining > self.quota_reserve)
+        if not paused_ts and not local_only:
             raw_rst = item.get("provider_reset_at")
             raw_rem_until = item.get("provider_remaining_until")
             if isinstance(raw_rst, (int, float)) and isinstance(raw_rem_until, (int, float)):
@@ -2272,21 +2270,13 @@ class PitchApiLiveAdapter(LiveAdapter):
         if check_durable and self.store is not None and hasattr(self.store, "can_consume_daily_quota"):
             utc_day = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
             inflight = self._inflight_unacked_calls()
-            try:
-                allowed, quota_item = self.store.can_consume_daily_quota(
-                    utc_day,
-                    self.daily_budget,
-                    now=now.timestamp(),
-                    reserve=self.quota_reserve,
-                    inflight=inflight,
-                )
-            except TypeError:
-                allowed, quota_item = self.store.can_consume_daily_quota(
-                    utc_day,
-                    self.daily_budget,
-                    now=now.timestamp(),
-                    reserve=self.quota_reserve,
-                )
+            allowed, quota_item = self.store.can_consume_daily_quota(
+                utc_day,
+                self.daily_budget,
+                now=now.timestamp(),
+                reserve=self.quota_reserve,
+                inflight=inflight,
+            )
             item = quota_item or {}
             rem = item.get("provider_remaining")
             raw_reset = item.get("provider_reset_at")
@@ -2304,14 +2294,13 @@ class PitchApiLiveAdapter(LiveAdapter):
                 else reset_at
             )
             paused_until = item.get("provider_paused_until") or 0
-            budget_hit = self.daily_budget > 0 and item.get("live_calls", 0) >= self.daily_budget
             if not allowed:
                 # If refused strictly because in-flight calls reach quota_reserve (while provider_remaining > reserve),
                 # block this burst WITHOUT latching _daily_paused_until until midnight!
                 inflight_only = (
                     inflight > 0
                     and paused_until <= now.timestamp()
-                    and not budget_hit
+                    and not self._local_budget_spent(item)
                     and rem is not None
                     and rem > self.quota_reserve
                     and (rem - inflight) <= self.quota_reserve
@@ -2332,21 +2321,13 @@ class PitchApiLiveAdapter(LiveAdapter):
             return False
         if self.store is not None and hasattr(self.store, "consume_daily_quota"):
             utc_day = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
-            try:
-                allowed, quota_item = self.store.consume_daily_quota(
-                    utc_day,
-                    self.daily_budget,
-                    now=now.timestamp(),
-                    reserve=self.quota_reserve,
-                    skip_reads=skip_reads,
-                )
-            except TypeError:
-                allowed, quota_item = self.store.consume_daily_quota(
-                    utc_day,
-                    self.daily_budget,
-                    now=now.timestamp(),
-                    reserve=self.quota_reserve,
-                )
+            allowed, quota_item = self.store.consume_daily_quota(
+                utc_day,
+                self.daily_budget,
+                now=now.timestamp(),
+                reserve=self.quota_reserve,
+                skip_reads=skip_reads,
+            )
             if not allowed:
                 self._apply_quota_refusal(utc_day, quota_item, now)
                 return False
@@ -2475,25 +2456,15 @@ class PitchApiLiveAdapter(LiveAdapter):
         recorded = None
         if not skip_day_row_write and self.store is not None and hasattr(self.store, "record_provider_quota"):
             try:
-                try:
-                    recorded = self.store.record_provider_quota(
-                        receipt_day,
-                        remaining=remaining,
-                        reset_at=reset_at,
-                        limit=limit,
-                        now=receipt.timestamp(),
-                        paused_until=None,
-                        remaining_until=eff_remaining_until,
-                    )
-                except TypeError:
-                    recorded = self.store.record_provider_quota(
-                        receipt_day,
-                        remaining=remaining,
-                        reset_at=reset_at,
-                        limit=limit,
-                        now=receipt.timestamp(),
-                        paused_until=None,
-                    )
+                recorded = self.store.record_provider_quota(
+                    receipt_day,
+                    remaining=remaining,
+                    reset_at=reset_at,
+                    limit=limit,
+                    now=receipt.timestamp(),
+                    paused_until=None,
+                    remaining_until=eff_remaining_until,
+                )
             except Exception as err:
                 self.log(f"live provider=pitchapi outcome=quota_telemetry_write_error error={type(err).__name__}")
         # R4-P1-1 / R6-P1-2: never trigger or extend an embargo on a reset-only (remaining is None) response,

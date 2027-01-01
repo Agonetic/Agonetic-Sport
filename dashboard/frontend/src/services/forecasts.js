@@ -15,6 +15,7 @@ import {
 import {
   forecastPercentages,
   matchForecast,
+  lineupForecast,
   previewChances,
 } from "./cup-matches.js";
 import { clockOf, minuteOf, periodKey } from "./match-clock.js";
@@ -282,8 +283,8 @@ export function elevenTag(deviation) {
  */
 export function matchForecastReading(answer, home, away) {
   if (!answer?.forecast) return null;
-  const read = answer.lineups?.forecast;
-  if (!read || !answer.lineups.home || !answer.lineups.away)
+  const read = lineupForecast(answer);
+  if (!read)
     return {
       forecast: answer.forecast,
       lineups: false,

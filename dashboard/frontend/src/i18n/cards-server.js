@@ -9,6 +9,7 @@ import {
   normalizeLanguage,
 } from "./config.js";
 import { formatOrdinal } from "./engine.js";
+import {reportDay, reportRound} from "../services/reports.js";
 
 const CARDS = Object.freeze({
   fr: {
@@ -1603,6 +1604,15 @@ export function cardNumber(value, digits = 0, lang = DEFAULT_LANGUAGE) {
       maximumFractionDigits: digits,
     })
     .replace(/[\u00a0\u2009\u202f]/g, " ");
+}
+
+export function cardRound(round, copy) {
+  return reportRound(round, value => cardFormat(copy.round, {round:value}));
+}
+
+export function cardMatchDate(match, lang) {
+  const date = reportDay(match);
+  return date ? cardDate(date, lang) : "";
 }
 
 export function cardDate(iso, lang = DEFAULT_LANGUAGE) {

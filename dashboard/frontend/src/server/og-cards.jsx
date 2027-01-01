@@ -8,7 +8,8 @@ import { BRAND_NAME, BRAND_TAGLINE_EN, SITE_HOST } from "../brand-config.js";
 import { mediaInitials } from "../services/format.js";
 import {
   cardCopy,
-  cardDate,
+  cardMatchDate,
+  cardRound,
   cardFormat,
   cardNumber,
   cardPosition,
@@ -20,13 +21,6 @@ export const HEIGHT = 630;
 
 const { BG, PANEL, LINE, INK, MUTED, SOFT, ACCENT, WARM, WIN } = CARD_COLORS;
 const MARK_HEIGHT = 40;
-
-const formatRound = (round, league, copy) => {
-  if (!round) return league || copy.matchFallback;
-  return /^\d+$/.test(String(round).trim())
-    ? cardFormat(copy.round, { round: String(round).trim() })
-    : String(round);
-};
 
 const gradeColor = (g) =>
   g == null ? MUTED : g >= 70 ? ACCENT : g < 30 ? WARM : SOFT;
@@ -402,7 +396,7 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
   const kicker =
     [
       seo.league?.toUpperCase(),
-      seo.status === "finished" ? copy.finished : cardDate(seo.date, lang),
+      seo.status === "finished" ? copy.finished : cardMatchDate(seo, lang) || copy.upcoming,
     ]
       .filter(Boolean)
       .join(" · ") || copy.matchKicker;
@@ -545,13 +539,13 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
         />
         <Tile
           label={copy.competition}
-          value={formatRound(seo.round, seo.league, copy)}
+          value={cardRound(seo.round, copy) || seo.league || copy.matchFallback}
           sub={seo.league || BRAND_NAME}
           color={INK}
         />
         <Tile
           label={copy.venueDate}
-          value={cardDate(seo.date, lang)}
+          value={cardMatchDate(seo, lang) || copy.upcoming}
           sub={seo.stadium || copy.vegaAnalysis}
           color={SOFT}
         />

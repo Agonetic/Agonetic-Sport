@@ -10,6 +10,8 @@ import { matchGrade10, matchGradeForDisplay } from "../services/grades.js";
 import { useResource } from "../services/resources.js";
 import {
   reportImageUrl,
+  reportDay,
+  reportRound,
   reportSlug,
   reportUrl,
   REPORT_TITLES,
@@ -280,7 +282,7 @@ function PlayerTechnical({ r }) {
             [tr("report.contract"), p.contractUntil || "—"],
             [
               tr("report.vegaScore"),
-              r.power?.score == null
+              r.power?.score == null || !(r.power.rank > 0 && r.power.roleRank > 0)
                 ? "—"
                 : tr("report.vegaScoreLine", {
                     score: fmt(r.power.score),
@@ -419,7 +421,7 @@ function ClubTechnical({ r }) {
             [t("report.leagueCol"), r.club.league || "—"],
             [
               t("report.vegaScore"),
-              r.power
+              r.power?.rank > 0
                 ? t("report.clubPowerLine", {
                     score: fmt(r.power.score),
                     rank: formatOrdinal(r.power.rank, lang),
@@ -427,7 +429,7 @@ function ClubTechnical({ r }) {
                     elo: fmt(r.power.elo),
                     change: `${r.power.eloChange >= 0 ? "+" : ""}${fmt(r.power.eloChange)}`,
                   })
-                : t("report.outsideTop200"),
+                : "—",
             ],
             [
               t("report.recordCol"),
@@ -512,7 +514,7 @@ function ClubTechnical({ r }) {
             {t("report.projectionNote", {
               played: o.played,
               points: o.points,
-              position: formatOrdinal(o.position, lang),
+              position: o.position ? formatOrdinal(o.position, lang) : "—",
               projected: fmt(o.projectedPoints, 1),
             })}
           </p>
@@ -547,9 +549,9 @@ function ClubTechnical({ r }) {
               m.date,
               m.league || "—",
               `${m.home ? "" : "@ "}${m.opponent || "?"}`,
-              m.win == null ? "—" : `${m.win} %`,
-              m.draw == null ? "—" : `${m.draw} %`,
-              m.loss == null ? "—" : `${m.loss} %`,
+              m.win == null ? "—" : `${m.labels?.win ?? m.win} %`,
+              m.draw == null ? "—" : `${m.labels?.draw ?? m.draw} %`,
+              m.loss == null ? "—" : `${m.labels?.loss ?? m.loss} %`,
             ])}
           />
         </Card>
@@ -561,6 +563,8 @@ function ClubTechnical({ r }) {
 function MatchTechnical({ r }) {
   const { lang, locale, t, td } = useI18n();
   const m = r.match;
+  const day = reportDay(m);
+  const labels = r.labels || r.before;
   const minutes = r.timeline.filter((p) => p.minute % 15 === 0);
   return (
     <>
@@ -573,15 +577,15 @@ function MatchTechnical({ r }) {
               t("ui.competition"),
               [
                 m.league,
-                m.round ? t("report.roundWord", { round: m.round }) : null,
+                reportRound(m.round, round=>t("report.roundWord", { round })),
               ]
                 .filter(Boolean)
                 .join(" · ") || "—",
             ],
             [
               t("report.dateCol"),
-              m.date
-                ? new Date(m.date).toLocaleDateString(locale, {
+              day
+                ? new Date(day).toLocaleDateString(locale, {
                     timeZone: "UTC",
                   })
                 : "—",
@@ -596,12 +600,7 @@ function MatchTechnical({ r }) {
             [t("report.referee"), m.referee || "—"],
             [
               t("report.kickoffForecast"),
-              r.before
-                ? t("report.forecastLine", {
-                    home: r.before.home,
-                    draw: r.before.draw,
-                    away: r.before.away,
-                  })
+              labels ? t("report.forecastLine", labels)
                 : "—",
             ],
           ]}

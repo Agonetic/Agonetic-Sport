@@ -197,6 +197,11 @@ export function numberedCupRounds(
   );
 }
 
+export function lineupForecast(answer) {
+  const teams=answer?.lineups;
+  return teams?.home && teams.away ? teams.forecast : null;
+}
+
 /** A match's forecast as the API gives it (VI-19): three shares (home, draw, away) that make a law, else null. */
 export function matchForecast(value) {
   if (!value || typeof value !== "object") return null;

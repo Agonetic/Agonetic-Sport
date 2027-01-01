@@ -102,6 +102,10 @@ _ACTIONS = """
 SELECT match_id FROM core.match_actions WHERE season_id=%(sid)s::smallint AND match_id=ANY(%(mids)s::int[])
 UNION ALL
 SELECT match_id FROM ops.match_report_actions WHERE season_id=%(sid)s::smallint AND match_id=ANY(%(mids)s::int[])
+UNION ALL
+SELECT match_id FROM core.match_goal_reports WHERE season_id=%(sid)s::smallint AND match_id=ANY(%(mids)s::int[])
+UNION ALL
+SELECT match_id FROM ops.opta_goal_figures WHERE season_id=%(sid)s::smallint AND match_id=ANY(%(mids)s::int[])
 """
 
 

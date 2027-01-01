@@ -135,7 +135,7 @@ export function Pairs({ match, title, figures, help, view }) {
           <b>{withUnit(a, d, unit)}</b>
           <span>
             {k === "xg" || k === "after"
-              ? td(vk(k)).replace("xG", xgName(view, td))
+              ? xgName(view, td, td(vk(k)))
               : td(vk(k))}
           </span>
           <b>{withUnit(b, d, unit)}</b>

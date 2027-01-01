@@ -4,6 +4,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { clubLabel } from "./HomeCommon.jsx";
 import { minuteOutcome } from "../../../shared/inplay.js";
 import { shareTriplet } from "../services/forecasts.js";
+import { shotTotals } from "../services/match-summary.js";
 import { eventLens, windowOf, bySide, clock } from "../services/match-lens.js";
 import { useEventWindows } from "./MatchPhases.jsx";
 import { Momentum } from "./MatchLens.jsx";
@@ -32,6 +33,7 @@ export default function MatchRewind({ match, review, past, teamColours }) {
   const { td, t } = useI18n();
   const { data, loading } = useEventWindows(match, review?.rows);
   const lens = useMemo(() => eventLens(data), [data]);
+  const completeXg = useMemo(() => Boolean(shotTotals(review)), [review]);
   const [minute, set] = useState(0),
     [running, play] = useState(false);
   const end = lens?.length ?? 90;
@@ -166,7 +168,7 @@ export default function MatchRewind({ match, review, past, teamColours }) {
           </div>
           {!!minute && (
             <Momentum
-              view={{ ...view, completeXg: Boolean(review.xgModel) }}
+              view={{ ...view, completeXg }}
               maxTime={minute}
               compact
               match={match}

@@ -7,6 +7,7 @@ import { teamStatsByPeriod, teamStatsFlagged } from "../services/match-tabs.js";
 import {
   creationComparison,
   matchXg,
+  shotTotals,
   teamXg,
   xgName,
   replayShots,
@@ -115,7 +116,10 @@ export function MatchReading({ review, chart, onNetwork, onStats, active }) {
     [replay, review, counts, active],
   );
   // The team figure needs no complete list of shots, as the replay does.
-  const total = teamStatsFlagged(match) ? null : matchXg(review, replay);
+  const fromShots = teamXg(match)
+    ? null
+    : (replay ?? shotTotals(review, counts));
+  const total = matchXg(review, fromShots);
   const comparison = creationComparison(replay, total);
   const data = Object.fromEntries(
     sides.map((side) => [
@@ -154,10 +158,10 @@ export function MatchReading({ review, chart, onNetwork, onStats, active }) {
     ],
     [
       "perShot",
-      td("match.live.xgPerShot"),
+      xgName(fromShots && review, td, td("match.live.xgPerShot")),
       (side) =>
-        total && (replay?.counts ?? counts)?.[side]
-          ? total[side] / (replay?.counts ?? counts)[side]
+        total && (fromShots?.counts ?? counts)?.[side]
+          ? total[side] / (fromShots?.counts ?? counts)[side]
           : null,
       3,
     ],

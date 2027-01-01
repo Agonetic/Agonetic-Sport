@@ -106,6 +106,7 @@ export function boardMoments(
       playerId: row.playerId,
       name: row.player,
       xg: row.shotXg,
+      xgModel: row.xgModel,
       xgot: row.xgot,
       framed: row.onTarget ?? null,
       insideBox: shot.insideBox ?? null,

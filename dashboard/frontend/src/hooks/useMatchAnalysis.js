@@ -208,6 +208,7 @@ export default function useMatchAnalysis(match, review) {
       sequences: [advanced.read],
     },
     replay,
+    counts,
     teams,
     top,
     contributors: values.data?.players,

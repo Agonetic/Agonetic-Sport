@@ -16,5 +16,5 @@ export const matchXg = (review, replay) =>
   teamXg(review.match) ?? replay?.total ?? null;
 
 /** What the page calls the figure of its shots: Agonetic's own is named when it stands in for the source's. */
-export const xgName = (read, td) =>
-  read?.xgModel === "vega" ? td("match.xgVega") : "xG";
+export const xgName = (read, td, label = "xG") =>
+  read?.xgModel === "vega" ? label.replace("xG", td("match.xgVega")) : label;

@@ -599,7 +599,7 @@ function Xg({ match, moments, now, end, coverage, totals, label, aside }) {
 }
 
 /* --------------------------------------------------------- the last event */
-function Moment({ match, moment, changes, photo, onPlayer, shotLabel }) {
+function Moment({ match, moment, changes, photo, onPlayer }) {
   const { w, number, td } = useWords();
   if (!moment)
     return (
@@ -669,7 +669,7 @@ function Moment({ match, moment, changes, photo, onPlayer, shotLabel }) {
         )}
         {moment.xg != null && (
           <div>
-            <dt>{shotLabel}</dt>
+            <dt>{xgName(moment, td)}</dt>
             <dd>{number(moment.xg, 2)}</dd>
           </div>
         )}
@@ -1268,7 +1268,6 @@ export default function MatchBoard({ match, review, past, leaderPool }) {
         <Moment
           match={match}
           moment={now >= end ? goal || last : last}
-          shotLabel={shotLabel}
           changes={changes}
           photo={photo}
           onPlayer={open}

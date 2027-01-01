@@ -202,6 +202,28 @@ export function shotSumName(review, td) {
     : label;
 }
 
+// An own goal prevents a probability replay, but it does not make the shot
+// record incomplete. Check the original match before filtering its windows.
+export function shotTotals(review, counts) {
+  if (!review?.xgModel || review.loadingShots) return null;
+  const { match, rows } = review;
+  const total = { home: 0, away: 0 };
+  const attempts = { home: 0, away: 0 };
+  for (const row of rows) {
+    if (row.ownGoal) continue;
+    total[row.side] += row.shotXg;
+    attempts[row.side]++;
+  }
+  if (match.coverage?.teamStatsReliable !== false) {
+    for (const side of ["home", "away"]) {
+      for (const n of [match[side].shots, counts?.[side]]) {
+        if (Number.isFinite(n) && n !== attempts[side]) return null;
+      }
+    }
+  }
+  return { total, counts: attempts };
+}
+
 /**
  * The team xG the other pages print, when the curve's shots do not add up to it. The source
  * publishes both, measured apart: over 0.02 the reader needs to see the two (02-fiche-match.md).

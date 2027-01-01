@@ -6,6 +6,7 @@ import { Hint } from "./Hint.jsx";
 import { Teams } from "./MatchPhases.jsx";
 import { minute } from "./MatchSummaryShots.jsx";
 import { number } from "../services/format.js";
+import { xgName } from "../services/match-xg.js";
 import { bySide, sides, sum } from "../services/match-lens.js";
 import Icon from "./Icon.jsx";
 import { ExportButton } from "./PlanGate.jsx";
@@ -37,7 +38,7 @@ const keys = ["all", "goals", "on", "off"];
 const inGroup = (k, r) =>
   k === "all" ||
   (k === "goals" ? r.goal : k === "on" ? r.onTarget : r.onTarget === false);
-function Half({ team, club, rows, focus, choose }) {
+function Half({ team, club, rows, focus, choose, measure }) {
   const { td } = useI18n();
   const max = Math.max(1, ...rows.map((z) => z.shots.length));
   return (
@@ -65,7 +66,7 @@ function Half({ team, club, rows, focus, choose }) {
           return (
             <g
               role="button"
-              aria-label={label + " · " + n + " · " + z.xg + " xG"}
+              aria-label={label + " · " + n + " · " + z.xg + " " + measure}
               key={k}
               data-zone={k}
               aria-pressed={focus === k}
@@ -99,8 +100,14 @@ function Half({ team, club, rows, focus, choose }) {
                   <text x={x} y={y - 0.27}>
                     {n}
                   </text>
-                  <text x={x} y={y + 1.69} className="vx-xg">
-                    {z.xg} xG
+                  <text
+                    x={x}
+                    y={y + 1.69}
+                    className="vx-xg"
+                    textLength={measure !== "xG" && w < 15 ? w - 1 : undefined}
+                    lengthAdjust="spacingAndGlyphs"
+                  >
+                    {z.xg} {measure}
                   </text>
                 </>
               )}
@@ -121,6 +128,7 @@ export default function ShotZones({
   open,
 }) {
   const { t, td, locale } = useI18n();
+  const measure = xgName(review, td);
   const [copied, copy] = useState(false);
   const team = sides.includes(query.club) ? query.club : "all";
   const filter = keys.includes(query.outcome) ? query.outcome : "all";
@@ -261,6 +269,7 @@ export default function ShotZones({
             key={side}
             club={match[side]}
             team={side}
+            measure={measure}
             rows={rows}
             focus={zone}
             choose={choose}
@@ -273,7 +282,7 @@ export default function ShotZones({
                 {["area", "count", "mean", "goals"].map((k) => (
                   <th key={k}>{td(`match.vx.${k}`)}</th>
                 ))}
-                <th>xG</th>
+                <th>{measure}</th>
               </tr>
             </thead>
             {tables.map(({ side, rows, n }) => (
@@ -342,7 +351,7 @@ export default function ShotZones({
             >
               <i />
               {minute(r)} {r.player} · {r.outcome} ·{" "}
-              {Number.isFinite(r.shotXg) ? number(r.shotXg, 2) : "—"} xG{" "}
+              {Number.isFinite(r.shotXg) ? number(r.shotXg, 2) : "—"} {measure}{" "}
               {view && <Icon name="arrow" />}
             </button>
           ))}

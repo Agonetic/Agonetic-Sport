@@ -57,18 +57,14 @@ get "/api/status" >/dev/null
 echo "== 2. Backfill $LEAGUE $LABEL: the league in the catalogue (its seasons), its calendar, then the 13 families of every finished match"
 run vega-v2-backfill backfill "[\"--lanes\",\"backfill\",\"--calc-work\",\"off\",\"--until-idle\",\"--backfill-from\",\"$SEASON\",\"--backfill-to\",\"$SEASON\",\"--backfill-competitions\",\"$LEAGUE\"]"
 
-if [ -n "$ARCHIVES" ]; then
-  echo "== 3. Archive season $ARCHIVE_SEASON"
-  # --fresh: a season already holding archive matches is refused (a repair needs a reviewed plan, FAILURE_MODES.md §22).
-  run vega-v2-archives archives "[\"--sources\",\"s3://$ARCHIVES/data/sources\",\"--seasons\",\"$ARCHIVE_SEASON\",\"--fresh\"]"
-else
-  echo "== 3. Archive season skipped (ARCHIVE_SOURCES_BUCKET not set)"
-fi
+echo "== 3. Archive season $ARCHIVE_SEASON"
+# --fresh: a season already holding archive matches is refused (a repair needs a reviewed plan, FAILURE_MODES.md §22).
+run vega-v2-archives archives "[\"--sources\",\"s3://$ARCHIVES/data/sources\",\"--seasons\",\"$ARCHIVE_SEASON\",\"--fresh\"]"
 
 echo "== 4. Read API checks ($API)"
-python3 - "$API" "$LEAGUE" "$LABEL" "$ARCHIVE_SEASON" "${ARCHIVES:+yes}" <<'PY'
+python3 - "$API" "$LEAGUE" "$LABEL" "$ARCHIVE_SEASON" <<'PY'
 import json, sys, urllib.error, urllib.parse, urllib.request
-api, league, label, archive, with_archive = sys.argv[1:6]
+api, league, label, archive = sys.argv[1:5]
 def get(path):
     with urllib.request.urlopen(api + path, timeout=60) as r:
         return json.load(r)
@@ -105,8 +101,7 @@ for kind, path in (("players", "/api/rankings/level?"), ("clubs", "/api/rankings
         if error.code != 404:
             sys.exit(f"power ranking {kind} failed: {error}")
         print(f"power ranking {kind}: awaiting the worker's daily pass")
-if with_archive:
-    read = get(f"/api/read/archive?season={q(archive)}")
-    print("archive", archive, read["data"]["summary"])
+read = get(f"/api/read/archive?season={q(archive)}")
+print("archive", archive, read["data"]["summary"])
 PY
 echo "done"

@@ -119,7 +119,7 @@ SSM_VERSIONS=
 ssm_versions() {
   SSM_VERSIONS=
   [ $# -gt 0 ] || return 0
-  local ssm_dir idx=0 name names=() pids=() i rc val
+  local ssm_dir idx=0 name names=() i rc val
   ssm_dir=$(mktemp -d)
   BG_TMPDIR=$ssm_dir
   BG_PIDS=()
@@ -135,12 +135,11 @@ ssm_versions() {
         exit 1
       fi
     ) &
-    pids+=("$!")
     BG_PIDS+=("$!")
   done
   local failed_name= failed_code=
-  for i in "${!pids[@]}"; do
-    rc=0; wait "${pids[$i]}" || rc=$?
+  for i in "${!BG_PIDS[@]}"; do
+    rc=0; wait "${BG_PIDS[$i]}" || rc=$?
     if [ "$rc" != 0 ] && [ -z "$failed_name" ]; then
       failed_name=${names[$i]}
       failed_code=$(cat "$ssm_dir/$((i + 1)).code" 2>/dev/null || echo Unknown)
@@ -799,7 +798,7 @@ stack_status() {
   fi
 }
 reconcile() {
-  local rec_dir idx=0 pair name region pids=() names=() regions=() busy= failed=0 i rc
+  local rec_dir idx=0 pair name region names=() regions=() busy= failed=0 i rc
   rec_dir=$(mktemp -d)
   BG_TMPDIR=$rec_dir
   BG_PIDS=()
@@ -822,11 +821,10 @@ reconcile() {
         esac
       done
     ) >"$rec_dir/p1-$idx.out" 2>"$rec_dir/p1-$idx.err" &
-    pids+=("$!")
     BG_PIDS+=("$!")
   done
-  for i in "${!pids[@]}"; do
-    rc=0; wait "${pids[$i]}" || rc=$?
+  for i in "${!BG_PIDS[@]}"; do
+    rc=0; wait "${BG_PIDS[$i]}" || rc=$?
     [ -s "$rec_dir/p1-$((i + 1)).out" ] && cat "$rec_dir/p1-$((i + 1)).out"
     [ -s "$rec_dir/p1-$((i + 1)).err" ] && cat "$rec_dir/p1-$((i + 1)).err" >&2
     [ "$rc" = 0 ] || failed=1
@@ -834,7 +832,6 @@ reconcile() {
   BG_PIDS=()
   if [ "$failed" != 0 ]; then rm -rf "$rec_dir"; BG_TMPDIR=; exit 1; fi
   # Pass 2: confirm in parallel that no stack remains *_IN_PROGRESS.
-  pids=()
   for i in "${!names[@]}"; do
     name=${names[$i]} region=${regions[$i]}
     (
@@ -842,11 +839,10 @@ reconcile() {
       stack_status "$name" "$region"
       printf '%s' "$STATUS" >"$rec_dir/p2-$((i + 1)).status"
     ) >"$rec_dir/p2-$((i + 1)).out" 2>"$rec_dir/p2-$((i + 1)).err" &
-    pids+=("$!")
     BG_PIDS+=("$!")
   done
-  for i in "${!pids[@]}"; do
-    rc=0; wait "${pids[$i]}" || rc=$?
+  for i in "${!BG_PIDS[@]}"; do
+    rc=0; wait "${BG_PIDS[$i]}" || rc=$?
     [ -s "$rec_dir/p2-$((i + 1)).err" ] && cat "$rec_dir/p2-$((i + 1)).err" >&2
     if [ "$rc" != 0 ]; then failed=1; continue; fi
     STATUS=$(cat "$rec_dir/p2-$((i + 1)).status")
@@ -1120,11 +1116,7 @@ take_state
 API_UNCHECKED=false
 if [ "$STATE_CHECKS_PASSED" = false ] && [ -n "$STATE_CHECKS_COMMIT" ] && [ "$STATE_CHECKS_COMMIT" = "$STATE_DEPLOYED_API" ]; then API_UNCHECKED=true; fi
 live_param() {
-  local query
-  case "$1" in
-    "Stacks[0]."*) query=$1 ;;
-    *) query="Stacks[0].Parameters[?ParameterKey=='$1'].ParameterValue" ;;
-  esac
+  local query="Stacks[0].Parameters[?ParameterKey=='$1'].ParameterValue"
   if call cloudformation describe-stacks --stack-name vega-v2-live --query "$query" --output text; then
     [ "$AWS_OUT" = None ] && AWS_OUT=
     printf '%s' "$AWS_OUT"
@@ -1146,6 +1138,12 @@ live_output() {
     return 1
   fi
 }
+live_flags=(
+  --live-provider "${LIVE_PROVIDER:-}" --live-exposure "${LIVE_EXPOSURE:-}"
+  --live-poll-interval "${LIVE_POLL_INTERVAL:-}" --live-max-rpm "${LIVE_MAX_RPM:-}"
+  --live-daily-budget "${LIVE_DAILY_BUDGET:-}" --live-quota-reserve "${LIVE_QUOTA_RESERVE:-}"
+  --live-stream "${LIVE_STREAM:-}" --live-spare-share "${LIVE_SPARE_SHARE:-}"
+)
 # VI-135: auto mode resolves to none, api, worker, alerts or safely falls back to all from committed git diffs and
 # bidirectional live-config digest stored in state.json (zero extra CloudFormation describe-stacks calls).
 if [ "$COMPONENTS" = auto ]; then
@@ -1163,10 +1161,7 @@ if [ "$COMPONENTS" = auto ]; then
       --deployed-live-sha "$STATE_DEPLOYED_LIVE_SHA" \
       --waf-mode "${WAF_MODE:-}" --waf-probes "${WAF_PROBES:-}" --worker-count "$COUNT" \
       --backfill-count "${BACKFILL_DESIRED_COUNT:-}" --import-archives "${IMPORT_ARCHIVES:-false}" \
-      --live-provider "${LIVE_PROVIDER:-}" --live-exposure "${LIVE_EXPOSURE:-}" \
-      --live-poll-interval "${LIVE_POLL_INTERVAL:-}" --live-max-rpm "${LIVE_MAX_RPM:-}" \
-      --live-daily-budget "${LIVE_DAILY_BUDGET:-}" --live-quota-reserve "${LIVE_QUOTA_RESERVE:-}" \
-      --live-stream "${LIVE_STREAM:-}" --live-spare-share "${LIVE_SPARE_SHARE:-}" \
+      "${live_flags[@]}" \
       --deploy-grants "$DEPLOY_GRANTS" ${auto_flags[@]+"${auto_flags[@]}"})
     eval "$auto_out"
     if [ "$AUTO_COMPONENT" = none ]; then
@@ -1202,11 +1197,7 @@ fi
 # Workstation partial runs that leave all LIVE_* unset preserve deployed stack flags (VI-135-j).
 if [ "$COMPONENTS" != all ]; then
   if [ -n "${LIVE_PROVIDER+x}" ] || [ -n "${LIVE_EXPOSURE+x}" ] || [ -n "${LIVE_POLL_INTERVAL+x}" ] || [ -n "${LIVE_MAX_RPM+x}" ] || [ -n "${LIVE_DAILY_BUDGET+x}" ] || [ -n "${LIVE_QUOTA_RESERVE+x}" ] || [ -n "${LIVE_STREAM+x}" ] || [ -n "${LIVE_SPARE_SHARE+x}" ]; then
-    cand_live_sha=$(python3 infra/aws/deploy_components.py live-digest \
-      --live-provider "${LIVE_PROVIDER:-}" --live-exposure "${LIVE_EXPOSURE:-}" \
-      --live-poll-interval "${LIVE_POLL_INTERVAL:-}" --live-max-rpm "${LIVE_MAX_RPM:-}" \
-      --live-daily-budget "${LIVE_DAILY_BUDGET:-}" --live-quota-reserve "${LIVE_QUOTA_RESERVE:-}" \
-      --live-stream "${LIVE_STREAM:-}" --live-spare-share "${LIVE_SPARE_SHARE:-}")
+    cand_live_sha=$(python3 infra/aws/deploy_components.py live-digest "${live_flags[@]}")
     if [ "$STATE_DEPLOYED_LIVE_SHA" = dirty ]; then
       echo "deploy: $COMPONENTS only: a previous live configuration deploy did not finish: run the Deploy with components all; nothing is changed" >&2
       exit 1
@@ -1681,7 +1672,7 @@ fi
 # Uses only DeployRole's existing ecs:ListTasks + ecs:DescribeTasks grants (never ecs:StopTask).
 wait_ecs_family_stopped() {
   local family=$1 wait_s=$2 poll_s=$3 label=$4 hold_flag=${5:-nohold}
-  local deadline now_s arn still_active active_list unresolved has_running
+  local deadline now_s arn still_active active_list unresolved
   local running_arns=() stopped_only_arns=() verified_stopped_arns=() cur_stopped_arns=()
   local to_describe=() aged_out_flags=() batch=() idx res_file active_file next_arr=() r_arn
   deadline=$(( $(date +%s) + wait_s ))
@@ -1690,12 +1681,10 @@ wait_ecs_family_stopped() {
       echo "deploy: the ${label}s could not be listed ($AWS_CODE): offline migrations aborted while ${label} work may still run" >&2
       return 1
     fi
-    has_running=false
     still_active=false
     active_list=
     for arn in $AWS_OUT; do
       [ -z "$arn" ] || [ "$arn" = None ] && continue
-      has_running=true
       still_active=true
       active_list+="${active_list:+ }$arn"
       case " ${running_arns[*]+${running_arns[*]}} " in *" $arn "*) ;; *) running_arns+=("$arn") ;; esac
@@ -1721,7 +1710,7 @@ wait_ecs_family_stopped() {
       esac
     done
     # Build describe batch: ALWAYS inspect stopped_only_arns in the same iteration even while other tasks run!
-    # Inspect running_arns once has_running=false (all running tasks have moved out of desiredStatus=RUNNING).
+    # Inspect previously running tasks once none are listed with desiredStatus=RUNNING.
     to_describe=()
     aged_out_flags=()
     for arn in ${stopped_only_arns[@]+"${stopped_only_arns[@]}"}; do
@@ -1731,7 +1720,7 @@ wait_ecs_family_stopped() {
         *) aged_out_flags+=(--aged-out "$arn") ;;
       esac
     done
-    if [ "$has_running" = false ]; then
+    if [ "$still_active" = false ]; then
       for arn in ${running_arns[@]+"${running_arns[@]}"}; do
         to_describe+=("$arn")
       done
@@ -1863,7 +1852,7 @@ if bad:
       fi
       rm -f "$res_file" "$active_file"
     fi
-    if [ "$has_running" = false ] && [ "$still_active" = false ] && [ ${#running_arns[@]} -eq 0 ] && [ ${#stopped_only_arns[@]} -eq 0 ]; then
+    if [ "$still_active" = false ] && [ ${#running_arns[@]} -eq 0 ] && [ ${#stopped_only_arns[@]} -eq 0 ]; then
       # If we verified any tasks, re-confirm no new RUNNING or unseen STOPPED task appeared while describing.
       if [ ${#verified_stopped_arns[@]} -gt 0 ]; then
         if ! call ecs list-tasks --cluster vega-v2 --family "$family" --desired-status RUNNING --query taskArns --output text; then
@@ -2037,7 +2026,13 @@ deploy_live_stack() {
   local prev_live_provider prev_live_td live_running new_live_td rollover_at pass1_rollover_at
   local td_changed _pair _k _want _cur deploy_live_started_epoch live_stopped_old stopped_arns _old_running post_pass2_td
   local need_stopped_check stopped_window_floor prev_rollover_at pass1_fresh_rollover _batch_old
-  local -a _batch
+  local -a _batch live_settings
+  live_settings=(
+    LiveProvider="${LIVE_PROVIDER:-}" LiveExposure="${LIVE_EXPOSURE:-off}"
+    LivePollInterval="${LIVE_POLL_INTERVAL:-10}" LiveMaxRpm="${LIVE_MAX_RPM:-50}"
+    LiveDailyBudget="${LIVE_DAILY_BUDGET:-4000}" LiveQuotaReserve="${LIVE_QUOTA_RESERVE:-3000}"
+    LiveSpareShare="${LIVE_SPARE_SHARE:-0}" LiveStream="${LIVE_STREAM:-auto}"
+  )
   echo "== 6. Live: store, broadcast, full-state read, ingestor schedule (provider '${LIVE_PROVIDER:-}', exposure '${LIVE_EXPOSURE:-off}', stream '${LIVE_STREAM:-auto}', $([ -n "${LIVE_PROVIDER:-}" ] && echo on || echo off))"
   if live_zip=$(prebuilt_package live); then
     echo "live package $(basename "$live_zip"): reused from CI artifact"
@@ -2049,7 +2044,7 @@ deploy_live_stack() {
   # GH #198: reuse ApiKeyExpires while >= 300 days remain (AppSync allows 365 at most) and keep the existing
   # ImageTag while LIVE_PROVIDER is empty so an unchanged live stack resolves to an empty changeset.
   now_epoch=$(date +%s)
-  live_expires=$(live_param "Stacks[0].Parameters[?ParameterKey=='ApiKeyExpires'].ParameterValue")
+  live_expires=$(live_param ApiKeyExpires)
   if [[ "$live_expires" =~ ^[0-9]+$ ]] && [ "$live_expires" -ge $(( now_epoch + 300 * 86400 )) ]; then
     expires=$live_expires
   else
@@ -2064,8 +2059,8 @@ deploy_live_stack() {
   pass1_fresh_rollover=false
   deploy_live_started_epoch=$(date +%s)
   if [ -z "${LIVE_PROVIDER:-}" ]; then
-    existing_live_image=$(live_param "Stacks[0].Parameters[?ParameterKey=='ImageTag'].ParameterValue")
-    if [ -n "$existing_live_image" ] && [ "$existing_live_image" != None ]; then
+    existing_live_image=$(live_param ImageTag)
+    if [ -n "$existing_live_image" ]; then
       live_image=$existing_live_image
     fi
   else
@@ -2102,16 +2097,7 @@ sys.exit(0 if dt >= datetime.now(timezone.utc) + timedelta(seconds=60) else 1)
     inputs_changed=false
     old_running_behind=false
     if [ -n "$live_running" ]; then
-      for _pair in \
-        "ImageTag=$live_image" \
-        "LiveProvider=${LIVE_PROVIDER:-}" \
-        "LiveExposure=${LIVE_EXPOSURE:-off}" \
-        "LivePollInterval=${LIVE_POLL_INTERVAL:-10}" \
-        "LiveMaxRpm=${LIVE_MAX_RPM:-50}" \
-        "LiveDailyBudget=${LIVE_DAILY_BUDGET:-4000}" \
-        "LiveQuotaReserve=${LIVE_QUOTA_RESERVE:-3000}" \
-        "LiveSpareShare=${LIVE_SPARE_SHARE:-0}" \
-        "LiveStream=${LIVE_STREAM:-auto}"; do
+      for _pair in "ImageTag=$live_image" "${live_settings[@]}"; do
         _k=${_pair%%=*}
         _want=${_pair#*=}
         _cur=$(live_param "$_k")
@@ -2169,10 +2155,7 @@ for t in data.get("tasks") or []:
   fi
   stack vega-v2-live live.yaml --capabilities CAPABILITY_IAM \
     --parameter-overrides ImageTag="$live_image" ReleaseKey="$live_key" ApiKeyExpires="$expires" \
-    LiveProvider="${LIVE_PROVIDER:-}" LiveExposure="${LIVE_EXPOSURE:-off}" \
-    LivePollInterval="${LIVE_POLL_INTERVAL:-10}" LiveMaxRpm="${LIVE_MAX_RPM:-50}" \
-    LiveDailyBudget="${LIVE_DAILY_BUDGET:-4000}" LiveQuotaReserve="${LIVE_QUOTA_RESERVE:-3000}" \
-    LiveSpareShare="${LIVE_SPARE_SHARE:-0}" LiveStream="${LIVE_STREAM:-auto}" LiveRolloverAt="$pass1_rollover_at"
+    "${live_settings[@]}" LiveRolloverAt="$pass1_rollover_at"
   if [ -z "${LIVE_PROVIDER:-}" ]; then
     wait_live_ingestor_stopped
   elif [ -n "$prev_live_provider" ]; then
@@ -2225,48 +2208,7 @@ for t in data.get("tasks") or []:
             _batch=("${@:1:100}")
             if [ "$#" -gt 100 ]; then shift 100; else shift "$#"; fi
             if call ecs describe-tasks --cluster vega-v2 --tasks "${_batch[@]}" --output json; then
-              _batch_info=$(python3 -c '
-import json, sys
-from datetime import datetime
-started_epoch = float(sys.argv[1])
-new_td = sys.argv[2]
-raw_in = sys.stdin.read()
-data = json.loads(raw_in) if raw_in.strip() else {}
-if data.get("failures"):
-    sys.exit(2)
-stopping = False
-max_stopped = None
-unresolved = []
-for t in data.get("tasks") or []:
-    td = t.get("taskDefinitionArn") or ""
-    if td == new_td:
-        continue
-    last_status = str(t.get("lastStatus") or "").upper()
-    if last_status and last_status != "STOPPED":
-        stopping = True
-        continue
-    raw = t.get("stoppedAt")
-    ts = None
-    if isinstance(raw, (int, float)):
-        ts = float(raw)
-    elif isinstance(raw, str) and raw.strip():
-        try:
-            ts = float(raw)
-        except ValueError:
-            try:
-                ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
-            except ValueError:
-                ts = None
-    if ts is None:
-        arn = t.get("taskArn") or ""
-        if arn:
-            unresolved.append(arn)
-        else:
-            stopping = True
-    elif ts >= started_epoch:
-        max_stopped = ts if max_stopped is None else max(max_stopped, ts)
-print(1 if stopping else 0, "-" if max_stopped is None else max_stopped, " ".join(unresolved))
-' "$stopped_window_floor" "$new_live_td" <<<"$AWS_OUT") || { echo "deploy: post-update stopped vega-v2-live describe-tasks returned failures; cannot verify zero-blackout rollover" >&2; exit 1; }
+              _batch_info=$(python3 infra/aws/live_rollover.py stopped "$new_live_td" "$stopped_window_floor" <<<"$AWS_OUT") || { echo "deploy: post-update stopped vega-v2-live describe-tasks returned failures; cannot verify zero-blackout rollover" >&2; exit 1; }
               read -r _b_stopping _b_max_stopped _b_unresolved <<<"$_batch_info"
               if [ "$_b_stopping" = "1" ]; then
                 live_stopping_old=true
@@ -2292,44 +2234,7 @@ print(1 if stopping else 0, "-" if max_stopped is None else max_stopped, " ".joi
             _batch=("${@:1:100}")
             if [ "$#" -gt 100 ]; then shift 100; else shift "$#"; fi
             if call ecs describe-tasks --cluster vega-v2 --tasks "${_batch[@]}" --output json; then
-              _retry_info=$(python3 -c '
-import json, sys
-from datetime import datetime
-started_epoch = float(sys.argv[1])
-new_td = sys.argv[2]
-raw_in = sys.stdin.read()
-data = json.loads(raw_in) if raw_in.strip() else {}
-if data.get("failures"):
-    sys.exit(2)
-tasks = data.get("tasks") or []
-stopping = not tasks
-max_stopped = None
-for t in tasks:
-    td = t.get("taskDefinitionArn") or ""
-    if td == new_td:
-        continue
-    last_status = str(t.get("lastStatus") or "").upper()
-    if last_status and last_status != "STOPPED":
-        stopping = True
-        continue
-    raw = t.get("stoppedAt")
-    ts = None
-    if isinstance(raw, (int, float)):
-        ts = float(raw)
-    elif isinstance(raw, str) and raw.strip():
-        try:
-            ts = float(raw)
-        except ValueError:
-            try:
-                ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
-            except ValueError:
-                ts = None
-    if ts is None:
-        stopping = True
-    elif ts >= started_epoch:
-        max_stopped = ts if max_stopped is None else max(max_stopped, ts)
-print(1 if stopping else 0, "-" if max_stopped is None else max_stopped)
-' "$stopped_window_floor" "$new_live_td" <<<"$AWS_OUT") || { echo "deploy: post-update unresolved stopped vega-v2-live describe-tasks returned failures; cannot verify zero-blackout rollover" >&2; exit 1; }
+              _retry_info=$(python3 infra/aws/live_rollover.py retry "$new_live_td" "$stopped_window_floor" <<<"$AWS_OUT") || { echo "deploy: post-update unresolved stopped vega-v2-live describe-tasks returned failures; cannot verify zero-blackout rollover" >&2; exit 1; }
               read -r _r_stopping _r_max_stopped <<<"$_retry_info"
               if [ "$_r_stopping" = "1" ]; then
                 live_stopping_old=true
@@ -2365,40 +2270,7 @@ print(1 if stopping else 0, "-" if max_stopped is None else max_stopped)
                 _batch=("${@:1:100}")
                 if [ "$#" -gt 100 ]; then shift 100; else shift "$#"; fi
                 if call ecs describe-tasks --cluster vega-v2 --tasks "${_batch[@]}" --output json; then
-                  _post_run_info=$(python3 -c '
-import json, sys
-from datetime import datetime
-new_td = sys.argv[1]
-raw_in = sys.stdin.read()
-data = json.loads(raw_in) if raw_in.strip() else {}
-if data.get("failures"):
-    sys.exit(2)
-min_s = None
-max_s = None
-for t in data.get("tasks") or []:
-    td = t.get("taskDefinitionArn") or ""
-    if td != new_td:
-        continue
-    last_status = str(t.get("lastStatus") or "").upper()
-    if last_status and last_status != "RUNNING":
-        continue
-    raw = t.get("startedAt")
-    ts = None
-    if isinstance(raw, (int, float)):
-        ts = float(raw)
-    elif isinstance(raw, str) and raw.strip():
-        try:
-            ts = float(raw)
-        except ValueError:
-            try:
-                ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
-            except ValueError:
-                ts = None
-    if ts is not None:
-        min_s = ts if min_s is None else min(min_s, ts)
-        max_s = ts if max_s is None else max(max_s, ts)
-print("-" if min_s is None else min_s, "-" if max_s is None else max_s)
-' "$new_live_td" <<<"$AWS_OUT") || { echo "deploy: post-update running vega-v2-live describe-tasks returned failures; cannot verify zero-blackout rollover" >&2; exit 1; }
+                  _post_run_info=$(python3 infra/aws/live_rollover.py running "$new_live_td" <<<"$AWS_OUT") || { echo "deploy: post-update running vega-v2-live describe-tasks returned failures; cannot verify zero-blackout rollover" >&2; exit 1; }
                   read -r _p_min _p_max <<<"$_post_run_info"
                   if [ "$_p_min" != "-" ] && [ -n "$_p_min" ]; then
                     post_cur_min_started=$(python3 -c 'import sys; a, b = sys.argv[1], sys.argv[2]; print(b if not a else min(float(a), float(b)))' "$post_cur_min_started" "$_p_min")
@@ -2437,10 +2309,7 @@ sys.exit(0 if (cur_max > (old_stopped + 65.0) or (now_ep - cur_min) >= 120.0) el
         echo "deploy: live task definition rolled over (${prev_live_td:-previous} -> $new_live_td) while active; scheduling zero-blackout handoff at ${rollover_at}Z"
         stack vega-v2-live live.yaml --capabilities CAPABILITY_IAM \
           --parameter-overrides ImageTag="$live_image" ReleaseKey="$live_key" ApiKeyExpires="$expires" \
-          LiveProvider="${LIVE_PROVIDER:-}" LiveExposure="${LIVE_EXPOSURE:-off}" \
-          LivePollInterval="${LIVE_POLL_INTERVAL:-10}" LiveMaxRpm="${LIVE_MAX_RPM:-50}" \
-          LiveDailyBudget="${LIVE_DAILY_BUDGET:-4000}" LiveQuotaReserve="${LIVE_QUOTA_RESERVE:-3000}" \
-          LiveSpareShare="${LIVE_SPARE_SHARE:-0}" LiveStream="${LIVE_STREAM:-auto}" LiveRolloverAt="$rollover_at"
+          "${live_settings[@]}" LiveRolloverAt="$rollover_at"
         post_pass2_td=$(live_output IngestorTaskDefinition) || { echo "deploy: vega-v2-live output IngestorTaskDefinition could not be read after Pass 2 rollover update" >&2; exit 1; }
         if [ -z "$post_pass2_td" ]; then
           echo "deploy: vega-v2-live output IngestorTaskDefinition is empty after Pass 2 rollover update" >&2
@@ -2549,7 +2418,7 @@ if [ "$COMPONENTS" = api ]; then
   hold_state
   deploy_edge_logs_stack
 fi
-if [ "$COMPONENTS" = all ] && [ "${IMPORT_ARCHIVES:-false}" = true ] && [ -n "$ARCHIVES" ]; then
+if [ "$COMPONENTS" = all ] && [ "${IMPORT_ARCHIVES:-false}" = true ]; then
   echo "== 9. Historical archives (runs for a while; logs /ecs/vega-v2-worker, prefix archives)"
   hold_state
   run_task vega-v2-archives
@@ -2754,13 +2623,8 @@ BG_PIDS=("$pid_11c" "$pid_12")
 if [ "$rc_11b" = 0 ]; then
   published=(deployed.api="$TAG")
   if [ "$CHECKED" != api ]; then
-    sql_sha=$(python3 infra/aws/deploy_components.py sql-digest)
-    live_sha=$(python3 infra/aws/deploy_components.py live-digest \
-      --live-provider "${LIVE_PROVIDER:-}" --live-exposure "${LIVE_EXPOSURE:-}" \
-      --live-poll-interval "${LIVE_POLL_INTERVAL:-}" --live-max-rpm "${LIVE_MAX_RPM:-}" \
-      --live-daily-budget "${LIVE_DAILY_BUDGET:-}" --live-quota-reserve "${LIVE_QUOTA_RESERVE:-}" \
-      --live-stream "${LIVE_STREAM:-}" --live-spare-share "${LIVE_SPARE_SHARE:-}")
-    published+=(deployed.all="$TAG" deployed.worker="$TAG" deployed.alerts="$TAG" deployed.sql_sha="$sql_sha" deployed.logins_sha="$LOGINS_SHA" deployed.live_sha="$live_sha")
+    live_sha=$(python3 infra/aws/deploy_components.py live-digest "${live_flags[@]}")
+    published+=(deployed.all="$TAG" deployed.worker="$TAG" deployed.alerts="$TAG" deployed.sql_sha="$CAND_SQL_SHA" deployed.logins_sha="$LOGINS_SHA" deployed.live_sha="$live_sha")
   fi
   set_state "${published[@]}" checks.commit="$TAG" checks.passed=false
 fi

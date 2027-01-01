@@ -175,6 +175,7 @@ async function open(t, { endpoints = false, fallback, minutes = 113, feed = null
       await wait(1);
     },
     note: () => text("scoreboard-shootout"),
+    probabilities: () => all((e) => e.type?.name === "MatchSummary")[0]?.props.probabilities,
     bannerNote: (pair) => all((e) => e.type?.default?.name === "MatchNav" || e.type?.name === "MatchNav")[0]
       .props.renderBanner(null, pair).props.afterNote,
     mounts: () => mounts,
@@ -607,4 +608,37 @@ test("a finished match keeps the shoot-out in its banner when no goal minutes we
   assert.match(page.bannerNote([4, 5]), /3–0/);
   await page.tell({ outcome: { extraTime: true, penalties: null } });
   assert.doesNotMatch(page.bannerNote([4, 5]), /4–5/);
+});
+
+for (const held of [true, false]) for (const corrected of [true, false]) {
+  test(`a terminal feed cannot reinstate a ${corrected ? "corrected" : "withdrawn"} shoot-out (events still live: ${held})`, async (t) => {
+    const base = baseOf("finished", { penalties: corrected ? [3, 4] : null, extraTime: true });
+    const feed = feedOf("finished", held ? ["score"] : ["score", "events", "stats"], {
+      penalties: { home: 4, away: 3 }, period: "penalties", stats: [],
+      events: held ? [GOAL, { ...GOAL, seq: 2, type: "penalty_goal", period: "penalties" }] : [],
+    });
+    const page = await open(t, { base, feed });
+    const note = page.seen().final ? page.bannerNote([4, 3]) : page.note();
+    assert.ok(note, "keep a known decision while the feed still has the events");
+    if (corrected) assert.match(note, /3–4/);
+    else assert.match(note, /prolongation/i);
+    assert.deepEqual(feed.penalties, { home: 4, away: 3 });
+  });
+}
+
+for (const penalties of [[3, 4], null]) {
+  test(`keep the probability series but use the current decision (${penalties})`, async (t) => {
+    const base = baseOf("finished", { ...FULL, penalties, extraTime: true });
+    const page = await open(t, { minutes: 24 * 60, base });
+    const outcome = { points: [{ minute: 120 }], extraTime: true, penalties: [4, 3] };
+    await page.tell({ outcome });
+    assert.deepEqual(page.probabilities(), { ...outcome, penalties });
+    assert.deepEqual(outcome.penalties, [4, 3]);
+  });
+}
+
+test("a shoot-out in progress stays live, including an equal provisional score", async (t) => {
+  const feed = feedOf("in_play", [], { penalties: { home: 2, away: 2 }, period: "penalties" });
+  const page = await open(t, { base: baseOf("in_play"), feed });
+  assert.match(page.note(), /2–2/);
 });

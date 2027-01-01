@@ -190,19 +190,26 @@
 }
 
 /* Forecast. */
+.split,
 .chances {
   display: flex;
   gap: 4px;
 }
+.split i {
+  flex: 1 1 0;
+  height: 12px;
+  background: var(--club, var(--soft));
+}
+/* Under its share of the bar, or beside it when that share is narrower than the figure. */
 .chances li {
   display: grid;
   flex: 1 1 0;
   align-content: start;
-  min-width: 0;
+  min-width: min-content;
   padding-top: 14px;
-  border-top: 12px solid var(--club, var(--soft));
 }
 .chances b {
+  padding-right: 10px;
   color: var(--ink-strong);
   font-size: 48px;
   font-weight: 500;
@@ -310,7 +317,7 @@
 .ends {
   display: flex;
   justify-content: space-between;
-  margin: -14px 0 0 96px;
+  margin: 0 0 0 96px;
   color: var(--muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;

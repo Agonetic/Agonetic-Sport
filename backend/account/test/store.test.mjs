@@ -335,6 +335,19 @@ test("W1, W2: a free account opens one match a week; the same again is the same,
   assert.equal((await rowsOf(db, "w1")).weekly_matches, 1);
 });
 
+test("a weekly choice and refusal use the same seven-day interval as PostgreSQL", { skip }, async (t) => {
+  const accountId = "weekly-clock", match = "m_aaaaa1";
+  const first = await ok({ command: "openMatch", accountId, match });
+  const now = t.mock.method(Date, "now", () => Date.parse(first.weekly.until));
+  assert.deepEqual(await ok({ command: "openMatch", accountId, match }), first);
+  assert.equal((await refusal({ command: "openMatch", accountId, match: "m_aaaaa2" }, "WEEKLY_USED")).until, first.weekly.until);
+  assert.deepEqual((await ok({ command: "session", accountId })).weekly, first.weekly);
+  now.mock.mockImplementation(() => Date.parse(first.weekly.until) - 8 * 86400000);
+  await db.query("UPDATE account.weekly_matches SET opened_at=now()-interval '7 days' WHERE account_id=$1", [accountId]);
+  assert.equal((await ok({ command: "session", accountId })).weekly, null);
+  assert.equal((await ok({ command: "openMatch", accountId, match: "m_aaaaa2" })).weekly.match, "m_aaaaa2");
+});
+
 test("W3: two matches asked at once: one opens, the other is refused", { skip }, async () => {
   const outs = await Promise.all(["m_aaaaa1", "m_aaaaa2", "m_aaaaa3"].map((match) => store.handle({ command: "openMatch", accountId: "w3", match })));
   assert.deepEqual(outs.map((o) => o.ok).sort(), [false, false, true]);

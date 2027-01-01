@@ -510,6 +510,15 @@ def purge(conn, calc, *, country_plan=None):
                 # A team or player seen only there is no longer read every month (profiles.enqueue_due):
                 # its profile stays, and a match of ours that names it again queues it again
                 # (profiles.queue_first_seen).
+                # Take jobs before state, in the same order as a leased profile write. Keep
+                # work for any club or player still followed in another competition.
+                jobs = [job for job, in conn.execute(
+                    """SELECT j.id FROM ops.fetch_jobs j JOIN ops.reference_state r
+                         ON r.provider='pitchapi' AND r.entity_type=j.entity_type AND r.entity_id=j.entity_id
+                       WHERE j.lane='reference' AND j.state<>'done'
+                         AND ((j.entity_type='team' AND j.entity_id=ANY(%s))
+                           OR (j.entity_type='player' AND j.entity_id=ANY(%s)))
+                       ORDER BY j.id FOR UPDATE OF j""", (teams, players))]
                 conn.execute(
                     """DELETE FROM ops.reference_state r WHERE r.provider = 'pitchapi' AND r.entity_type = 'team' AND r.entity_id = ANY(%s)
                        AND NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.home_team_id = r.entity_id)
@@ -522,6 +531,11 @@ def purge(conn, calc, *, country_plan=None):
                    AND NOT EXISTS (SELECT 1 FROM core.lineup_players l WHERE l.player_id = r.entity_id)""",
                     (players,),
                 )
+                if jobs:
+                    conn.execute(
+                        """DELETE FROM ops.fetch_jobs j WHERE j.id=ANY(%s)
+                           AND NOT EXISTS (SELECT 1 FROM ops.reference_state r WHERE r.provider='pitchapi'
+                                           AND r.entity_type=j.entity_type AND r.entity_id=j.entity_id)""", (jobs,))
             for key, value in removed.items():
                 counts[key] = counts.get(key, 0) + value
         return counts

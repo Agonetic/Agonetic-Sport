@@ -15,6 +15,7 @@ import re
 import sys
 import types
 import unittest
+from unittest.mock import patch
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -138,6 +139,113 @@ class ReturnsClubStreamTest(unittest.TestCase):
     def test_3_the_club_stream_is_a_new_definition(self):
         versions = {v for (v,) in self.db.execute("SELECT DISTINCT version FROM agg.return_curves")}
         self.assertEqual(versions, {self.returns.MODEL_VERSION})
+
+    def refresh(self, today):
+        self.db.execute("SET LOCAL ROLE vega_calc")
+        with patch.object(self.returns, "MIN_RETURNS", 1):
+            result = self.returns.refresh(self.db, today)
+        self.db.execute("RESET ROLE")
+        return result
+
+    def test_only_appearances_through_the_requested_day_reach_either_result(self):
+        with self.db.transaction(force_rollback=True):
+            self.assertEqual(self.refresh(WEEK[13]), (0, 0))
+            self.assertEqual(self.refresh(WEEK[14]), (2, 3))
+            self.assertEqual(self.db.execute("SELECT DISTINCT matches_back FROM agg.player_returns").fetchall(), [(2,)])
+
+    def test_calendar_keeps_the_same_eligible_appearances_and_scans_only_their_seasons(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("SELECT core.ensure_season_partitions(2024::smallint)")
+            x("SET LOCAL ROLE vega_calc")
+            x("SET LOCAL random_page_cost = 1.1")
+            window = {"since": WEEK[18] - self.returns.WINDOW, "today": WEEK[18]}
+            dates = x(self.returns.TEAM_DATES, window).fetchall()
+            scope = {**window, "seasons": sorted({r[0] for r in dates}), "matches": [r[1] for r in dates]}
+            previous = """SELECT s.player_id, s.match_id, s.team_id, s.minutes_played
+                FROM core.player_match_stats s
+                JOIN core.matches m ON m.id=s.match_id AND m.season_id=s.season_id AND m.status='finished'
+                JOIN core.teams t ON t.id=s.team_id AND t.is_national IS NOT TRUE
+                WHERE s.minutes_played > 0 AND coalesce(m.kickoff_at::date, m.match_date) BETWEEN %(since)s AND %(today)s"""
+            diff = f"""WITH expected AS ({previous}), got AS ({self.returns.APPEARANCES})
+                (TABLE got EXCEPT ALL TABLE expected) UNION ALL (TABLE expected EXCEPT ALL TABLE got)"""
+            self.assertEqual(x(diff, scope).fetchall(), [])
+            scans = []
+            for query in (self.returns.TEAM_DATES, self.returns.APPEARANCES, self.returns.ABSENCES):
+                plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, scope).fetchone()[0][0]["Plan"]
+                self.assertEqual(plan["Temp Written Blocks"], 0)
+                nodes = [plan]
+                for node in nodes:
+                    nodes.extend(node.get("Plans", []))
+                    if node.get("Relation Name", "").startswith("player_match_stats") and node["Actual Loops"]:
+                        scans.append((node["Relation Name"], node["Actual Loops"]))
+            self.assertEqual(scans, [("player_match_stats_s2025", 1)])
+
+    def test_a_double_header_uses_kickoff_and_keeps_each_no_show_on_its_match(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("DELETE FROM core.player_match_stats WHERE season_id=2025 AND player_id<>7004")
+            x("""UPDATE core.matches SET kickoff_at = (match_date + CASE id WHEN 5400 THEN time '09:00' ELSE time '18:00' END)
+                 AT TIME ZONE 'UTC' WHERE id IN (5014, 5400, 5015)""")
+            self.refresh(WEEK[15])
+            curve = "SELECT minutes FROM agg.return_curves ORDER BY match_no"
+            self.assertEqual(x(curve).fetchall(), [(30,), (60,), (90,)])
+            x("DELETE FROM core.player_match_stats WHERE season_id=2025 AND match_id=5400")
+            self.refresh(WEEK[15])
+            self.assertEqual(x(curve).fetchall(), [(60,), (90,)])
+            self.assertEqual(x("SELECT matches_missed, matches_back FROM agg.player_returns").fetchall(), [(7, 2)])
+            x("UPDATE core.matches SET kickoff_at=kickoff_at+interval '7 days', match_date=match_date+7 WHERE id=5400")
+            self.refresh(WEEK[15])
+            self.assertEqual(x(curve).fetchall(), [(60,), (0,), (90,)])
+
+    def test_historical_absences_require_an_undisputed_transfermarkt_identity(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.player_injuries(player_id, kind, start_date, end_date, source, as_of, absent_since)
+                 VALUES(7001, 'injury', %s, %s, 'transfermarkt', %s, %s), (7004, 'injury', %s, %s, 'pitchapi', %s, NULL)""",
+              (WEEK[8], WEEK[13], WEEK[14], WEEK[16], WEEK[8], WEEK[13], WEEK[14]))
+            x("""INSERT INTO core.player_suspensions(player_id, start_date, end_date, source, as_of, absent_since)
+                 VALUES(7003, %s, %s, 'transfermarkt', %s, %s)""", (WEEK[8], WEEK[13], WEEK[14], WEEK[16]))
+            x("""INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule)
+                 VALUES ('player', 'transfermarkt', '301', 7001, 'name_match'), ('player', 'transfermarkt', '303', 7003, 'name_match')""")
+            for quarantined in (False, True, False):
+                with self.subTest(quarantined=quarantined):
+                    x("UPDATE ops.provider_links SET quarantined_at = CASE WHEN %s THEN now() END", (quarantined,))
+                    self.refresh(WEEK[18])
+                    result = dict(x("SELECT player_key, absence_source FROM api.player_returns"))
+                    self.assertEqual(result, {7001: "lineup_gap" if quarantined else "injury",
+                                              7003: "lineup_gap" if quarantined else "suspension", 7004: "lineup_gap"})
+
+    def test_return_snapshots_leave_equal_rows_untouched_and_remove_only_missing_results(self):
+        x = self.db.execute
+        players = "SELECT player_id, (xmin::text, ctid, minutes_back) FROM agg.player_returns"
+        curves = "SELECT match_no, (xmin::text, ctid, computed_at, minutes) FROM agg.return_curves"
+        with self.db.transaction(force_rollback=True):
+            before, points = dict(x(players)), dict(x(curves))
+            self.assertEqual(self.refresh(WEEK[18]), self.result)
+            self.assertEqual((dict(x(players)), dict(x(curves))), (before, points))
+            x("UPDATE core.player_match_stats SET minutes_played=66 WHERE season_id=2025 AND match_id=5014 AND player_id=7001")
+            self.refresh(WEEK[18])
+            self.assertEqual({p for p, r in x(players) if before[p] != r}, {7001})
+            self.assertEqual({k for k, r in x(curves) if points[k] != r}, {1})
+            self.assertEqual(x("SELECT minutes_back FROM agg.player_returns WHERE player_id=7001").fetchone(), (36,))
+            x("DELETE FROM core.player_match_stats WHERE season_id=2025 AND player_id=7004")
+            self.assertEqual(self.refresh(WEEK[18]), (5, 2))
+            self.assertEqual(dict(x(players)).keys(), {7001, 7003})
+            self.assertEqual(self.refresh(WEEK[0] - timedelta(days=1)), (0, 0))
+            self.assertEqual((dict(x(players)), dict(x(curves))), ({}, {}))
+
+    def test_return_computation_excludes_other_publishers_and_releases_after_failure(self):
+        lock = "SELECT pg_try_advisory_xact_lock(hashtextextended('agg.player_returns', 0))"
+        with psycopg.connect(DSN, autocommit=True) as other:
+            def interrupted(*args, **kwargs):
+                self.assertEqual(self.db.info.transaction_status, psycopg.pq.TransactionStatus.IDLE)
+                self.assertFalse(other.execute(lock).fetchone()[0])
+                raise RuntimeError("interrupted")
+
+            with patch.object(self.returns, "curve", interrupted), self.assertRaisesRegex(RuntimeError, "interrupted"):
+                self.returns.refresh(self.db, WEEK[18])
+            self.assertTrue(other.execute(lock).fetchone()[0])
 
 
 # The fourteen statistics of the synthetic players (test_models.py's own list).

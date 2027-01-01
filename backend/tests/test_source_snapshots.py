@@ -1044,6 +1044,20 @@ class SharedCupSheetTest(SnapshotDatabase):
                 self.assertEqual(self.read_shared(text, day), "SHARED_MATCH")
                 self.assertEqual((self.matches(self.KEY), self.edition(self.KEY)), before)
 
+    def test_the_original_sheet_day_is_also_reserved_for_both_clubs(self):
+        self.stage()
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                  SELECT 'team','openfootball','name:AD Tarma',away_team_id,false FROM core.matches
+                  WHERE competition_season_id=%s AND archive_position=1""", (self.edition_id,))
+        before = self.matches(self.KEY), self.edition(self.KEY)
+        for day, sides in enumerate(("Deportivo Garcilaso (PER) v AD Tarma", "AD Tarma v Deportivo Garcilaso (PER)"), 1):
+            with self.subTest(sides=sides), self.db.transaction(force_rollback=True):
+                local = self.TEXT.replace("# Matches 3", "# Matches 4")
+                extra = f"    21:30  {sides}     4-3 pen. (0-0)\n"
+                text = local.replace("  Wed Mar 6", extra + "  Wed Mar 6")
+                self.assertEqual(self.read_shared(text, day), "SHARED_MATCH")
+                self.assertEqual((self.matches(self.KEY), self.edition(self.KEY)), before)
+
 
 class CupApiScoreTest(SnapshotDatabase):
     """22c: the 90-minute score is never invented: source -> cups.save -> PostgreSQL -> the real /api/cups/edition."""

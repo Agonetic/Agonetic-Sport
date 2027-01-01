@@ -2,7 +2,7 @@
 
 from collections import Counter, defaultdict
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -939,6 +939,18 @@ def direct_pitch_results(conn, season, *, limit=None, days=None, holds=None):
     ]
 
 
+def _team_redirects(conn):
+    return dict(conn.execute("SELECT id, merged_into FROM core.teams WHERE merged_into IS NOT NULL").fetchall())
+
+
+def _redirect_root(key, redirects):
+    seen = set()
+    while key is not None and key in redirects and key not in seen:
+        seen.add(key)
+        key = redirects[key]
+    return key
+
+
 def reconcile_teams(
     conn,
     fixtures: list[dict],
@@ -959,15 +971,7 @@ def reconcile_teams(
         apply_resolved_reviews(conn, "opta")
 
     quarantined_reep_tids = load_quarantined_reep_keys(conn, "team", "opta")
-    merged_team_map = dict(conn.execute("SELECT id, merged_into FROM core.teams WHERE merged_into IS NOT NULL").fetchall())
-
-    def _active_team_root(tid: int) -> int:
-        seen: set[int] = set()
-        cur = tid
-        while cur in merged_team_map and cur not in seen:
-            seen.add(cur)
-            cur = merged_team_map[cur]
-        return cur
+    merged_team_map = _team_redirects(conn)
 
     # Load BOTH current AND non-quarantined retired (is_current=false) Opta team keys (PN-105),
     # ordered `is_current DESC, updated_at DESC` to match ingest._opta_team_map(), while scoping
@@ -984,7 +988,7 @@ def reconcile_teams(
     ).fetchall():
         if pkey in quarantined_reep_tids:
             continue
-        root_tid = _active_team_root(raw_tid)
+        root_tid = _redirect_root(raw_tid, merged_team_map)
         if native and native.blocked(pkey, root_tid):
             native.blocked_keys.add(pkey)
             if is_cur and pkey in undisputed:
@@ -1422,7 +1426,8 @@ def reconcile_teams(
         pending = [(k,ids,"unconfirmed_schedule") for k,ids in possible.items() if k not in accepted]
         if not dry_run:
             hold_candidates(conn, "team", pending)
-        stats.update(newly_linked=len(accepted), ambiguous=len(pending))
+        stats["newly_linked"] += len(accepted)
+        stats["ambiguous"] += len(pending)
         return {**held_back, **linked}, stats
 
     # Phase 0 (PN-58/PN-59): Reep v1 deterministic Stage 0 team bridge (schedule-first, stub-safe, zero Stage 0 renames).
@@ -2160,6 +2165,8 @@ class FixtureCoverage:
     """Evidence for a whole import, independent of changes made by each chunk."""
     current_matches: int = 0
     confirmed_unchanged: bool = False
+    unresolved_draw: bool = False
+    replaced_keys: set[str] = field(default_factory=set)
 
 
 def reconcile_matches(
@@ -2173,19 +2180,13 @@ def reconcile_matches(
 ) -> tuple[dict[str, tuple[int, int]], dict]:
     """Reconcile eligible Opta fixtures into core.matches using shared slot locks, tiered windows, and Tier 5 regularity sweep (PN-43/PN-48/PN-49)."""
     from .native_identity import native_holds
-    from .replaced_ties import replaced
+    from .replaced_ties import NEVER_PLAYED, check_replacements, replaced
 
     # Preload merged team redirects (PN-43)
-    team_merged = dict(
-        conn.execute("SELECT id, merged_into FROM core.teams WHERE merged_into IS NOT NULL").fetchall()
-    )
+    team_merged = _team_redirects(conn)
 
-    def _canon_team(tid: int | None) -> int | None:
-        seen = set()
-        while tid is not None and tid in team_merged and tid not in seen:
-            seen.add(tid)
-            tid = team_merged[tid]
-        return tid
+    def _canon_team(tid):
+        return _redirect_root(tid, team_merged)
 
     # Preload competition_seasons, UEFA club competitions (for summer qualifying isolation, GH #379), & venues/referees
     editions: dict[tuple[int, int], int] = {}
@@ -2294,6 +2295,7 @@ def reconcile_matches(
 
     # Prepare deduplicated eligible fixtures first so we can acquire shared edition locks in deterministic order!
     prepared: list[dict] = []
+    incomplete = []
     slot_keys: set[int] = set()
     for fx in fixtures:
         opta_mid = fx["match_id"]
@@ -2301,12 +2303,6 @@ def reconcile_matches(
             continue
         seen_opta_mids.add(opta_mid)
         status = _map_status(fx["match_status"])
-        score = fx["home_score"], fx["away_score"]
-        if (status == "awarded" and None in score) or (status == "finished" and score.count(None) == 1):
-            # A result must arrive as a pair. Mixing the old and new sides can
-            # reverse the winner and leave a different score after extra time.
-            stats["quarantined_match"] += 1
-            continue
         sid = fx["season_id"]
         comp_id = comp_map.get(fx["competition"])
         if comp_id in sprints:
@@ -2317,6 +2313,13 @@ def reconcile_matches(
                     continue
                 comp_id = own
         htid, atid = _sides(opta_mid, _canon_team(team_map.get(fx["home_team_id"])), _canon_team(team_map.get(fx["away_team_id"])))
+        score = fx["home_score"], fx["away_score"]
+        if (status == "awarded" and None in score) or (status == "finished" and score.count(None) == 1):
+            # A partial result cannot be published, but its two clubs still dispute a replacement.
+            if comp_id and htid and atid and _is_domestic_cup_comp(fx["competition"]):
+                incomplete.append(((comp_id, sid), fx["match_date"], frozenset((htid, atid))))
+            stats["quarantined_match"] += 1
+            continue
         if not comp_id or not htid or not atid:
             stats["skipped_quarantined_team"] += 1
             continue
@@ -2362,8 +2365,17 @@ def reconcile_matches(
         })
 
     # A discarded draw is not a candidate for another day's match, even if the clubs agree.
-    never_played = replaced(prepared)
+    protected = {((editions[ed], day), pair) for ed, day, pair in incomplete if ed in editions}
+    never_played = replaced(prepared, protected)
+    if coverage is not None and protected:
+        # Settlement reads stored results alone. It cannot see the quarantined return leg.
+        coverage.unresolved_draw |= any(
+            item["status"] in NEVER_PLAYED
+            and ((item["ed_id"], item["mday"]), frozenset((item["htid"], item["atid"]))) in protected
+            for item in prepared
+        )
     if never_played:
+        check_replacements(conn, never_played, coverage.replaced_keys if coverage is not None else set())
         prepared = [item for item in prepared if item["opta_mid"] not in never_played]
 
     # PN-48 + R2-P1-2: Acquire bounded, sorted EDITION-level advisory locks covering BOTH incoming editions AND
@@ -3018,6 +3030,9 @@ def reconcile_matches(
             # over the actual venue, attendance, referee or final result.
             if cur[0] in ("finished", "awarded") and status in ("not_started", "postponed", "suspended", "in_play"):
                 continue
+            # A rescheduled date supersedes an earlier or undated live report (PN-56j).
+            if cur[0] == "postponed" and cur[1] and status in ("in_play", "finished") and (not mday or mday < cur[1]):
+                continue
             if obsolete_cancellation(status, mday, cur[0], cur[1] or kickoff_days.get(vega_mid)):
                 continue
             is_lifecycle_rewind = cur[0] == "in_play" and status in ("not_started", "postponed", "suspended")
@@ -3137,9 +3152,8 @@ def reconcile_matches(
             if vega_mid not in pitch_mids and cur[10] is not None and new_day is not None:
                 c_ht = cur[12] or htid
                 c_at = cur[13] or atid
-                if c_ht and c_at and any(
-                    em_mid != vega_mid
-                    and em_mid in pitch_mids
+                if any(
+                    em_mid in pitch_mids
                     and em_mid not in opta_linked_mids
                     and em_ed == cur[10]
                     and em_day is not None
@@ -3386,6 +3400,7 @@ def _flag_bound_opta_match_collisions(
     """
     if not candidates:
         return 0
+    redirects = _team_redirects(conn)
     flagged = 0
     seen_keys: set[str] = set()
     for opta_mid, opta_vega_mid, ed_id, htid, atid, mday, hs, as_, label in candidates:
@@ -3393,28 +3408,25 @@ def _flag_bound_opta_match_collisions(
             continue
         seen_keys.add(opta_mid)
         rows = conn.execute(
-            """SELECT m.id, m.match_date, m.home_score, m.away_score
+            """SELECT m.id, m.match_date, m.home_score, m.away_score, m.home_team_id, m.away_team_id
                FROM core.matches m
                JOIN core.provider_ids pa
                  ON pa.entity_type = 'match' AND pa.provider = 'pitchapi' AND pa.entity_id = m.id AND pa.is_current
-               LEFT JOIN core.teams th ON th.id = m.home_team_id
-               LEFT JOIN core.teams ta ON ta.id = m.away_team_id
                WHERE m.competition_season_id = %s
                  AND m.id <> %s
-                 AND coalesce(th.merged_into, m.home_team_id) = %s
-                 AND coalesce(ta.merged_into, m.away_team_id) = %s
-                 AND m.match_date IS NOT NULL
-                 AND abs(m.match_date - %s::date) <= 2
+                 AND m.match_date BETWEEN %s::date - 2 AND %s::date + 2
                  AND NOT EXISTS (
                    SELECT 1 FROM core.provider_ids op
                    WHERE op.entity_type = 'match' AND op.provider = 'opta' AND op.entity_id = m.id AND op.is_current
                  )""",
-            (ed_id, opta_vega_mid, htid, atid, mday),
+            (ed_id, opta_vega_mid, mday, mday),
         ).fetchall()
+        sides = _redirect_root(htid, redirects), _redirect_root(atid, redirects)
         hits = [
             int(mid)
-            for mid, _em_day, em_hs, em_as in rows
-            if (hs is None or em_hs is None or hs == em_hs)
+            for mid, _em_day, em_hs, em_as, home, away in rows
+            if (_redirect_root(home, redirects), _redirect_root(away, redirects)) == sides
+            and (hs is None or em_hs is None or hs == em_hs)
             and (as_ is None or em_as is None or as_ == em_as)
         ]
         if len(hits) == 1:
@@ -3442,13 +3454,6 @@ def _load_opta_player_links(conn) -> tuple[dict[str, int], set[int]]:
         conn.execute("SELECT id, merged_into FROM core.players WHERE merged_into IS NOT NULL").fetchall()
     )
 
-    def _root_pid(pid: int) -> int:
-        seen = set()
-        while pid in merged_map and pid not in seen:
-            seen.add(pid)
-            pid = merged_map[pid]
-        return pid
-
     linked: dict[str, int] = {}
     for pkey, eid in conn.execute(
         """SELECT provider_key, entity_id
@@ -3457,7 +3462,7 @@ def _load_opta_player_links(conn) -> tuple[dict[str, int], set[int]]:
            ORDER BY is_current DESC, updated_at DESC"""
     ):
         if pkey not in linked and ("opta", pkey) not in retired:
-            linked[pkey] = _root_pid(eid)
+            linked[pkey] = _redirect_root(eid, merged_map)
     return linked, set(linked.values())
 
 
@@ -13158,23 +13163,28 @@ def unfreeze_unplayed_dual_matches(conn, *, dry_run: bool = False, chunk_size: i
     from .. import jobs
 
     summary = {"status": "ok", "dry_run": dry_run, "unfrozen": 0, "scored_requeued": 0, "empty_adv_prov_cleaned": 0}
-    stuck_rows = conn.execute(
-        """SELECT m.id, m.competition_season_id, (m.home_score IS NOT NULL OR m.away_score IS NOT NULL) AS has_score
-           FROM core.matches m
-           WHERE m.status IN ('not_started', 'postponed', 'suspended', 'in_play')
-             AND EXISTS (
-               SELECT 1 FROM core.provider_ids pa
-               WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi' AND pa.entity_id = m.id AND pa.is_current
-             )
-             AND (
-               m.source = 'opta'
-               OR EXISTS (
-                 SELECT 1 FROM ops.family_provenance fp
-                 WHERE fp.match_id = m.id AND fp.family = 'summary' AND fp.provider = 'opta'
-               )
-             )
-           ORDER BY m.id"""
-    ).fetchall()
+    def owned_summaries(mids=None):
+        scope = "m.id = ANY(%s) AND " if mids is not None else ""
+        return conn.execute(
+            f"""SELECT m.id, m.competition_season_id, (m.home_score IS NOT NULL OR m.away_score IS NOT NULL) AS has_score
+               FROM core.matches m
+               WHERE {scope}m.status IN ('not_started', 'postponed', 'suspended', 'in_play')
+                 AND EXISTS (
+                   SELECT 1 FROM core.provider_ids pa
+                   WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi' AND pa.entity_id = m.id AND pa.is_current
+                 )
+                 AND (
+                   m.source = 'opta'
+                   OR EXISTS (
+                     SELECT 1 FROM ops.family_provenance fp
+                     WHERE fp.match_id = m.id AND fp.family = 'summary' AND fp.provider = 'opta'
+                   )
+                 )
+               ORDER BY m.id""",
+            (mids,) if mids is not None else (),
+        ).fetchall()
+
+    stuck_rows = owned_summaries()
 
     # P0-6: Detect BOTH zero-row AND all-NULL-metric core.player_match_advanced matches stamped Opta!
     adv_metric_cols = [
@@ -13226,20 +13236,8 @@ def unfreeze_unplayed_dual_matches(conn, *, dry_run: bool = False, chunk_size: i
                    FOR UPDATE""",
                 (cand_mids,),
             ).fetchall()
-            # Filter strictly to rows that are STILL unplayed/suspended/in_play AND STILL hold a current PitchAPI key under lock!
-            live_unplayed = conn.execute(
-                """SELECT m.id, m.competition_season_id, (m.home_score IS NOT NULL OR m.away_score IS NOT NULL) AS has_score
-                   FROM core.matches m
-                   WHERE m.id = ANY(%s)
-                     AND m.status IN ('not_started', 'postponed', 'suspended', 'in_play')
-                     AND EXISTS (
-                       SELECT 1 FROM core.provider_ids pa
-                       WHERE pa.entity_type = 'match' AND pa.provider = 'pitchapi'
-                         AND pa.entity_id = m.id AND pa.is_current
-                     )
-                   ORDER BY m.id""",
-                ([int(r[0]) for r in live_rows],),
-            ).fetchall()
+            # A concurrent handoff can leave the score and key intact while transferring the summary.
+            live_unplayed = owned_summaries([int(r[0]) for r in live_rows])
             if not live_unplayed:
                 continue
             mids = [int(r[0]) for r in live_unplayed]

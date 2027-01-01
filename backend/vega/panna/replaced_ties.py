@@ -5,7 +5,6 @@ in two ties of one day. A club plays once a day in a cup, so the one it did not 
 again (reconcile.reconcile_matches). Only in a country's cup, and only a tie that Opta alone gives: a cancelled friendly is a
 fact, and a league match not played is played later."""
 
-from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import json
 
@@ -24,19 +23,38 @@ def settled(day, now=None):
     return day is not None and day <= (now or datetime.now(timezone.utc)).date() - SETTLED
 
 
-def replaced(items):
+def check_replacements(conn, keys, seen):
+    """Count a withdrawn key once per import, excluding withdrawals already approved."""
+    seen.update(keys)
+    if len(seen) <= AT_MOST:
+        return
+    approved = conn.execute(
+        """SELECT provider_key FROM ops.identity_corrected_keys
+           WHERE entity_type='match' AND provider='opta' AND entity_id IS NULL AND provider_key=ANY(%s)""",
+        (sorted(seen),),
+    ).fetchall()
+    seen.difference_update(key for key, in approved)
+    if len(seen) > AT_MOST:
+        raise ValueError(f"Too many replaced cup ties in the fixture list ({len(seen)} > {AT_MOST})")
+
+
+def replaced(items, protected=()):
     """The Opta keys, among the fixtures of whole editions, of the ties that another one replaced."""
-    played, open_ties = defaultdict(set), []
+    played, reported, open_ties = set(), set(protected), []
     for item in items:
         if not _is_domestic_cup_comp(item["fx"]["competition"]) or not settled(item["mday"]):
             continue
-        if item["status"] in ("finished", "awarded") and None not in (item["hs"], item["as_"]):
-            for club in (item["htid"], item["atid"]):
-                played[item["ed_id"], item["mday"], club].add(frozenset((item["htid"], item["atid"])))
+        day = item["ed_id"], item["mday"]
+        clubs = frozenset((item["htid"], item["atid"]))
+        if item["status"] in ("finished", "awarded"):
+            # Any report protects this pairing. Only a complete result can displace another one.
+            reported.add((day, clubs))
+            if None not in (item["hs"], item["as_"]):
+                played.update((day, club) for club in clubs)
         elif item["status"] in NEVER_PLAYED and all(item[k] is None for k in ("hs", "as_", "hs_ht", "as_ht")):
-            open_ties.append(item)
-    return {i["opta_mid"] for i in open_ties
-            if (ties := played[i["ed_id"], i["mday"], i["htid"]] | played[i["ed_id"], i["mday"], i["atid"]]) and frozenset((i["htid"], i["atid"])) not in ties}
+            open_ties.append((item["opta_mid"], day, clubs))
+    return {key for key, day, clubs in open_ties
+            if (day, clubs) not in reported and any((day, club) in played for club in clubs)}
 
 
 def _found(conn, *, check=None):

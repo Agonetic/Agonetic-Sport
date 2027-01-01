@@ -132,3 +132,157 @@ class TeamIdentity(OptaFilesCase):
         self.assertNotIn("new", linked)
         self.assertEqual(sql("SELECT reason,candidate_entity_ids FROM ops.identity_review WHERE provider_key='new'").fetchall(),
                          [("AMBIGUOUS_PLAYER_LINEUP", sorted(candidates[:6]))])
+
+
+class FixtureEvidence(OptaFilesCase):
+    def report(self, key, day, status="Played"):
+        return dict(fixture("Ligue_1", H, H, day), match_id=key, season_id=2026, season_raw="2026-2027",
+                    home_score_ht=None, away_score_ht=None, match_status=status, attendance=None)
+
+    def accept(self, *rows):
+        from vega.panna.reconcile import reconcile_matches
+
+        league = self.db.execute("SELECT competition_id FROM core.competition_seasons WHERE id=%s", (self.ed,)).fetchone()[0]
+        with self.db.transaction():
+            self.db.execute("SET LOCAL ROLE vega_collect")
+            return reconcile_matches(self.db, rows, {"Ligue_1": league}, self.team, {2026})[1]
+
+    def test_conflicting_reports_never_publish_the_first_score(self):
+        from test_panna_halves_e2e import fixtures_file
+        from vega.panna.ingest import load_fixtures
+
+        sql = self.db.execute
+        day = TODAY - timedelta(days=10)
+        mid = self.match("disputed", (0, 0))
+        reports = [("disputed", day, H, A, score, (0, 0), "Ligue_1") for score in [(2, 1), (4, 3)]]
+        good = ("certain", day - timedelta(days=14), H, A, (3, 0), (1, 0), "Ligue_1")
+        for rows in (reports, reports[::-1]):
+            with self.subTest(first=rows[0][4]), self.db.transaction(force_rollback=True):
+                path = fixtures_file(self.dir / "report.parquet", [*rows, good, good])
+                result = load_fixtures(self.db, path, set(), set())[2]
+                self.assertEqual(sql("SELECT home_score,away_score FROM core.matches WHERE id=%s", (mid,)).fetchone(), (0, 0))
+                self.assertEqual(result["matches"]["quarantined_match"], 1)
+                self.assertFalse(result["calendar_covered"])
+                self.assertEqual(sql("SELECT count(*) FROM core.matches WHERE home_score=3 AND away_score=0").fetchone()[0], 1)
+                self.assertEqual(sql("SELECT provider_key FROM ops.identity_review WHERE entity_type='match'").fetchall(), [("disputed",)])
+
+    def test_earlier_play_does_not_move_a_postponed_match_back(self):
+        day = TODAY - timedelta(days=10)
+        mid = self.match("later", (None, None), status="postponed", source="pitchapi")
+        self.key("match", "m_Later", mid, "pitchapi")
+        for status in ("Playing", "Played"):
+            for when in (day - timedelta(days=5), None, day, day + timedelta(days=5)):
+                with self.subTest(when=when, status=status), self.db.transaction(force_rollback=True):
+                    self.accept(self.report("later", when, status))
+                    actual = self.db.execute("SELECT match_date,status,home_score FROM core.matches WHERE id=%s", (mid,)).fetchone()
+                    if when is None or when < day:
+                        self.assertEqual(actual, (day, "postponed", None))
+                    else:
+                        self.assertEqual(actual, (when, "in_play" if status == "Playing" else "finished", 1))
+
+    def test_match_collision_follows_both_team_redirects(self):
+        sql = self.db.execute
+        root = self.team[H]
+        for name in ("former", "earliest"):
+            root = sql("INSERT INTO core.teams(name,merged_into) VALUES (%s,%s) RETURNING id", (name, root)).fetchone()[0]
+        first = self.match("first")
+        twin = self.match("remove", source="pitchapi", home_team_id=root)
+        sql("DELETE FROM core.provider_ids WHERE entity_type='match' AND entity_id=%s", (twin,))
+        self.key("match", "m_Twin", twin, "pitchapi")
+        self.accept(self.report("first", TODAY - timedelta(days=10)))
+        self.assertEqual(sql("""SELECT candidate_entity_ids FROM ops.identity_review
+                                WHERE provider_key='first' AND reason='CROSS_PROVIDER_DUPLICATE_MATCH'""").fetchall(),
+                         [(sorted((first, twin)),)])
+
+    def test_unfreeze_rechecks_ownership_after_the_preview(self):
+        from unittest.mock import Mock
+        from vega.panna.reconcile import unfreeze_unplayed_dual_matches
+
+        mid = self.match("live", status="in_play")
+        self.key("match", "m_Live", mid, "pitchapi")
+        sql = self.db.execute
+        sql("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'summary','opta')", (mid,))
+        sql("INSERT INTO ops.family_state(match_id,family,fingerprint,status) VALUES (%s,'summary',decode(repeat('ab',32),'hex'),'ok')", (mid,))
+
+        def handoff():
+            sql("UPDATE core.matches SET source='pitchapi' WHERE id=%s", (mid,))
+            sql("UPDATE ops.family_provenance SET provider='pitchapi' WHERE match_id=%s AND family='summary'", (mid,))
+            return self.db.transaction()
+
+        self.assertEqual(unfreeze_unplayed_dual_matches(self.db, dry_run=True)["unfrozen"], 1)
+        db = Mock(wraps=self.db)
+        db.transaction.side_effect = handoff
+        result = unfreeze_unplayed_dual_matches(db)
+        self.assertEqual((result["unfrozen"], result["scored_requeued"]), (0, 0))
+        self.assertTrue(sql("SELECT fingerprint IS NOT NULL FROM ops.family_state WHERE match_id=%s AND family='summary'", (mid,)).fetchone()[0])
+        self.assertFalse(sql("SELECT 1 FROM ops.fetch_jobs WHERE entity_id=%s AND family='summary'", (mid,)).fetchall())
+
+    def test_count_quarantined_teams_alongside_pending_claims(self):
+        sql = self.db.execute
+        sql("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason)
+               VALUES ('team','opta','blocked','Blocked','{}','REEP_NAME_CONFLICT')""")
+        with self.db.transaction():
+            sql("SET LOCAL vega.native_identity_batch='27897dd9-bfcd-4fe9-9aa4-a956e19041c8'")
+            rows = [fixture("Ligue_1", key, key) for key in ("blocked", "stranger")]
+            for group in ([rows[0]], [rows[1]], rows):
+                self.assertEqual(reconcile_teams(self.db, group, set(), dry_run=True)[1]["ambiguous"], len(group))
+
+    def test_an_incomplete_result_can_protect_a_draw_but_cannot_replace_it(self):
+        from vega.panna.replaced_ties import replaced
+
+        tie = dict(fx={"competition": "FA_Cup"}, ed_id=self.ed, mday=TODAY - timedelta(days=10),
+                   opta_mid="old", status="canceled", htid=1, atid=2, hs=None, as_=None, hs_ht=None, as_ht=None)
+        award = dict(tie, opta_mid="award", status="awarded", atid=3, hs=3, as_=0)
+        self.assertEqual(replaced([tie, award]), {"old"})
+        for home, away in [(None, None), (1, None), (None, 2), (2, 1)]:
+            reverse = dict(tie, opta_mid="return", htid=2, atid=1, status="finished", hs=home, as_=away)
+            self.assertFalse(replaced([tie, award, reverse]))
+            if None in (home, away):
+                self.assertFalse(replaced([tie, dict(reverse, atid=3)]))
+
+    def test_partial_return_leg_blocks_a_different_opponent_in_the_importer(self):
+        from vega.panna.reconcile import FixtureCoverage, reconcile_matches
+
+        league = self.db.execute("SELECT competition_id FROM core.competition_seasons WHERE id=%s", (self.ed,)).fetchone()[0]
+        third = self.db.execute("INSERT INTO core.teams(name) VALUES ('Other') RETURNING id").fetchone()[0]
+        day = TODAY - timedelta(days=10)
+        draw = dict(self.report("draw", day, "Cancelled"), competition="FA_Cup", home_score=None, away_score=None)
+        award = dict(draw, match_id="award", match_status="Awarded", away_team_id="other", home_score=3, away_score=0)
+        for status, score in (("Played", (2, None)), ("Played", (None, 1)), ("Awarded", (None, None))):
+            with self.subTest(status=status, score=score), self.db.transaction(force_rollback=True):
+                reverse = dict(draw, match_id="reverse", match_status=status, home_team_id=A, away_team_id=H,
+                               home_score=score[0], away_score=score[1])
+                coverage = FixtureCoverage()
+                linked, stats = reconcile_matches(self.db, [draw, award, reverse], {"FA_Cup": league},
+                                                  {**self.team, "other": third}, {2026}, coverage=coverage)
+                self.assertTrue(coverage.unresolved_draw)
+                self.assertEqual(stats["quarantined_match"], 1)
+                self.assertEqual(set(linked), {"draw", "award"})
+
+    def test_a_broken_draw_list_is_counted_across_chunks_but_not_across_approved_withdrawals(self):
+        from vega.panna.reconcile import FixtureCoverage, reconcile_matches
+        from vega.panna.replaced_ties import AT_MOST
+
+        sql = self.db.execute
+        league = sql("SELECT competition_id FROM core.competition_seasons WHERE id=%s", (self.ed,)).fetchone()[0]
+        third = sql("INSERT INTO core.teams(name) VALUES ('Other') RETURNING id").fetchone()[0]
+        coverage = FixtureCoverage()
+
+        def apply(indices):
+            rows = []
+            for i in indices:
+                day = TODAY - timedelta(days=10 + i)
+                draw = dict(self.report(f"draw-{i}", day, "Cancelled"), competition="FA_Cup", home_score=None, away_score=None)
+                rows.extend([draw, dict(draw, match_id=f"award-{i}", match_status="Awarded", away_team_id="other",
+                                        home_score=3, away_score=0)])
+            with self.db.transaction():
+                return reconcile_matches(self.db, rows, {"FA_Cup": league}, {**self.team, "other": third}, {2026},
+                                         coverage=coverage)
+
+        sql("""INSERT INTO ops.identity_corrections(entity_type,provider,provider_key,entity_id,is_current,actor)
+               VALUES ('match','opta','draw-0',NULL,NULL,'test')""")
+        apply(range(AT_MOST))
+        apply([AT_MOST - 1, AT_MOST])
+        with self.assertRaisesRegex(ValueError, "replaced cup ties"):
+            apply([AT_MOST + 1])
+        self.assertIsNone(sql("SELECT 1 FROM core.provider_ids WHERE provider_key=%s", (f"award-{AT_MOST + 1}",)).fetchone())

@@ -364,7 +364,9 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
       "../hooks/useStaticRender.js": { useHydrated: () => true },
       "./PhoneFold.jsx": { PhoneFoldToggle: Nothing, usePhoneFold: Nothing },
       "./NationalFlag.jsx": { __esModule: true, default: Nothing },
-      "./Hint.jsx": { Term: Nothing },
+      "./StandingsHead.jsx": await compile("components/StandingsHead.jsx", {
+        "./Hint.jsx": { Term: Nothing },
+      }),
       "../services/national-flags.js": { nationalFlagCode: Nothing },
       "../services/club-names.js": { clubLabel: String },
       "../services/league-fates.js": { useLeagueFates: () => ({}) },

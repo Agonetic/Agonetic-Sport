@@ -1,10 +1,7 @@
 // Runs one component on a real React root and keeps what it returns instead of drawing it: its state, effects and
 // handlers are the real ones. A test finds an element in what the component returned and calls its handler.
-import { createRequire } from "node:module";
-import path from "node:path";
-import { React, renderToStaticMarkup, root } from "./render-component.mjs";
-
-const local = createRequire(path.join(root, "dashboard/package.json"));
+import { requireLocal as local } from "./compile.mjs";
+import { React, renderToStaticMarkup } from "./render-component.mjs";
 
 function events() {
   const listeners = new Map();

@@ -3,10 +3,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
-import { createRequire } from "node:module";
+import { requireLocal as local } from "./support/compile.mjs";
 import { compile, React, root } from "./support/render-component.mjs";
 
-const local = createRequire(path.join(root, "dashboard/package.json"));
 const { renderToReadableStream } = local("react-dom/server.edge");
 const site = (file) => import(path.join(root, "dashboard/frontend/src", file));
 const h = React.createElement;

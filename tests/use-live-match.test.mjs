@@ -31,15 +31,11 @@
 //  F4 A scores answer that comes after the page is ready is taken when it comes.
 import test from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { requireLocal as local } from "./support/compile.mjs";
 import { compile } from "./support/render-component.mjs";
 import * as realLiveClient from "../dashboard/frontend/src/services/live-client.js";
 
 process.env.NODE_ENV = "development";
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const local = createRequire(path.join(root, "dashboard/package.json"));
 const React = local("react");
 const { createRoot } = local("react-dom/client");
 const h = React.createElement;

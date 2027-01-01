@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import { setImmediate as nextTurn, setTimeout as wait } from "node:timers/promises";
-import { React, root } from "./render-component.mjs";
+import { React, requireLocal } from "./render-component.mjs";
 
 process.env.NODE_ENV = "development";
-const { createRoot } = createRequire(`${root}/dashboard/package.json`)("react-dom/client");
+const { createRoot } = requireLocal("react-dom/client");
 const h = React.createElement;
 
 /** The little of a browser that React needs to draw. */

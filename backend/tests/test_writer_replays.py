@@ -593,6 +593,20 @@ class RankingReplayTest(WriterReplay):
             self.assertEqual(sources.run_due(self.db, get, NOW + timedelta(days=week), names={"fifa"}), {("fifa", "fifa_men:editions"): "ok"})
         failures = self.x("SELECT error_code FROM ops.parse_failures WHERE error_code = 'EDITION_SHORTER'").fetchall()
         self.assertEqual((self.rows("core.ranking_rows", where), version(), failures), (after, second_version, [("EDITION_SHORTER",)]))
+        # The number of rows which can actually be published is what protects the edition.
+        self.x("INSERT INTO core.teams(name, is_national) VALUES ('New nation', true)")
+        new = {"rankingItem": {"idTeam": "45000", "name": "New nation", "rank": 3, "totalPoints": 1550}}
+        no_country = [{"rankingItem": {"idTeam": str(n), "name": f"No link {n}", "rank": n}} for n in range(1, 4)]
+        same_id = {"rankingItem": {**full[2]["rankingItem"], "idTeam": full[1]["rankingItem"]["idTeam"]}}
+        for week, rows in ((40, [full[0], new, new]), (48, no_country), (56, [*full[:2], same_id])):
+            with self.subTest(week=week):
+                listed = {"rankings": rows}
+                self.assertEqual(sources.run_due(self.db, get, NOW + timedelta(days=week), names={"fifa"}),
+                                 {("fifa", "fifa_men:editions"): "ok"})
+                self.assertEqual((self.rows("core.ranking_rows", where), version()), (after, second_version))
+                self.assertIsNone(self.x("SELECT 1 FROM core.provider_ids WHERE provider='fifa' AND provider_key='45000'").fetchone())
+                self.assertEqual(self.x("SELECT checked_at FROM core.ranking_editions WHERE kind='fifa_men'").fetchone(),
+                                 (NOW + timedelta(days=week),))
 
 
 class HonoursReplayTest(WriterReplay):

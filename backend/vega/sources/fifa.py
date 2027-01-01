@@ -128,7 +128,7 @@ ROW_COLUMNS = "row_no, team_id, country_code, position, previous_position, point
 def save(conn, day, rows, url=None, checked=None):
     """Write one edition when its rows differ from the stored ones (replaced whole, its version raised once); an
     identical read writes no row and raises no version. Returns (rows written, rows not linked to a team)."""
-    found = conn.execute("SELECT id FROM core.ranking_editions WHERE kind='fifa_men' AND provider='fifa' AND label=%s", (day,)).fetchone()
+    found = conn.execute("SELECT id FROM core.ranking_editions WHERE kind='fifa_men' AND provider='fifa' AND label=%s FOR UPDATE", (day,)).fetchone()
     if found:
         edition_id = found[0]
         conn.execute(
@@ -142,8 +142,10 @@ def save(conn, day, rows, url=None, checked=None):
                VALUES ('fifa_men', 'fifa', %s, %s, %s, false, %s, %s, %s) RETURNING id""",
             (day, day, date.fromisoformat(day), url, day, checked),
         ).fetchone()[0]
-    planned, unmatched, seen = [], 0, set()
+    planned, unmatched, seen, fifa_ids = [], 0, set(), set()
     for row_no, (fifa_id, name, code, position, previous, points, confederation, flag) in enumerate(rows, 1):
+        if fifa_id in fifa_ids:
+            continue
         team = link_national_team(conn, fifa_id, name, code)
         if team is None:
             unmatched += 1
@@ -152,6 +154,7 @@ def save(conn, day, rows, url=None, checked=None):
             conn.execute("INSERT INTO core.countries(code) VALUES (%s) ON CONFLICT DO NOTHING", (code,))
         elif team in seen:
             continue
+        fifa_ids.add(fifa_id)
         seen.add(team if team is not None else code)
         image = conn.execute(
             """INSERT INTO core.assets(kind, source_url) VALUES ('logo', %s)
@@ -160,11 +163,14 @@ def save(conn, day, rows, url=None, checked=None):
         ).fetchone()[0] if flag else None
         planned.append((row_no, team, None if team is not None else code, position, previous, points, fifa_id, name, confederation, image))
     stored = conn.execute(f"SELECT {ROW_COLUMNS} FROM core.ranking_rows WHERE edition_id=%s ORDER BY row_no", (edition_id,)).fetchall()
+    if len(planned) < len(stored):
+        raise SourceError("EDITION_SHORTER", f"fifa_men:{day}: {len(planned)} rows read, {len(stored)} stored")
     if [tuple(r) for r in stored] == [(*r[:5], _real(r[5]), *r[6:]) for r in planned]:
         return 0, unmatched
     conn.execute("DELETE FROM core.ranking_rows WHERE edition_id=%s", (edition_id,))
     for row in planned:
-        conn.execute(f"INSERT INTO core.ranking_rows(edition_id, {ROW_COLUMNS}) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (edition_id, *row))
+        conn.execute(f"""INSERT INTO core.ranking_rows(edition_id, {ROW_COLUMNS}, updated_at)
+                         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,statement_timestamp())""", (edition_id, *row))
     conn.execute(
         """INSERT INTO ops.resource_versions(resource_kind, resource_id) VALUES ('ranking', %s)
            ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version = ops.resource_versions.version + 1, updated_at = now()""",
@@ -194,20 +200,21 @@ def prepare(conn, get, scope, now):
 
 def run(conn, get, scope, now, prepared=None):
     editions = prepared if prepared is not None else prepare(conn, get, scope, now)
-    stored = _stored(conn)
     written = unmatched = 0
     for day, (rows, url) in editions.items():
         if not rows:  # not published yet: read again on a later run
             continue
-        if day in stored:
-            held = conn.execute("SELECT count(*) FROM core.ranking_rows WHERE edition_id=%s", (stored[day][0],)).fetchone()[0]
-            if len(rows) < held:
-                # A re-read shorter than the stored edition is not written: the stored rows stay, the refusal is traced
-                # once, and the edition is read again a week later.
-                failure_once(conn, "EDITION_SHORTER", f"fifa_men:{day}: {len(rows)} rows read, {held} stored")
-                conn.execute("UPDATE core.ranking_editions SET checked_at=%s WHERE id=%s", (now, stored[day][0]))
-                continue
-        w, u = save(conn, day, rows, url, checked=now)
+        try:
+            # Planning can link teams and create flags. A shorter edition must leave those alone too.
+            with conn.transaction():
+                w, u = save(conn, day, rows, url, checked=now)
+        except SourceError as error:
+            if error.code != "EDITION_SHORTER":
+                raise
+            failure_once(conn, error.code, error.detail)
+            conn.execute("""UPDATE core.ranking_editions SET checked_at=%s
+                            WHERE kind='fifa_men' AND provider='fifa' AND label=%s""", (now, day))
+            continue
         written, unmatched = written + w, unmatched + u
     # The latest stored edition is the current one.
     conn.execute(

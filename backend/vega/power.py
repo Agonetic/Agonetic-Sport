@@ -1300,25 +1300,39 @@ def league_moves(conn, today, leagues, *, cache=True):
     """The moves between leagues the levels read (move_evidence): those of the award years
     that are over, computed again only when one of their rankings changes, so a level never
     reads the rates the season in progress gives back from it. ([…], variance of a move)."""
-    finished = [s for (s,) in conn.execute(
-        "SELECT DISTINCT season_id FROM agg.power_runs WHERE kind = 'players' AND status = 'published' AND season_id IS NOT NULL"
-    ).fetchall() if award_year(s)[1] <= today]
+    published = conn.execute(
+        """SELECT season_id, id FROM agg.power_runs
+           WHERE kind = 'players' AND status = 'published' AND season_id IS NOT NULL
+           ORDER BY season_id, id"""
+    ).fetchall()
+    # An earlier season can be republished last. Its ID alone cannot identify the completed years.
+    finished = [(year, run) for year, run in published if award_year(year)[1] <= today]
     if not finished:
         return [], 0.0
-    source = conn.execute(
-        "SELECT max(id) FROM agg.power_runs WHERE kind = 'players' AND status = 'published' AND season_id = ANY(%s)", (finished,)
-    ).fetchone()[0]
-    cached = conn.execute("SELECT id, variance FROM agg.league_move_sets WHERE source_run = %s ORDER BY id DESC LIMIT 1", (source,)).fetchone()
-    if cached:
-        pairs = conn.execute("SELECT competition_a, competition_b, movers, mean_change FROM agg.league_moves WHERE set_id = %s", (cached[0],)).fetchall()
-        return [tuple(r) for r in pairs], cached[1]
-    pairs, variance, facts = move_evidence(conn.execute(STINTS, (finished, sorted(leagues))).fetchall(), leagues=leagues)
+    years, runs = map(list, zip(*finished))
+    leagues = set(leagues)
+    competitions = sorted(leagues)
+    if cache:
+        rows = conn.execute(
+            """SELECT s.variance, m.competition_a, m.competition_b, m.movers, m.mean_change
+               FROM (SELECT id, variance FROM agg.league_move_sets
+                     WHERE source_runs = %s::integer[] AND competition_ids = %s::integer[]
+                     ORDER BY id DESC LIMIT 1) s
+               LEFT JOIN agg.league_moves m ON m.set_id = s.id""",
+            (runs, competitions),
+        ).fetchall()
+        if rows:
+            pairs = [tuple(row[1:]) for row in rows if row[1] is not None]
+            pairs.sort(key=lambda pair: (str(pair[0]), str(pair[1])))
+            return pairs, rows[0][0]
+    pairs, variance, facts = move_evidence(conn.execute(STINTS, (years, competitions)).fetchall(), leagues=leagues)
     if not cache:
         return pairs, variance
     with conn.transaction():
         set_id = conn.execute(
-            """INSERT INTO agg.league_move_sets(source_run, variance, stayers, moves, persistence) VALUES (%s,%s,%s,%s,%s) RETURNING id""",
-            (source, variance, facts["stayers"], facts["moves"], facts["persistence"]),
+            """INSERT INTO agg.league_move_sets(source_run, source_runs, competition_ids, variance, stayers, moves, persistence)
+               VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+            (max(runs), runs, competitions, variance, facts["stayers"], facts["moves"], facts["persistence"]),
         ).fetchone()[0]
         with conn.cursor().copy("COPY agg.league_moves(set_id, competition_a, competition_b, movers, mean_change) FROM STDIN") as copy:
             for a, b, movers, change in pairs:

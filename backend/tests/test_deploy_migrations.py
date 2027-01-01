@@ -340,7 +340,9 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "351_match_action_own_goals.sql",
          "352_shot_xg_version.sql",
          "353_shot_input_version.sql",
-         "354_match_shot_scores.sql"]
+         "354_match_shot_scores.sql",
+         "355_league_move_inputs.sql",
+         "356_match_grade_precision.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -506,6 +508,8 @@ class DeploymentMigrationsTest(unittest.TestCase):
         x = cls.db.execute
         with cls.db.transaction():
             assert Store(cls.db).season("2026/2027") == 2026
+            x("INSERT INTO agg.match_grade_roles VALUES (2026, 'keeper', 3, 0.1, 0.2)")
+            x("INSERT INTO agg.match_grade_quantiles VALUES (2026, 'keeper', 1, -0.3)")
             # Three daily scopes of the curated adapter, run before the deployment (55g).
             x("""INSERT INTO ops.source_runs(source, scope, last_attempt_at, last_success_at, status) VALUES
                  ('vega', 'national_teams', now(), now(), 'ok'), ('vega', 'team_identity', now(), now(), 'ok'),
@@ -547,6 +551,12 @@ class DeploymentMigrationsTest(unittest.TestCase):
                          header,other_body,from_corner,set_piece,fast_break,free_kick,throw_in,individual_play,header_distance)
                          VALUES ('xg-v2',100,10,0,0,0,0,0,0,0,0,0,0,0,0,0,0) RETURNING id""").fetchone()[0]
             x("INSERT INTO agg.shot_xg VALUES (2026,%s,1,0.5,%s)", (FRIENDLY, model))
+
+    def test_upgrade_preserves_published_grade_reference_values(self):
+        row = self.db.execute("""SELECT r.mean, r.spread, q.value, pg_typeof(q.value)::text
+                                 FROM agg.match_grade_roles r JOIN agg.match_grade_quantiles q USING (ref_season, role)
+                                 WHERE r.ref_season=2026 AND r.role='keeper' AND q.step=1""").fetchone()
+        self.assertEqual(row, (0.1, 0.2, -0.3, "double precision"))
 
     def test_existing_shot_scores_remain_visible_until_the_shot_changes(self):
         read = "SELECT vega_xg FROM api.match_shot_rows WHERE season_id=2026 AND match_id=%s"

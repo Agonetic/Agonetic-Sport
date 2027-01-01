@@ -37,7 +37,7 @@ import {
   PLAYERS_PER_PAGE,
   PROVISIONAL_SHORT,
   RANKING_ROLES,
-  ROLE_LABEL,
+  positionLabelFor,
   useClubRanking,
   useWholeRanking,
 } from "../services/power-ranking.js";
@@ -47,21 +47,11 @@ import { defaultRankingTab, rankingTabs } from "../services/route-data.js";
 import { powerRankingTarget } from "../services/preference-effects.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
-const ROLE_BY_LABEL = Object.fromEntries(
-  Object.entries(ROLE_LABEL).map(([id, label]) => [label, id]),
-);
 function roleLabelFor(id, fallback, t) {
   if (!id) return t("ranking.allPositions");
   const key = `ranking.role.${id}`;
   const translated = t(key);
   return translated === key ? fallback : translated;
-}
-function positionLabelFor(entry, t) {
-  const id = entry?.role || ROLE_BY_LABEL[entry?.position];
-  if (!id) return entry?.position || "";
-  const key = `ranking.position.${id}`;
-  const translated = t(key);
-  return translated === key ? entry?.position || "" : translated;
 }
 function provisionalLabelFor(reason, t) {
   const key = `ranking.provisional.${reason}`;
@@ -92,9 +82,12 @@ function useUrlState(key, fallback, allowed, fallbackFromParams) {
     const effectiveFallback = fallbackFromParams
       ? fallbackFromParams(url.searchParams)
       : fallback;
-    if (next === fallback && effectiveFallback === fallback)
+    if (next === fallback && effectiveFallback === fallback) {
+      // A role-only link selected the players tab implicitly.
+      if (key === "role" && !rankingTabs.includes(url.searchParams.get("tab")))
+        url.searchParams.set("tab", "players");
       url.searchParams.delete(key);
-    else url.searchParams.set(key, next);
+    } else url.searchParams.set(key, next);
     window.history.replaceState(null, "", url.pathname + url.search);
   };
   return [value, set];

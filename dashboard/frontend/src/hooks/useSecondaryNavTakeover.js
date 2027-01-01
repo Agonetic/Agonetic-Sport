@@ -37,13 +37,11 @@ function measureAnchorDocY(node, unstuckFloor) {
 }
 
 function resolvePrevAnchorSibling(node) {
-  if (!node) return null;
-  if (node.previousElementSibling) return node.previousElementSibling;
-  const parent = node.parentElement;
-  if (parent && getComputedStyle(parent).display === "contents") {
-    return parent.previousElementSibling;
-  }
-  return parent?.previousElementSibling || null;
+  return (
+    node?.previousElementSibling ??
+    node?.parentElement?.previousElementSibling ??
+    null
+  );
 }
 
 /**
@@ -68,7 +66,7 @@ export function useSecondaryNavTakeover(headerRef, routeKey) {
     let observedSibling = null;
     let observedSiblingHeight = null;
 
-    const applyDom = (next, el) => {
+    const applyDom = (next) => {
       if (next.active) root.dataset.subnavActive = "true";
       else delete root.dataset.subnavActive;
       if (next.stuck) root.dataset.subnavStuck = "true";
@@ -76,10 +74,9 @@ export function useSecondaryNavTakeover(headerRef, routeKey) {
       if (next.takeover) root.dataset.subnavTakeover = "true";
       else delete root.dataset.subnavTakeover;
 
-      if (activeEl && activeEl !== el) delete activeEl.dataset.stuck;
-      if (el) {
-        if (next.stuck) el.dataset.stuck = "true";
-        else delete el.dataset.stuck;
+      if (activeEl) {
+        if (next.stuck) activeEl.dataset.stuck = "true";
+        else delete activeEl.dataset.stuck;
       }
     };
 
@@ -190,7 +187,7 @@ export function useSecondaryNavTakeover(headerRef, routeKey) {
       });
       jumped = false;
       state = next;
-      applyDom(next, activeEl);
+      applyDom(next);
     };
 
     const schedule = () => {
@@ -207,9 +204,6 @@ export function useSecondaryNavTakeover(headerRef, routeKey) {
       remeasureAnchor = true;
       schedule();
     };
-
-    const onHeaderFocusIn = () => schedule();
-    const onHeaderFocusOut = () => requestAnimationFrame(schedule);
 
     const syncMainObserver = () => {
       const main = document.getElementById("main");
@@ -257,8 +251,8 @@ export function useSecondaryNavTakeover(headerRef, routeKey) {
     window.addEventListener("resize", onResize);
     window.addEventListener(TAB_START, onTabStart);
     desktopQuery.addEventListener("change", onDesktopChange);
-    top?.addEventListener("focusin", onHeaderFocusIn);
-    top?.addEventListener("focusout", onHeaderFocusOut);
+    top?.addEventListener("focusin", schedule);
+    top?.addEventListener("focusout", schedule);
 
     return () => {
       cancelAnimationFrame(frame);
@@ -269,8 +263,8 @@ export function useSecondaryNavTakeover(headerRef, routeKey) {
       window.removeEventListener("resize", onResize);
       window.removeEventListener(TAB_START, onTabStart);
       desktopQuery.removeEventListener("change", onDesktopChange);
-      top?.removeEventListener("focusin", onHeaderFocusIn);
-      top?.removeEventListener("focusout", onHeaderFocusOut);
+      top?.removeEventListener("focusin", schedule);
+      top?.removeEventListener("focusout", schedule);
       if (activeEl) delete activeEl.dataset.stuck;
       delete root.dataset.subnavActive;
       delete root.dataset.subnavStuck;

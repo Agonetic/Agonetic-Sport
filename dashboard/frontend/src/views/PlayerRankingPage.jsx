@@ -36,19 +36,8 @@ import {
   useAwardResource,
   useBreakoutResource,
 } from "../services/ballon-dor.js";
-import { ROLE_LABEL } from "../services/power-ranking.js";
+import { ROLE_BY_LABEL, positionLabelFor } from "../services/power-ranking.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-
-const ROLE_BY_LABEL = Object.fromEntries(
-  Object.entries(ROLE_LABEL).map(([id, label]) => [label, id]),
-);
-function positionLabelFor(entry, t) {
-  const id = entry?.role || ROLE_BY_LABEL[entry?.position];
-  if (!id) return entry?.position || "";
-  const key = `ranking.position.${id}`;
-  const translated = t(key);
-  return translated === key ? entry?.position || "" : translated;
-}
 
 // The ranking's players and clubs open their own pages, on the ranking's season.
 function useEntryLinks(entry) {

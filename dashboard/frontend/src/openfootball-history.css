@@ -14,48 +14,20 @@
   white-space: normal;
 }
 
-.archive-results tbody tr.archive-row-open {
-  cursor: pointer;
-}
-.archive-results tbody tr.archive-row-open:hover td {
-  background: var(--accent-soft);
-}
-.archive-results tbody tr.archive-row-closed td {
-  color: var(--muted);
-}
-.archive-results td.archive-score {
-  color: var(--ink-strong);
-  font-weight: 600;
-  white-space: nowrap;
-}
-.archive-results td.archive-score a {
-  color: var(--accent);
-  text-decoration: none;
-}
-.archive-results td.archive-score a:hover,
-.archive-results td.archive-score a:focus-visible {
-  text-decoration: underline;
-}
-
 .archive-match-title {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 .archive-match-title small {
-  color: var(--muted);
   font-size: var(--text-sm);
-  font-weight: 400;
 }
 .archive-scoreboard {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  gap: 16px;
   margin: 8px 0 4px;
-  padding: 18px 12px;
   border-radius: 0;
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
 }
 .archive-team {
   color: var(--ink-strong);
@@ -67,9 +39,7 @@
   text-align: right;
 }
 .archive-scoreboard-score {
-  color: var(--ink-strong);
   font-size: 1.9rem;
-  font-weight: 700;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -80,31 +50,10 @@
   text-align: center;
 }
 .archive-goals {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 18px 0 0;
   padding: 0;
   list-style: none;
 }
-.archive-goal {
-  display: grid;
-  grid-template-columns: 3.5rem 1fr auto;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 0;
-}
-.archive-goal-home {
-  border-left: 3px solid var(--accent);
-}
-.archive-goal-away {
-  border-right: 3px solid var(--accent);
-}
 .archive-goal-minute {
-  color: var(--muted);
-  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .archive-goal-copy {
@@ -117,20 +66,13 @@
   color: var(--ink-strong);
 }
 .archive-goal-copy small {
-  color: var(--muted);
   font-size: var(--text-sm);
 }
 .archive-goal-score {
-  color: var(--ink-strong);
   font-weight: 650;
-  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 @media (max-width: 600px) {
-  .archive-scoreboard {
-    gap: 8px;
-    padding: 14px 8px;
-  }
   .archive-team {
     font-size: var(--text-md, 1rem);
   }

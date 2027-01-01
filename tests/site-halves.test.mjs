@@ -378,7 +378,7 @@ test("SH-19, SH-21: the xG chart of a match without a review", async () => {
 test("SH-25 keeps the phase of a restart substitution unconfirmed", () => {
   for (const shape of [{ type: "substitution" }, { event_type: "substitution" }, { kind: "sub" }]) {
     const change = { ...shape, minute: 46, period: null };
-    assert.deepEqual([placeOf(change), halfOf(change), clockOf(change), minuteOf(change)], ["second", null, 46, 46]);
+    assert.deepEqual([placeOf(change), halfOf(change), clockOf(change), minuteOf(change)], ["second", null, 45, 46]);
     assert.equal(placeOf({ ...change, minuteAdded: 1 }), "first");
     assert.equal(placeOf({ ...change, minute_added: 2 }), "first");
     assert.equal(placeOf({ ...change, period: "FirstHalf" }), "first");

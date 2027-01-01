@@ -95,6 +95,7 @@ try {
             period,
             minuteAdded: minuteAdded ?? null,
             teamId: home.id,
+            player: "p_" + playerName,
             playerName,
             relatedPlayerName: type === "substitution" ? "Sortant " + i : null,
             cancelled: false,
@@ -140,6 +141,21 @@ try {
             return send(route, { data: { state: "ready", match } });
           if (key === "events")
             return send(route, { data: { match_id: id, events: stored } });
+          if (key === "lineups")
+            return send(route, {
+              data: {
+                home: {
+                  confirmed: true,
+                  starters: [
+                    { player_id: "p_start", name: "Roux", x: 0.5, y: 0.5 },
+                  ],
+                  subs: ["Laurent", "Mercier", "Dupont"].map((name) => ({
+                    player_id: "p_" + name,
+                    name,
+                  })),
+                },
+              },
+            });
           return send(route, {}, 404);
         });
         await page.route("**/live/config*", (r) =>
@@ -173,6 +189,22 @@ try {
           .allTextContents();
         if (playing) rows.reverse();
         const middle = rows.findIndex((s) => /mi-temps/i.test(s));
+        if (out && scenario === "known")
+          await panel.screenshot({
+            path: join(out, label + ".png"),
+            animations: "disabled",
+          });
+        if (early || (playing && scenario === "known")) {
+          await page.locator("[data-live-timeline-toggle]").click();
+          await page.getByRole("tab", { name: "Compositions" }).click();
+          const subs = page
+            .locator(".match-lineups-view")
+            .getByText(/^(Dupont|Laurent)$/);
+          await subs.nth(1).waitFor({ timeout: 8000 });
+          const order = await subs.allTextContents();
+          if (order.join() !== (early ? "Dupont,Laurent" : "Laurent,Dupont"))
+            failures.push([label, "line-up", order]);
+        }
         if (early) {
           if (
             middle !== (scenario === "first" ? -1 : actions.length) ||
@@ -226,11 +258,6 @@ try {
               failures.push([label, "replay", board]);
           }
         }
-        if (out && scenario === "known")
-          await panel.screenshot({
-            path: join(out, label + ".png"),
-            animations: "disabled",
-          });
         await page.close();
       }
     }

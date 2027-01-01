@@ -15,6 +15,19 @@ const load = (families) =>
     "./MatchSections.jsx": { normalizeShots }, "./MatchAnalyses.jsx": { ZonePitch: () => null }, "./PlayerMatch.module.css": {}, "../services/match-clock.js": clock,
   });
 
+test("SH-25: a restart goal cannot precede the scorer's playing time on his chart", async () => {
+  const player = { id: "p", name: "Scorer" };
+  const events = [
+    { event_type: "substitution", minute: 46, period: null, player: { id: "other" }, sub_in_player: player },
+    { event_type: "goal", minute: 45, period: "second_half", player },
+  ];
+  const { default: Sections } = await load({ events: { events } });
+  const html = renderToStaticMarkup(React.createElement(Sections, { match: { id: "m" }, row: { playerId: player.id, starter: false } }));
+  assert.match(html, /title="46′ /);
+  assert.match(html, /title="45′ /);
+  assert.deepEqual([...html.matchAll(/left:([\d.]+)%/g)].map(m => Number(m[1])), [50, 50, 50]);
+});
+
 test("a blocked shot is not on target: each player's count is the source's", async () => {
   const shots = provider("shots");
   const { default: Sections } = await load({ shots });

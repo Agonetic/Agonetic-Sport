@@ -215,6 +215,25 @@ async function shotLabels(page, open, name, parts) {
   for (const [topic, selectors, range] of [
     ["chances", [".ma-highlight b:last-child"], { layer: "raw" }],
     [
+      "chances",
+      [
+        ".ma-situations h3",
+        '[data-stat="npxg"] span',
+        '[data-stat="average"] span',
+      ],
+      { layer: "possessions" },
+    ],
+    [
+      "chances",
+      ['[data-stat="xg_share"]', '[data-stat="per_shot"] span'],
+      { layer: "raw", period: "first" },
+    ],
+    [
+      "chances",
+      [".vx-zone-table thead th:last-child", ".vx-xg"],
+      { layer: "shots" },
+    ],
+    [
       "momentum",
       ['.vx-momentum [data-metric="xg"]', ".vx-momentum .vx-pairs"],
       { period: "custom", lo: 1, hi: 6 },
@@ -228,9 +247,33 @@ async function shotLabels(page, open, name, parts) {
       for (const selector of selectors) {
         const section = page.locator(selector).first();
         await section.waitFor({ timeout: 5000 });
-        const text = await section.innerText();
+        const text = await section.textContent();
         if (!text.includes("xG Agonetic"))
           failures.push([name, topic, selector, text.slice(0, 200)]);
+      }
+      if (range?.layer === "possessions") {
+        const note = await page
+          .locator(".ma-highlight small")
+          .innerText({ timeout: 2000 });
+        if (!note.includes("Somme des tirs") || !note.includes("47"))
+          failures.push([name, "shot share", note]);
+      }
+      if (range?.layer === "shots") {
+        const area = page
+          .locator('.vx-zgrid svg [role="button"][aria-label*="0,43"]')
+          .first();
+        const description = await area.getAttribute("aria-label", {
+          timeout: 2000,
+        });
+        if (!description.includes("xG Agonetic"))
+          failures.push([name, "shot area", description]);
+        await area.click({ timeout: 2000 });
+        const shot = await page
+          .locator(".vx-shot-list button")
+          .first()
+          .innerText({ timeout: 2000 });
+        if (!shot.includes("xG Agonetic"))
+          failures.push([name, "zone selection", shot]);
       }
       if (topic === "turns") {
         const shot = page.locator("[data-turns] [data-shot]").first();
@@ -245,6 +288,90 @@ async function shotLabels(page, open, name, parts) {
     } catch (error) {
       failures.push([name, topic, error.message.slice(0, 220)]);
     }
+}
+
+// The scoreboard can have a complete count even when the distribution
+// of possible results is unavailable, e.g. one goal was an own goal.
+async function coverage(page, open, name, scenario, parts) {
+  const match = parts.summary.match;
+  const { id } = match;
+  const complete = scenario !== "countMismatch";
+  const counts = { key: "total_shots", home: complete ? "2" : "3", away: "1" };
+  parts.stats = { periods: [{ period: "All", groups: [{ items: [counts] }] }] };
+  if (complete) {
+    await open("/matchs/", { id });
+    await page
+      .locator('.ms-compare [data-metric="shots"]')
+      .first()
+      .waitFor({ timeout: 5000 });
+    const metric = page.locator('.ms-compare [data-metric="xg"]');
+    assert.deepEqual(
+      await metric.allTextContents(),
+      scenario === "oneTeam" ? alternate : raw,
+    );
+    if (scenario === "oneTeam")
+      assert.match(
+        await page.locator(".ms-metrics").first().innerText(),
+        /xG Agonetic/,
+      );
+    return;
+  }
+  // With no team pair and a missing shot none of the windows is complete.
+  match.away.xg = null;
+  for (const period of ["all", "first", "custom"]) {
+    await open("/matchs/#threat", {
+      id,
+      view: "analyses",
+      period,
+      lo: 1,
+      hi: 6,
+    });
+    const block = page.locator("#threat-goal");
+    await block.waitFor({ timeout: 5000 });
+    const shown = await block.locator(".an-ratio em").allTextContents();
+    if (shown.some((x) => x.startsWith("xG")))
+      failures.push([name, scenario, period, await block.innerText()]);
+  }
+}
+async function orphanShot(page, open, parts) {
+  const match = parts.summary.match;
+  const first = parts.shots.periods[0].shots;
+  first.push({
+    ...first[0],
+    id: 99,
+    team_id: "t_unknown",
+    minute: 16,
+    is_goal: false,
+    event_type: "AttemptSaved",
+  });
+  try {
+    await open("/matchs/", { id: match.id, view: "board" });
+    await page
+      .getByRole("slider", { name: "Minute" })
+      .waitFor({ timeout: 6500 });
+    await page
+      .locator("li button")
+      .filter({ hasText: "Perrin" })
+      .last()
+      .click({ timeout: 3000 });
+    const item = page.locator("dt").filter({ hasText: /^xG/ }).first();
+    assert.equal(await item.innerText({ timeout: 2200 }), "xG Agonetic");
+    assert.equal(
+      await page.locator("h3").filter({ hasText: /^xG/ }).count(),
+      1,
+    );
+    assert.deepEqual(
+      await page
+        .locator("section")
+        .filter({ has: page.locator("h3", { hasText: /^xG/ }) })
+        .last()
+        .locator("span[data-side] b")
+        .allTextContents(),
+      missing,
+    );
+  } finally {
+    first.pop();
+  }
 }
 
 const failures = [];
@@ -375,6 +502,28 @@ await onScreens(root, out, async ({ page, open, name }) => {
     } catch (error) {
       failures.push([name, scenario, error.message.slice(0, 320)]);
     }
+    if (["oneTeam", "unreliable"].includes(scenario))
+      try {
+        await coverage(page, open, name, scenario, parts);
+      } catch (error) {
+        failures.push([
+          name,
+          scenario,
+          "own goal",
+          error.message.slice(0, 200),
+        ]);
+      }
+    if (scenario === "oneTeam")
+      try {
+        await orphanShot(page, open, parts);
+      } catch (error) {
+        failures.push([
+          name,
+          scenario,
+          "unknown team",
+          error.message.slice(0, 200),
+        ]);
+      }
     for (const topic of ["chances", "threat", "zones"])
       try {
         await analysis(page, open, scenario, parts, topic);
@@ -382,6 +531,8 @@ await onScreens(root, out, async ({ page, open, name }) => {
         failures.push([name, scenario, topic, error.message.slice(0, 320)]);
       }
     if (scenario === "fallback") await shotLabels(page, open, name, parts);
+    if (scenario === "countMismatch")
+      await coverage(page, open, name, scenario, parts);
   }
 });
 assert.deepEqual(failures, []);

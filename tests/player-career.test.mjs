@@ -13,16 +13,8 @@ import {
   aggregateSeason,
   seasonMetric,
 } from "../dashboard/frontend/src/services/season-player.js";
-const id = "p_123456";
-const row = (matchId, teamId, leagueId, extra = {}) => ({
-  playerId: id,
-  matchId,
-  teamId,
-  team: teamId,
-  leagueId,
-  minutes: 90,
-  ...extra,
-});
+import { playerId as id, appearance as row } from "./support/player-appearance.mjs";
+
 function entry(season, rows) {
   return {
     season,

@@ -21,8 +21,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import * as cupMatches from "../dashboard/frontend/src/services/cup-matches.js";
 import * as bracket from "../dashboard/frontend/src/services/knockout-bracket.js";
 import * as catalog from "../dashboard/frontend/src/services/cup-catalog.js";
@@ -30,8 +28,7 @@ import * as runs from "../dashboard/frontend/src/services/tournament-runs.js";
 import * as nationalFlags from "../dashboard/frontend/src/services/national-flags.js";
 
 const { groupTables, normalizeOpenCup, filterCupMatches } = cupMatches;
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const { editions } = JSON.parse(fs.readFileSync(path.join(root, "backend/tests/fixtures/openfootball/editions.json"), "utf8"));
+const { editions } = JSON.parse(fs.readFileSync(new URL("../backend/tests/fixtures/openfootball/editions.json", import.meta.url), "utf8"));
 const { GET } = await import("../backend/sources/projections/open-cups.mjs");
 // The day the tests read as today (the 1950 to 2026 editions are played, Euro 2028 is to come).
 const TODAY = "2026-11-18";
@@ -52,18 +49,19 @@ const table = (list, name) => list.find((t) => t.name === name) || assert.fail(`
 const ranked = (t) => t.rows.map((r) => [r.name, r.position, r.points, Boolean(r.tied)]);
 
 test("34a–34c. 1950's final pool: two points a win, ranked only on its complete and attested results", async () => {
-  const groups = await tables("world-cup-history:1950");
+  const key = "world-cup-history:1950";
+  const matches = await projected(key);
+  const groups = groupTables(normalizeOpenCup(matches), context(key));
   assert.deepEqual(groups.map((t) => t.name), ["Groupe 1", "Groupe 2", "Groupe 3", "Groupe 4", "Poule finale"]);
   assert.deepEqual(ranked(table(groups, "Poule finale")), [["Uruguay", 1, 5, false], ["Brazil", 2, 4, false], ["Sweden", 3, 2, false], ["Spain", 4, 1, false]]);
   // An older API without the last day's score: the pool is not ranked, the two teams of that match have no points.
-  const matches = await projected("world-cup-history:1950");
   const unscored = matches.map((m) => (m.round === "Final Round" && m.team1 === "Uruguay" && m.team2 === "Brazil" ? { ...m, score: undefined } : m));
-  const partial = table(groupTables(normalizeOpenCup(unscored), context("world-cup-history:1950")), "Poule finale");
+  const partial = table(groupTables(normalizeOpenCup(unscored), context(key)), "Poule finale");
   assert.deepEqual(partial.rows.map((r) => r.position), [null, null, null, null]);
   assert.deepEqual(partial.rows.filter((r) => r.points === null).map((r) => r.name).sort(), ["Brazil", "Uruguay"]);
   // Scores that disagree with the attested table (Brazil winning the last day): no positions either.
   const contrary = matches.map((m) => (m.round === "Final Round" && m.team1 === "Uruguay" && m.team2 === "Brazil" ? { ...m, score: { ft: [1, 2] } } : m));
-  assert.deepEqual(table(groupTables(normalizeOpenCup(contrary), context("world-cup-history:1950")), "Poule finale").rows.map((r) => r.position), [null, null, null, null]);
+  assert.deepEqual(table(groupTables(normalizeOpenCup(contrary), context(key)), "Poule finale").rows.map((r) => r.position), [null, null, null, null]);
 });
 
 test("34d. teams no declared step separates share their position", async () => {

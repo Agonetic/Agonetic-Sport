@@ -3,20 +3,13 @@
 import { compile } from "./render-component.mjs";
 import * as reportData from "../../dashboard/frontend/src/server/report-data.js";
 import * as reports from "../../dashboard/frontend/src/services/reports.js";
-import * as cardsServer from "../../dashboard/frontend/src/i18n/cards-server.js";
+import { cardRouteStubs } from "./card-route.mjs";
 
 /** The route's GET, and `drawn`: what each ImageResponse was asked to draw ({ id, n, lang } of the card). */
 export async function compileImageRoute() {
   const drawn = [];
-  class ImageResponse extends Response {
-    constructor(element, options = {}) {
-      super("PNG", { status: 200, headers: { "content-type": "image/png", ...(options.headers || {}) } });
-      drawn.push({ element, options });
-    }
-  }
   const route = await compile("../app/api/rapport/image/route.jsx", {
-    "../../../../src/server/card-fonts.js": { createCardFontLoader: () => async () => [] },
-    "next/og": { ImageResponse },
+    ...cardRouteStubs("../../../../src", (element, options) => drawn.push({ element, options })),
     "../../../../src/server/report-data.js": reportData,
     "../../../../src/server/report-cards.jsx": {
       card: (report, n, images, lang) => ({ id: report.id, n, lang }),
@@ -24,9 +17,7 @@ export async function compileImageRoute() {
       HEIGHT: 1350,
       WIDTH: 1080,
     },
-    "../../../../src/i18n/cards-server.js": cardsServer,
     "../../../../src/i18n/server-messages.js": await import("../../dashboard/frontend/src/i18n/server-messages.js"),
-    "../../../../src/server/safe-card-image.js": { fetchCardImageDataUrl: async () => null },
     "../../../../src/services/reports.js": reports,
   });
   return { GET: route.GET, drawn };

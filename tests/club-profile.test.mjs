@@ -250,11 +250,12 @@ test("the latest coach and stadium are chosen before requiring their labels", as
   assert.equal(latest.coach.name, "Current");
 });
 
+const claim = (id) => ({
+  rank: "normal",
+  mainsnak: { datavalue: { value: { id } } },
+});
+
 test("name fallback accepts only one exact football-club identity in the right country", async () => {
-  const claim = (id) => ({
-    rank: "normal",
-    mainsnak: { datavalue: { value: { id } } },
-  });
   const fetcher = async (url) =>
     new URL(url).searchParams.get("action") === "wbsearchentities"
       ? Response.json({
@@ -277,10 +278,6 @@ test("name fallback accepts only one exact football-club identity in the right c
 });
 
 test("name fallback declines an ambiguous same-country club", async () => {
-  const claim = (id) => ({
-    rank: "normal",
-    mainsnak: { datavalue: { value: { id } } },
-  });
   const fetcher = async (url) =>
     new URL(url).searchParams.get("action") === "wbsearchentities"
       ? Response.json({

@@ -7,7 +7,6 @@ import * as matchTabs from "../dashboard/frontend/src/services/match-tabs.js";
 import * as forecasts from "../dashboard/frontend/src/services/forecasts.js";
 import * as homeInsights from "../dashboard/frontend/src/services/home-insights.js";
 import * as matchNav from "../dashboard/frontend/src/services/match-nav.js";
-import fr from "../dashboard/frontend/src/i18n/messages/fr.js";
 
 test("clearing scores during transport keeps the old answer out of the next read", async (t) => {
   liveClient.clearLiveScoresCache();
@@ -69,9 +68,6 @@ test("live event names and red-card fallbacks agree with the match view", () => 
     assert.equal(result.events[0].relatedPlayerName, "Mara");
   }
 });
-
-const makeT = (dict) => (key, params = {}) =>
-  String(dict[key] || key).replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? ""));
 
 test("PL-72: readLiveScores deduplicates batch reads, returns null on 404, and applyLive preserves relatedPlayerName & expanded stats", async () => {
   let fetches = 0;
@@ -165,7 +161,7 @@ test("PL-73: effectiveLiveMinute monotonic Anchor+Tick clamping & stale-feed (>1
   assert.equal(matchLive.effectiveLiveMinute(live30, t0 + 181_000).minute, 32, "crossing 180s stale threshold must freeze at 32', never rewind to 30'");
   const staleStatus = matchLive.liveStatus(live1H, t0 + 185_000);
   assert.equal(staleStatus.tone, "stale");
-  const staleTick = matchLive.liveTickState(live1H, { isLive: true, now: t0 + 185_000, t: makeT(fr) });
+  const staleTick = matchLive.liveTickState(live1H, { isLive: true, now: t0 + 185_000 });
   assert.equal(staleTick.tone, "stale");
   assert.equal(staleTick.showDot, true);
 });
@@ -316,12 +312,10 @@ test("PL-76: liveMatchViews hides broken 404 tabs while live; liveEventsToLineup
 test("PL-77: shareTriplet rounds 3-way probabilities with exact 100% largest-remainder sum", () => {
   // Regression from Bayern-Paderborn audit: 0.946 / 0.048 / 0.006 previously rendered 95% + 5% + 1% = 101%!
   const bayern = forecasts.shareTriplet(0.946, 0.048, 0.006);
-  const nums = [bayern.home, bayern.draw, bayern.away].map((s) => Number(s.replace(/\D+/g, "")));
-  assert.equal(nums[0] + nums[1] + nums[2], 100, `triplet must sum to 100%, got ${JSON.stringify(bayern)}`);
-  // Symmetric 1/3 split: 34% + 33% + 33% = 100% (never 99%!)
+  assert.deepEqual(bayern, { home: "94 %", draw: "5 %", away: "1 %" });
+  // With equal remainders the first share gets the extra point.
   const even = forecasts.shareTriplet(1 / 3, 1 / 3, 1 / 3);
-  const evenNums = [even.home, even.draw, even.away].map((s) => Number(s.replace(/\D+/g, "")));
-  assert.equal(evenNums[0] + evenNums[1] + evenNums[2], 100);
+  assert.deepEqual(even, { home: "34 %", draw: "33 %", away: "33 %" });
   // Finished match (1 / 0 / 0)
   assert.deepEqual(forecasts.shareTriplet(1, 0, 0), { home: "100 %", draw: "0 %", away: "0 %" });
   // Astra P3-3: preserve extreme non-zero tails (< 1 %) and non-certain leaders (> 99 %) per PL-77!

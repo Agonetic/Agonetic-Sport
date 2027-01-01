@@ -64,23 +64,19 @@ const drawn = (moves) => moves.curve.map((m) => `${m.at} ${m.club.name}`);
 const listed = (moves) => moves.list.map((m) => `${m.date} ${m.club.name}`);
 const changes = (moves, start) => clubChanges(moves.curve, start).map((m) => `${m.at} ${m.club.name}`);
 
-async function withFetch(reply, run) {
-  const original = globalThis.fetch;
-  globalThis.fetch = async () => reply();
-  try {
-    return await run();
-  } finally {
-    globalThis.fetch = original;
-  }
-}
-
-test("transfers never read are unknown, not none; another failure is an error", async () => {
+test("transfers never read are unknown, not none; another failure is an error", async (t) => {
+  let reply;
+  t.mock.method(globalThis, "fetch", async () => reply());
+  const load = (response) => {
+    reply = response;
+    return loadPlayerTransfers("p_1");
+  };
   const rows = [move("2018-01-31", "transfer", ARSENAL, CHELSEA, 17000000)];
-  assert.deepEqual(await withFetch(() => Response.json({ data: { id: "p_1", transfers: rows } }), () => loadPlayerTransfers("p_1")), rows);
-  assert.deepEqual(await withFetch(() => Response.json({ data: { id: "p_1", transfers: [] } }), () => loadPlayerTransfers("p_1")), []);
-  assert.equal(await withFetch(() => new Response("{}", { status: 404 }), () => loadPlayerTransfers("p_1")), null);
-  await assert.rejects(withFetch(() => new Response("{}", { status: 500 }), () => loadPlayerTransfers("p_1")));
-  await assert.rejects(withFetch(() => Response.json({ data: {} }), () => loadPlayerTransfers("p_1")));
+  assert.deepEqual(await load(() => Response.json({ data: { id: "p_1", transfers: rows } })), rows);
+  assert.deepEqual(await load(() => Response.json({ data: { id: "p_1", transfers: [] } })), []);
+  assert.equal(await load(() => new Response("{}", { status: 404 })), null);
+  await assert.rejects(load(() => new Response("{}", { status: 500 })));
+  await assert.rejects(load(() => Response.json({ data: {} })));
 });
 
 test("without transfers and without a club on the valuations, nothing is drawn or listed", () => {

@@ -44,6 +44,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { matchDetailStubs } from "./support/match-detail-stubs.mjs";
 import { compile, React, renderToStaticMarkup, root, src } from "./support/render-component.mjs";
 import { FINAL_SPAN_MS, liveFirstScript } from "../dashboard/frontend/src/services/live-first.js";
 import * as live from "../dashboard/frontend/src/services/live-client.js";
@@ -453,21 +454,11 @@ async function matchHeader(match, now, early = null) {
   for (const [, name] of source.matchAll(/from "(\.\.?\/[^"]+)"/g))
     if (!name.includes("i18n/")) stubs[name] = name.includes("/hooks/") ? only({}) : name.endsWith(".jsx") ? only(null) : await src(path.join("components", name));
   const { default: MatchDetail } = await compile(file, {
-    ...stubs,
-    "next/link": { __esModule: true, default: ({ prefetch, ...props }) => React.createElement("a", props) },
-    "next/navigation": { useSearchParams: () => new URLSearchParams("id=" + match.id) },
+    ...matchDetailStubs(stubs, match, now),
     "./LiveFirst.jsx": await compile("components/LiveFirst.jsx", { "../services/live-first.js": { FINAL_SPAN_MS, liveFirstScript } }),
-    "../hooks/FootballContext.jsx": { useFootball: () => ({ href: () => "/", data: { appearances: [] }, allCompetitions: [], manifest: {}, client: {}, season: match.season }) },
-    "../hooks/useLiveMatch.js": { useLiveMatchState: (id, open) => ({ data: null, settling: open }) },
     "../hooks/useEarlyLive.js": { __esModule: true, default: (id, awaited) => (awaited ? early : null) },
     "./IfOld.jsx": { __esModule: true, default: ({ resource, name }) => React.createElement("i", { "data-if-old": name, "data-of": resource }) },
     "./LiveView.jsx": { __esModule: true, default: ({ live }) => React.createElement("b", { "data-live-view": live.revision }) },
-    "../hooks/useStaticRender.js": { useStaticQuery: (query) => query, useStaticTime: () => now },
-    "../services/forecasts.js": { useMatchWinProbability: () => null },
-    "../services/match-preview.js": { ...stubs["../services/match-preview.js"], useCompetitionTable: () => ({}) },
-    "../services/match-reserve.js": { ...stubs["../services/match-reserve.js"], useHoldWindow: () => false },
-    "../services/match-grades.js": { ...stubs["../services/match-grades.js"], useMatchGrades: () => null },
-    "../services/resources.js": { ...stubs["../services/resources.js"], useResource: () => ({ data: null }), useResourceState: () => ({ data: null }) },
   });
   // The page's clock too: two days after a match without a score, the page says « Sans résultat ».
   const clock = Date.now;

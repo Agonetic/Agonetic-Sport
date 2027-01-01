@@ -23,8 +23,9 @@ const players = (season, extra = {}) => ({
   ...extra,
 });
 
+const previous = players("2026/2027", { data: { rows: ["old"] } });
+
 test("same page, another season still loading: the page keeps its last tables", () => {
-  const previous = players("2026/2027", { data: { rows: ["old"] } });
   const pending = players("2025/2026", { data: undefined });
   const shown = selectSeasonSnapshot(previous, pending);
   assert.equal(shown.retained, true);
@@ -32,25 +33,21 @@ test("same page, another season still loading: the page keeps its last tables", 
 });
 
 test("another page or another id: nothing is kept", () => {
-  const previous = players("2026/2027", { data: { rows: ["old"] } });
   for (const page of [["/clubs/", null, "europe"], ["/joueurs/", "p_aaaaaa", "europe"]])
     assert.equal(selectSeasonSnapshot(previous, players("2025/2026", { page: JSON.stringify(page), data: undefined })).retained, false);
 });
 
 test("the same season with another intent keeps the rule it had", () => {
-  const previous = players("2026/2027", { data: { rows: ["old"] } });
   const filtered = players("2026/2027", { intent: "filter-changed", key: "other", data: undefined });
   assert.equal(selectSeasonSnapshot(previous, filtered).retained, false);
 });
 
 test("the new season once loaded is shown", () => {
-  const previous = players("2026/2027", { data: { rows: ["old"] } });
   const ready = selectSeasonSnapshot(previous, players("2025/2026", { data: { rows: ["new"] } }));
   assert.equal(ready.retained, false);
   assert.deepEqual(ready.data, { rows: ["new"] });
 });
 
 test("retention disabled keeps nothing", () => {
-  const previous = players("2026/2027", { data: { rows: ["old"] } });
   assert.equal(selectSeasonSnapshot(previous, players("2025/2026", { data: undefined }), false).retained, false);
 });

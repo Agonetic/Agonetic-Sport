@@ -18,29 +18,21 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { compile, root } from "./support/render-component.mjs";
-import * as cardsServer from "../dashboard/frontend/src/i18n/cards-server.js";
+import { cardRouteStubs } from "./support/card-route.mjs";
+import * as address from "../dashboard/frontend/src/server/share-image-address.js";
 import * as seo from "../dashboard/frontend/src/server/seo.js";
 import { resolveEntityId } from "../dashboard/frontend/src/server/entity-bootstrap.js";
 import robots from "../dashboard/frontend/app/robots.js";
 import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
 
 const SITE = "https://site.test";
-// A namespace: before the change the module does not exist, and each test fails on its own.
-const address = await import("../dashboard/frontend/src/server/share-image-address.js").catch(() => ({}));
 
 /** The route as Next runs it, its reads and its drawing counted. `entity`: what the page's data gives. */
 async function openRoute({ entity = (kind, id) => ({ kind, id, season: "2026/2027", seo: { name: "Test" } }), draw } = {}) {
   const reads = [],
     drawn = [];
-  class ImageResponse extends Response {
-    constructor(element, options = {}) {
-      super("PNG", { status: 200, headers: { "content-type": "image/png", ...(options.headers || {}) } });
-      drawn.push(element);
-    }
-  }
   const route = await compile("../app/api/og/route.jsx", {
-    "../../../src/server/card-fonts.js": { createCardFontLoader: () => async () => [] },
-    "next/og": { ImageResponse },
+    ...cardRouteStubs("../../../src", (element) => drawn.push(element)),
     "../../../src/server/entity-bootstrap.js": {
       resolveEntityId,
       prepareEntityBootstrap: async (kind, params) => {
@@ -56,8 +48,6 @@ async function openRoute({ entity = (kind, id) => ({ kind, id, season: "2026/202
       ogCardImages: () => [],
     },
     "../../../src/server/share-image-address.js": address,
-    "../../../src/i18n/cards-server.js": cardsServer,
-    "../../../src/server/safe-card-image.js": { fetchCardImageDataUrl: async () => null },
   });
   const get = (query, headers = {}) => route.GET(new Request(`${SITE}/api/og${query}`, { headers }));
   return { get, reads, drawn };

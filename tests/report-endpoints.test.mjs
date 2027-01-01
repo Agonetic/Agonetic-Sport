@@ -133,8 +133,6 @@ async function callImage(query, headers = {}) {
   return { ...out, drawn: imageRoute.drawn.slice(before) };
 }
 
-const HEAVY = (paths, entity) => paths.filter((p) => p !== entity);
-
 test("Q1 a parameter the site does not send, twice, out of order or spelled otherwise: 400 before any read", async () => {
   for (const query of [
     `?id=${REAL.player}&junk=1`,
@@ -214,7 +212,7 @@ test("R1 R2 a real player, club and match: the same reports as before, the heavy
   assert.equal(player.result.status, 200);
   assert.equal(player.result.headers.get("cache-control"), "public, s-maxage=600, stale-while-revalidate=3600");
   entityFirst(player.made, `/api/players/${REAL.player}`);
-  assert.deepEqual(HEAVY(player.paths, `/api/players/${REAL.player}`).sort(),
+  assert.deepEqual(player.paths.slice(1).sort(),
     ["/api/player-market-values", `/api/players/${REAL.player}/transfers`, "/api/rankings/level/player", "/api/read/player"]);
   assert.deepEqual(withoutTime(await player.result.json()),
     withoutTime(buildPlayerReport({ id: REAL.player, season: CURRENT, read: PLAYER_READ, ...playerExtras() })));
@@ -231,14 +229,14 @@ test("R1 R2 a real player, club and match: the same reports as before, the heavy
   const club = await callReport(`?id=${REAL.club}`);
   assert.equal(club.result.status, 200);
   entityFirst(club.made, `/api/teams/${REAL.club}`);
-  assert.deepEqual(HEAVY(club.paths, `/api/teams/${REAL.club}`).sort(), ["/api/rankings/power", "/api/read/club"]);
+  assert.deepEqual(club.paths.slice(1).sort(), ["/api/rankings/power", "/api/read/club"]);
   assert.deepEqual(withoutTime(await club.result.json()),
     withoutTime(buildClubReport({ id: REAL.club, season: CURRENT, read: CLUB_READ, clubs: answer("/api/rankings/power"), projection: null })));
 
   const match = await callReport(`?${new URLSearchParams({ id: REAL.match, season: PAST })}`);
   assert.equal(match.result.status, 200);
   entityFirst(match.made, `/api/matches/${REAL.match}`);
-  assert.deepEqual(HEAVY(match.paths, `/api/matches/${REAL.match}`).sort(), ["/api/forecasts/live", `/api/matches/${REAL.match}/stats`, "/api/rankings/match"]);
+  assert.deepEqual(match.paths.slice(1).sort(), ["/api/forecasts/live", `/api/matches/${REAL.match}/stats`, "/api/rankings/match"]);
   assert.deepEqual(withoutTime(await match.result.json()), withoutTime(buildMatchReport({
     id: REAL.match, match: ENTITY[`/api/matches/${REAL.match}`], stats: answer(`/api/matches/${REAL.match}/stats`),
     grades: answer("/api/rankings/match"), live: answer("/api/forecasts/live"), forecast: null })));

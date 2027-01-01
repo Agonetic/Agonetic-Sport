@@ -10,12 +10,8 @@ import json
 from pathlib import Path
 import re
 
-from . import SourceError, snapshot
-
-
-def require(condition, label):
-    if not condition:
-        raise SourceError("PERIODS_CONFLICT", f"{label}: Euro evidence or stored edition changed")
+from . import reviewed_cup_phases
+from .reviewed_cup_phases import require
 
 
 def _distinct(pairs):
@@ -56,54 +52,15 @@ def supplement(year, body, rows, digest, review):
     return result
 
 
-# At most the extra-time matches of one edition. The historical team spellings
-# can differ from today's display names. Resolve the actual OpenFootball keys.
-_ELIGIBLE = """
-SELECT m.id,r.name
-FROM core.matches m
-JOIN core.rounds r ON r.competition_season_id=m.competition_season_id AND r.id=m.round_id
-JOIN core.provider_ids h ON h.entity_type='team' AND h.provider='openfootball'
-    AND h.provider_key='name:'||m.home_team_name AND h.is_current AND h.entity_id=m.home_team_id
-JOIN core.provider_ids a ON a.entity_type='team' AND a.provider='openfootball'
-    AND a.provider_key='name:'||m.away_team_name AND a.is_current AND a.entity_id=m.away_team_id
-WHERE m.id=ANY(%s) AND m.season_id=%s AND m.competition_season_id=%s
-  AND m.home_team_id<>m.away_team_id AND m.archive_key IS NULL AND m.computed_shootout IS NULL
-  AND NOT coalesce(m.date_unverified,false) AND NOT coalesce(m.decided_on_penalties,false)
-  AND NOT EXISTS (SELECT 1 FROM core.match_redirects WHERE match_id=m.id OR old_match_id=m.id)
-  AND NOT EXISTS (SELECT 1 FROM core.match_score_selections WHERE match_id=m.id)
-  AND NOT EXISTS (SELECT 1 FROM core.archive_match_attestations WHERE match_id=m.id AND season_id=m.season_id)
-  AND NOT EXISTS (SELECT 1 FROM core.team_side_corrections WHERE match_id=m.id)
-  AND NOT EXISTS (SELECT 1 FROM ops.family_provenance WHERE match_id=m.id AND family='summary')
-ORDER BY m.id FOR UPDATE OF m FOR SHARE OF h,a,r
-"""
+def _missing_regulation(key, old, row):
+    require(all(old[field] == row[field] for field in ("home_score_ht", "away_score_ht")), key)
+    pair = {field: row[field] for field in ("home_score_90", "away_score_90")}
+    if any(old[field] != value for field, value in pair.items()):
+        require(all(old[field] is None for field in pair), key)
+        return pair
 
 
 def replay(conn, year, rows, stored, digest, review):
-    """Under the collector's edition lock, validate all candidates before the first write."""
     edition, old_digest, name = stored
     require(old_digest in (review["native_digest"], digest) and name == f"Euro {year}", year)
-    before = snapshot.stored(conn, "openfootball", edition)
-    require(before.keys() == {key for key, _ in rows}, year)
-    changes, rounds = {}, {}
-    for key, row in rows:
-        if key not in review["matches"]:
-            continue
-        old = before[key]
-        require(old["keys"] == [["openfootball", key, True]] and old["source"] == "openfootball"
-                and old["status"] == "finished" and old["match_date"] == row["date"]
-                and old["home_team_name"] == row["home"] and old["away_team_name"] == row["away"]
-                and old["archive_position"] == row["position"] and old["match_number"] == row["number"]
-                and old["group_name"] == row["group"] and old["is_neutral"] == row["is_neutral"]
-                and all(old[side + part] == row[side + part] for side in ("home", "away")
-                        for part in ("_score", "_score_et", "_score_ht", "_penalty_score")), key)
-        pair = {field: row[field] for field in ("home_score_90", "away_score_90")}
-        if any(old[field] != value for field, value in pair.items()):
-            require(all(old[field] is None for field in pair), key)
-            changes[key] = pair
-        rounds[old["id"]] = row["round"]
-    if changes:
-        locked = conn.execute(_ELIGIBLE, (sorted(rounds), int(year) - 1, edition)).fetchall()
-        require(dict(locked) == rounds, year)
-        for key, pair in changes.items():
-            snapshot.write(conn, "openfootball", key, pair, before[key])
-    return len(changes)
+    return reviewed_cup_phases.apply(conn, edition, int(year) - 1, rows, review["matches"].keys(), _missing_regulation)

@@ -73,7 +73,7 @@ def _collect_observations(batch, family, unique):
         competition = row.get("provider_competition_id")
         if competition in scope.REMOVED or status not in MATCH_STATUSES:
             continue
-        item = dict(match_key=key, status="withdrawn", family=family, observed_at=at.isoformat())
+        item = dict(match_key=key, status="withdrawn", family=family)
         if cancelled := cancellation_day(row):
             item["match_date"] = cancelled.isoformat()
         if status == "finished":
@@ -92,15 +92,20 @@ def _collect_observations(batch, family, unique):
                             competition_key=competition, season_label=row.get("provider_season"), match_date=day.isoformat())
             else:
                 item = None
-        # A conflicting copy vetoes the entire key, regardless of input order.
-        unique[key] = item if key not in unique or unique[key] == item else None
+        # Two year feeds can cover the same fixture. Compare the facts
+        # without their receipt times. A conflict vetoes all later copies.
+        if key in unique:
+            previous, received = unique[key]
+            unique[key] = (item if previous == item else None, max(received, at))
+        else:
+            unique[key] = (item, at)
 
 
 def observations(batch, *following, family):
     unique = {}
     for part in (batch, *following):
         _collect_observations(part, family, unique)
-    return [item for item in unique.values() if item is not None]
+    return [dict(item, observed_at=at.isoformat()) for item, at in unique.values() if item is not None]
 
 
 def capture(conn, batch, *following, family):

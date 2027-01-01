@@ -166,6 +166,28 @@ class InternationalDecisions(unittest.TestCase):
                 self.save(AFCON, incoming)
             self.assertEqual(self.snapshot(), before)
 
+    def test_a_later_goals_file_must_not_move_the_winner_into_regulation(self):
+        from vega.sources import international_goals
+
+        self.apply(self.command("--dry-run"))
+        goal = dict(match=EXTRA, team="United States", minute="117", scorer="Winner", ownGoal="FALSE", penalty="FALSE")
+        other = dict(match=OTHER, team="Argentina", minute="40", scorer="Forward", ownGoal="FALSE", penalty="FALSE")
+
+        def publish(*goals):
+            with self.db.transaction():
+                self.x("SET LOCAL ROLE vega_collect")
+                return international_goals.run(self.db, {"status": 200, "body": {"goals": list(goals)}}, datetime.now(timezone.utc))
+
+        self.assertEqual(publish(goal), (1, 0))
+        for change in (dict(minute="17"), dict(team="Mexico")):
+            with self.subTest(change=change):
+                self.assertEqual(publish(dict(goal, **change), other), (int("minute" in change), 0))
+                self.assertEqual(self.x("""SELECT g.minute,g.side::text FROM core.international_goals g
+                                         JOIN core.matches m ON m.id=g.match_id
+                                         WHERE m.home_team_name='United States'""").fetchall(), [(117, "home")])
+        self.assertEqual(publish(dict(goal, scorer="Corrected name")), (1, 0))
+        self.assertEqual(self.command("--dry-run")["held"], {})
+
     def test_feed_replay_cannot_transfer_a_decision_or_restore_a_key_held_elsewhere(self):
         self.apply(self.command("--dry-run"))
         changes = (

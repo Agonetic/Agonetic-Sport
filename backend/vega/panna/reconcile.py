@@ -7477,6 +7477,7 @@ def _record_fixture_agg_pending_tx(
     canon_recent: list[tuple[int, int]],
     eds: list[int] | set[int],
     first_z_canon_wins_pairs: list[tuple[int, int, int]] | None = None,
+    league_copies: set[int] | None = None,
 ) -> None:
     """Persist durable pending fixture-merge aggregate transfers in ops.panna_sync_state inside Step B (Astra R5 P0-4 + PN-69)."""
     payload_dict: dict = {
@@ -7486,6 +7487,8 @@ def _record_fixture_agg_pending_tx(
     }
     if first_z_canon_wins_pairs:
         payload_dict["first_z_canon_wins"] = [[int(d), int(c), int(s)] for d, c, s in first_z_canon_wins_pairs]
+    if league_copies:
+        payload_dict["league_copies"] = [int(d) for d, _, _ in pairs if d in league_copies]
     payload = json.dumps(payload_dict, separators=(",", ":"))
     cur.execute(
         """INSERT INTO ops.panna_sync_state(release_tag, asset_name, status, checkpoint, updated_at)
@@ -7510,6 +7513,7 @@ def _drain_fixture_agg_pending(conn, agg_target, summary: dict) -> int:
 
     all_pairs: list[tuple[int, int, int]] = []
     all_canon_wins_raw: set[tuple[int, int, int]] = set()
+    league_copies: set[int] = set()
     all_canon_recent: set[tuple[int, int]] = set()
     all_eds: set[int] = set()
     asset_names: list[str] = []
@@ -7522,6 +7526,7 @@ def _drain_fixture_agg_pending(conn, agg_target, summary: dict) -> int:
             all_pairs.append((int(d), int(c), int(s)))
         for d, c, s in data.get("first_z_canon_wins", ()):
             all_canon_wins_raw.add((int(d), int(c), int(s)))
+        league_copies.update(data.get("league_copies", ()))
         for s, c in data.get("canon_recent", ()):
             all_canon_recent.add((int(s), int(c)))
         for e in data.get("eds", ()):
@@ -7580,13 +7585,26 @@ def _drain_fixture_agg_pending(conn, agg_target, summary: dict) -> int:
     agg_pks = _load_agg_table_pks(agg_target)
     all_chunks_ok = True
 
-    for pair_chunk in _agg_chunked(resolved_pairs, 200):
-        def _do_pair_chunk(chunk=pair_chunk):
+    # Redirects can already point at the final match even if both transfers
+    # are pending. Give a retained grade priority over its earlier copy.
+    parents = {(s, d): c for d, c, s in all_pairs}
+
+    def distance_to_keeper(pair):
+        source, _, season = pair
+        seen = set()
+        while (season, source) in parents and source not in seen:
+            seen.add(source)
+            source = parents[season, source]
+        return len(seen)
+
+    grade_pairs = sorted(resolved_pairs, key=distance_to_keeper)
+    for pair_chunk, grade_chunk in zip(_agg_chunked(resolved_pairs, 200), _agg_chunked(grade_pairs, 200), strict=True):
+        def _do_pair_chunk(chunk=pair_chunk, grades=grade_chunk):
             chunk_grade_conf: list[tuple[int, int, int, int]] = []
             chunk_rt_conf: list[tuple[int, int, str, int]] = []
             # P1-12b: Lock ALL affected (season_id, match_id) rows across the ENTIRE 200-pair chunk in ONE
             # deterministic PK-sorted query BEFORE mutating any pair (prevents cross-pair AB-BA deadlocks!).
-            all_sm_chunk = sorted({(sid, m) for d_mid, c_mid, sid in chunk for m in (d_mid, c_mid)})
+            all_sm_chunk = sorted({(sid, m) for d_mid, c_mid, sid in grades for m in (d_mid, c_mid)})
             if all_sm_chunk and "player_match_grades" in agg_existing_tables:
                 agg_target.execute(
                     """SELECT season_id, match_id, player_id
@@ -7606,7 +7624,7 @@ def _drain_fixture_agg_pending(conn, agg_target, summary: dict) -> int:
                        FOR UPDATE""",
                     (all_mids_chunk,),
                 )
-            for d_mid, c_mid, sid in chunk:
+            for d_mid, c_mid, sid in grades:
                 if "player_match_grades" in agg_existing_tables:
                     canon_fz_wins = (d_mid, c_mid, sid) in resolved_canon_wins
                     if canon_fz_wins:
@@ -7670,6 +7688,7 @@ def _drain_fixture_agg_pending(conn, agg_target, summary: dict) -> int:
                         (sid, d_mid),
                     ).fetchall():
                         chunk_grade_conf.append((sid, d_mid, c_mid, int(rem_pid)))
+            for d_mid, c_mid, sid in chunk:
                 if "round_teams" in agg_existing_tables:
                     agg_target.execute(
                         """UPDATE agg.round_teams d
@@ -7814,6 +7833,12 @@ def _drain_fixture_agg_pending(conn, agg_target, summary: dict) -> int:
 
     # Clear drained journals, record durable reviews for any late Step C conflicts, & re-queue existing editions atomically
     with conn.transaction():
+        if league_copies:
+            from .fixture_doubles import leave_unnamed_players
+
+            for gone, stays, season in resolved_pairs:
+                if gone in league_copies:
+                    leave_unnamed_players(conn, agg_target, gone, stays, season, original_keeper=parents[season, gone])
         for sid, d_mid, c_mid, rem_pid in late_grade_conflicts:
             record_review(
                 conn,
@@ -8590,6 +8615,7 @@ def _execute_match_merges(
     allow_loser_forecasts: bool = False,
     require_opta_to_pitchapi: bool = False,
     recheck_league=None,
+    league_copies: set[int] | None = None,
 ) -> int:
     """Execute atomic, zero-loss match merge:
     Step B (conn, SINGLE atomic tx): sorted fixture_ed locks -> FOR UPDATE parent matches -> recheck protected/scores/rounds,
@@ -10372,6 +10398,7 @@ def _execute_match_merges(
                     canon_recent=sorted(set(live_canon_recent)),
                     eds=sorted(local_touched_eds),
                     first_z_canon_wins_pairs=committed_canon_wins,
+                    league_copies=league_copies,
                 )
                 from .ownership import _bump_invalidation_tx
 

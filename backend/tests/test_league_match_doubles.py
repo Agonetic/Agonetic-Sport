@@ -1676,6 +1676,68 @@ class TwoSources(Base):
         self.assertEqual(self.one("SELECT first_z FROM agg.player_match_grades WHERE match_id=%s AND player_id=%s",
                                   ours, shared[0]), 1.5)
 
+    def test_retry_finishes_grades_and_closes_the_exact_review(self):
+        ours, theirs, shared = self.final_with_grades()
+        with patch("vega.panna.fixture_doubles.leave_unnamed_players", side_effect=psycopg.errors.LockNotAvailable):
+            done = self.settle()
+        self.assertEqual((done["status"], done["merged"]), ("incomplete", 1))
+        self.assertGone(theirs, ours)
+        self.assertEqual(self.one("SELECT count(*) FROM agg.player_match_grades WHERE match_id=%s", ours), 2)
+        self.assertEqual(self.one("SELECT status FROM ops.identity_review WHERE provider_key='op_final'"), "pending")
+        self.assertEqual(len(self.pending_transfers()), 1)
+        for _ in range(2):
+            done = self.settle()
+            self.assertEqual((done["status"], done["merged"]), ("ok", 0))
+            self.assertEqual(self.x("SELECT match_id, player_id, first_z FROM agg.player_match_grades").fetchall(),
+                             [(ours, shared[0], 1.5)])
+            self.assertEqual(self.x("SELECT status, resolved_entity_id FROM ops.identity_review WHERE provider_key='op_final'").fetchone(),
+                             ("linked", ours))
+            self.assertEqual(self.pending_transfers(), [])
+
+    def pending_chain(self, first, middle, final, league_copy=False):
+        from vega.panna.reconcile import _record_fixture_agg_pending_tx
+
+        # The redirects were flattened at the second commit. The journals
+        # still identify the first survivor of the match.
+        self.x("INSERT INTO core.match_redirects(old_match_id, match_id) VALUES (%s,%s),(%s,%s)",
+               first, final, middle, final)
+        for old, kept in ((first, middle), (middle, final)):
+            pairs = [(old, kept, SEASON)]
+            _record_fixture_agg_pending_tx(self.db, f"fixture_merge_{old}_{old}_1", pairs=pairs,
+                                           canon_recent=[], eds=[self.edition], first_z_canon_wins_pairs=pairs,
+                                           league_copies={first} if league_copy and old == first else None)
+
+    def test_a_repeated_redirect_closes_only_the_review_for_the_original_pair(self):
+        final = self.match(self.edition, self.home, self.away, date(SEASON, 12, 1))
+        self.pending_chain(101, 102, final, league_copy=True)
+        for key, candidate in (("original", 102), ("unrelated", final)):
+            self.x("""INSERT INTO ops.identity_review(entity_type, provider, provider_key, provider_name, candidate_entity_ids, reason, status)
+                      VALUES ('match', 'opta', %s, 'Duplicate', %s, 'CROSS_PROVIDER_DUPLICATE_MATCH', 'pending')""",
+                   key, [101, candidate])
+        self.assertEqual(self.settle()["status"], "ok")
+        self.assertEqual(self.x("""SELECT provider_key, status, resolved_entity_id FROM ops.identity_review
+                                   WHERE provider_key IN ('original', 'unrelated') ORDER BY 1""").fetchall(),
+                         [("original", "linked", final), ("unrelated", "pending", None)])
+
+    def test_a_pending_chain_keeps_the_nearest_survivors_grade(self):
+        player, = self.players("Same player")
+        run = self.one("INSERT INTO agg.power_runs(kind, season_id, method_version) VALUES ('elo', %s, 'test') RETURNING id", SEASON)
+        expected = {}
+        for i, (first, middle, existing) in enumerate(((101, 102, None), (202, 201, None), (301, 302, 1.75))):
+            final = self.match(self.edition, self.home, self.away, date(SEASON, 12, 1 + 7*i))
+            expected[final] = 2.4 if existing is None else existing
+            self.pending_chain(first, middle, final)
+            for match, z in ((first, 1.3), (middle, 2.4), (final, existing)):
+                if z is not None:
+                    self.x("""INSERT INTO agg.player_match_grades(season_id, match_id, player_id, award_season, z, first_z, role, minutes, run_id)
+                              VALUES (%s, %s, %s, %s, %s, %s, 'ST', 90, %s)""", SEASON, match, player, SEASON, z, z, run)
+        self.assertEqual(len(self.pending_transfers()), 6)
+        for _ in range(2):
+            self.assertEqual(self.settle()["status"], "ok")
+            grades = {mid: round(z, 2) for mid, z in self.x("SELECT match_id, first_z FROM agg.player_match_grades")}
+            self.assertEqual(grades, expected)
+            self.assertEqual(self.pending_transfers(), [])
+
     def test_an_opta_detail_cannot_place_a_starter_on_the_opposing_team(self):
         ours, theirs = self.final()
         player, = self.players("Paulinho")

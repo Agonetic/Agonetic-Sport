@@ -269,25 +269,22 @@ def _merge(conn, calc, pairs):
     _, logs, elevens = _copy_loser_forecasts_prelock(calc, [p[:3] for p in played], core_conn=conn)
     try:
         _execute_match_merges(conn, calc, planned, halves, touched, set(), set(), summary,
-                              allow_loser_forecasts=True, recheck_league=recheck)
+                              allow_loser_forecasts=True, recheck_league=recheck, league_copies={p[0] for p in played})
     finally:
         _rollback_unmerged_copied_forecasts(calc, logs, elevens, core_conn=conn)
     left = {i for (i,) in conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s)", ([p[0] for p in planned],)).fetchall()}
-    for gone, stays, season, *_ in played:
-        if gone in left:
-            continue
-        leave_unnamed_players(conn, calc, gone, stays, season)
     return left, summary.get("status") == "incomplete"
 
 
-def leave_unnamed_players(conn, calc, gone, stays, season):
+def leave_unnamed_players(conn, calc, gone, stays, season, *, original_keeper=None):
     """After two rows of a match played became one. A player only one source names has no figures here: his grade was the other row's."""
     calc.execute("""DELETE FROM agg.player_match_grades g WHERE g.season_id = %s AND g.match_id = %s
                       AND EXISTS (SELECT 1 FROM core.player_match_stats s WHERE s.season_id = g.season_id AND s.match_id = g.match_id)
                       AND NOT EXISTS (SELECT 1 FROM core.player_match_stats s WHERE s.season_id = g.season_id AND s.match_id = g.match_id AND s.player_id = g.player_id)""",
                  (season, stays))
     with conn.transaction():
-        _close_identity_reviews(conn, entity_type="match", reason="CROSS_PROVIDER_DUPLICATE_MATCH", resolved_entity_id=stays, exact_candidate_pair=[gone, stays])
+        _close_identity_reviews(conn, entity_type="match", reason="CROSS_PROVIDER_DUPLICATE_MATCH",
+                                resolved_entity_id=stays, exact_candidate_pair=[gone, original_keeper if original_keeper is not None else stays])
 
 
 def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):

@@ -20,6 +20,7 @@ import { MATCH_ID } from "./pass.mjs";
 
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const CUSTOMER_ID = /^cus_[A-Za-z0-9]{1,64}$/;
+const isEdition = ({ edition }) => typeof edition === "string" && /^[a-f0-9]{64}$/.test(edition);
 const DATE_OID = 1082;
 // A calendar date stays the text PostgreSQL sends (as in backend/api/src/db.mjs).
 const types = { getTypeParser: (oid, format) => (oid === DATE_OID ? (value) => value : pg.types.getTypeParser(oid, format)) };
@@ -60,6 +61,12 @@ const COMMANDS = {
   recordWithdrawalAmount: { required: ["customerId", "subscriptionId", "currency", "paid", "due"], optional: ["refused"] },
   getCustomer: { required: [], optional: [] },
   saveCustomer: { required: ["customerId"], optional: [] },
+  keepTerms: {
+    required: ["edition", "lines"], optional: [], keyed: true,
+    isValid: (c) => isEdition(c) && Array.isArray(c.lines) && c.lines.length >= 5 &&
+      c.lines.every((line) => typeof line?.heading === "boolean" && typeof line.text === "string" && Object.keys(line).length === 2),
+  },
+  getTerms: { required: ["edition"], optional: [], keyed: true, isValid: isEdition },
   recordSubscription: { required: ["customerId", "subscription"], optional: [] },
   ...ASSISTANT_COMMANDS,
   ...CONVERSATION_COMMANDS,
@@ -312,6 +319,16 @@ export function createStore({ pool, hooks = {}, limits = null }) {
   }
 
   const run = {
+    keepTerms: (_, { edition, lines }) =>
+      withRetry(async (client) => {
+        await client.query("INSERT INTO account.sale_terms (edition, lines) VALUES ($1, $2::jsonb) ON CONFLICT (edition) DO NOTHING", [edition, JSON.stringify(lines)]);
+        return { ok: true };
+      }),
+    getTerms: (_, { edition }) =>
+      withRetry(async (client) => {
+        const { rows } = await client.query("SELECT lines FROM account.sale_terms WHERE edition = $1", [edition]);
+        return { ok: true, value: rows[0]?.lines ?? null };
+      }),
     ...assistantCommands({ transaction, withRetry, refuse, Refusal }),
     ...conversationCommands({ transaction, Refusal, ...(limits && { limits }) }),
     ...alertCommands({ transaction, withRetry, Refusal }),

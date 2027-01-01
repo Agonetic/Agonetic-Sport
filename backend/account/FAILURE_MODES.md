@@ -386,8 +386,8 @@ test mode (`DEPLOYMENT.md`, section 7).
 | M1, M2 | An e-mail sent twice, or never. | Each is stamped on the subscription; one that failed goes with the daily run (08:00 UTC). It never stops a plan from opening. |
 | M3 | A reminder the law asks for is missed, or goes to somebody who left. | Trial 3 days before, year 35 days before, month every half year. |
 | M4 | A text missing in a language. | Checked for the 8. |
-| M5 | The confirmation only links to the terms: a page that can change is not a durable medium (CJEU, C-49/11). | The e-mail carries their whole text, of the version accepted, read on the site when it is sent. |
-| M6 | The site does not give the terms, or its page changed shape. | The confirmation waits for the next daily runs, with an alert in the log; after two days it goes with their address alone. |
+| M5 | A page can change before delivery, and a link alone is not a durable medium (CJEU, C-49/11). | Checkout saves the public text in `account.sale_terms` and records its edition on the subscription. Confirmations and retries carry that text in full. An order predating the archive has only its regional address, so retries use the first available copy. |
+| M6 | Checkout could not read the page, or the edition is unavailable. | If the archive is unavailable, the page can supply only an exact match to the recorded edition. Without a verified copy, the confirmation waits for the next daily runs with an alert in the log. After two days it goes with the address alone. |
 | M7, M8 | A change of plan, made or planned, or a cancellation taken back, is not told. | One e-mail each. A subscription sold before these mails existed is noted in silence. |
 | M9 | A payment is refused and nobody says so. | One e-mail per period, and one when Stripe gives up. None when the person had cancelled. |
 | M10 | The reminder names the price of today when a change is planned. | It names the plan and the price it renews into. |

@@ -1,6 +1,6 @@
-import type { HTMLAttributes } from 'react';
+import type { ImgHTMLAttributes } from 'react';
 
-type StatarenaLogoProps = HTMLAttributes<HTMLImageElement> & {
+type StatarenaLogoProps = ImgHTMLAttributes<HTMLImageElement> & {
   layout?: 'symbol' | 'wordmark' | 'horizontal' | 'stacked';
   appearance?: 'color' | 'inverse' | 'navy' | 'white';
 };

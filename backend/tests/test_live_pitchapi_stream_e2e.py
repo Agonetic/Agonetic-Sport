@@ -530,8 +530,7 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
 
     # --- fixtures -------------------------------------------------------------------------------------------------
 
-    def _seed(self, matches):
-        """matches: (core id, PitchAPI key, kickoff, core status)."""
+    def _reset_matches(self):
         from vega.store import Store
 
         x = self.db.execute
@@ -539,6 +538,11 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         x("TRUNCATE core.match_events, core.match_coverage, core.matches, core.provider_ids, core.players, core.teams, core.competition_seasons, core.competitions RESTART IDENTITY CASCADE")
         with self.db.transaction():
             Store(self.db).season("2026/2027")
+
+    def _seed(self, matches):
+        """matches: (core id, PitchAPI key, kickoff, core status)."""
+        self._reset_matches()
+        x = self.db.execute
         x("INSERT INTO core.competitions(id, name) VALUES (1, 'Ligue 1')")
         x("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current) VALUES (1, 1, 2026, '2026/2027', true)")
         x("INSERT INTO core.teams(id, name) VALUES (1, 'Home Club'), (2, 'Away Club')")
@@ -549,10 +553,14 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
              ('team','pitchapi','t_stra01',2,true),
              ('player','pitchapi','p_strk01',7,true)""")
         for match_id, key, kickoff, status in matches:
-            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, match_date, kickoff_at, is_neutral)
-                 VALUES (%s, 1, 2026, 'pitchapi', %s, 1, 2, %s, %s, false)""", (match_id, status, kickoff.date(), kickoff))
-            x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('match','pitchapi',%s,%s,true)", (key, match_id))
-            x("INSERT INTO core.match_coverage(season_id, match_id) VALUES (2026, %s)", (match_id,))
+            self._insert_match(match_id, 1, key, kickoff, status)
+
+    def _insert_match(self, match_id, competition_season_id, key, kickoff, status):
+        x = self.db.execute
+        x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, match_date, kickoff_at, is_neutral)
+                 VALUES (%s, %s, 2026, 'pitchapi', %s, 1, 2, %s, %s, false)""", (match_id, competition_season_id, status, kickoff.date(), kickoff))
+        x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('match','pitchapi',%s,%s,true)", (key, match_id))
+        x("INSERT INTO core.match_coverage(season_id, match_id) VALUES (2026, %s)", (match_id,))
 
     def _rig(self, *, clock, stream_mode=None, max_streams=None, read_timeout=None, daily_budget=1000, max_rpm=50, store=None):
         from vega.live.ingestor import Ingestor
@@ -583,6 +591,13 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
 
         ing._on_stream_snapshot = counted
         return SimpleNamespace(srv=srv, store=store, pub=pub, logs=logs, adapter=adapter, ing=ing, calls=calls)
+
+    def _in_play(self, match_id, key, *, minutes, stream_mode=None):
+        base = _utc()
+        clock = {"now": base}
+        self._seed([(match_id, key, base - timedelta(minutes=minutes), "in_play")])
+        rig = self._rig(clock=lambda: clock["now"], stream_mode=stream_mode)
+        return base, clock, rig
 
     def _pump(self, rig, until, timeout=5.0):
         deadline = time.monotonic() + timeout
@@ -976,7 +991,7 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
             now["t"] = base + timedelta(seconds=t)
             rig.ing.step()
         self.assertEqual(rig.srv.count(stream=True), 1, "no further stream probe while streams are unsupported")
-        self.assertEqual(rig.srv.count(stream=False), 2 + 3 * 3, "REST keeps the configured 15 s cadence")
+        self.assertEqual(rig.srv.count(stream=False), 2 + 3 * 3, "REST polls all three matches at each step")
         self.assertTrue(any("outcome=stream_unsupported" in l for l in rig.logs))
         self.assertFalse(any("outcome=plan_upgrade_required scope=global" in l for l in rig.logs))
 
@@ -1256,101 +1271,83 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         finally:
             release.set()
             send_late.set()
-            rig.adapter.close()
 
     def test_generic_rate_limit_applies_to_both_live_routes(self):
-        base, key = _utc(), "m_rpm001"
-        clock = {"now": base}
-        self._seed([(72, key, base - timedelta(minutes=10), "in_play")])
-        rig = self._rig(clock=lambda: clock["now"])
-        try:
-            rig.srv.add(key, ("refuse", 429, "RATE_LIMIT_EXCEEDED", {"Retry-After": "240"}))
-            rig.srv.rest[key] = lambda _: _doc(key, fetched_at=clock["now"])
+        key = "m_rpm001"
+        base, clock, rig = self._in_play(72, key, minutes=10)
+        rig.srv.add(key, ("refuse", 429, "RATE_LIMIT_EXCEEDED", {"Retry-After": "240"}))
+        rig.srv.rest[key] = lambda _: _doc(key, fetched_at=clock["now"])
+        rig.ing.step()
+        self.assertTrue(self._pump(rig, lambda: rig.srv.count(stream=True) and not rig.adapter._streams))
+        for seconds in (16, 95, 150, 239):
+            clock["now"] = base + timedelta(seconds=seconds)
             rig.ing.step()
-            self.assertTrue(self._pump(rig, lambda: rig.srv.count(stream=True) and not rig.adapter._streams))
-            for seconds in (16, 95, 150, 239):
-                clock["now"] = base + timedelta(seconds=seconds)
-                rig.ing.step()
-            self.assertEqual(rig.srv.count(stream=True), 1)
-            self.assertEqual(rig.srv.count(stream=False), 0)
-            self.assertGreaterEqual(rig.store.get_quota_account()["provider_paused_until"],
-                                    (base + timedelta(seconds=240)).timestamp())
-            # Even if the next stream probe would also be refused, resume the match over REST first.
-            rig.srv.add(key, ("refuse", 429, "RATE_LIMIT_EXCEEDED", {"Retry-After": "240"}))
-            for seconds in (240, 260):
-                clock["now"] = base + timedelta(seconds=seconds)
-                rig.store.touch_detail_view(key, now=clock["now"].timestamp())
-                rig.ing.step()
-            self.assertEqual(rig.srv.count(stream=True), 1)
-            self.assertEqual(rig.srv.count(stream=False), 2)
-            clock["now"] = base + timedelta(seconds=300)
-            rig.ing.step()
-            self.assertTrue(self._pump(rig, lambda: rig.srv.count(stream=True) == 2 and not rig.adapter._streams))
-            self.assertGreaterEqual(rig.adapter._stream_embargo_until, base + timedelta(seconds=660))
-            for seconds in (540, 570, 600, 630):
-                clock["now"] = base + timedelta(seconds=seconds)
-                rig.store.touch_detail_view(key, now=clock["now"].timestamp())
-                rig.ing.step()
-            self.assertEqual(rig.srv.count(stream=True), 2, "the second recovery must outlast the first 60 s")
-            self.assertGreaterEqual(rig.srv.count(stream=False), 5)
-        finally:
-            rig.adapter.close()
-
-    def test_quiet_stream_uses_real_confirmations_across_a_delayed_match(self):
-        base, key = _utc(), "m_gap001"
-        clock = {"now": base}
-        self._seed([(72, key, base - timedelta(hours=2, minutes=28), "in_play")])
-        rig = self._rig(clock=lambda: clock["now"])
-        try:
-            rig.srv.add(key, lambda wire: (wire.frame({"data": _doc(key, minute=51, fetched_at=base)}),
-                                           wire.hold(seconds=15, keepalive_every=0.1)))
-            # The same capture stays live even when the clock is stopped for a weather delay.
-            rig.srv.rest[key] = lambda _: _doc(key, minute=51, fetched_at=base)
-            rig.ing.step()
-            self.assertTrue(self._pump(rig, lambda: self._state(rig, key).get("minute") == 51))
-            for elapsed in range(60, 34 * 60 + 1, 60):
-                clock["now"] = base + timedelta(seconds=elapsed)
-                rig.ing.step()
-            state = self._state(rig, key)
-            self.assertEqual(rig.srv.count(stream=True), 1)
-            self.assertEqual(rig.srv.count(stream=False), 17)
-            self.assertEqual(state["status"], "in_play")
-            self.assertEqual(state["last_live_contact_at"], _iso(clock["now"]))
-            self.assertEqual(state["last_fresh_at"], _iso(base))
-        finally:
-            rig.adapter.close()
-
-    def test_rest_goal_missing_from_the_push_restarts_fast_polling(self):
-        base, key = _utc(), "m_gap003"
-        clock = {"now": base}
-        score = {"home": 1}
-        self._seed([(72, key, base - timedelta(minutes=45), "in_play")])
-        rig = self._rig(clock=lambda: clock["now"])
-        try:
-            rig.srv.add(key, lambda wire: (wire.frame({"data": _doc(key, fetched_at=base)}),
-                                           wire.hold(seconds=10, keepalive_every=0.1)))
-            rig.srv.rest[key] = lambda _: _doc(key, home=score["home"], fetched_at=clock["now"])
-            rig.ing.step()
-            self.assertTrue(self._pump(rig, lambda: self._state(rig, key).get("last_fresh_at")))
-            clock["now"] += timedelta(seconds=120)
+        self.assertEqual(rig.srv.count(stream=True), 1)
+        self.assertEqual(rig.srv.count(stream=False), 0)
+        self.assertGreaterEqual(rig.store.get_quota_account()["provider_paused_until"],
+                                (base + timedelta(seconds=240)).timestamp())
+        # Even if the next stream probe would also be refused, resume the match over REST first.
+        rig.srv.add(key, ("refuse", 429, "RATE_LIMIT_EXCEEDED", {"Retry-After": "240"}))
+        for seconds in (240, 260):
+            clock["now"] = base + timedelta(seconds=seconds)
             rig.store.touch_detail_view(key, now=clock["now"].timestamp())
             rig.ing.step()
-            self.assertEqual(self._state(rig, key)["home_score"], 1)
-            self.assertIn(key, rig.adapter._streams)
-            score["home"] = 2
-            clock["now"] += timedelta(seconds=10)
+        self.assertEqual(rig.srv.count(stream=True), 1)
+        self.assertEqual(rig.srv.count(stream=False), 2)
+        clock["now"] = base + timedelta(seconds=300)
+        rig.ing.step()
+        self.assertTrue(self._pump(rig, lambda: rig.srv.count(stream=True) == 2 and not rig.adapter._streams))
+        self.assertGreaterEqual(rig.adapter._stream_embargo_until, base + timedelta(seconds=660))
+        for seconds in (540, 570, 600, 630):
+            clock["now"] = base + timedelta(seconds=seconds)
+            rig.store.touch_detail_view(key, now=clock["now"].timestamp())
             rig.ing.step()
-            self.assertEqual(self._state(rig, key)["home_score"], 2)
-            self.assertNotIn(key, rig.adapter._streams)
-            self.assertEqual((rig.srv.count(stream=True), rig.srv.count(stream=False)), (1, 2))
-        finally:
-            rig.adapter.close()
+        self.assertEqual(rig.srv.count(stream=True), 2, "the second recovery must outlast the first 60 s")
+        self.assertGreaterEqual(rig.srv.count(stream=False), 5)
+
+    def test_quiet_stream_uses_real_confirmations_across_a_delayed_match(self):
+        key = "m_gap001"
+        base, clock, rig = self._in_play(72, key, minutes=148)
+        rig.srv.add(key, lambda wire: (wire.frame({"data": _doc(key, minute=51, fetched_at=base)}),
+                                       wire.hold(seconds=15, keepalive_every=0.1)))
+        # The same capture stays live even when the clock is stopped for a weather delay.
+        rig.srv.rest[key] = lambda _: _doc(key, minute=51, fetched_at=base)
+        rig.ing.step()
+        self.assertTrue(self._pump(rig, lambda: self._state(rig, key).get("minute") == 51))
+        for elapsed in range(60, 34 * 60 + 1, 60):
+            clock["now"] = base + timedelta(seconds=elapsed)
+            rig.ing.step()
+        state = self._state(rig, key)
+        self.assertEqual(rig.srv.count(stream=True), 1)
+        self.assertEqual(rig.srv.count(stream=False), 17)
+        self.assertEqual(state["status"], "in_play")
+        self.assertEqual(state["last_live_contact_at"], _iso(clock["now"]))
+        self.assertEqual(state["last_fresh_at"], _iso(base))
+
+    def test_rest_goal_missing_from_the_push_restarts_fast_polling(self):
+        key = "m_gap003"
+        base, clock, rig = self._in_play(72, key, minutes=45)
+        score = {"home": 1}
+        rig.srv.add(key, lambda wire: (wire.frame({"data": _doc(key, fetched_at=base)}),
+                                       wire.hold(seconds=10, keepalive_every=0.1)))
+        rig.srv.rest[key] = lambda _: _doc(key, home=score["home"], fetched_at=clock["now"])
+        rig.ing.step()
+        self.assertTrue(self._pump(rig, lambda: self._state(rig, key).get("last_fresh_at")))
+        clock["now"] += timedelta(seconds=120)
+        rig.store.touch_detail_view(key, now=clock["now"].timestamp())
+        rig.ing.step()
+        self.assertEqual(self._state(rig, key)["home_score"], 1)
+        self.assertIn(key, rig.adapter._streams)
+        score["home"] = 2
+        clock["now"] += timedelta(seconds=10)
+        rig.ing.step()
+        self.assertEqual(self._state(rig, key)["home_score"], 2)
+        self.assertNotIn(key, rig.adapter._streams)
+        self.assertEqual((rig.srv.count(stream=True), rig.srv.count(stream=False)), (1, 2))
 
     def test_identical_rest_document_confirms_a_card_removal_without_demoting_push(self):
-        base, key = _utc(), "m_gap005"
-        clock = {"now": base}
-        self._seed([(72, key, base - timedelta(minutes=45), "in_play")])
-        rig = self._rig(clock=lambda: clock["now"])
+        key = "m_gap005"
+        base, clock, rig = self._in_play(72, key, minutes=45)
         correct = threading.Event()
         goal = _goal(20)
         card = {"type": "yellow_card", "minute": 43, "team_id": "t_stra01", "player": {"name": "Away Defender"}}
@@ -1379,7 +1376,6 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
             self.assertEqual((rig.srv.count(stream=True), rig.srv.count(stream=False)), (1, 1))
         finally:
             correct.set()
-            rig.adapter.close()
 
     def test_push_catching_up_before_next_poll_keeps_its_socket(self):
         self._check_catch_up(push_offset=120)
@@ -1388,10 +1384,8 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         self._check_catch_up(push_offset=119)
 
     def _check_catch_up(self, push_offset):
-        base, key = _utc(), "m_gap006"
-        clock = {"now": base}
-        self._seed([(72, key, base - timedelta(minutes=45), "in_play")])
-        rig = self._rig(clock=lambda: clock["now"])
+        key = "m_gap006"
+        base, clock, rig = self._in_play(72, key, minutes=45)
         catch_up = threading.Event()
 
         def feed(wire):
@@ -1419,13 +1413,10 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
             self.assertEqual(self._state(rig, key)["last_fetched_at"], _iso(base + timedelta(seconds=120)))
         finally:
             catch_up.set()
-            rig.adapter.close()
 
     def test_newer_sse_waiting_at_confirmation_keeps_the_socket_and_score(self):
-        base, key = _utc(), "m_gap004"
-        clock = {"now": base}
-        self._seed([(72, key, base - timedelta(minutes=45), "in_play")])
-        rig = self._rig(clock=lambda: clock["now"])
+        key = "m_gap004"
+        base, clock, rig = self._in_play(72, key, minutes=45)
         emit, queued, delivering_rest = threading.Event(), threading.Event(), threading.Event()
         post, service, deliver = rig.adapter._mailbox.frame, rig.ing._poll_input, rig.ing._on_rest_result
 
@@ -1466,13 +1457,10 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
             self.assertIn(key, rig.adapter._streams)
         finally:
             emit.set()
-            rig.adapter.close()
 
     def test_late_quiet_confirmation_cannot_reopen_a_finished_match(self):
-        base, key = _utc(), "m_gap002"
-        clock = {"now": base}
-        self._seed([(72, key, base - timedelta(minutes=45), "in_play")])
-        rig = self._rig(clock=lambda: clock["now"])
+        key = "m_gap002"
+        base, clock, rig = self._in_play(72, key, minutes=45)
         finish = threading.Event()
 
         def feed(wire):
@@ -1502,18 +1490,14 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
             self.assertEqual((state["home_score"], state["status"]), (2, "finished"))
         finally:
             finish.set()
-            rig.adapter.close()
 
     def test_stream_notice_during_poll_batch_skips_the_next_idle(self):
         rig = self._rig(clock=_utc)
-        try:
-            with patch.object(rig.ing, "_service_streams", return_value=True):
-                self.assertTrue(rig.ing._poll_input())
-            with patch.object(rig.ing, "_service_streams", return_value=False):
-                self.assertTrue(rig.ing.idle(0.01))
-                self.assertFalse(rig.ing.idle(0.01))
-        finally:
-            rig.adapter.close()
+        with patch.object(rig.ing, "_service_streams", return_value=True):
+            self.assertTrue(rig.ing._poll_input())
+        with patch.object(rig.ing, "_service_streams", return_value=False):
+            self.assertTrue(rig.ing.idle(0.01))
+            self.assertFalse(rig.ing.idle(0.01))
 
     def test_once_reads_the_match_before_exiting(self):
         import psycopg
@@ -1550,15 +1534,12 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
             time.sleep(0.25)
             publish(match, messages)
 
-        try:
-            rig.pub.publish = slow_publish
-            rig.srv.rest[key] = lambda _: _doc(key, home=1, events=[_goal(15)], fetched_at=base)
-            rig.ing.step()
-            line = next(line for line in rig.logs if "outcome=applied" in line)
-            stamp = re.search(r"committed_at=(\S+)", line).group(1)
-            self.assertLessEqual(datetime.fromisoformat(stamp.replace("Z", "+00:00")), started[0])
-        finally:
-            rig.adapter.close()
+        rig.pub.publish = slow_publish
+        rig.srv.rest[key] = lambda _: _doc(key, home=1, events=[_goal(15)], fetched_at=base)
+        rig.ing.step()
+        line = next(line for line in rig.logs if "outcome=applied" in line)
+        stamp = re.search(r"committed_at=(\S+)", line).group(1)
+        self.assertLessEqual(datetime.fromisoformat(stamp.replace("Z", "+00:00")), started[0])
 
     def test_http_401_without_a_recognized_envelope_ends_collection(self):
         from vega.live.pitchapi_adapter import AuthFailedError
@@ -1630,10 +1611,8 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         from botocore.stub import Stubber
         from vega.live.store import DynamoStore
 
-        base, key = _utc(), "m_rew001"
-        clock = {"now": base}
-        self._seed([(101, key, base - timedelta(minutes=20), "in_play")])
-        rig = self._rig(clock=lambda: clock["now"])
+        key = "m_rew001"
+        base, clock, rig = self._in_play(101, key, minutes=20)
         push_rev3 = threading.Event()
         push_goal = threading.Event()
 
@@ -1708,13 +1687,10 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         finally:
             push_rev3.set()
             push_goal.set()
-            rig.adapter.close()
 
     def test_PL38_P1_2_staged_write_generation_sync_preserves_stream_and_next_goal(self):
-        base, key = _utc(), "m_stg100"
-        clock = {"now": base}
-        self._seed([(102, key, base - timedelta(minutes=25), "in_play")])
-        rig = self._rig(clock=lambda: clock["now"])
+        key = "m_stg100"
+        base, clock, rig = self._in_play(102, key, minutes=25)
         push_goal = threading.Event()
         # 100 events trigger multi-chunk staged write (generation bumps G -> G+1).
         bulk_events = [
@@ -1757,7 +1733,6 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
             self.assertNotIn(drop_key, rig.adapter._match_last_poll, "P1-2: dropped frame must not set _match_last_poll")
         finally:
             push_goal.set()
-            rig.adapter.close()
 
     def test_PL39_P1_3_mailbox_watchdog_arbitration_never_discards_queued_goal_or_opened(self):
         from vega.live.model import Fixture
@@ -1818,10 +1793,8 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
             adapter.close()
 
     def test_PL40_P1_4_stale_and_duplicate_sse_frames_do_not_suppress_quiet_rest_confirm(self):
-        base, key = _utc(), "m_stl004"
-        clock = {"now": base}
-        self._seed([(104, key, base - timedelta(minutes=30), "in_play")])
-        rig = self._rig(clock=lambda: clock["now"])
+        key = "m_stl004"
+        base, clock, rig = self._in_play(104, key, minutes=30)
         send_stale = threading.Event()
         send_dup = threading.Event()
 
@@ -1869,15 +1842,12 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         finally:
             send_stale.set()
             send_dup.set()
-            rig.adapter.close()
 
     def test_PL41_P1_5_query_canceled_frame1_keeps_lease_renewed_and_quiet_confirm_anchored(self):
         import psycopg
 
-        base, key = _utc(), "m_qcn005"
-        clock = {"now": base}
-        self._seed([(105, key, base - timedelta(minutes=20), "in_play")])
-        rig = self._rig(clock=lambda: clock["now"])
+        key = "m_qcn005"
+        base, clock, rig = self._in_play(105, key, minutes=20)
         rig.srv.add(key, lambda wire: (
             wire.frame({"data": _doc(key, home=0, minute=20, fetched_at=base)}),
             wire.hold(seconds=10, keepalive_every=0.1),
@@ -1895,28 +1865,25 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
 
         rig.adapter._team_cache.clear()
         rig.adapter._resolve_team = flaky_resolve
-        try:
-            rig.ing.step()
-            self.assertTrue(self._pump(rig, lambda: key in rig.adapter._streams and rig.adapter._streams[key].frames == 1))
-            slot = rig.adapter._streams[key]
-            self.assertEqual(slot.applied, 0)
-            self.assertEqual(slot.last_lease_check_at, slot.opened_at, "P1-5: last_lease_check_at must initialize at opened_at")
-            # At T+35s (and T+70s): on_lease_check MUST renew the per-match lease so it NEVER expires at 60s!
-            lease_before = rig.store.get_state(key)["lease_until"]
-            clock["now"] = base + timedelta(seconds=35)
-            rig.ing._service_streams(clock["now"])
-            lease_after = rig.store.get_state(key)["lease_until"]
-            self.assertGreater(lease_after, lease_before, "P1-5: lease must renew even when Frame #1 hit QueryCanceled")
-            # Quiet REST confirmation MUST be anchored to opened_at (not None!) and fire at T+120s.
-            due = rig.adapter.next_poll_at(self._state(rig, key), clock["now"])
-            self.assertIsNotNone(due, "P1-5: quiet confirmation must be anchored to opened_at")
-            self.assertEqual(due, base + timedelta(seconds=120))
-            clock["now"] = base + timedelta(seconds=120)
-            rig.ing.step()
-            self.assertEqual(rig.srv.count(stream=False, mid=key), 1)
-            self.assertEqual(self._state(rig, key)["home_score"], 1)
-        finally:
-            rig.adapter.close()
+        rig.ing.step()
+        self.assertTrue(self._pump(rig, lambda: key in rig.adapter._streams and rig.adapter._streams[key].frames == 1))
+        slot = rig.adapter._streams[key]
+        self.assertEqual(slot.applied, 0)
+        self.assertEqual(slot.last_lease_check_at, slot.opened_at, "P1-5: last_lease_check_at must initialize at opened_at")
+        # At T+35s (and T+70s): on_lease_check MUST renew the per-match lease so it NEVER expires at 60s!
+        lease_before = rig.store.get_state(key)["lease_until"]
+        clock["now"] = base + timedelta(seconds=35)
+        rig.ing._service_streams(clock["now"])
+        lease_after = rig.store.get_state(key)["lease_until"]
+        self.assertGreater(lease_after, lease_before, "P1-5: lease must renew even when Frame #1 hit QueryCanceled")
+        # Quiet REST confirmation MUST be anchored to opened_at (not None!) and fire at T+120s.
+        due = rig.adapter.next_poll_at(self._state(rig, key), clock["now"])
+        self.assertIsNotNone(due, "P1-5: quiet confirmation must be anchored to opened_at")
+        self.assertEqual(due, base + timedelta(seconds=120))
+        clock["now"] = base + timedelta(seconds=120)
+        rig.ing.step()
+        self.assertEqual(rig.srv.count(stream=False, mid=key), 1)
+        self.assertEqual(self._state(rig, key)["home_score"], 1)
 
     def test_PL42_P1_6_workload_profile_reserves_sse_headroom_under_tier2_burst(self):
         from vega.live.model import Fixture
@@ -2253,20 +2220,17 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         rig2.srv.add("m_hnd001", lambda w: (w.frame({"data": _doc("m_hnd001", fetched_at=clock["now"])}), w.hold(seconds=10)))
         rig2.srv.add("m_hnd002", lambda w: (w.frame({"data": _doc("m_hnd002", fetched_at=clock["now"])}), w.hold(seconds=10)))
         rig2.srv.rest["m_hnd002"] = lambda _: _doc("m_hnd002", fetched_at=clock["now"])
-        try:
-            rig2.ing.step()
-            self.assertTrue(self._pump(rig2, lambda: "m_hnd001" in rig2.adapter._streams and rig2.adapter._streams["m_hnd001"].state == "open"))
-            # Mark m_hnd001 finished so it becomes not_eligible; sync_streams() MUST hand slot to m_hnd002 in the SAME round!
-            st1 = dict(rig2.ing._states_cache["m_hnd001"], status="finished", live_finalized=True)
-            st2 = dict(rig2.ing._states_cache["m_hnd002"])
-            opened = rig2.adapter.sync_streams(
-                [(st1, rig2.ing._fixture_of(st1)), (st2, rig2.ing._fixture_of(st2))],
-                clock["now"],
-            )
-            self.assertEqual(opened, 1, "P2-3: freed not_eligible slot must hand off to overflow match in the SAME round")
-            self.assertIn("m_hnd002", rig2.adapter._streams)
-        finally:
-            rig2.adapter.close()
+        rig2.ing.step()
+        self.assertTrue(self._pump(rig2, lambda: "m_hnd001" in rig2.adapter._streams and rig2.adapter._streams["m_hnd001"].state == "open"))
+        # Mark m_hnd001 finished so it becomes not_eligible; sync_streams() MUST hand slot to m_hnd002 in the SAME round!
+        st1 = dict(rig2.ing._states_cache["m_hnd001"], status="finished", live_finalized=True)
+        st2 = dict(rig2.ing._states_cache["m_hnd002"])
+        opened = rig2.adapter.sync_streams(
+            [(st1, rig2.ing._fixture_of(st1)), (st2, rig2.ing._fixture_of(st2))],
+            clock["now"],
+        )
+        self.assertEqual(opened, 1, "P2-3: freed not_eligible slot must hand off to overflow match in the SAME round")
+        self.assertIn("m_hnd002", rig2.adapter._streams)
 
     def test_PL48_P2_4_reconnect_pauses_streams_evict_clears_lease_and_shutdown_401_exits_3(self):
         import psycopg
@@ -2461,15 +2425,10 @@ deploy_live_stack
             os.unlink(feed_path)
 
     def test_PL50_P2_7_upgrade3_competition_tier_allocator_hysteresis_and_suspended_excluded(self):
-        from vega.store import Store
-
         base = _utc()
         clock = {"now": base}
+        self._reset_matches()
         x = self.db.execute
-        x("TRUNCATE ops.live_discrepancies, ops.match_watch, ops.fetch_jobs RESTART IDENTITY CASCADE")
-        x("TRUNCATE core.match_events, core.match_coverage, core.matches, core.provider_ids, core.players, core.teams, core.competition_seasons, core.competitions RESTART IDENTITY CASCADE")
-        with self.db.transaction():
-            Store(self.db).season("2026/2027")
         x("INSERT INTO core.countries(code) VALUES ('ENG'), ('POL'), ('EUR') ON CONFLICT DO NOTHING")
         x("""INSERT INTO core.competitions(id, name, country_code, kind, tier) VALUES
              (1, 'Champions League', 'EUR', 'international', 1),
@@ -2493,58 +2452,52 @@ deploy_live_stack
             (203, 1, "m_ucl001", "in_play"),
             (204, 2, "m_sus001", "suspended"),
         ):
-            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, match_date, kickoff_at, is_neutral)
-                 VALUES (%s, %s, 2026, 'pitchapi', %s, 1, 2, %s, %s, false)""", (mid, cs_id, status, ko.date(), ko))
-            x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('match','pitchapi',%s,%s,true)", (key, mid))
-            x("INSERT INTO core.match_coverage(season_id, match_id) VALUES (2026, %s)", (mid,))
+            self._insert_match(mid, cs_id, key, ko, status)
 
         rig = self._rig(clock=lambda: clock["now"], max_streams=1)
         rig.adapter._stream_supported = True
         rig.srv.default_script = lambda mid: (lambda w: (w.frame({"data": _doc(mid, fetched_at=clock["now"])}), w.hold(seconds=10)))
-        try:
-            # 1. DISCOVERY_SQL populates competition tier/kind/country/key with zero SQL migration, propagated through track() into store state!
-            fxs = {f.key: f for f in rig.adapter.fixtures(base - timedelta(hours=2), base + timedelta(hours=1))}
-            self.assertEqual((fxs["m_ucl001"].competition_kind, fxs["m_ucl001"].competition_key), ("international", "l_0bfbkO"))
-            self.assertEqual((fxs["m_epl001"].competition_country, fxs["m_epl001"].competition_tier), ("ENG", 1))
-            self.assertEqual(fxs["m_low001"].competition_tier, 2)
-            rig.ing._renew_ingestor_lease(initial=True)
-            rig.ing.track(base)
+        # 1. DISCOVERY_SQL populates competition tier/kind/country/key with zero SQL migration, propagated through track() into store state!
+        fxs = {f.key: f for f in rig.adapter.fixtures(base - timedelta(hours=2), base + timedelta(hours=1))}
+        self.assertEqual((fxs["m_ucl001"].competition_kind, fxs["m_ucl001"].competition_key), ("international", "l_0bfbkO"))
+        self.assertEqual((fxs["m_epl001"].competition_country, fxs["m_epl001"].competition_tier), ("ENG", 1))
+        self.assertEqual(fxs["m_low001"].competition_tier, 2)
+        rig.ing._renew_ingestor_lease(initial=True)
+        rig.ing.track(base)
 
-            # 2. Suspended match is excluded from SSE!
-            st_sus = {**self._state(rig, "m_sus001"), "status": "in_play", "core_status": "suspended"}
-            self.assertFalse(rig.adapter.stream_eligible(st_sus, base), "P2-7: suspended match must not squat on SSE slot")
+        # 2. Suspended match is excluded from SSE!
+        st_sus = {**self._state(rig, "m_sus001"), "status": "in_play", "core_status": "suspended"}
+        self.assertFalse(rig.adapter.stream_eligible(st_sus, base), "P2-7: suspended match must not squat on SSE slot")
 
-            # 3. Hysteresis: open low-tier stream first; at T+60s (<120s), UCL MUST NOT preempt it!
-            st_low = {**self._state(rig, "m_low001"), "status": "in_play", "core_status": "in_play"}
-            st_ucl = {**self._state(rig, "m_ucl001"), "status": "in_play", "core_status": "in_play"}
-            st_epl = {**self._state(rig, "m_epl001"), "status": "in_play", "core_status": "in_play"}
-            self.assertEqual((st_ucl.get("competition_kind"), st_ucl.get("competition_key")), ("international", "l_0bfbkO"))
-            self.assertEqual((st_epl.get("competition_country"), st_epl.get("competition_tier")), ("ENG", 1))
-            self.assertEqual(st_low.get("competition_tier"), 2)
-            self.assertEqual(rig.adapter.sync_streams([(st_low, fxs["m_low001"])], base), 1)
-            self.assertTrue(self._pump(rig, lambda: "m_low001" in rig.adapter._streams and rig.adapter._streams["m_low001"].state == "open"))
-            clock["now"] = base + timedelta(seconds=60)
-            self.assertEqual(rig.adapter.sync_streams([(st_low, fxs["m_low001"]), (st_ucl, fxs["m_ucl001"])], clock["now"]), 0)
-            self.assertIn("m_low001", rig.adapter._streams, "Upgrade #3: must not preempt before 120s hysteresis")
+        # 3. Hysteresis: open low-tier stream first; at T+60s (<120s), UCL MUST NOT preempt it!
+        st_low = {**self._state(rig, "m_low001"), "status": "in_play", "core_status": "in_play"}
+        st_ucl = {**self._state(rig, "m_ucl001"), "status": "in_play", "core_status": "in_play"}
+        st_epl = {**self._state(rig, "m_epl001"), "status": "in_play", "core_status": "in_play"}
+        self.assertEqual((st_ucl.get("competition_kind"), st_ucl.get("competition_key")), ("international", "l_0bfbkO"))
+        self.assertEqual((st_epl.get("competition_country"), st_epl.get("competition_tier")), ("ENG", 1))
+        self.assertEqual(st_low.get("competition_tier"), 2)
+        self.assertEqual(rig.adapter.sync_streams([(st_low, fxs["m_low001"])], base), 1)
+        self.assertTrue(self._pump(rig, lambda: "m_low001" in rig.adapter._streams and rig.adapter._streams["m_low001"].state == "open"))
+        clock["now"] = base + timedelta(seconds=60)
+        self.assertEqual(rig.adapter.sync_streams([(st_low, fxs["m_low001"]), (st_ucl, fxs["m_ucl001"])], clock["now"]), 0)
+        self.assertIn("m_low001", rig.adapter._streams, "Upgrade #3: must not preempt before 120s hysteresis")
 
-            # 4. At T+125s (>=120s), UCL preempts low-tier cleanly!
-            clock["now"] = base + timedelta(seconds=125)
-            self.assertEqual(rig.adapter.sync_streams([(st_low, fxs["m_low001"]), (st_ucl, fxs["m_ucl001"])], clock["now"]), 1)
-            self.assertIn("m_ucl001", rig.adapter._streams, "Upgrade #3: UCL must preempt lower-tier after 120s")
-            self.assertNotIn("m_low001", rig.adapter._streams)
-            self.assertTrue(self._pump(rig, lambda: "m_ucl001" in rig.adapter._streams and rig.adapter._streams["m_ucl001"].state == "open"))
+        # 4. At T+125s (>=120s), UCL preempts low-tier cleanly!
+        clock["now"] = base + timedelta(seconds=125)
+        self.assertEqual(rig.adapter.sync_streams([(st_low, fxs["m_low001"]), (st_ucl, fxs["m_ucl001"])], clock["now"]), 1)
+        self.assertIn("m_ucl001", rig.adapter._streams, "Upgrade #3: UCL must preempt lower-tier after 120s")
+        self.assertNotIn("m_low001", rig.adapter._streams)
+        self.assertTrue(self._pump(rig, lambda: "m_ucl001" in rig.adapter._streams and rig.adapter._streams["m_ucl001"].state == "open"))
 
-            # 5. Half-time UCL evicted after 120s in half_time by active in_play EPL (and respects max 1 swap / 60s)!
-            st_ucl_ht = {**st_ucl, "status": "half_time"}
-            clock["now"] = base + timedelta(seconds=150)  # only 25s since last preemption (<60s cooldown)
-            rig.adapter._streams["m_ucl001"].half_time_since = base  # pretend in HT >120s
-            self.assertEqual(rig.adapter.sync_streams([(st_ucl_ht, fxs["m_ucl001"]), (st_epl, fxs["m_epl001"])], clock["now"]), 0,
-                             "Upgrade #3: max 1 swap per 60s cooldown must hold")
-            clock["now"] = base + timedelta(seconds=260)  # >120s held & >60s cooldown
-            self.assertEqual(rig.adapter.sync_streams([(st_ucl_ht, fxs["m_ucl001"]), (st_epl, fxs["m_epl001"])], clock["now"]), 1)
-            self.assertIn("m_epl001", rig.adapter._streams, "P2-7: idle half_time must yield to active in_play overflow")
-        finally:
-            rig.adapter.close()
+        # 5. Half-time UCL evicted after 120s in half_time by active in_play EPL (and respects max 1 swap / 60s)!
+        st_ucl_ht = {**st_ucl, "status": "half_time"}
+        clock["now"] = base + timedelta(seconds=150)  # only 25s since last preemption (<60s cooldown)
+        rig.adapter._streams["m_ucl001"].half_time_since = base  # pretend in HT >120s
+        self.assertEqual(rig.adapter.sync_streams([(st_ucl_ht, fxs["m_ucl001"]), (st_epl, fxs["m_epl001"])], clock["now"]), 0,
+                         "Upgrade #3: max 1 swap per 60s cooldown must hold")
+        clock["now"] = base + timedelta(seconds=260)  # >120s held & >60s cooldown
+        self.assertEqual(rig.adapter.sync_streams([(st_ucl_ht, fxs["m_ucl001"]), (st_epl, fxs["m_epl001"])], clock["now"]), 1)
+        self.assertIn("m_epl001", rig.adapter._streams, "P2-7: idle half_time must yield to active in_play overflow")
 
     def test_PL51_upgrades_1_5_pooled_async_appsync_storm_breaker_emf_and_watermark_throttle(self):
         from botocore.credentials import Credentials
@@ -2698,7 +2651,6 @@ deploy_live_stack
         finally:
             dup1.set()
             dup2.set()
-            rig.adapter.close()
 
     # --- Consolidated post-upgrade behavioral, quota, rollover & deploy contracts ----------------------------------
 
@@ -2860,10 +2812,7 @@ deploy_live_stack
         from vega.live import ingestor as ing_mod
         from vega.live.store import INGESTOR, LeaseLostError, MemoryStore
 
-        base = _utc()
-        clock = {"now": base}
-        self._seed([(230, "m_r4l001", base - timedelta(minutes=20), "in_play")])
-        rig = self._rig(clock=lambda: clock["now"], stream_mode="off")
+        base, clock, rig = self._in_play(230, "m_r4l001", minutes=20, stream_mode="off")
         rig.srv.rest["m_r4l001"] = lambda _: _doc("m_r4l001", status="started", minute=20, home=0, away=0, fetched_at=clock["now"])
         try:
             # Round 1 acquires the ingestor lease (_has_ingestor_lease becomes True).

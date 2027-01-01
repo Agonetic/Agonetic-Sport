@@ -158,9 +158,8 @@ def worker_patterns(root=Path(".")):
         return patterns
     for raw in ignore.read_text().splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or not line.startswith("!"):
-            continue
-        patterns.append(line[1:])
+        if line.startswith("!"):
+            patterns.append(line[1:])
     return patterns
 
 
@@ -309,11 +308,9 @@ def decide(args):
             if "all" in cats:
                 return "all", f"full-Deploy file changed ({path})"
             if comp in cats:
-                needed.add(comp)
-                reasons.setdefault(comp, path)
-            # A file shared across two components (e.g. dashboard/shared copied into worker image) triggers both.
-            if len(cats) > 1 and comp in cats:
+                # A shared file triggers all its components even when their deployed baselines differ.
                 needed.update(cats)
+                reasons.setdefault(comp, path)
 
     # Published, but its checks have not passed: never "nothing to deploy". Deployed again, it is checked again.
     if args.api_unchecked:

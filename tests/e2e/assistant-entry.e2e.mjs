@@ -120,6 +120,18 @@ try {
               },
             ],
             ["chart", CHART],
+            [
+              "chart",
+              {
+                scope: ["Ligue 1", "2026/2027"],
+                isWhole: true,
+                measures: [{ key: "champion", unit: "percent" }],
+                rows: [
+                  { name: "Paris", values: [99.98], before: [100] },
+                  { name: "Lyon", values: [0.02], before: [0] },
+                ],
+              },
+            ],
             ["text", { text: "Réponse simulée" }],
             [
               "next",
@@ -252,6 +264,17 @@ try {
     }
     // The chart: its lines, another measure, more minutes, a line's own figures, and all of it kept by a reload.
     const chart = page.getByRole("figure", { name: /Buts · Champions League/ });
+    const chances = page.getByRole("figure", { name: /Champion · Ligue 1/ });
+    const labels = await chances.locator("li b").allInnerTexts();
+    assert.deepEqual(labels.map((label) => label.replace(/\s/g, "")), [
+      "100,0%→>99,9%",
+      "0,0%→<0,1%",
+    ]);
+    for (const label of await chances.locator("li b").all()) {
+      const box = await label.boundingBox();
+      const bounds = await chances.boundingBox();
+      assert.ok(box.x + box.width <= bounds.x + bounds.width + 1, `forecast past the chart at ${width}px`);
+    }
     const names = () => chart.locator("li a").allInnerTexts();
     assert.equal((await names()).length, 10);
     assert.equal((await names())[0], "Joueur 1");

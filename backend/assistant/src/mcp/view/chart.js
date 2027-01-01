@@ -90,16 +90,11 @@ function figureOf(given) {
   const say = (text, values) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]);
   const labelOf = ({ key }) => copy.measures[key] ?? key;
   const baseOf = ({ base }) => copy.bases[base];
-  const textOf = (one, value) => {
-    const digits = digitsOf(rows, one);
-    const isShare = one.unit === "percent";
-    return new Intl.NumberFormat(locale, { style: isShare ? "percent" : "decimal", minimumFractionDigits: digits, maximumFractionDigits: digits }).format(isShare ? value / 100 : value);
-  };
   const day = (date) => new Intl.DateTimeFormat(locale, { dateStyle: "long", timeZone: "UTC" }).format(new Date(date));
   const joined = (parts) => parts.filter(Boolean).join(" · ");
   const played = () => say(copy.minutes, { count: whole.format(state.minutes) });
   const matches = new Intl.PluralRules(locale);
-  const figureOf = (one, row) => shiftOf(one, row, (value) => textOf(one, value));
+  const figureOf = (one, row) => chartFigure(rows, one, row, locale);
   /** Its place among the players of the position, or the clubs: null for a figure that has none. */
   const placeOf = (row) => row.ranks?.[given.measures.findIndex(({ key }) => key === state.measure.key)];
   /** The figures of a line that its bar does not say. */
@@ -142,7 +137,7 @@ function figureOf(given) {
         onfocusout: () => open(null),
       },
       make("span", { class: "name" }, /^https:/.test(row.page ?? "") ? make("a", { href: row.page, onclick: (event) => visit(event, row.page) }, nameOf(row)) : nameOf(row), aboutOf(row) && make("small", {}, aboutOf(row))),
-      make("span", { class: "bar", "data-was": Number.isFinite(was), style: `--share: ${value / highest}; --was: ${(was ?? 0) / highest}` }, make("b", {}, figureOf(state.measure, row))),
+      make("span", { class: "bar", "data-percent": state.measure.unit === "percent", "data-was": Number.isFinite(was), style: `--share: ${value / highest}; --was: ${(was ?? 0) / highest}` }, make("b", {}, figureOf(state.measure, row))),
       others.length > 0 && make("span", { class: "more" }, others.join(" · ")),
     );
     return line;

@@ -164,6 +164,13 @@
 .bar[data-was] b {
   white-space: nowrap;
 }
+.bar[data-percent] {
+  --figure: 5.5em;
+  white-space: nowrap;
+}
+.bar[data-percent][data-was] {
+  --figure: 12em;
+}
 .bar[data-was]::after {
   content: "";
   position: absolute;

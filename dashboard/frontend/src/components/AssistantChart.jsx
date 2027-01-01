@@ -8,10 +8,9 @@ import { pluralKey, translate } from "../i18n/engine.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import {
   ROWS_SHOWN,
-  digitsOf,
+  chartFigure,
   highestOf,
   linesOf,
-  shiftOf,
   measuresOf,
   minutesOf,
 } from "../services/assistant-chart.js";
@@ -52,22 +51,13 @@ export default memo(function AssistantChart({ chart, copy }) {
   const isOneStat = measures.every((one) => one.key === measures[0].key);
   const labelOf = ({ key }) => copy.measures[key] ?? t(`metrics.${key}`);
   const baseOf = ({ base }) => t(BASES[base]);
-  const text = (one, value) => {
-    const digits = digitsOf(rows, one);
-    const isShare = one.unit === "percent";
-    return new Intl.NumberFormat(locale, {
-      style: isShare ? "percent" : "decimal",
-      minimumFractionDigits: digits,
-      maximumFractionDigits: digits,
-    }).format(isShare ? value / 100 : value);
-  };
   const day = (date) =>
     new Intl.DateTimeFormat(locale, {
       dateStyle: "long",
       timeZone: "UTC",
     }).format(new Date(date));
   /** A figure, « before → after » where what was asked changes it. */
-  const figureOf = (one, row) => shiftOf(one, row, (value) => text(one, value));
+  const figureOf = (one, row) => chartFigure(rows, one, row, locale);
   /** The figures of a line that its bar does not say. */
   const othersOf = (row) =>
     [
@@ -226,6 +216,7 @@ export default memo(function AssistantChart({ chart, copy }) {
               </span>
               <span
                 className={s.bar}
+                data-percent={measure.unit === "percent" || undefined}
                 data-was={Number.isFinite(was) || undefined}
                 style={{ "--share": value / highest, "--was": was / highest }}
               >

@@ -33,6 +33,8 @@ small { margin-left: 8px; color: var(--soft); font-size: 12.5px; }
 .bar { display: flex; align-items: center; gap: 8px; }
 .bar::before { content: ""; flex: none; width: calc((100% - var(--figure, 56px)) * var(--share)); height: 10px; border-radius: 0 4px 4px 0; background: var(--ink); }
 .bar[data-was] { --figure: 132px; --end: max(var(--share), var(--was), 0.001); position: relative; height: 20px; }
+.bar[data-percent] { --figure: 5.5em; white-space: nowrap; }
+.bar[data-percent][data-was] { --figure: 12em; }
 .bar[data-was]::before { width: calc((100% - var(--figure)) * var(--end)); background: linear-gradient(to right, var(--ink) calc(100% * var(--share) / var(--end)), var(--line) 0); }
 .bar[data-was] b { white-space: nowrap; }
 .bar[data-was]::after { content: ""; position: absolute; left: calc((100% - var(--figure)) * var(--was)); width: 2px; height: 20px; background: var(--ink); opacity: 0.55; }

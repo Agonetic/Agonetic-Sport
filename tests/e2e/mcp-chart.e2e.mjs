@@ -118,6 +118,26 @@ try {
   await frame.getByRole("button", { name: "Voir plus" }).click();
   record("C3", "more lines on demand, and the frame follows", (await frame.locator("li").count()) === 15 && (await tab.evaluate(() => window.sizes.at(-1) > window.sizes.at(-2))), await tab.evaluate(() => window.sizes));
 
+  const chances = {
+    scope: ["Ligue 1", "2026/2027"], isWhole: true, measures: [{ key: "champion", unit: "percent" }],
+    rows: [
+      { name: "Paris", values: [99.98], before: [100] },
+      { name: "Lyon", values: [0.02], before: [0] },
+    ],
+  };
+  await show({ result: result(chances), context: LIGHT });
+  const labels = (await frame.locator("li b").allInnerTexts()).map((value) => value.replace(/\s/g, ""));
+  record("C15", "a small chance stays distinct from a zero and a near certainty from 100 percent", labels.includes("100,0%→>99,9%") && labels.includes("0,0%→<0,1%"), labels);
+  for (const shifted of [true, false]) {
+    if (!shifted) await show({ result: result({ ...chances, rows: chances.rows.map(({ name, values }) => ({ name, values })) }), context: LIGHT });
+    for (const width of [320, 390, 560, 561, 760]) {
+      await tab.setViewportSize({ width, height: 620 });
+      const edges = await inside(() => [...document.querySelectorAll("li b")].map((node) =>
+        node.getBoundingClientRect().right - node.closest("li").getBoundingClientRect().right));
+      record("C15", `${shifted ? "forecast changes" : "forecasts"} fit at ${width}px`, edges.length === 2 && edges.every((past) => past <= 1), edges);
+    }
+  }
+
   await show({ result: result(WHOLE), context: LIGHT });
   await tab.screenshot({ path: path.join(OUT, "clair.png") });
   const before = await names();

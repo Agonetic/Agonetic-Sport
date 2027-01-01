@@ -89,3 +89,20 @@ export const digitsOf = (rows, { base, valueOf, wasOf }) =>
     : base && base !== "total"
       ? 2
       : 1;
+
+/** One label for the site, the shared image and the embedded chart. A small chance is still possible. */
+export function chartFigure(rows, measure, row, locale) {
+  const digits = digitsOf(rows, measure);
+  const isShare = measure.unit === "percent";
+  const number = new Intl.NumberFormat(locale, {
+    style: isShare ? "percent" : "decimal",
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+  return shiftOf(measure, row, (value) => {
+    if (!isShare) return number.format(value);
+    if (value > 0 && value < 0.1) return `< ${number.format(0.001)}`;
+    if (value > 99.9 && value < 100) return `> ${number.format(0.999)}`;
+    return number.format(value / 100);
+  });
+}

@@ -132,10 +132,13 @@ def _minutes(record) -> int:
 
 def parse_games(data) -> list[Game]:
     """The finished games of /competition/{code}/fixtures or /club/{id}/fixtures; ValueError when its form changed."""
-    if not isinstance(data, dict) or not isinstance(data.get("fixtures", data.get("games")), list):
+    days = data.get("fixtures", [data]) if isinstance(data, dict) else None
+    if not isinstance(days, list) or any(not isinstance(day, dict) or not isinstance(day.get("games"), list) for day in days):
         raise ValueError("no fixtures")
     out = []
-    for game in data["games"] if "fixtures" not in data else [g for day in data["fixtures"] for g in day["games"]]:
+    for game in (g for day in days for g in day["games"]):
+        if not isinstance(game, dict):
+            raise ValueError("not a game")
         if not game.get("isFinished"):
             continue
         try:
@@ -306,11 +309,16 @@ _ELIGIBLE_REPORTS = f"""{_TEAM_DISPUTES}, clubs AS NOT MATERIALIZED ({_CURRENT_C
 def load(conn, sid: int, mids) -> dict[int, list[Action]]:
     """Read the reports in the order of the current fixtures, leaving raw actions intact."""
     out: dict[int, list[Action]] = defaultdict(list)
+    # Check the report's own score before flipping sides. Its stored total, like these goals, excludes kicks (PN-174).
     for mid, *row in conn.execute(
         f"""SELECT r.match_id, r.kind, CASE WHEN f.flipped THEN NOT r.home ELSE r.home END,
                    r.minute, r.added, r.own_goal, r.scored, r.player_key
             FROM ops.match_report_actions r JOIN ({_ELIGIBLE_REPORTS}
-                AND p.season_id=%(sid)s AND p.match_id=ANY(%(mids)s)) f USING (season_id, match_id)
+                AND p.season_id=%(sid)s AND p.match_id=ANY(%(mids)s)
+                AND (p.home_score, p.away_score) = (
+                    SELECT count(*) FILTER (WHERE a.home), count(*) FILTER (WHERE NOT a.home)
+                    FROM ops.match_report_actions a
+                    WHERE a.season_id=p.season_id AND a.match_id=p.match_id AND a.kind='goal')) f USING (season_id, match_id)
             WHERE r.season_id=%(sid)s AND r.match_id=ANY(%(mids)s) ORDER BY r.match_id, r.n""",
         {"sid": sid, "mids": list(mids)}).fetchall():
         out[mid].append(Action(*row))
@@ -546,6 +554,23 @@ def write_report(conn, key: str, report: Report) -> int:
 # Applying the reports that came since the last sync (PN-177) -----------------
 
 
+_GOAL_SHOT = """s.match_id = e.match_id AND e.event_type = 'goal' AND s.outcome = 'goal'
+                AND s.player_id = e.player_id AND s.minute = e.minute AND s.period IS NULL"""
+
+
+def _preview_shots(conn, sid, mids, changed):
+    """A goal can move to another seat. Its old sequence still identifies it before the write."""
+    known = {(mid, old.seq): new.period is not None for mid, rows in changed.items() for old, new in rows if old.kind == "goal"}
+    pairs = conn.execute(
+        f"""SELECT s.match_id, s.shot_no, e.seq, e.period IS NOT NULL
+            FROM core.shots s JOIN core.match_events e ON {_GOAL_SHOT}
+            WHERE s.season_id = %(sid)s AND s.match_id = ANY(%(mids)s)
+              AND e.season_id = %(sid)s AND e.match_id = ANY(%(mids)s)""",
+        {"sid": sid, "mids": mids})
+    # UPDATE counts each shot once even when several goals match. Unchanged goals still contribute.
+    return len({(mid, no) for mid, no, seq, seated in pairs if known.get((mid, seq), seated)})
+
+
 def apply_reports(conn, *, dry_run: bool = False, chunk_size: int = 500) -> dict[str, int]:
     """Settle the stored events of the matches whose report has not been used yet. The caller holds the sync's lock."""
     from psycopg.errors import SerializationFailure
@@ -577,13 +602,13 @@ def apply_reports(conn, *, dry_run: bool = False, chunk_size: int = 500) -> dict
                 found = Counter(reports=len(chunk), matches=len(changed),
                                 events=sum(old.period != new.period for rows in changed.values() for old, new in rows))
                 if dry_run:
+                    found["shots"] = _preview_shots(conn, sid, chunk, changed)
                     return found
                 found["shots"] = conn.execute(
-                    """UPDATE core.shots s SET period = e.period, updated_at = now()
+                    f"""UPDATE core.shots s SET period = e.period, updated_at = now()
                        FROM core.match_events e
-                       WHERE e.season_id = %(sid)s AND e.match_id = ANY(%(mids)s) AND e.event_type = 'goal' AND e.period IS NOT NULL
-                         AND s.season_id = %(sid)s AND s.match_id = ANY(%(mids)s) AND s.match_id = e.match_id AND s.outcome = 'goal'
-                         AND s.player_id = e.player_id AND s.minute = e.minute AND s.period IS NULL""",
+                       WHERE e.season_id = %(sid)s AND e.match_id = ANY(%(mids)s) AND e.period IS NOT NULL
+                         AND s.season_id = %(sid)s AND s.match_id = ANY(%(mids)s) AND {_GOAL_SHOT}""",
                     {"sid": sid, "mids": chunk}).rowcount
                 if changed:
                     _bump_matches_tx(conn, set(changed), calculate={mid for mid, rows in changed.items() if any(new.kind == "goal" for _o, new in rows)},

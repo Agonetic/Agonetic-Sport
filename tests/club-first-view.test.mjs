@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   defaultI18nStub,
+  defaultI18nContext,
   React,
   renderToStaticMarkup,
 } from "./support/render-component.mjs";
@@ -242,7 +243,7 @@ const later = (bootstrap, ms) => ({
 });
 
 /** The same page once every read has come: the dossier and Europe's clubs, in memory. */
-async function read(t, bootstrap, over) {
+async function read(t, bootstrap, over, detail = false) {
   const load = settled(bootstrap);
   const answer = api(over);
   const { fetch } = globalThis;
@@ -250,7 +251,7 @@ async function read(t, bootstrap, over) {
   globalThis.fetch = async (url) => Response.json(await answer(url));
   const scout = load("services/club-scout.js");
   const publication = scout.publicationOf(load.football);
-  scout.startClubDossier(CLUB, load.football, { detail: false });
+  scout.startClubDossier(CLUB, load.football, { detail });
   await Promise.all([
     scout.leagueCohort(LEAGUE, publication).promise,
     scout.referentialLoad([LEAGUE], publication).promise,
@@ -500,6 +501,99 @@ test("CP-19: a league read before the club's last match gives no place", async (
     "/api/read/league": page("matches", PLAYED.filter((m) => m !== last)),
   });
   assert.equal(bootstrap.resources[FIRST], undefined);
+});
+
+test("the first and settled pickers name the full European pool when Elo is missing", async (t) => {
+  const summary = europe({ clubs: IDS.slice(1) });
+  delete summary.data.levels[CLUB];
+  const over = { "/api/clubs/europe/summary": summary };
+  const bootstrap = later(await made(over), HOUR);
+  assert.equal(bootstrap.resources[FIRST].label, "Top 7 Europe + UEFA");
+  const bare = { ...bootstrap, resources: { ...bootstrap.resources, [FIRST]: undefined } };
+  for (const load of [settled(bootstrap), await read(t, bare, over)]) {
+    const html = draw(load);
+    assert.ok(html.includes(defaultI18nContext.td("club.ref.allClubs")));
+    assert.ok(!html.includes(defaultI18nContext.td("club.ref.comparableLevel")));
+  }
+});
+
+for (const empty of [true, false]) {
+  test(`no comparable Elo peers uses the available group, empty pool=${empty}`, async (t) => {
+    const summary = europe({ clubs: empty ? [] : IDS });
+    for (const entry of summary.data.clubs) {
+      if (entry.id !== CLUB) {
+        entry.level = null;
+        delete summary.data.levels[entry.id];
+      }
+    }
+    const over = { "/api/clubs/europe/summary": summary };
+    const bootstrap = later(await made(over), HOUR);
+    const first = bootstrap.resources[FIRST];
+    assert.equal(first.label, empty ? LEAGUE.name : "Top 7 Europe + UEFA");
+    assert.equal(first.phases.length, IDS.length);
+    const bare = { ...bootstrap, resources: { ...bootstrap.resources, [FIRST]: undefined } };
+    for (const load of [settled(bootstrap), await read(t, bare, over)]) {
+      const html = draw(load);
+      assert.equal(html.includes(defaultI18nContext.td("club.ref.allClubs")), !empty);
+      assert.ok(!html.includes(defaultI18nContext.td("club.ref.comparableLevel")));
+    }
+  });
+}
+
+for (const detail of [false, true]) {
+  test(`a missing league debut keeps the local loss without a rank, detail=${detail}`, async (t) => {
+    const loss = match("30", CLUB, B, 0, 3, "2027-08-08");
+    const peers = [match("31", IDS[2], IDS[3], 1, 0, "2027-08-08"),
+      match("32", IDS[4], IDS[5], 2, 1, "2027-08-08")];
+    const own = clubRead();
+    own.data.matches = [loss];
+    own.data.fixtures = [fixture(loss)];
+    own.pagination.total = 1;
+    for (const complete of [true, false]) {
+      const over = {
+        "/api/read/clubs": page("clubs", IDS.map((id) => ({ id, name: NAMES[id] }))),
+        "/api/read/club": own,
+        "/api/read/league": page("matches", complete ? [...peers, loss] : peers),
+      };
+      const bootstrap = later(await made(over), HOUR);
+      const bare = { ...bootstrap, resources: { ...bootstrap.resources, [FIRST]: undefined } };
+      const html = draw(await read(t, bare, over, detail));
+      assert.match(html, /0-0-1/);
+      assert.match(html, /0–3/);
+      assert.equal(rank(html), complete ? "6e" : "—");
+    }
+  });
+}
+
+test("different league scorelines invalidate the place without losing the club record or deduction", async (t) => {
+  const matches = structuredClone(PLAYED);
+  matches[0].away.score = 3;
+  const over = { "/api/read/league": page("matches", matches), "/api/standings": table(9) };
+  const bootstrap = await made(over);
+  const load = await read(t, bootstrap, over);
+  const html = draw(load);
+  assert.equal(rank(html), "—");
+  assert.match(html, /4-0-1/);
+  const scout = load("services/club-scout.js");
+  const cohort = await scout.leagueCohort(LEAGUE, scout.publicationOf(load.football)).promise;
+  const { self } = scout.buildDossier({ id: CLUB, season: SEASON, data: clubRead().data, league: LEAGUE, competitions: [LEAGUE], cohort });
+  assert.deepEqual([self.record.points, self.record.deducted], [3, 9]);
+  assert.equal(self.ranks.ppm ?? null, null);
+});
+
+test("the first view compares only the games counted by a UEFA league table", async () => {
+  const qualifier = { ...EUROPEAN, roundName: "Qualifying", hasPlayoff: true };
+  const regular = { ...match("84", CLUB, B, 1, 0, "2027-09-23", CUP), roundName: "1", hasPlayoff: false };
+  const own = clubRead().data;
+  own.matches = [qualifier, regular];
+  own.fixtures = own.matches.map((m) => fixture(m));
+  own.competitions = [CUP];
+  const over = { "/api/read/league": page("matches", own.matches) };
+  const first = await clubFirstReader(api(over), SEASON)({
+    id: CLUB, season: SEASON, manifest: MANIFEST, data: own, now: NOW, again: true,
+  });
+  assert.equal(first?.value.self.record.matches, 1);
+  assert.equal(first?.value.self.position, 1);
 });
 
 

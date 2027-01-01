@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import { compile, React, root, src } from "./support/render-component.mjs";
+import * as supported from "../dashboard/frontend/src/services/club-supported.js";
 
 process.env.NODE_ENV = "development";
 const { createRoot } = createRequire(`${root}/dashboard/package.json`)("react-dom/client");
@@ -76,41 +77,56 @@ const pool = { status: "ready", value: { clubs: [] } };
 
 /** The club's page, `now` being what its reads say; `seen` what it shows. */
 async function open(t, { until = Date.now() + 3600_000 } = {}) {
-  const now = { club: READING, europe: READING, first: sent };
-  const seen = {};
+  const now = { club: READING, europe: READING, first: sent, competitions: [] };
+  const seen = { requests: [], details: [] };
   const { default: ClubScoutProfile } = await compile(
     "components/ClubScoutProfile.jsx",
     others({
+      react: { ...React, lazy: () => nothing },
       "../hooks/useDrawnView.js": await src("hooks/useDrawnView.js"),
       "../hooks/useStaticRender.js": { useHydrated: () => true },
-      "../hooks/FootballContext.jsx": { useFootballData: () => ({ season: club.season }) },
+      "../hooks/FootballContext.jsx": { useFootballData: () => ({ season: club.season, href: (path) => path }) },
       "../services/resource-bootstrap.js": {
         useResourceBootstrap: () => ({ resources: {}, resourceUntil: { first: until }, now: 0 }),
       },
       "../services/club-resources.js": { clubFirstKey: () => "first" },
       "../services/club-scout.js": stub({
+        METRICS: { ppm: { label: "PPM", better: 1 } },
         PHASES: [{ key: "attack", label: "Attaque", keys: [] }],
-        clubFirstDossiers: () => sent,
+        clubFirstDossiers: () => now.first,
         useClubStart: nothing,
-        useClubDossier: (id) => (id ? now.club : READING),
-        useEuropePool: () => now.europe,
+        useClubDossier: (id, { detail }) => {
+          if (id && detail) seen.details.push(id);
+          return id ? now.club : READING;
+        },
+        useEuropePool: (enabled = true) => enabled ? now.europe : { status: "idle" },
         europeReferential: (dossier) => ({ ...dossier, from: "europe" }),
-        isWomensClub: () => false,
-        useReferential: () => READING,
+        isWomensClub: (pool, id) => pool?.women?.has(id),
+        useReferential: (leagues) => {
+          if (!leagues) return READING;
+          seen.requests.push(leagues[0].id);
+          return { status: "ready", value: [{ clubs: now.peers ?? [{ id: "other" }] }] };
+        },
+        rebase: (dossier, refs, name) => ({ ...dossier, from: name }),
         useSeasonLeagues: () => [],
-        useSeasonCompetitions: () => [],
+        useSeasonCompetitions: () => now.competitions,
       }),
       "../services/club-neighbours.js": { useClubNeighbours: () => READING },
+      "../services/club-supported.js": supported,
       "../hooks/useAccess.js": { useAccess: () => "open" },
       "../../../shared/competition-scope.js": await import("../dashboard/shared/competition-scope.js"),
       "./ClubScoutUI.jsx": stub({ clubStyles: {} }),
       "./SettingsPicker.jsx": {
         __esModule: true,
-        default: ({ text }) => ((seen.compared = text), null),
+        default: ({ text, children }) => {
+          seen.compared = text;
+          seen.pane = children(nothing).props;
+          return null;
+        },
       },
       "./RankingDialog.jsx": {
         RankingProvider: ({ children, value }) => ((seen.ask = value), children),
-        RankingDialog: ({ title }) => ((seen.dialog = title), null),
+        RankingDialog: ({ title, rows }) => ((seen.dialog = title), (seen.rows = rows), null),
       },
       "./ResearchUI.jsx": {
         ResearchTabs: ({ onChange, value }) => ((seen.go = onChange), (seen.tab = value), null),
@@ -138,6 +154,66 @@ async function open(t, { until = Date.now() + 3600_000 } = {}) {
   return { seen, show, act };
 }
 const EUROPE = "Europe · niveau comparable";
+
+test("the comparison offered to a women's club stays in its own league after a switch", async (t) => {
+  const { seen, show, act } = await open(t);
+  const cup = { id: "l_cup000", name: "Coupe" };
+  await show({ club: read, europe: { status: "ready", value: { women: new Set([club.id]) } }, competitions: [cup] });
+  assert.equal(seen.pane.onEurope, null);
+  await act(() => seen.pane.onPick(cup));
+  assert.equal(seen.compared, cup.name);
+  assert.equal(seen.pane.onEurope, null);
+  await act(() => seen.pane.onLeague());
+  assert.equal(seen.pane.onEurope, null);
+  await show({ europe: pool });
+  assert.equal(typeof seen.pane.onEurope, "function", "a newer pool can update the classification");
+});
+
+test("a cup removed in the next cached season is not requested or ranked", async (t) => {
+  const { seen, show, act } = await open(t);
+  const cup = { id: "l_cup000", name: "Coupe" };
+  await show({ club: read, europe: pool, competitions: [cup] });
+  await act(() => seen.pane.onPick(cup));
+  assert.equal(seen.drawn, "first tab: Coupe");
+  assert.deepEqual(seen.requests, [cup.id]);
+  seen.requests.length = 0;
+  await show({ club: { ...read, dossier: { ...read.dossier, season: "2027/2028" } }, competitions: [] });
+  assert.deepEqual(seen.requests, []);
+  assert.equal(seen.compared, LEAGUE.name);
+  assert.equal(seen.drawn, "first tab: league");
+});
+
+test("a listed cup without opponents cannot make the club its own comparison", async (t) => {
+  const { seen, show, act } = await open(t);
+  const cup = { id: "l_cup000", name: "Coupe" };
+  await show({ club: read, europe: pool, competitions: [cup], peers: [] });
+  await act(() => seen.pane.onPick(cup));
+  assert.equal(seen.compared, LEAGUE.name);
+  assert.equal(seen.drawn, "first tab: league");
+});
+
+test("signing needs only the summary, the main analysis still requests details", async (t) => {
+  const { seen, show, act } = await open(t);
+  await show({ club: read, europe: pool });
+  await act(() => seen.go("signing"));
+  assert.deepEqual(seen.details, []);
+  await act(() => seen.go("analysis"));
+  assert.ok(seen.details.includes(club.id));
+});
+
+test("unmeasured clubs tie for sorting and stay below measured zero in the ranking", async (t) => {
+  const { seen, show, act } = await open(t);
+  const clubs = [null, undefined, 0].map((ppm, i) => ({ id: i + 1, name: String(i), values: { ppm } }));
+  await show({ club: { ...read, dossier: { ...read.dossier, clubs } }, europe: pool });
+  await act(() => seen.ask({ type: "metric", key: "ppm" }));
+  for (const better of [-1, 0, 1]) {
+    assert.equal(supported.compareClubValues(null, undefined, better), 0);
+    assert.equal(supported.compareClubValues(undefined, null, better), 0);
+    assert.ok(supported.compareClubValues(0, null, better) < 0);
+    assert.equal(supported.compareClubValues(1, 0, better), better === -1 ? 1 : -1);
+  }
+  assert.deepEqual(seen.rows.map((row) => row.id), [3, 1, 2]);
+});
 
 test("CP-11: another tab opened while Europe is late says that it is read, not that its figures are Europe's", async (t) => {
   const { seen, show, act } = await open(t);

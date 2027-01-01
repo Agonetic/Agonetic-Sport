@@ -480,6 +480,12 @@ export function Finishing({ dossier, detailState }) {
 export function Standings({ dossier }) {
   const { td } = useI18n();
   const [sort, setSort] = useState("points");
+  if (dossier.clubs.length < 2)
+    return (
+      <p className={c.muted}>
+        {td("club.expected.tableUnavailable", { league: dossier.league?.name })}
+      </p>
+    );
   if (mixedReferential(dossier))
     return (
       <Section>

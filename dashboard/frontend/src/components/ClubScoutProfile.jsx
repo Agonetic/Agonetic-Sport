@@ -42,7 +42,7 @@ import {
   useSeasonCompetitions,
   useSeasonLeagues,
 } from "../services/club-scout.js";
-import { compareGaps } from "../services/club-supported.js";
+import { compareClubValues, compareGaps } from "../services/club-supported.js";
 import {
   neighbourBrief,
   useClubNeighbours,
@@ -340,7 +340,7 @@ function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
     tab === "matches" ||
     // Locked, these tabs draw nothing: their matches are not read.
     (everyFigure &&
-      (tab === "analysis" ||
+      ((tab === "analysis" && tabView !== "signing") ||
         tab === "style" ||
         (tab === "advanced" &&
           (advancedView === "cpa" || advancedView === "finition"))));
@@ -367,7 +367,7 @@ function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
   const [ranking, setRanking] = useState(null);
   // Asked for before the reads end, it opens with them: not over another tab, chosen meanwhile.
   useEffect(() => setRanking(null), [chosenView]);
-  const cmp = useComparison(dossier, tab === "overview" ? first : null, seen);
+  const cmp = useComparison(dossier, first, seen, tab === "overview");
   const view = cmp.view;
   // The first view's dossiers hold the first tab's figures alone.
   const whole = view.first ? dossier : view;
@@ -536,35 +536,57 @@ const REFERENTIAL_TABS = new Set(["overview", "stats", "advanced", "style"]);
  * Which clubs every centile, rank and median is computed against: Europe
  * (every club of the Top 7 leagues, or only those of a comparable level),
  * the club's league, or any competition the user picks. `first`: what the page
- * brought of the reference it opens on, kept until Europe has been read once;
- * null on another tab than the first, whose figures it does not hold.
+ * brought of the opening tab's reference, kept until Europe has been read once.
  */
-function useComparison(dossier, first, seen) {
+function useComparison(dossier, first, seen, overview) {
   const [chosen, setScope] = useState("europe");
   const [level, setLevel] = useState(true);
-  const [competition, setCompetition] = useState(null);
-  const pool = useEuropePool(chosen === "europe");
+  // The women's club classification also controls the picker outside the Europe view.
+  const pool = useEuropePool();
   // Without the dossier, nothing can be ranked but what the page brought.
   const waiting =
     dossier.first || (pool.status !== "ready" && pool.status !== "error");
   if (!waiting) seen.current.europe = true;
   const brought =
-    chosen === "europe" && level && !first?.old && !seen.current.europe
+    overview &&
+    chosen === "europe" &&
+    level &&
+    !first?.old &&
+    !seen.current.europe
       ? first
       : null;
   // Europe's pool is men's clubs: a women's club is read against its own league.
-  const apart = isWomensClub(pool.value, dossier.id) || Boolean(brought?.apart);
-  const scope = apart && chosen === "europe" ? "league" : chosen;
-  const refState = useReferential(
-    scope === "competition" ? competition?.leagues || null : null,
-  );
+  const apart = pool.value
+    ? isWomensClub(pool.value, dossier.id)
+    : Boolean(first?.apart);
+  // The club's competitions first, with current names from this season's catalogue.
+  const options = [
+    ...new Map(
+      [...(dossier.competitions || []), ...useSeasonCompetitions()]
+        .filter((item) => item.id && item.id !== dossier.league?.id)
+        .map((item) => [item.id, item]),
+    ).values(),
+  ];
+  const competition = options.find((item) => item.id === chosen);
+  const refState = useReferential(competition ? [competition] : null);
+  const hasPeers =
+    refState.status !== "ready" ||
+    refState.value.some((entry) =>
+      entry.clubs.some((club) => club.id !== dossier.id),
+    );
+  const scope =
+    chosen === "europe" && !apart
+      ? "europe"
+      : competition && hasPeers
+        ? "competition"
+        : "league";
   const view = useMemo(() => {
     // In its league, the dossier says it all once it is read.
     if (brought && (dossier.first || !apart)) return brought.view;
     if (dossier.first) return dossier;
     if (scope === "europe" && pool.status === "ready")
       return europeReferential(dossier, pool.value, { level });
-    if (scope === "competition" && competition && refState.status === "ready")
+    if (scope === "competition" && refState.status === "ready")
       return rebase(dossier, refState.value, competition.name);
     return dossier;
   }, [
@@ -586,22 +608,20 @@ function useComparison(dossier, first, seen) {
       : scope === "competition"
         ? refState
         : { status: "ready" };
+  // When Europe has no other club to compare, both reads keep the club's own league.
+  const leagueOnly =
+    brought?.level === null ||
+    (!dossier.first && pool.status === "ready" && view === dossier);
   return {
-    scope,
-    level,
+    scope: scope === "europe" && leagueOnly ? "league" : scope,
+    level: view.referential?.level ?? brought?.level ?? level,
     competition,
+    options,
     apart,
     view,
     state,
     setScope,
     setLevel,
-    pick(item) {
-      if (item.own) setScope("league");
-      else {
-        setCompetition(item);
-        setScope("competition");
-      }
-    },
   };
 }
 
@@ -613,21 +633,7 @@ function useComparison(dossier, first, seen) {
  */
 function ComparisonPicker({ dossier, cmp }) {
   const { td } = useI18n();
-  const competitions = useSeasonCompetitions();
-  const { scope, level, state } = cmp;
-  const single = (c) => ({ ...c, leagues: [c] });
-  const own = { ...dossier.league, own: true, leagues: null };
-  const played = dossier.competitions
-    .filter((c) => c.id !== dossier.league?.id)
-    .map((c) => single(competitions.find((x) => x.id === c.id) || c));
-  // The competitions the club plays first, then every other one.
-  const options = [
-    ...new Map(
-      [...played, ...competitions]
-        .filter((item) => item.id && item.id !== dossier.league?.id)
-        .map((item) => [item.id, item]),
-    ).values(),
-  ];
+  const { scope, level, state, options } = cmp;
   const leagueName = dossier.league?.name || td("club.ref.leagueFallback");
   const text =
     state.status === "error"
@@ -684,11 +690,11 @@ function ComparisonPicker({ dossier, cmp }) {
                 }
           }
           onLeague={() => {
-            cmp.pick(own);
+            cmp.setScope("league");
             close();
           }}
           onPick={(item) => {
-            cmp.pick(single(item));
+            cmp.setScope(item.id);
             close();
           }}
           error={state.status === "error" ? state.error : null}
@@ -823,7 +829,6 @@ function ClubRankingDialog({ dossier, target, onClose }) {
   let title, note, rows;
   if (target.type === "metric") {
     const metric = METRICS[target.key];
-    const dir = metric.better === -1 ? 1 : -1;
     title = localizeClubMetricLabel(target.key, td, metric.label);
     note =
       metric.better === -1
@@ -832,13 +837,13 @@ function ClubRankingDialog({ dossier, target, onClose }) {
           ? td("club.dialog.styleMetric")
           : td("club.dialog.bestToWorst");
     rows = [...dossier.clubs]
-      .sort((a, b) => {
-        const x = a.values[target.key],
-          y = b.values[target.key];
-        if (x == null) return 1;
-        if (y == null) return -1;
-        return dir * (x - y);
-      })
+      .sort((a, b) =>
+        compareClubValues(
+          a.values[target.key],
+          b.values[target.key],
+          metric.better,
+        ),
+      )
       .map((club) => ({
         id: club.id,
         rank: club.ranks?.[target.key] ?? null,
@@ -862,8 +867,8 @@ function ClubRankingDialog({ dossier, target, onClose }) {
         )
         .join(", "),
     });
-    const sorted = [...dossier.clubs].sort(
-      (a, b) => (b.phases[target.key] ?? -1) - (a.phases[target.key] ?? -1),
+    const sorted = [...dossier.clubs].sort((a, b) =>
+      compareClubValues(a.phases[target.key], b.phases[target.key]),
     );
     rows = sorted.map((club) => {
       const v = club.phases[target.key];

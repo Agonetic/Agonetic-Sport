@@ -197,12 +197,7 @@ function Identity({ row, board }) {
   const content = (
     <>
       <span className="rb-number">{row.rank}</span>
-      <Media
-        name={row.name}
-        url={row.imageUrl}
-        kind="player"
-        className="player-avatar"
-      />
+      <Media name={row.name} url={row.imageUrl} kind="player" />
       <span className="rb-name" title={row.name}>
         {row.name}
       </span>
@@ -226,12 +221,7 @@ function Club({ row }) {
       title={row.team}
       aria-label={row.team}
     >
-      <Media
-        name={row.team}
-        url={row.teamImageUrl}
-        kind="club"
-        className="crest"
-      />
+      <Media name={row.team} url={row.teamImageUrl} kind="club" />
       <span className="rb-name">{row.team}</span>
     </Cell>
   );
@@ -523,20 +513,10 @@ function RivalSearch({ ranking, player, rival, onPick, toggle }) {
                   {row.rank ? (
                     "#" + row.rank
                   ) : (
-                    <Media
-                      name={row.team}
-                      url={row.teamImageUrl}
-                      kind="club"
-                      className="crest"
-                    />
+                    <Media name={row.team} url={row.teamImageUrl} kind="club" />
                   )}
                 </span>
-                <Media
-                  name={row.name}
-                  url={row.imageUrl}
-                  kind="player"
-                  className="player-avatar"
-                />
+                <Media name={row.name} url={row.imageUrl} kind="player" />
                 <span>
                   <strong>{row.name}</strong>
                   <small>{row.team}</small>
@@ -648,12 +628,7 @@ function PlayerFocus({
               href={f.href("/joueurs/", { id: row.playerId })}
               subtitle={
                 <>
-                  <Media
-                    name={row.team}
-                    url={row.teamImageUrl}
-                    kind="club"
-                    className="crest"
-                  />
+                  <Media name={row.team} url={row.teamImageUrl} kind="club" />
                   {rival ? (
                     row.rank ? (
                       "#" + row.rank

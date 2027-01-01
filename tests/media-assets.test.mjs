@@ -94,7 +94,6 @@ async function imageComponent(
       },
     },
     "../services/resolved-media.js": {
-      safeResolvedMedia: () => "",
       directMediaCopy: () => resolved,
     },
     "../services/dialog-opener.js": {},

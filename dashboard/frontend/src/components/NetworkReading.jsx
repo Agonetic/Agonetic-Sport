@@ -39,7 +39,6 @@ function Person({ player, images, club, onPlayer }) {
         name={player.name}
         kind="player"
         size={60}
-        className="player-avatar"
       />
       <span>
         <b>

@@ -5711,11 +5711,12 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
     by_reclaim = len(reclaim_dups)
 
     from .goal_figures import figure_conflicts, move_player_figures
-    from .player_history import reconcile_dated_history
+    from .player_history import contract_conflicts, fill_contract_terms, reconcile_dated_history
 
     for dp, cp in _find_player_appearance_conflicts(conn, set(merge_map.items())):
         del merge_map[dp]
     disputes = set(reconcile_dated_history(conn, merge_map.items()))
+    disputes.update(contract_conflicts(conn, merge_map.items()))
     for dp, cp in disputes | figure_conflicts(conn, merge_map.items()):
         del merge_map[dp]
         unhijack_map.pop(dp, None)
@@ -6178,6 +6179,7 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                     current, _ = find_player_doubles(conn)
                     live_pairs = [(dp, cp) for dp, cp in live_pairs if current.get(dp) == cp]
                 conflicting = figure_conflicts(cur, live_pairs, lock=True)
+                conflicting.update(contract_conflicts(cur, live_pairs, lock=True))
                 live_pairs = [pair for pair in live_pairs if pair not in conflicting]
                 disputed = reconcile_dated_history(cur, live_pairs, apply=True)
                 live_pairs = [pair for pair in live_pairs if pair not in disputed]
@@ -6497,6 +6499,7 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                                  AND c.team_id = d.team_id AND c.competition_name = d.competition_name
                              )"""
                     )
+                    fill_contract_terms(cur, live_pairs)
                     cur.execute(
                         """UPDATE core.player_contracts d
                            SET player_id = m.canon_pid, updated_at = now()

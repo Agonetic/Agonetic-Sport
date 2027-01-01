@@ -33,6 +33,12 @@ def role_group_of(role):
     return "goalkeeper" if role == "goalkeeper" else "outfield"
 
 
+def _day(match):
+    # A fixture has a (day, slot) key when its identity is known. The pure
+    # steps also accept calendars of dates alone.
+    return match[0] if isinstance(match, tuple) else match
+
+
 def _absence_source(left, back, absences):
     """Classify the absence over [left, back] using strictly as-of verified absences
     [(kind, start_date, end_date_or_None)] where start_date <= back and the absence
@@ -59,12 +65,13 @@ def returns_of(appearances, team_dates, absences=None):
     {"index", "days", "missed", "team", "left", "back", "usual", "absence_source"}."""
     out = []
     for i in range(1, len(appearances)):
-        (left, team, _), (back, team_back, _) = appearances[i - 1], appearances[i]
+        (before_match, team, _), (return_match, team_back, _) = appearances[i - 1], appearances[i]
+        left, back = _day(before_match), _day(return_match)
         days = (back - left).days
         if team != team_back or days < MIN_DAYS:
             continue
         dates = team_dates.get(team, ())
-        missed = bisect_left(dates, back) - bisect_right(dates, left)
+        missed = bisect_left(dates, return_match) - bisect_right(dates, before_match)
         if missed < MIN_MISSED:
             continue
         before = [minutes for _, t, minutes in appearances[max(0, i - BEFORE):i] if t == team]
@@ -89,18 +96,18 @@ def _club_match_minutes(appearances, ret, stop_index, team_dates, *, end_day=Non
     for active returns) where the player did not feature (DNP).
     Same-day club doubleheaders consume one appearance per match slot without double-counting."""
     team = ret["team"]
-    by_date = defaultdict(deque)
-    last_date = ret["back"]
+    by_match = defaultdict(deque)
+    first = appearances[ret["index"]][0]
+    last = first
     for j in range(ret["index"], stop_index):
-        day, t, mins = appearances[j]
+        match, t, mins = appearances[j]
         if t != team:
             break
-        by_date[day].append(float(mins))
-        last_date = day
-    limit_date = max(last_date, end_day) if end_day is not None else last_date
+        by_match[match].append(float(mins))
+        last = match
     dates = team_dates.get(team, ())
-    start_pos = bisect_left(dates, ret["back"])
-    if start_pos >= len(dates) or dates[start_pos] != ret["back"]:
+    start_pos = bisect_left(dates, first)
+    if start_pos >= len(dates) or dates[start_pos] != first:
         # Fallback when team_dates omits exact dates
         out = []
         for k in range(MATCHES_BACK):
@@ -115,9 +122,9 @@ def _club_match_minutes(appearances, ret, stop_index, team_dates, *, end_day=Non
         if pos >= len(dates):
             break
         d = dates[pos]
-        if d > limit_date:
+        if d > last and (end_day is None or _day(d) > end_day):
             break
-        q = by_date.get(d)
+        q = by_match.get(d)
         out.append(q.popleft() if q else 0.0)
     return out
 
@@ -127,11 +134,10 @@ def curve(players, team_dates, *, roles=None, absences=None, split_by_role=False
     When `split_by_role=False` (default): `{(bucket, match_no): (returns, minutes, usual)}`.
     When `split_by_role=True`: `{(bucket, match_no, role_group): (returns, minutes, usual)}`."""
     roles = roles or {}
-    absences = absences or {}
     sums = defaultdict(lambda: [0, 0.0, 0.0])
     for player, appearances in players.items():
         group = role_group_of(roles.get(player))
-        found = returns_of(appearances, team_dates, absences=absences.get(player))
+        found = returns_of(appearances, team_dates)
         for n, ret in enumerate(found):
             name = bucket(ret["days"])
             stop = found[n + 1]["index"] if n + 1 < len(found) else len(appearances)
@@ -154,6 +160,8 @@ def curve_by_role(players, team_dates, *, roles=None, absences=None):
 def current(appearances, team_dates, today, *, absences=None, role=None):
     """The return a player is in the middle of, or None: his last absence, when he came back
     less than RECENT ago and has played MATCHES_BACK club matches or fewer since."""
+    if appearances and _day(appearances[-1][0]) > today:
+        appearances = appearances[:bisect_right(appearances, today, key=lambda a: _day(a[0]))]
     found = returns_of(appearances, team_dates, absences=absences)
     if not found:
         return None
@@ -162,9 +170,10 @@ def current(appearances, team_dates, today, *, absences=None, role=None):
     if any(team != last["team"] for _, team, _ in since) or today - last["back"] > RECENT:
         return None
     dates = team_dates.get(last["team"], ())
-    start_pos = bisect_left(dates, last["back"])
-    end_pos = bisect_right(dates, today)
-    if start_pos < len(dates) and dates[start_pos] == last["back"]:
+    first = since[0][0]
+    start_pos = bisect_left(dates, first)
+    end_pos = bisect_right(dates, today, key=_day)
+    if start_pos < len(dates) and dates[start_pos] == first:
         club_matches_since = max(len(since), end_pos - start_pos)
     else:
         club_matches_since = len(since)
@@ -181,27 +190,24 @@ def current(appearances, team_dates, today, *, absences=None, role=None):
 
 
 APPEARANCES = """
-SELECT s.player_id, coalesce(m.kickoff_at::date, m.match_date), s.team_id, s.minutes_played
+SELECT s.player_id, s.match_id, s.team_id, s.minutes_played
 FROM core.player_match_stats s
-JOIN core.matches m ON m.id = s.match_id AND m.season_id = s.season_id AND m.status = 'finished'
 JOIN core.teams t ON t.id = s.team_id AND t.is_national IS NOT TRUE
-WHERE s.minutes_played > 0 AND coalesce(m.kickoff_at::date, m.match_date) >= %(since)s
-ORDER BY s.player_id, 2, s.match_id"""
+WHERE s.season_id = ANY(%(seasons)s) AND s.match_id = ANY(%(matches)s) AND s.minutes_played > 0"""
 TEAM_DATES = """
-SELECT t.team, t.day FROM (
-  SELECT home_team_id AS team, coalesce(kickoff_at::date, match_date) AS day FROM core.matches WHERE status = 'finished'
-  UNION ALL
-  SELECT away_team_id, coalesce(kickoff_at::date, match_date) FROM core.matches WHERE status = 'finished') t
-WHERE t.team IS NOT NULL AND t.day >= %(since)s
-ORDER BY t.team, t.day"""
+SELECT season_id, id, home_team_id, away_team_id, coalesce((kickoff_at AT TIME ZONE 'UTC')::date, match_date) AS day
+FROM core.matches
+WHERE status = 'finished' AND coalesce((kickoff_at AT TIME ZONE 'UTC')::date, match_date) BETWEEN %(since)s AND %(today)s
+ORDER BY day, kickoff_at NULLS LAST, id"""
 ABSENCES = """
-SELECT player_id, 'injury' AS kind, start_date AS start_d, end_date AS end_d
-FROM core.player_injuries
-WHERE start_date IS NOT NULL AND coalesce(end_date, current_date) >= %(since)s
-UNION ALL
-SELECT player_id, 'suspension' AS kind, start_date AS start_d, end_date AS end_d
-FROM core.player_suspensions
-WHERE start_date IS NOT NULL AND coalesce(end_date, current_date) >= %(since)s"""
+SELECT player_id, kind, start_date, end_date FROM (
+  SELECT player_id, 'injury' AS kind, start_date, end_date FROM core.player_injuries WHERE source = 'transfermarkt'
+  UNION ALL
+  SELECT player_id, 'suspension', start_date, end_date FROM core.player_suspensions WHERE source = 'transfermarkt'
+) a
+WHERE start_date <= %(today)s AND (end_date IS NULL OR end_date >= %(since)s)
+  AND NOT EXISTS (SELECT 1 FROM ops.provider_links l WHERE l.entity_type = 'player' AND l.provider = 'transfermarkt'
+                  AND l.entity_id = a.player_id AND l.quarantined_at IS NOT NULL)"""
 ROLES = """
 SELECT DISTINCT ON (player_id) player_id, position
 FROM agg.player_level
@@ -211,18 +217,25 @@ ORDER BY player_id, season_id DESC"""
 def refresh(conn, today):
     """Learn the role-split curves from the last WINDOW with verified Transfermarkt absences
     and note the players coming back now; returns (points of the curve, players coming back)."""
-    since = today - WINDOW
-    players = defaultdict(list)
-    for player, day, team, minutes in conn.execute(APPEARANCES, {"since": since}).fetchall():
-        players[player].append((day, team, minutes))
+    window = {"since": today - WINDOW, "today": today}
+    slots, seasons = {}, set()
     team_dates = defaultdict(list)
-    for team, day in conn.execute(TEAM_DATES, {"since": since}).fetchall():
-        team_dates[team].append(day)
+    for rank, (season, match, home, away, day) in enumerate(conn.execute(TEAM_DATES, window)):
+        seasons.add(season)
+        slots[match] = (day, rank)
+        for team in (home, away):
+            if team is not None:
+                team_dates[team].append(slots[match])
+    players = defaultdict(list)
+    for player, match, team, minutes in conn.execute(APPEARANCES, {"seasons": sorted(seasons), "matches": list(slots)}):
+        players[player].append((slots[match], team, minutes))
+    for appearances in players.values():
+        appearances.sort()
     absences = defaultdict(list)
-    for player, kind, start_d, end_d in conn.execute(ABSENCES, {"since": since}).fetchall():
+    for player, kind, start_d, end_d in conn.execute(ABSENCES, window):
         absences[player].append((kind, start_d, end_d))
     roles = dict(conn.execute(ROLES).fetchall())
-    points = curve(players, team_dates, roles=roles, absences=absences, split_by_role=True)
+    points = curve(players, team_dates, roles=roles, split_by_role=True)
     coming_back = [
         (player, state)
         for player, appearances in players.items()

@@ -5,7 +5,7 @@ from datetime import datetime, date, timezone
 from decimal import Decimal, InvalidOperation
 import math
 import re
-from . import seasons as seasons_module
+from . import scope, seasons as seasons_module
 from .seasons import SPRINTS, vega_edition
 from .shot_labels import shot_label
 from .schema_contract import (
@@ -555,7 +555,9 @@ def normalize_family(family, data, *, match_id=None, collector_received_at=None,
             if family == "leagues"
             else [_object(data)]
         )
-        for item in entries:
+        if family == "league" and not scope.kept(entries):
+            raise NormalizationError("EXCLUDED_COMPETITION")
+        for item in scope.kept(entries):
             item = _object(item)
             _unknown_keys(
                 out,
@@ -609,9 +611,11 @@ def normalize_family(family, data, *, match_id=None, collector_received_at=None,
                 )
     elif family in ("league_matches", "date"):
         data = _object(data)
+        if family == "league_matches" and not scope.kept([data]):
+            raise NormalizationError("EXCLUDED_COMPETITION")
         if isinstance(data.get("league"), dict):
             _ref(out, "competition", data["league"])
-        for item in _list(data.get("matches")):
+        for item in scope.kept(_list(data.get("matches"))):
             _match(out, item)
     elif family in ("team", "player"):
         item = _object(data)
@@ -640,6 +644,8 @@ def normalize_family(family, data, *, match_id=None, collector_received_at=None,
                     row[k] = _smallint_or_blank(item[k])
         out.add(family + "s", row)
     elif family == "summary":
+        if not scope.kept([data]):
+            raise NormalizationError("EXCLUDED_COMPETITION")
         if match_id and _object(data).get("id") != match_id:
             raise NormalizationError("MATCH_ID_MISMATCH")
         _match(out, _object(data))

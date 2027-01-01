@@ -115,13 +115,14 @@ def capture(conn, batch, *following, family):
 
 def _editions(conn, keys):
     rows = conn.execute("""
-        SELECT p.provider_key,cs.id,cs.native_label,cs.season_id
+        SELECT p.provider_key,cs.id,cs.native_label,cs.season_id,c.country_code,c.is_international
         FROM core.provider_ids p JOIN core.competition_seasons cs ON cs.competition_id=p.entity_id
         JOIN core.competitions c ON c.id=cs.competition_id
         WHERE p.entity_type='competition' AND p.provider='pitchapi' AND p.is_current
           AND p.provider_key=ANY(%s::text[]) AND cs.is_current AND cs.archive_key IS NULL
           AND (c.kind='league' OR c.kind IS NULL)
     """, (keys,)).fetchall()
+    rows = [r[:4] for r in rows if r[5] or not scope.excluded(r[4])]
     if (len(rows) != len(keys) or {r[0] for r in rows} != set(keys)
             or any(season_id(sporting_season(label)) != sid for _, _, label, sid in rows)):
         raise StoreError("FIXTURE_SELECTION_INVALID")

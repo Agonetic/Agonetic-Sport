@@ -54,6 +54,7 @@ CODES = {
 # Club schedules include ties outside the calendars we explicitly request.
 # Group the extra domestic codes by association, never by the club.
 _DOMESTIC = {
+    "NZL": ("NZP1", "NCL1", "NNL1", "NSL1"),
     "CYP": ("ZYPA", "ZYPM", "CYSC", "CPO1"),
     "SVN": ("SL2", "SL2P", "POSL"),
     "SWE": ("SE1", "SE2", "SE3N", "SE3S"),

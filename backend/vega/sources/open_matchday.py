@@ -195,7 +195,6 @@ def candidate(folder, season, results, fixtures, label, report=None, *, undated=
                 continue  # a fixture still listed after its result: the result is the match
             out.pop(key, None)
             out[key] = row
-    _drop_stale_fixtures(out)
     return out
 
 
@@ -557,6 +556,13 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
     league = opta_leagues.edition(conn, COPIES_OPTA.get(folder), label)
     if league is not None:
         before.update(snapshot.stored(conn, "open_matchday", league))
+    try:
+        _drop_stale_fixtures(snap)
+    except SourceError:
+        # A retired key can look like an ambiguous change of date. Report the
+        # known conflict first, with the retired keys from the snapshot.
+        snapshot.elsewhere(conn, "open_matchday", stored and stored[0], snap.keys() - before.keys())
+        raise
     attested = open_matchday_history.for_edition(folder, season)
     whole, kept, opta, beside, every, finals = snap, set(), {}, {}, {}, {}
     if folder in COPIES_OPTA:

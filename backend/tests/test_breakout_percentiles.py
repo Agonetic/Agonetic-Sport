@@ -169,6 +169,47 @@ class BreakoutPercentiles(unittest.TestCase):
         x("UPDATE ops.provider_links SET quarantined_at=NULL; UPDATE ops.reep_links SET status='superseded'")
         self.assertEqual(published(), initial)
 
+    def test_saved_list_and_fresh_calculation_pick_the_same_verified_birth(self):
+        x = self.x
+        x("""
+            UPDATE core.players SET birth_date=NULL WHERE id>600;
+            INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+              ('player','transfermarkt','603',603), ('player','opta','604',604),
+              ('player','transfermarkt','605',605), ('player','opta','1605',605),
+              ('player','opta','606',606), ('player','opta','607',607);
+            INSERT INTO core.provider_players(provider,provider_key,birth_date,read_on)
+              SELECT provider,provider_key,'2007-08-02','2030-01-01' FROM core.provider_ids WHERE entity_type='player'""")
+        x("SET LOCAL ROLE vega_calc")
+        breakout.refresh(self.db, 2030)
+        x("RESET ROLE")
+        def verify(wanted):
+            x("SET LOCAL ROLE vega_read")
+            visible = {p for p, in x("SELECT player_key FROM api.player_breakouts WHERE season_id=2030")}
+            x("RESET ROLE")
+            x("SET LOCAL ROLE vega_calc")
+            recalculated = {r[0] for r in x(breakout.FLAG, PARAMS)}
+            x("RESET ROLE")
+            self.assertEqual((visible, recalculated), (wanted, wanted))
+        verify({603, 604, 605, 606, 607})
+        x("""
+            UPDATE core.players SET birth_date='2007-08-01' WHERE id=603;
+            UPDATE core.provider_players SET birth_date='2007-08-01' WHERE provider_key='605';
+            INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at)
+              VALUES ('player','transfermarkt','605',605,'fixture',now()),
+                     ('player','opta','former',607,'fixture',now());
+            INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                    release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+              SELECT 'player','opta',k,p,k,'s',repeat('0',64),'forward','tier0a','transfermarkt','a','quarantined'
+              FROM (VALUES ('604',500),('1605',605),('old',606)) AS d(k,p)""")
+        with self.subTest(state="both sources on hold or date at the cutoff"):
+            verify(set())
+        x("UPDATE ops.reep_links SET status='superseded'")
+        with self.subTest(state="the supporting date is safe again"):
+            verify({604, 605, 606})
+        x("UPDATE ops.provider_links SET quarantined_at=NULL")
+        with self.subTest(state="the preferred date is now at the cutoff"):
+            verify({604, 606, 607})
+
     def test_linked_birth_dates_and_rollback(self):
         self.x("""
             UPDATE core.players SET birth_date=NULL WHERE id>600;

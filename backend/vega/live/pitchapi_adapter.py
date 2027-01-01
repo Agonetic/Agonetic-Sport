@@ -915,7 +915,7 @@ class PitchApiLiveAdapter(LiveAdapter):
         self._spare_paused_until = None  # the last pause an earlier run left in the store
         self._spare_low_at = None  # when the remaining quota was last seen low
         self._spare_left = None  # that quota, as last said with the day's; None until then
-        self._spare_seen_at = None  # when a match was last seen opened
+        self._spare_seen_at = None  # latest detail opening, independent of how often the marker is read
         self._spare_off = False  # SPARE_OFF_KEY, as last read
         self._spare_calls = None  # calls of the UTC day in the store; None until read
         self._spare_calls_day = None
@@ -1461,18 +1461,17 @@ class PitchApiLiveAdapter(LiveAdapter):
                     ready = np_ready
         return ready
 
-    def _is_detail_hot(self, state, now):
+    @staticmethod
+    def _detail_age(state, now):
         raw = state.get("detail_viewed_at")
-        if raw is None or isinstance(raw, bool):
-            return False
-        if isinstance(raw, (int, float)):
-            age = now.timestamp() - float(raw)
-            return -60.0 <= age <= DETAIL_HOT_TTL_SECONDS
-        dt = _when(raw)
-        if dt is None:
-            return False
-        age = (now - dt).total_seconds()
-        return -60.0 <= age <= DETAIL_HOT_TTL_SECONDS
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            return now.timestamp() - float(raw)
+        viewed = _when(raw)
+        return (now - viewed).total_seconds() if viewed is not None else None
+
+    def _is_detail_hot(self, state, now):
+        age = self._detail_age(state, now)
+        return age is not None and -60.0 <= age <= DETAIL_HOT_TTL_SECONDS
 
     def _in_play_lane(self, state, now):
         if self._is_detail_hot(state, now):
@@ -1719,6 +1718,12 @@ class PitchApiLiveAdapter(LiveAdapter):
         n_probes = 0
         has_tier2_due = False
         for s in states:
+            if self.spare_share:
+                age = self._detail_age(s, now)
+                if age is not None and -60.0 <= age < SPARE_SEEN.total_seconds():
+                    viewed = now - timedelta(seconds=age)
+                    if self._spare_seen_at is None or viewed > self._spare_seen_at:
+                        self._spare_seen_at = viewed
             exp = s.get("expires_at")
             if exp is not None and exp <= now_ts:
                 continue
@@ -1830,8 +1835,6 @@ class PitchApiLiveAdapter(LiveAdapter):
         bounded_overhead = min(float(max(0.0, probe_overhead_rpm)), self.max_rpm * 0.5)
         target_rpm = max(1.0, float(self.max_rpm) * OVERLOAD_TARGET_RATIO - bounded_overhead)
         if self.spare_share and warm_in_play + cold_in_play > 0:
-            if any(self._is_detail_hot(s, now) for s in states):
-                self._spare_seen_at = now
             refused = self._spare_refused(now)
             if refused is None:
                 # The shortest cadence that keeps all calls within the share, and within half of what the fetch threads

@@ -237,15 +237,12 @@ class AppSyncPublisher:
             if self._queued_count > self._max_queue:
                 # Bounded backpressure (R1-P1-3, R2-P2-3): consider the incoming item when selecting the victim so
                 # `[A9, B1] + B2` evicts B1 (depth 2) and preserves A9's sole final revision for browser gap-refetch!
-                multi = [m for m, mq in self._match_queues.items() if len(mq) >= 2]
-                candidates = multi if multi else [m for m, mq in self._match_queues.items() if mq]
-                victim_match = max(candidates, key=lambda m: len(self._match_queues[m]), default=None)
-                if victim_match is not None and self._match_queues[victim_match]:
-                    self._match_queues[victim_match].popleft()
-                    self._queued_count = max(0, self._queued_count - 1)
-                    if not self._match_queues[victim_match]:
-                        self._match_queues.pop(victim_match, None)
-                    self.log(f"live match={victim_match} outcome=broadcast_queue_dropped max_queue={self._max_queue}")
+                victim_match, victim = max(self._match_queues.items(), key=lambda item: len(item[1]))
+                victim.popleft()
+                self._queued_count -= 1
+                if not victim:
+                    del self._match_queues[victim_match]
+                self.log(f"live match={victim_match} outcome=broadcast_queue_dropped max_queue={self._max_queue}")
             if match in self._match_queues and match not in self._active_matches and match not in self._scheduled_matches:
                 self._ready_matches.append(match)
                 self._scheduled_matches.add(match)

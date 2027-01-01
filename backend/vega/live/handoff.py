@@ -106,9 +106,7 @@ def is_settled(view, state_status=None):
             and view.get("stats_status") in ("ok", "unavailable")
         ):
             return True
-    if state_status in SETTLED_STATUSES and (view is None or view.get("status") in SETTLED_STATUSES):
-        return True
-    return False
+    return view is None and state_status in SETTLED_STATUSES
 
 
 def _goal_sort_key(event):

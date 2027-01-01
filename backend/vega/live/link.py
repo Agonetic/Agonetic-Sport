@@ -139,19 +139,15 @@ def link(conn, fixture, provider=None):
     home_id = _by_key(conn, provider, fixture.home_key, "team")
     away_id = _by_key(conn, provider, fixture.away_key, "team")
     home_name, away_name = normalize(fixture.home), normalize(fixture.away)
+
+    def same_team(ident, name, team, canonical):
+        if ident:
+            return canonical == ident
+        return name in _spellings(conn, team) or (canonical != team and name in _spellings(conn, canonical))
+
     found = []
     for match, home, away, home_canon, away_canon in candidates:
-        same_home = (
-            home_canon == home_id
-            if home_id
-            else (home_name in _spellings(conn, home) or (home_canon != home and home_name in _spellings(conn, home_canon)))
-        )
-        same_away = (
-            away_canon == away_id
-            if away_id
-            else (away_name in _spellings(conn, away) or (away_canon != away and away_name in _spellings(conn, away_canon)))
-        )
-        if same_home and same_away:
+        if same_team(home_id, home_name, home, home_canon) and same_team(away_id, away_name, away, away_canon):
             found.append(match)
     return found[0] if len(found) == 1 else None
 

@@ -13,10 +13,9 @@ the same normalized name when exactly one exists; otherwise it keeps its country
 from datetime import date, timedelta
 import json
 import re
-import struct
 from urllib.parse import urlencode
 
-from . import SourceError, failure_once, normalize
+from . import SourceError, _real, failure_once, normalize
 
 PAGE = "https://inside.fifa.com/fifa-rankings/world-ranking/men"
 OVERVIEW = "https://inside.fifa.com/api/ranking-overview"
@@ -115,11 +114,6 @@ def link_national_team(conn, fifa_id, name, code):
         (fifa_id, team),
     )
     return team
-
-
-def _real(value):
-    """A value as core.ranking_rows.points (real) gives it back."""
-    return None if value is None else struct.unpack("f", struct.pack("f", float(value)))[0]
 
 
 ROW_COLUMNS = "row_no, team_id, country_code, position, previous_position, points, provider_key, entity_name, confederation, image_asset_id"

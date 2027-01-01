@@ -329,13 +329,18 @@ const SUGGESTED = {
   players: ["/api/rankings/level", { universe: "men", limit: "24" }],
 };
 
-/** The best of the season, or what the words typed find: each works without the other (V6). Undefined meanwhile. */
+/** The best of the season, or what the words typed find. Each can be retried independently (V6). */
 export function useSuggestions(kind, query) {
   const season = useSeason();
   const asked = useDeferredValue(query.trim());
   const searching = asked.length > 1;
   const [path, params] = SUGGESTED[kind];
-  const best = useAnswer(path, { season, ...params }, season);
+  const url = `${path}?${new URLSearchParams({ season, ...params })}`;
+  const best = useResource(
+    `followed:${url}`,
+    (options) => json(url, options),
+    Boolean(season),
+  );
   const found = useResource(
     `followed-search:${kind}:${season}:${asked}`,
     async ({ signal } = {}) => {
@@ -345,8 +350,8 @@ export function useSuggestions(kind, query) {
     },
     searching && Boolean(season),
   );
-  const answer = searching ? found.value : best.value;
-  return useMemo(
+  const { value: answer, error, retry } = searching ? found : best;
+  const value = useMemo(
     () =>
       answer &&
       (kind === "clubs" ? normalizeSuggestedClubs : normalizeSuggestedPlayers)(
@@ -354,4 +359,5 @@ export function useSuggestions(kind, query) {
       ),
     [answer, kind],
   );
+  return { value, error, retry };
 }

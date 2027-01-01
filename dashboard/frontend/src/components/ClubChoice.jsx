@@ -13,18 +13,15 @@ import {
 import { fmt, percent } from "../services/format.js";
 import { outlookOf } from "../services/followed.js";
 import { clubLabel } from "./HomeCommon.jsx";
-import { Media } from "./UI.jsx";
-
-const Crest = ({ team, className = "crest" }) => (
-  <Media className={className} name={team.name} url={team.imageUrl} />
-);
+import { ClubCrest, Missing } from "./UI.jsx";
 
 const SHOWN = 20;
 
 function ClubList({ onPick }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
-  const clubs = useSuggestions("clubs", query);
+  const read = useSuggestions("clubs", query);
+  const clubs = read.value;
   return (
     <div className="scene scene-clubs">
       <h2>{t("signin.yourClub")}</h2>
@@ -46,11 +43,12 @@ function ClubList({ onPick }) {
             data-club={club.id}
             onClick={() => onPick({ ...club, label: clubLabel(club.name) })}
           >
-            <Crest team={club} />
+            <ClubCrest club={club} />
             <span>{clubLabel(club.name)}</span>
           </button>
         ))}
         {clubs?.length === 0 && <p>{t("signin.noClub")}</p>}
+        {!clubs && read.error && <Missing read={read} />}
       </div>
     </div>
   );
@@ -68,11 +66,8 @@ function ClubPreview({ club, onPick }) {
   const next = (
     figures?.next.length
       ? figures.next.map((m) => ({
-          id: m.id,
-          date: m.date,
+          ...m,
           opponent: { ...m.opponent, imageUrl: m.opponent.image_url },
-          home: m.home,
-          shares: m.shares,
         }))
       : upcoming.matches.map((m) => ({
           id: m.id,
@@ -88,9 +83,9 @@ function ClubPreview({ club, onPick }) {
   ).slice(0, 3);
   return (
     <div className="scene scene-club" style={colours} data-settled={settled}>
-      <Crest team={club} className="crest scene-mark" />
+      <ClubCrest club={club} className="crest scene-mark" />
       <header>
-        <Crest team={club} />
+        <ClubCrest club={club} />
         <div>
           <h2>{clubLabel(club.name)}</h2>
           {figures?.rank != null ? (
@@ -175,7 +170,7 @@ function ClubPreview({ club, onPick }) {
                 {formatDate(m.date, { day: "numeric", month: "short" })}
               </time>
               <span>
-                <Crest team={m.opponent} />
+                <ClubCrest club={m.opponent} />
                 {clubLabel(m.opponent.name)}
                 <small>{t(m.home ? "follow.home" : "follow.away")}</small>
               </span>

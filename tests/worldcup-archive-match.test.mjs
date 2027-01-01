@@ -66,6 +66,22 @@ test("2. the thread: one change of a minute is one line, the half-time line in i
   assert.deepEqual(matchThread([ev(10, "home", "goal", "A")]).map((l) => l.half ?? false), [false]);
 });
 
+test("the first record places a reversed change without mixing sides or stoppage minutes", () => {
+  const lines = matchThread([
+    ev(45, "home", "on", "In", 1), ev(45, "away", "off", "Away", 1),
+    ev(45, "home", "off", "Out", 1), ev(45, "home", "off", "Later", 2),
+    ev(46, "away", "on", "A"), ev(46, "away", "on", "B"),
+  ]);
+  assert.deepEqual(lines, [
+    { minute: "45+1’", side: "home", kind: "change", person: "In", name: "In", off: "Out" },
+    { minute: "45+1’", side: "away", kind: "off", person: "Away", name: "Away" },
+    { minute: "45+2’", side: "home", kind: "off", person: "Later", name: "Later" },
+    { half: true },
+    { minute: "46’", side: "away", kind: "on", person: "A", name: "A" },
+    { minute: "46’", side: "away", kind: "on", person: "B", name: "B" },
+  ]);
+});
+
 test("3, 5. a player's marks and the minutes", () => {
   const events = [ev(27, "away", "goal", "Zidane"), ev(60, "home", "own_goal", "Zidane"), ev(80, "away", "yellow", "Zidane"), ev(86, "away", "off", "Zidane", 0), ev(90, "away", "penalty", "Petit", 3)];
   assert.deepEqual(playerMarks(events, "Zidane").map((m) => [m.kind, m.minute]), [["goal", "27’"], ["own_goal", "60’"], ["yellow", "80’"], ["off", "86’"]]);

@@ -84,16 +84,18 @@ function Icon({ kind }) {
   );
 }
 
-function Team({ name, edition, side }) {
+function Team({ name, edition }) {
   const { lang } = useI18n();
   const display = localizeCountry(nationalTeamLabel(name), lang);
   return (
-    <span className={`wcm-team wcm-${side}`}>
+    <span className="wcm-team wcm-left">
       <NationalFlag name={name} season={String(edition)} className="wcm-flag" />
       <span>{display}</span>
     </span>
   );
 }
+
+const columns = (side, middle) => [side("home"), middle, side("away")];
 
 function Thread({ match }) {
   const { td } = useI18n();
@@ -109,36 +111,28 @@ function Thread({ match }) {
           </div>
         ) : (
           <div key={i} className="wcm-event">
-            {["home", "away"]
-              .map((side) =>
-                l.side === side ? (
-                  <div key={side} className={`wcm-what wcm-${side}`}>
-                    <Icon kind={l.kind} />
-                    <span>
-                      <b>{l.name}</b>
-                      {l.kind === "change" ? (
-                        <small> ↓ {l.off}</small>
-                      ) : NOTE_KEYS[l.kind] ? (
-                        <small> {td(NOTE_KEYS[l.kind])}</small>
-                      ) : null}
-                    </span>
-                  </div>
-                ) : (
-                  <div key={side} className={`wcm-what wcm-${side}`} />
-                ),
-              )
-              .reduce(
-                (acc, node, idx) =>
-                  idx === 0
-                    ? [
-                        node,
-                        <div key="min" className="wcm-min">
-                          {l.minute}
-                        </div>,
-                      ]
-                    : [...acc, node],
-                [],
-              )}
+            {columns(
+              (side) => (
+                <div key={side} className={`wcm-what wcm-${side}`}>
+                  {l.side === side && (
+                    <>
+                      <Icon kind={l.kind} />
+                      <span>
+                        <b>{l.name}</b>
+                        {l.kind === "change" ? (
+                          <small> ↓ {l.off}</small>
+                        ) : NOTE_KEYS[l.kind] ? (
+                          <small> {td(NOTE_KEYS[l.kind])}</small>
+                        ) : null}
+                      </span>
+                    </>
+                  )}
+                </div>
+              ),
+              <div key="min" className="wcm-min">
+                {l.minute}
+              </div>,
+            )}
           </div>
         ),
       )}
@@ -178,7 +172,7 @@ function Lineup({ match, side }) {
   return (
     <div className="wcm-lineup">
       <h3>
-        <Team name={match[side].name} edition={match.edition} side="left" />
+        <Team name={match[side].name} edition={match.edition} />
       </h3>
       {players.filter((p) => p.starter).map(row)}
       {bench.length > 0 && <h4>{td("match.enteredPlay")}</h4>}
@@ -242,8 +236,8 @@ export default function WorldCupArchiveMatch({ matchKey }) {
           </span>
         </div>
         <div className="wcm-score">
-          {["home", "away"]
-            .map((side) => (
+          {columns(
+            (side) => (
               <div key={side} className={`wcm-side wcm-side-${side}`}>
                 <NationalFlag
                   name={match[side].name}
@@ -257,30 +251,22 @@ export default function WorldCupArchiveMatch({ matchKey }) {
                   {match[side].manager && <small>{match[side].manager}</small>}
                 </div>
               </div>
-            ))
-            .reduce(
-              (acc, node, idx) =>
-                idx === 0
-                  ? [
-                      node,
-                      <div key="result" className="wcm-result">
-                        <strong>
-                          {match.score ? (
-                            <>
-                              {match.score[0]}
-                              <i>–</i>
-                              {match.score[1]}
-                            </>
-                          ) : (
-                            "–"
-                          )}
-                        </strong>
-                        <small>{result}</small>
-                      </div>,
-                    ]
-                  : [...acc, node],
-              [],
-            )}
+            ),
+            <div key="result" className="wcm-result">
+              <strong>
+                {match.score ? (
+                  <>
+                    {match.score[0]}
+                    <i>–</i>
+                    {match.score[1]}
+                  </>
+                ) : (
+                  "–"
+                )}
+              </strong>
+              <small>{result}</small>
+            </div>,
+          )}
         </div>
         <dl className="wcm-facts">
           <div>
@@ -325,11 +311,7 @@ export default function WorldCupArchiveMatch({ matchKey }) {
                 {["home", "away"].map((side) => (
                   <div key={side}>
                     <h3>
-                      <Team
-                        name={match[side].name}
-                        edition={match.edition}
-                        side="left"
-                      />
+                      <Team name={match[side].name} edition={match.edition} />
                     </h3>
                     {match.kicks
                       .filter((k) => k.side === side)

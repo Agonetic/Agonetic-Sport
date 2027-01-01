@@ -62,6 +62,7 @@ import {
   SavedViews,
 } from "./ResearchUI.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import { localizeMetricLabel, localizePositionBucket } from "../i18n/domain.js";
 import { useResource } from "../services/resources.js";
 import { useAccess } from "../hooks/useAccess.js";
@@ -314,10 +315,13 @@ function DirectoryTable({
                         k === "role"
                           ? role
                           : observed != null
-                            ? t("players.matchesRecorded", {
-                                observed,
-                                total: p.matches,
-                              })
+                            ? t(
+                                pluralKey("players.matchesRecorded", p.matches),
+                                {
+                                  observed,
+                                  total: p.matches,
+                                },
+                              )
                             : undefined
                       }
                     >
@@ -517,10 +521,7 @@ function Report({ row, sort, mode, summaryRows, detail, back }) {
             key={m.key}
             className="pd-rate"
             title={
-              m.peers +
-              " " +
-              peerLabel +
-              " · " +
+              `${peerLabel} (${m.peers}) · ` +
               metric(m.key, t) +
               " " +
               stat(m.key, m.value, "per90")

@@ -23,10 +23,11 @@ const award = async (path, params) => {
   assert.ok(response.ok, `HTTP ${response.status} for ${url}`);
   return response.json();
 };
-const [{ rows: nextPage }, { player: eddy }] = await Promise.all([
+const [{ rows: nextPage, method }, { player: eddy }] = await Promise.all([
   award("", { page: "2", limit: "30" }),
   award("/player", { player: "p_1AxAmL" }),
 ]);
+const comparable = method.version === archive.method.version;
 const archivedDoue = archive.rows.find((row) => row.playerId === "p_4bGFWS");
 const outside =
   nextPage.find((row) => row.playerId === archivedDoue.playerId) ||
@@ -154,7 +155,7 @@ for (const width of (process.env.WIDTHS || "1440,390").split(",").map(Number)) {
       } else {
         assert.equal(await el(".award-stats").count(), 0);
       }
-      if (state !== "current") {
+      if (state !== "current" || !comparable) {
         assert.equal(await gains.count(), 0);
         assert.equal(await primary.locator(".rb-up, .rb-down").count(), 0);
       }
@@ -181,6 +182,15 @@ for (const width of (process.env.WIDTHS || "1440,390").split(",").map(Number)) {
       return single(index);
     };
     const checkGain = async (index, first, player) => {
+      if (!comparable) {
+        assert.equal(await gains.count(), 0);
+        assert.ok(
+          await el(".rb-sub")
+            .filter({ hasText: /méthodes de calcul différentes/ })
+            .isVisible(),
+        );
+        return;
+      }
       const gain = (await gains.nth(index).innerText()).trim();
       if (!previous.has(first.id) || !previous.has(player.id)) {
         assert.match(gain, /^[-–—]$/);
@@ -245,7 +255,7 @@ for (const width of (process.env.WIDTHS || "1440,390").split(",").map(Number)) {
       }
       assert.equal(
         await plot.isVisible(),
-        previous.has(a.id) && previous.has(b.id),
+        comparable && previous.has(a.id) && previous.has(b.id),
       );
     };
     const compare = async (a, b, checkEmpty = false) => {
@@ -404,6 +414,7 @@ for (const width of (process.env.WIDTHS || "1440,390").split(",").map(Number)) {
     await page.waitForURL(
       (u) => u.searchParams.get("awardDate") === archiveDay,
     );
+    await dates.first().and(el('[aria-pressed="true"]')).waitFor();
     await gains.first().waitFor({ state: "detached" });
     await single(0, "archived");
     const winner = archive.rows[0];
@@ -452,7 +463,10 @@ for (const width of (process.env.WIDTHS || "1440,390").split(",").map(Number)) {
     await click(toggle);
     await click(dates.last());
     await page.waitForURL((u) => !u.searchParams.has("awardDate"));
-    await gains.first().waitFor({ state: "attached" });
+    await dates.last().and(el('[aria-pressed="true"]')).waitFor();
+    await gains
+      .first()
+      .waitFor({ state: comparable ? "attached" : "detached" });
     assert.equal(await dates.last().getAttribute("aria-pressed"), "true");
     assert.deepEqual(await single(0), leader);
 
@@ -460,6 +474,7 @@ for (const width of (process.env.WIDTHS || "1440,390").split(",").map(Number)) {
     const ranking = el(".award-ranking");
     const rows = ranking.locator("tbody tr");
     await rows.nth(29).waitFor();
+    assert.equal(await ranking.getAttribute("data-change"), String(comparable));
     assert.equal(await rows.count(), 30);
     await save("ranking");
     const sorted = ranking

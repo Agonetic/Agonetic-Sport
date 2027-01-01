@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { tree } from "./support/render-tree.mjs";
 import { defaultI18nStub } from "./support/render-component.mjs";
 import { lateReads, openPage, says } from "./support/drive-component.mjs";
+import { translate } from "../dashboard/frontend/src/i18n/engine.js";
+import english from "../dashboard/frontend/src/i18n/messages-core/en.js";
+import accountWords from "../dashboard/frontend/src/i18n/messages-extra/en.js";
+import { cleanFantasySquad } from "../dashboard/frontend/src/services/fantasy-squads.js";
 import {
   FANTASY_BY_ID,
   FANTASY_PROVIDERS,
@@ -42,7 +46,7 @@ async function account(t, initial = {}) {
         squads: {},
         saveSquad: (id, squad) => {
           saved.push(id);
-          return squad;
+          return cleanFantasySquad(id, squad);
         },
         removeSquad() {},
       }),
@@ -80,7 +84,7 @@ async function account(t, initial = {}) {
       );
     return page.mount(Section, { page: { f, fantasy } });
   };
-  const row = async (provider, squad) => {
+  const row = async (provider, squad, t = (key) => key) => {
     const Row = (await section()).find(
       (e) => e.props.provider?.id === "fpl",
     ).type;
@@ -91,7 +95,7 @@ async function account(t, initial = {}) {
       f,
       fantasy: state.fantasy,
       lang: "en",
-      t: (key) => key,
+      t,
     });
   };
   return {
@@ -105,6 +109,20 @@ async function account(t, initial = {}) {
     fantasy: () => state.fantasy,
   };
 }
+
+test("the imported squad badge and confirmation describe one player", async t => {
+  const a = await account(t, { mpg: "mine" });
+  const texts = { ...english, ...accountWords };
+  const row = await a.row("mpg", { players: [player] }, (key, vars) => translate(texts, key, vars, "en"));
+  const labels = row.html();
+  await row.fire(button("Squad"));
+  await row.fire(e => e.props.onSave, "onSave", [player, { ...player }]);
+  assert.match(row.html(), /Squad saved \(1 player\)\./);
+  assert.match(labels, /Players: 1/);
+  await row.fire(button("Squad"));
+  await row.fire(e => e.props.onSave, "onSave", [player, { name: "Unmatched", matched: false }]);
+  assert.match(row.html(), /Squad saved \(2 players\)\./);
+});
 
 test("a bookmarklet import saves every manual roster with a valid ID and preserves existing links", async (t) => {
   const a = await account(t, { mpg: "mine" });

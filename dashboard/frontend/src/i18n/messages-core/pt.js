@@ -145,7 +145,8 @@ export default {
   "home.defence": "Melhor defesa",
   "home.recentForm": "Forma recente",
   "home.fullTime": "Encerrado",
-  "home.formGrades": "Nota Agonetic · Últimos {count} jogos",
+  "home.formGrades_one": "Nota Agonetic · {count} jogo",
+  "home.formGrades_other": "Nota Agonetic · Últimos {count} jogos",
   "home.teamXg": "xG da equipe",
   "home.shotLog": "Registro de finalizações",
   "home.shotByMinute": "Minuto e jogador",
@@ -158,7 +159,7 @@ export default {
   "home.shotSaved": "Defendido",
   "home.shotPost": "Na trave",
   "home.shotMap": "Mapa de finalizações",
-  "home.shotMapAria": "Mapa das {count} finalizações do jogo",
+  "home.shotMapAria": "Mapa de finalizações do jogo ({count})",
   "home.shotBy": "{kind} de {player}",
   "home.shotHeight": "a {height} m de altura",
   "home.shotCurveLeft": "Efeito à esquerda",
@@ -216,7 +217,9 @@ export default {
   "home.yourPlayersTitle": "Seus jogadores nesta semana",
   "home.noMatchThisWeek": "Sem jogo nesta semana",
   "home.titleRaceKicker": "Briga pelo título",
-  "home.titleRaceAria":
+  "home.titleRaceAria_one":
+    "Pontos acumulados do top {count} após {played} rodada",
+  "home.titleRaceAria_other":
     "Pontos acumulados do top {count} após {played} rodadas",
   "home.fullStandings": "Tabela completa",
   "home.leagueLabel": "Campeonato",
@@ -228,7 +231,8 @@ export default {
   "home.titleRaceUneven": "Por jogos disputados · de {min} a {max} jogos",
   "home.nextBillboard": "Jogos do momento",
   "home.inLeague": "{rank} no campeonato",
-  "home.winsInARow": "vitórias seguidas",
+  "home.winsInARow_one": "vitória seguida",
+  "home.winsInARow_other": "vitórias seguidas",
   "home.streakLead": "{rank}{comp} · {points} pts em {played} jogos",
   "home.nextTest": "Próximo teste",
   "home.defenceKicker": "A muralha",
@@ -286,8 +290,8 @@ export default {
   "ranking.clubsTitle": "Ranking de clubes",
   "ranking.topThreeNationsAria": "As três primeiras seleções",
   "ranking.nationsTitle": "Ranking de seleções",
-  "ranking.playersCount": "{count} jogadores{roleSuffix}",
-  "ranking.nationsCount": "{count} seleções",
+  "ranking.playersCount": "Jogadores{roleSuffix}: {count}",
+  "ranking.nationsCount": "Seleções: {count}",
   "ranking.atThisPosition": " nesta posição",
   "ranking.playersFallbackNote":
     "Até 30 jogadores com as melhores pontuações Agonetic da temporada",
@@ -338,12 +342,14 @@ export default {
   "ballonDor.criteriaAria":
     "Detalhe dos três critérios da Bola de Ouro para {name}",
   "ballonDor.gapToFirst": "Distância ao líder",
+  "ballonDor.differentMethods":
+    "Os métodos de pontuação diferem entre as duas datas. Por isso, as mudanças de pontos e posição não são exibidas.",
   "ballonDor.breakoutsTitle": "Revelações",
   "ballonDor.breakoutsCol": "À frente",
   "ballonDor.breakoutsColTitle":
-    "Parcela dos titulares da posição superada em rendimento por 90 minutos",
+    "Percentual de jogadores classificados na mesma posição com nota individual inferior. Empates não contam.",
   "ballonDor.breakoutsNote":
-    "Jogadores sub-23 que ainda não somaram minutos suficientes para o ranking principal, nunca titulares por uma temporada completa antes, mas cujo rendimento por 90 minutos já supera a maioria dos titulares da posição. “À frente”: percentual desses titulares superado. Apenas jogadores com data de nascimento conhecida aparecem.",
+    "Menores de 23 anos em 1º de agosto, com data de nascimento conhecida, pelo menos 270 minutos e sem nunca terem se classificado para o ranking. A nota individual alcança no mínimo o percentil 80 entre pelo menos 30 jogadores identificados da mesma posição no respectivo ranking masculino ou feminino.",
   "calendar.fixtures": "Jogos",
   "calendar.matchCentre": "Centro do jogo",
   "calendar.leagueForm": "Forma na liga",
@@ -456,7 +462,7 @@ export default {
     "Este formato de competição não permite calcular classificação apenas pelos placares.",
   "competitions.noResultsForStandings":
     "Nenhum resultado encerrado disponível para montar a classificação.",
-  "competitions.matchesCounted": "{count} jogos considerados",
+  "competitions.matchesCounted": "Jogos considerados: {count}",
   "competitions.lastMatchOn": " · último jogo em {date}",
   "competitions.standingsRegionAria": "Classificação da competição",
   "competitions.standingsNamedAria": "Classificação {name}",
@@ -474,8 +480,10 @@ export default {
   "competitions.colGD": "SG",
   "competitions.derivedDisclaimer":
     "Classificação calculada a partir dos resultados disponíveis. Punições e alguns critérios de desempate não são considerados.",
-  "competitions.excludedMatches":
-    " {count} jogo(s) encerrado(s) sem placar utilizável foram excluídos.",
+  "competitions.excludedMatches_one":
+    " {count} jogo encerrado sem placar utilizável foi excluído.",
+  "competitions.excludedMatches_other":
+    " {count} jogos encerrados sem placar utilizável foram excluídos.",
   "competitions.loadingStandings": "Carregando classificação…",
   "competitions.unnamedPhases": "O nome de algumas fases não foi informado.",
   "competitions.phaseAria": "Fase da classificação",
@@ -568,7 +576,8 @@ export default {
   "players.basisPerMatch": "Por jogo",
   "players.basisPer90": "Por 90 minutos",
   "players.columns": "Colunas",
-  "players.matchesRecorded": "{observed} / {total} jogos registrados",
+  "players.matchesRecorded_one": "{observed} / {total} jogo registrado",
+  "players.matchesRecorded_other": "{observed} / {total} jogos registrados",
   "players.scoreTitle":
     "Pontuação Agonetic da temporada de 0 a 100: temporada inteira, volume, qualidade média e força do clube",
   "players.emptyFiltered": "Nenhum jogador para estes filtros.",
@@ -838,7 +847,7 @@ export default {
   "report.download": "Baixar",
   "report.printPdf": "Imprimir ou salvar em PDF",
   "report.generatedFooter":
-    "Relatório gerado em {date}. Notas e índices: metodologia descrita em “Dados e método”.",
+    "Relatório gerado em {date}. A Wiki explica como são calculadas as notas e pontuações (/wiki/).",
   "report.foot.right": "direito",
   "report.foot.left": "esquerdo",
   "report.foot.both": "ambos",
@@ -872,8 +881,6 @@ export default {
   "report.assistsShort": "A",
   "report.onTargetCol": "No gol",
   "report.chancesShort": "Ch.",
-  "report.passesCol": "Passes",
-  "report.duelsCol": "Duelos",
   "report.marketValue": "Valor de mercado",
   "report.valuesCaption": "Valores",
   "report.valueCol": "Valor",

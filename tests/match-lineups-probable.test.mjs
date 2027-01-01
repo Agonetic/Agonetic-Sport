@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  lineupSides, lineupView, lineupsBeforeKickoff, lineupsWatched, probableImages, probableView, probableWanted,
+  lineupSides, lineupView, lineupsBeforeKickoff, lineupsWatched, probableImages, probableView, probableWanted, teamStatsFlagged,
 } from "../dashboard/frontend/src/services/match-tabs.js";
 
 const starter = (id, name, extra = {}) => ({ player_id: id, name, shirt_number: "9", position_id: 34, pitch_x: 0.36, pitch_y: 0.63, ...extra });
@@ -117,7 +117,7 @@ test("61r: the line-ups are read again from 90 min before to 30 min after kick-o
 });
 
 // § 67 (PSG – Roma in play, 25 Nov 2026): the line-up's own photos, and « incohérentes » only on statistics that exist.
-test("R29: each official player takes the line-up's own photo when no statistics row, grade or probable eleven has one", async () => {
+test("R29: each official player takes the line-up's own photo when no statistics row, grade or probable eleven has one", () => {
   const payload = provider(
     { confirmed: true, starters: [starter("p_h1", "Home One", { image_url: "https://img/h1.webp" }), starter("p_h2", "Home Two", { image_url: null })],
       subs: [starter("p_h3", "Home Three", { image_url: "https://img/h3.webp" })] },
@@ -135,8 +135,7 @@ test("R29: each official player takes the line-up's own photo when no statistics
   assert.deepEqual(view.away.starters.map((p) => p.imageUrl), ["https://img/grade.webp"]);
 });
 
-test("R30: « incohérentes » only when the flag is false and the match has team statistics", async () => {
-  const { teamStatsFlagged } = await import("../dashboard/frontend/src/services/match-tabs.js");
+test("R30: « incohérentes » only when the flag is false and the match has team statistics", () => {
   const psgRoma = { id: "m_36394c", status: "in_play", coverage: { teamStatsReliable: false, shots: false }, stats: [] };
   assert.equal(teamStatsFlagged(psgRoma), false);
   assert.equal(teamStatsFlagged({ ...psgRoma, stats: undefined }), false);

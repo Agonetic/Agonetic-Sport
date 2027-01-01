@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import Icon from "./Icon.jsx";
 import {
   applyCompetitionDraft,
@@ -9,6 +9,7 @@ import {
 import { CompetitionsPane } from "./CompetitionPicker.jsx";
 import { SeasonChoices } from "./SeasonSelect.jsx";
 import { useFootball } from "../hooks/FootballContext.jsx";
+import { useMenuDismissal } from "../hooks/useMenuDismissal.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
 // The home page's settings bar (FAILURE_MODES § 77, piste B of https://claude.ai/artifact/DPfYC6jW2ooKwPGzmaGsdD):
@@ -53,23 +54,7 @@ export default function HomeSettings() {
     setOpen(open === key ? null : key);
   };
 
-  useEffect(() => {
-    if (!open) return undefined;
-    const onPointer = (event) => {
-      if (!root.current?.contains(event.target)) close();
-    };
-    const onKey = (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      close(true);
-    };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  useMenuDismissal(open, root, close, true);
 
   // The panel takes its pane's height, so moving from one setting to the other glides (home-pills.css).
   useLayoutEffect(() => {

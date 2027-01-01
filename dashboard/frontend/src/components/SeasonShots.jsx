@@ -582,6 +582,12 @@ export default function SeasonShots({
   const mapXg = games.reduce((sum, g) => sum + g.mapXg, 0);
   const rowXg = games.reduce((sum, g) => sum + g.xg, 0);
   const xgEligible = filtered.filter(({ shot }) => !shot.isOwnGoal);
+  const recorded = (known) =>
+    known < xgEligible.length && (
+      <small>
+        {td("player.shots.recordedCount", { known, total: xgEligible.length })}
+      </small>
+    );
   const knownXg = xgEligible.filter(({ shot }) => isNumber(shot.xg));
   const totalXg = knownXg.length
     ? knownXg.reduce((total, { shot }) => total + shot.xg, 0)
@@ -612,14 +618,7 @@ export default function SeasonShots({
           <div>
             <dt>{td("player.x.mapXg")}</dt>
             <dd>{formatLocalizedNumber(totalXg, 2, locale)}</dd>
-            {knownXg.length < xgEligible.length && (
-              <small>
-                {td("player.shots.recordedCount", {
-                  known: knownXg.length,
-                  total: xgEligible.length,
-                })}
-              </small>
-            )}
+            {recorded(knownXg.length)}
           </div>
           {xgEligible.length > 0 && (
             <div>
@@ -644,9 +643,17 @@ export default function SeasonShots({
               </dd>
               <small>
                 {td("player.shots.xgotSub", {
-                  count: formatLocalizedNumber(strike.onTarget, 0, locale),
+                  count: formatLocalizedNumber(
+                    goals +
+                      filtered.filter(
+                        ({ outcome }) => outcome === "Cadré sans but",
+                      ).length,
+                    0,
+                    locale,
+                  ),
                 })}
               </small>
+              {recorded(strike.shots)}
             </div>
           )}
         </dl>

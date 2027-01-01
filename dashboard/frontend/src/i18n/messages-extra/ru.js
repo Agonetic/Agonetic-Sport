@@ -39,7 +39,10 @@ export default {
   "signin.removeClub": "Убрать: {name}",
   "signin.followedOnCreate": "В избранном с первого дня",
   "signin.passwordLength": "{count} из 8 символов",
-  "follow.standing": "{rank}, очков: {points}",
+  "follow.standing_one": "{rank}, {points} очко",
+  "follow.standing_other": "{rank}, очков: {points}",
+  "follow.standing_few": "{rank}, {points} очка",
+  "follow.standing_many": "{rank}, {points} очков",
   "follow.title": "Чемпион",
   "follow.top4": "В первой четвёрке",
   "follow.bottom3": "В последней тройке",
@@ -270,8 +273,12 @@ export default {
   "account.ai.connectAction": "Подключить",
   "account.fantasy.syncedSummary":
     "Состав синхронизирован (сопоставлено игроков: {matched}/{total}).",
-  "account.fantasy.squadSavedSummary":
-    "Состав сохранён (в список наблюдения добавлено игроков: {count}).",
+  "account.fantasy.squadSavedSummary_one": "Состав сохранён ({count} игрок).",
+  "account.fantasy.squadSavedSummary_other":
+    "Состав сохранён ({count} игрока).",
+  "account.fantasy.squadSavedSummary_few": "Состав сохранён ({count} игрока).",
+  "account.fantasy.squadSavedSummary_many":
+    "Состав сохранён ({count} игроков).",
   "account.fantasy.syncFailed":
     "Сейчас не удалось синхронизировать эту команду.",
   "account.fantasy.teamNotFound": "Команда не найдена или лига закрыта.",
@@ -286,7 +293,6 @@ export default {
   "account.fantasy.captainLabel": "Капитан",
   "account.fantasy.benchShort": "Запас",
   "account.fantasy.showLess": "Свернуть",
-  "account.fantasy.playersBadge": "Игроков: {count}",
   "account.fantasy.squadImportBadge": "Импорт состава",
   "account.fantasy.searchLeaguesPlaceholder":
     "Страна, лига или игра (USA, MPG, LaLiga…)",

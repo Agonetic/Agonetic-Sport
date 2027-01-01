@@ -1,15 +1,7 @@
 "use client";
 import React from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-
-const line = (width, height) => (
-  <span
-    className="skeleton-line"
-    aria-hidden="true"
-    style={{ width, height }}
-  />
-);
-const NAME_WIDTHS = ["46%", "38%", "52%", "34%", "44%", "40%", "50%", "36%"];
+import { line, nameLine } from "./skeleton-line.jsx";
 
 /**
  * The players' directory (`player={false}`) or a player's page (`player`) while they load, in their shape since § 87
@@ -86,7 +78,7 @@ export default function PlayersSkeleton({ player = false, label }) {
             {Array.from({ length: 12 }, (_, i) => (
               <div key={i} className="players-skeleton-row">
                 <span className="skeleton-line players-skeleton-dot" />
-                {line(NAME_WIDTHS[i % NAME_WIDTHS.length])}
+                {nameLine(i)}
                 <span className="skeleton-line skeleton-pill players-skeleton-pill" />
                 {line("70%")}
                 {line("60%")}

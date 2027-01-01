@@ -39,7 +39,8 @@ export default {
   "signin.removeClub": "Remove {name}",
   "signin.followedOnCreate": "Followed from the start",
   "signin.passwordLength": "{count} of 8 characters",
-  "follow.standing": "{rank}, {points} points",
+  "follow.standing_one": "{rank}, {points} point",
+  "follow.standing_other": "{rank}, {points} points",
   "follow.title": "Champions",
   "follow.top4": "In the top four",
   "follow.bottom3": "In the bottom three",
@@ -265,8 +266,8 @@ export default {
   "account.ai.connectAction": "Connect",
   "account.fantasy.syncedSummary":
     "Squad synced ({matched}/{total} players matched).",
-  "account.fantasy.squadSavedSummary":
-    "Squad saved ({count} players added to your watchlist).",
+  "account.fantasy.squadSavedSummary_one": "Squad saved ({count} player).",
+  "account.fantasy.squadSavedSummary_other": "Squad saved ({count} players).",
   "account.fantasy.syncFailed": "Could not sync this fantasy team right now.",
   "account.fantasy.teamNotFound": "Team not found or league is private.",
   "account.fantasy.picksUnavailable":
@@ -281,7 +282,6 @@ export default {
   "account.fantasy.captainLabel": "Captain",
   "account.fantasy.benchShort": "Bench",
   "account.fantasy.showLess": "Show less",
-  "account.fantasy.playersBadge": "{count} players",
   "account.fantasy.squadImportBadge": "Squad import",
   "account.fantasy.searchLeaguesPlaceholder":
     "Country, league or game (USA, MPG, LaLiga…)",

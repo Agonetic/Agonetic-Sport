@@ -39,7 +39,8 @@ export default {
   "signin.removeClub": "Rimuovi {name}",
   "signin.followedOnCreate": "Seguita da subito",
   "signin.passwordLength": "{count} caratteri su 8",
-  "follow.standing": "{rank}, {points} punti",
+  "follow.standing_one": "{rank}, {points} punto",
+  "follow.standing_other": "{rank}, {points} punti",
   "follow.title": "Campione",
   "follow.top4": "Nelle prime quattro",
   "follow.bottom3": "Nelle ultime tre",
@@ -269,8 +270,9 @@ export default {
   "account.ai.connectAction": "Connetti",
   "account.fantasy.syncedSummary":
     "Rosa sincronizzata ({matched}/{total} giocatori associati).",
-  "account.fantasy.squadSavedSummary":
-    "Rosa salvata ({count} giocatori aggiunti alla lista).",
+  "account.fantasy.squadSavedSummary_one": "Rosa salvata ({count} giocatore).",
+  "account.fantasy.squadSavedSummary_other":
+    "Rosa salvata ({count} giocatori).",
   "account.fantasy.syncFailed":
     "Impossibile sincronizzare questa squadra al momento.",
   "account.fantasy.teamNotFound": "Squadra non trovata o lega privata.",
@@ -286,7 +288,6 @@ export default {
   "account.fantasy.captainLabel": "Capitano",
   "account.fantasy.benchShort": "Panch.",
   "account.fantasy.showLess": "Riduci",
-  "account.fantasy.playersBadge": "{count} giocatori",
   "account.fantasy.squadImportBadge": "Importa rosa",
   "account.fantasy.searchLeaguesPlaceholder":
     "Paese, lega o gioco (USA, Fantacalcio, MPG…)",

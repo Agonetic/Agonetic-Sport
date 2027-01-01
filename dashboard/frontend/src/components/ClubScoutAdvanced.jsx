@@ -4,7 +4,7 @@
 import React, { useState } from "react";
 import { Segments } from "./UI.jsx";
 import { Gauge, PercentileBar } from "./PlayerScoutCharts.jsx";
-import { METRICS, PHASES } from "../services/club-scout.js";
+import { METRICS, PHASES, STYLE_AXES } from "../services/club-scout.js";
 import {
   Card,
   DetailPending,
@@ -114,6 +114,10 @@ export function Synthesis({ dossier }) {
   );
 }
 
+const WITH_BALL_AXES = STYLE_AXES.filter(({ key }) =>
+  ["possession", "fieldTilt", "directness", "crosses"].includes(key),
+);
+
 export function WithBall({ dossier }) {
   const { td } = useI18n();
   return (
@@ -174,31 +178,7 @@ export function WithBall({ dossier }) {
           term="Manière d’avoir le ballon"
           text={td("club.adv.withBallStyleText")}
         >
-          <StyleSpectrum
-            dossier={dossier}
-            axes={[
-              {
-                key: "possession",
-                low: td("club.axis.possession.low"),
-                high: td("club.axis.possession.high"),
-              },
-              {
-                key: "fieldTilt",
-                low: td("club.axis.fieldTilt.low"),
-                high: td("club.axis.fieldTilt.high"),
-              },
-              {
-                key: "directness",
-                low: td("club.axis.directness.low"),
-                high: td("club.axis.directness.high"),
-              },
-              {
-                key: "crosses",
-                low: td("club.axis.crosses.low"),
-                high: td("club.axis.crosses.high"),
-              },
-            ]}
-          />
+          <StyleSpectrum dossier={dossier} axes={WITH_BALL_AXES} />
         </Card>
         <Card
           className={c.grow}

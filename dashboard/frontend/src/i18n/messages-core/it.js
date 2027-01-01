@@ -146,7 +146,8 @@ export default {
   "home.defence": "Miglior difesa",
   "home.recentForm": "Forma recente",
   "home.fullTime": "Finale",
-  "home.formGrades": "Voto Agonetic · Ultime {count} partite",
+  "home.formGrades_one": "Voto Agonetic · {count} partita",
+  "home.formGrades_other": "Voto Agonetic · Ultime {count} partite",
   "home.teamXg": "xG squadra",
   "home.shotLog": "Registro dei tiri",
   "home.shotByMinute": "Minuto e giocatore",
@@ -159,7 +160,7 @@ export default {
   "home.shotSaved": "Parato",
   "home.shotPost": "Palo",
   "home.shotMap": "Mappa dei tiri",
-  "home.shotMapAria": "Mappa dei {count} tiri della partita",
+  "home.shotMapAria": "Mappa dei tiri della partita ({count})",
   "home.shotBy": "{kind} di {player}",
   "home.shotHeight": "a {height} m di altezza",
   "home.shotCurveLeft": "A giro a sinistra",
@@ -217,7 +218,9 @@ export default {
   "home.yourPlayersTitle": "I tuoi giocatori questa settimana",
   "home.noMatchThisWeek": "Nessuna partita questa settimana",
   "home.titleRaceKicker": "Corsa al titolo",
-  "home.titleRaceAria":
+  "home.titleRaceAria_one":
+    "Punti cumulativi delle prime {count} dopo {played} giornata",
+  "home.titleRaceAria_other":
     "Punti cumulativi delle prime {count} dopo {played} giornate",
   "home.fullStandings": "Classifica completa",
   "home.leagueLabel": "Campionato",
@@ -230,7 +233,8 @@ export default {
     "Per partite giocate · da {min} a {max} partite giocate",
   "home.nextBillboard": "Partite di cartello",
   "home.inLeague": "{rank} in campionato",
-  "home.winsInARow": "vittorie di fila",
+  "home.winsInARow_one": "vittoria di fila",
+  "home.winsInARow_other": "vittorie di fila",
   "home.streakLead": "{rank}{comp} · {points} pt in {played} partite",
   "home.nextTest": "Prossimo esame",
   "home.defenceKicker": "Il muro",
@@ -288,8 +292,8 @@ export default {
   "ranking.clubsTitle": "Classifica club",
   "ranking.topThreeNationsAria": "Le prime tre nazionali",
   "ranking.nationsTitle": "Classifica nazionali",
-  "ranking.playersCount": "{count} giocatori{roleSuffix}",
-  "ranking.nationsCount": "{count} nazionali",
+  "ranking.playersCount": "Giocatori{roleSuffix}: {count}",
+  "ranking.nationsCount": "Nazionali: {count}",
   "ranking.atThisPosition": " in questo ruolo",
   "ranking.playersFallbackNote":
     "Fino a 30 giocatori con i punteggi Agonetic più alti della stagione",
@@ -342,12 +346,14 @@ export default {
   "ballonDor.criteriaAria":
     "Dettaglio dei tre criteri Pallone d’Oro per {name}",
   "ballonDor.gapToFirst": "Distacco dal primo",
+  "ballonDor.differentMethods":
+    "I metodi di calcolo differiscono tra le due date. Le variazioni di punti e posizione non sono disponibili.",
   "ballonDor.breakoutsTitle": "Rivelazioni",
   "ballonDor.breakoutsCol": "Davanti",
   "ballonDor.breakoutsColTitle":
-    "Quota dei titolari nel ruolo superata per rendimento sui 90 minuti",
+    "Percentuale di giocatori in classifica nello stesso ruolo con un punteggio individuale inferiore. Le parità non contano.",
   "ballonDor.breakoutsNote":
-    "Giocatori under 23 che non hanno ancora giocato abbastanza per entrare in classifica, mai titolari per una stagione intera prima, il cui rendimento per 90 minuti supera già la maggior parte dei titolari del proprio ruolo. «Davanti»: percentuale di quei titolari superata. Sono inclusi solo i giocatori con data di nascita nota.",
+    "Under 23 al 1° agosto con data di nascita nota, almeno 270 minuti e mai qualificati per la classifica. Il punteggio individuale raggiunge almeno l’80º percentile fra almeno 30 giocatori identificati dello stesso ruolo nella rispettiva classifica maschile o femminile.",
   "calendar.fixtures": "Partite",
   "calendar.matchCentre": "Centro partita",
   "calendar.leagueForm": "Forma in campionato",
@@ -462,7 +468,7 @@ export default {
     "Questo formato non permette di calcolare una classifica dai soli risultati.",
   "competitions.noResultsForStandings":
     "Nessun risultato concluso per elaborare la classifica.",
-  "competitions.matchesCounted": "{count} partite conteggiate",
+  "competitions.matchesCounted": "Partite conteggiate: {count}",
   "competitions.lastMatchOn": " · ultima partita il {date}",
   "competitions.standingsRegionAria": "Classifica della competizione",
   "competitions.standingsNamedAria": "Classifica {name}",
@@ -480,7 +486,9 @@ export default {
   "competitions.colGD": "DR",
   "competitions.derivedDisclaimer":
     "Classifica calcolata dai risultati disponibili. Penalizzazioni e alcuni criteri di parità non sono inclusi.",
-  "competitions.excludedMatches":
+  "competitions.excludedMatches_one":
+    " Esclusa {count} partita conclusa senza punteggio utilizzabile.",
+  "competitions.excludedMatches_other":
     " Escluse {count} partite concluse senza punteggio utilizzabile.",
   "competitions.loadingStandings": "Caricamento classifica…",
   "competitions.unnamedPhases": "Il nome di alcune fasi non è indicato.",
@@ -574,7 +582,8 @@ export default {
   "players.basisPerMatch": "A partita",
   "players.basisPer90": "Per 90 minuti",
   "players.columns": "Colonne",
-  "players.matchesRecorded": "{observed} / {total} partite registrate",
+  "players.matchesRecorded_one": "{observed} / {total} partita registrata",
+  "players.matchesRecorded_other": "{observed} / {total} partite registrate",
   "players.scoreTitle":
     "Punteggio Agonetic stagionale su 100: stagione intera, volume, qualità media e livello del club",
   "players.emptyFiltered": "Nessun giocatore per questi filtri.",
@@ -844,7 +853,7 @@ export default {
   "report.download": "Scarica",
   "report.printPdf": "Stampa o salva in PDF",
   "report.generatedFooter":
-    "Report generato il {date}. Voti e indici: metodologia descritta in «Dati e metodo».",
+    "Report generato il {date}. Il Wiki spiega come si calcolano voti e punteggi (/wiki/).",
   "report.foot.right": "destro",
   "report.foot.left": "sinistro",
   "report.foot.both": "ambidestro",
@@ -878,8 +887,6 @@ export default {
   "report.assistsShort": "A",
   "report.onTargetCol": "In porta",
   "report.chancesShort": "Occ.",
-  "report.passesCol": "Passaggi",
-  "report.duelsCol": "Duelli",
   "report.marketValue": "Valore di mercato",
   "report.valuesCaption": "Valori",
   "report.valueCol": "Valore",

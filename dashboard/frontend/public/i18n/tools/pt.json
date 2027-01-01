@@ -5,7 +5,6 @@
   "truth.likely": "Provável",
   "truth.average": "Média da posição",
   "truth.firstMatch": "Primeiro jogo",
-  "truth.matches": "{count} jogos",
   "truth.road": "O que dava para acreditar, jogo após jogo",
   "truth.roadOf": "{stat}: o que dava para acreditar, jogo após jogo",
   "truth.legendShown": "{stat}, média exibida",
@@ -35,9 +34,8 @@
   "duel.row": "{stat}: {player} à frente com {chance}",
   "duel.chance": "de chance de {player} estar realmente à frente: {stat}",
   "duel.settled": "A diferença é clara o bastante para decidir.",
-  "duel.wait": "Para decidir, cada um precisaria jogar mais {count} jogos completos.",
   "duel.never": "Nem mais uma temporada inteira bastaria para decidir.",
-  "duel.note": "Por 90 minutos, descontado o acaso. Uma estatística fica decidida a partir de 90%.",
+  "duel.note": "Os passes certos e os duelos ganhos são expressos em porcentagem. Os demais dados são por 90 minutos. A comparação é decidida a partir de 90% de probabilidade.",
   "truth.withLast": "A temporada passada também conta, por 60% dos minutos dele.",
   "truth.noLast": "Calculado apenas com esta temporada.",
   "finds.role.O": "Atacantes",
@@ -311,7 +309,6 @@
   "scout.part.passing": "Passes",
   "scout.part.ball": "Sem bola",
   "scout.none": "Nenhuma finalização medida nesta temporada.",
-  "scout.matches": "{count} jogos",
   "scout.keepMatch": "Mostrar este jogo",
   "scout.stripFinishing": "xG e gols, jogo a jogo",
   "scout.stripSupply": "A parte dele no xG do time, jogo a jogo",
@@ -506,5 +503,7 @@
   "lock.free": "{count} abas gratuitas",
   "lock.preStyle": "Antes da partida: onde cada equipe ataca, e o que a outra concede",
   "scout.passesUnknown": "Os mapas de passes requerem o plano Pro. Não sabemos se foram registados passes deste jogador.",
-  "record.intervals": "O laranja indica as faixas em que a previsão fica fora do intervalo de confiança observado de 95%."
+  "record.intervals": "O laranja indica as faixas em que a previsão fica fora do intervalo de confiança observado de 95%.",
+  "duel.wait_one": "Para decidir, cada um precisaria jogar mais {count} jogo completo.",
+  "duel.wait_other": "Para decidir, cada um precisaria jogar mais {count} jogos completos."
 }

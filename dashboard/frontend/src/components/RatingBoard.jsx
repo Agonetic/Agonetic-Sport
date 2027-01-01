@@ -431,6 +431,22 @@ export function Nearby({
 }
 
 // Short headings used only by the ranking boards.
+const BOARD_FIELDS = [
+  "near",
+  "role",
+  "individual",
+  "team",
+  "start",
+  "low",
+  "peak",
+  "current",
+  "result",
+  "expected",
+  "gap",
+  "profile",
+  "standings",
+];
+
 export function useBoardLabels() {
   const { lang } = useI18n();
   const rows = {
@@ -555,34 +571,6 @@ export function useBoardLabels() {
       "Рейтинг",
     ],
   };
-  const [
-    near,
-    role,
-    individual,
-    team,
-    start,
-    low,
-    peak,
-    current,
-    result,
-    expected,
-    gap,
-    profile,
-    standings,
-  ] = rows[lang] || rows.en;
-  return {
-    near,
-    role,
-    individual,
-    team,
-    start,
-    low,
-    peak,
-    current,
-    result,
-    expected,
-    gap,
-    profile,
-    standings,
-  };
+  const row = rows[lang] || rows.en;
+  return Object.fromEntries(BOARD_FIELDS.map((key, i) => [key, row[i]]));
 }

@@ -4,14 +4,16 @@
 import React, { useMemo, useState } from "react";
 import { useTools } from "../i18n/tools.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import {
   ahead,
   belief,
   LEVELS,
+  sampleOf,
   sampleOfTotals,
   toSettle,
 } from "../services/true-level.js";
-import { digitsOf, nameOf, SHOWN } from "./PlayerTruth.jsx";
+import { digitsOf, nameOf, SHOWN, useLastSeason } from "./PlayerTruth.jsx";
 import { ToolFailed } from "./ToolView.jsx";
 import {
   Analysis,
@@ -100,24 +102,36 @@ export default function DuelTruth({ samples }) {
   const { tl, ready, failed, retry } = useTools();
   const [one, two] = samples,
     roles = samples.map((s) => s.profile.role?.group),
+    eligible = roles.every((r) => LEVELS.goals[r]),
     names = [last(one.name), last(two.name)];
+  const first = useLastSeason(eligible && one.id, one.season);
+  const second = useLastSeason(eligible && two.id, two.season);
   const rows = useMemo(
     () =>
-      roles.every((r) => LEVELS.goals[r])
+      eligible && first.value && second.value
         ? SHOWN.flatMap((key) => {
             const [sa, sb] = samples.map((s) => sampleOfTotals(key, s.profile));
             if (!sa.exposure || !sb.exposure) return [];
-            const a = belief(key, roles[0], sa),
-              b = belief(key, roles[1], sb),
+            const a = belief(key, roles[0], sa, sampleOf(key, first.value)),
+              b = belief(key, roles[1], sb, sampleOf(key, second.value)),
               chance = Math.max(0.0001, Math.min(0.9999, ahead(key, a, b)));
             return [{ key, a, b, chance, sure: Math.max(chance, 1 - chance) }];
           }).sort((x, y) => y.sure - x.sure)
         : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [samples],
+    [samples, first.value, second.value],
   );
   const [asked, setAsked] = useState(null);
-  if (failed) return <ToolFailed onRetry={retry} />;
+  const missing = [first, second].filter((read) => read.error && !read.value);
+  if (failed || missing.length)
+    return (
+      <ToolFailed
+        onRetry={() => {
+          if (failed) retry();
+          for (const read of missing) read.retry();
+        }}
+      />
+    );
   if (!ready || !rows.length) return null;
   // The closest call among the settled ones says more than the plainest.
   const row =
@@ -205,7 +219,7 @@ export default function DuelTruth({ samples }) {
               {wait === 0
                 ? tl("duel.settled")
                 : Number.isFinite(wait)
-                  ? tl("duel.wait", { count: wait })
+                  ? tl(pluralKey("duel.wait", wait), { count: wait })
                   : tl("duel.never")}
             </p>
             <p className="an-note">{tl("duel.note")}</p>

@@ -1,12 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { openPage } from "./support/drive-component.mjs";
-import { React } from "./support/render-component.mjs";
+import { React, renderToStaticMarkup } from "./support/render-component.mjs";
+import { translate } from "../dashboard/frontend/src/i18n/engine.js";
+import extra from "../dashboard/frontend/src/i18n/messages-extra/fr.js";
 import { tree } from "./support/render-tree.mjs";
 
 const season = "2027/2028";
 const missing = () => new Response(null, { status: 503 });
 const club = { id: "t_abc123", name: "Racing" };
+
+test("the selected club's place and point count vary independently", () => {
+  const figures = { rank: 8, points: 1, next: [] };
+  const Choice = tree({
+    "i18n/I18nProvider.jsx": { useI18n: () => ({ t: (key, vars) => translate(extra, key, vars) }) },
+    "hooks/useFollowed.js": { useClubSeason: () => ({ figures, settled: true }), useUpcoming: () => ({ matches: [] }) },
+    "hooks/useCrestColours.js": () => null,
+    "components/UI.jsx": { ClubCrest: () => null },
+    "components/HomeCommon.jsx": { clubLabel: String },
+  })("components/ClubChoice.jsx").default;
+  const draw = () => renderToStaticMarkup(React.createElement(Choice, { club }));
+  assert.match(draw(), />8e, 1 point</);
+  figures.points = 2;
+  assert.match(draw(), />8e, 2 points</);
+});
 
 async function picker(t, read) {
   t.mock.timers.enable({ apis: ["setTimeout"] });

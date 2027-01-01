@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
+import useBoxWidth from "../hooks/useBoxWidth.js";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { Media } from "./UI.jsx";
 import { matchGrade10 } from "../services/grades.js";
@@ -57,22 +58,6 @@ function describe(item, t, td, locale) {
   return parts.join(", ");
 }
 
-/** The drawing follows its box's real width, so text and marks keep their pixel size. */
-function useWidth(fallback) {
-  const ref = useRef(null);
-  const [width, setWidth] = useState(fallback);
-  useEffect(() => {
-    const node = ref.current;
-    if (!node || typeof ResizeObserver === "undefined") return undefined;
-    const update = () => node.clientWidth && setWidth(node.clientWidth);
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-  return [ref, width];
-}
-
 /** A column: straight at zero, rounded at the grade's end. */
 const columnPath = (x, top, width, foot) =>
   `M${x} ${foot}V${top + 3}q0-3 3-3h${width - 6}q3 0 3 3V${foot}z`;
@@ -80,7 +65,7 @@ const columnPath = (x, top, width, foot) =>
 export default function FormBars({ items, average, ariaLabel }) {
   const f = useFootballData();
   const { t, td, locale } = useI18n();
-  const [ref, width] = useWidth(1000);
+  const [ref, width] = useBoxWidth(1000);
   const [active, setActive] = useState(null);
   const [tapped, setTapped] = useState(false);
   const touch = useRef(false);

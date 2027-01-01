@@ -12,6 +12,7 @@ import { refreshSession, signOut } from "../services/account-state.js";
 import { ACCOUNT_PATH, signInHref } from "../services/account-links.js";
 import { accountInitial } from "../services/account-summary.js";
 import { applyTheme, readTheme } from "../services/local-preferences.js";
+import { useMenuDismissal } from "../hooks/useMenuDismissal.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizePlanLabel } from "../i18n/domain.js";
 import { publicPathname } from "../services/route-data.js";
@@ -44,21 +45,7 @@ function AccountMenu({ account, here }) {
   };
   useEffect(() => close(), [pathname]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => clearTimeout(timer.current), []);
-  useEffect(() => {
-    if (!open) return undefined;
-    const onPointer = (event) => {
-      if (!root.current?.contains(event.target)) close();
-    };
-    const onKey = (event) => {
-      if (event.key === "Escape") close(true);
-    };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  useMenuDismissal(open, root, close);
 
   const enter = (event) => {
     if (event.pointerType !== "mouse") return;

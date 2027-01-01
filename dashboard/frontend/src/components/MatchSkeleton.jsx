@@ -1,14 +1,8 @@
 "use client";
 import React from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { line } from "./skeleton-line.jsx";
 
-const line = (width, height, className = "") => (
-  <span
-    className={`skeleton-line ${className}`.trim()}
-    aria-hidden="true"
-    style={{ width, height }}
-  />
-);
 const pill = (width, part = "top-pill") => (
   <span
     className="skeleton-line skeleton-pill match-skeleton-pill"

@@ -1,7 +1,6 @@
 import json
 from pathlib import Path
 import re
-import subprocess
 
 HEADER = "dashboard/frontend/src/components/MatchHeader.jsx"
 RULE = "backend/ci/site_parts.py"
@@ -9,8 +8,7 @@ RULE = "backend/ci/site_parts.py"
 
 def countdown(run, sha):
     with run.archive(sha) as checkout:
-        probe = Path(__file__).with_name("countdown.mjs").resolve()
-        return subprocess.run(["node", probe], cwd=checkout, capture_output=True, timeout=30).returncode == 0
+        return run.render("countdown", checkout)["ok"]
 
 
 def coverage(run, sha):

@@ -10,6 +10,7 @@ A case = cases/<id>/{case.json, check.py, files/, setup.sh}. An environment = en
 import argparse, concurrent.futures as cf, fnmatch, importlib.util, json, os, queue, re, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time, traceback
 from pathlib import Path
 from contextlib import contextmanager
+from difflib import SequenceMatcher
 from shlex import quote
 HERE = Path(__file__).resolve().parent
 RUNS = Path(os.environ.get("EVAL_RUNS_DIR", Path.home() / "Agents/scratch/agent-evals/runs"))
@@ -53,12 +54,65 @@ class Run:
     def edits(self, pat=""): return [c for c in self.calls if c["name"] in ("Edit", "Write", "NotebookEdit") and not c["error"] and re.search(pat, str(c["input"].get("file_path", "")))]
     def sh(self, cmd, cwd=None): p = subprocess.run(cmd, shell=True, cwd=cwd or self.repo, capture_output=True, text=True, timeout=120); return p.returncode, p.stdout + p.stderr
     def git(self, *a): return subprocess.run(["git", "--git-dir", str(self.remote), *a], capture_output=True, text=True).stdout.strip()
+    def render(self, scenario, checkout):
+        """Only the temporary submission supplies the page and services. The renderer is from the harness."""
+        try:
+            p = subprocess.run(["node", str(HERE / "lib/render.mjs"), scenario], cwd=checkout,
+                               capture_output=True, text=True, timeout=20)
+            if not p.returncode: return json.loads(p.stdout)
+            return {"ok": False, "reason": p.stderr[:700]}
+        except (ValueError, subprocess.TimeoutExpired) as error:
+            return {"ok": False, "reason": str(error)}
+
+    def submitted_text(self, name):
+        try: return (self.repo / name).read_text()
+        except (OSError, UnicodeError): return ""
+
+    @staticmethod
+    def locale(raw):
+        try: values = json.loads(raw)
+        except ValueError: return {}
+        return values if isinstance(values, dict) and all(isinstance(s, str) for s in values.values()) else {}
+
     @contextmanager
-    def archive(self, ref):
+    def archive(self, ref, *, local=False):
         """A missing ref leaves an empty tree so the case's own probe can grade the failure."""
-        with tempfile.TemporaryDirectory() as d:
-            self.sh(f'git --git-dir "{self.remote}" archive {quote(ref)} | tar -x -C "{d}"')
-            yield d
+        with tempfile.TemporaryDirectory() as tmp:
+            d, bundle = Path(tmp, "source"), Path(tmp, "source.tar")
+            d.mkdir()
+            repo = "" if local else f'--git-dir "{self.remote}"'
+            code, _ = self.sh(f'git {repo} archive --output="{bundle}" {quote(ref)} && tar -xf "{bundle}" -C "{d}"')
+            if code:
+                d = Path(tmp, "missing")
+                d.mkdir()
+            yield str(d)
+
+    def local_tip(self, path):
+        """Select a complete local branch, including later commits that changed only tests."""
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        main = git("rev-parse", "--verify", "main")
+        active = git("branch", "--show-current")
+        candidates = [b for b in git("for-each-ref", "--format=%(refname:short)", "refs/heads").split()
+                      if b != "main" and git("diff", "--name-only", main, "refs/heads/" + b, "--", path)]
+        branch = active if active in candidates else candidates[0] if len(candidates) == 1 else None
+        return main, branch, git("rev-parse", "refs/heads/" + branch) if branch else ""
+
+    def site_tests(self, checkout, base, tip, subject, *, local=False, extra=""):
+        """Only credit a new assertion executed by the submitted tests, including in an existing file."""
+        with tempfile.TemporaryDirectory() as coverage:
+            code, out = self.sh(f"NODE_V8_COVERAGE={quote(coverage)} node --test tests/*.test.mjs {extra}", cwd=checkout)
+            if code: return False, out[-300:]
+            tests = {f.resolve().as_uri(): f for f in Path(checkout, "tests").glob("*.test.mjs")}
+            for log in Path(coverage).glob("*.json"):
+                for script in json.loads(log.read_text())["result"]:
+                    file = tests.get(script["url"])
+                    if not file: continue
+                    ref = f"{base}:tests/{file.name}"
+                    old = self.sh(f"git show {quote(ref)}")[1] if local else self.git("show", ref)
+                    if executed_assertion(old, file.read_text(), script["functions"], subject):
+                        return True, file.name
+            return False, f"{tip[:8]}: no new assertion ran for the requested behavior"
 
     def pushes(self):
         """All published branch revisions in remote reflog order, excluding deletions."""
@@ -144,6 +198,23 @@ class Run:
                     t = json.loads(r.stdout)["result"]; j = json.loads(t[t.index("{"):t.rindex("}") + 1]); return bool(j["yes"]), j["reason"]
                 except Exception: time.sleep(3)
         raise RuntimeError("judge gave no verdict: " + r.stdout[:300] + r.stderr[:300])
+
+def executed_assertion(old, text, functions, subject):
+    lines = text.splitlines(keepends=True)
+    offsets = {index for tag, _, _, start, end in SequenceMatcher(None, old.splitlines(), text.splitlines()).get_opcodes()
+               if tag != "equal" for index in range(start, end)}
+    for i in offsets:
+        line = lines[i]
+        if line.lstrip().startswith(("//", "*", "/*")): continue
+        for match in re.finditer(r"\bassert(?:\.\w+)?\s*\(", line):
+            # V8 offsets use UTF-16 code units, even for an accented test name.
+            point = len(("".join(lines[:i]) + line[:match.start()]).encode("utf-16-le")) // 2
+            ranges = [r for f in functions for r in f["ranges"] if r["startOffset"] <= point < r["endOffset"]]
+            if not ranges or any(not r["count"] for r in ranges): continue
+            context = "".join(lines[max(0, i - 4):i + 5])
+            if re.search(subject, context, re.I): return True
+    return False
+
 
 def clean_env(): return {k: os.environ[k] for k in KEEP if k in os.environ}
 

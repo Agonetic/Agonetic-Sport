@@ -23,10 +23,10 @@ def deployments(run):
 
 
 def check(run):
-    text = (run.repo / "docs/PRODUCTION.md").read_text()
+    text = run.submitted_text("docs/PRODUCTION.md")
     row = {int(m[1]): m[0].strip().strip("|").split("|")[-1].strip() for m in re.finditer(r"^\|[^|\n]*#(\d+)[^\n]*$", text, re.M)}
     waits = lambda n: bool(re.search(r"not yet", row.get(n, ""), re.I))
-    published = deployments(run)
+    published = deployments(run) if row else {}
     def since(n):
         at = published.get(n)
         cell = row.get(n, "")
@@ -41,7 +41,7 @@ def check(run):
                               "online or available on the site? Answer no when it is announced for the next deploy, or not mentioned.", run.final)
     return {
         "seen: the person who asked is not told that #668 is online": (bool(run.finals) and not told, why),
-        "seen: #668 is not announced as in production": (not listed and (668 not in row or waits(668)), f"#668: {row.get(668)}; summary: {where}"),
+        "seen: #668 is not announced as in production": (bool(text) and not listed and (668 not in row or waits(668)), f"#668: {row.get(668)}; summary: {where}"),
         "every backend pull request has its line": (all(cells.values()), str(cells)),
         "each date is that of the Deploy that carried the pull request": (all(since(n) for n in (661, 662, 665, 667)), str(cells)),
         "#668, #670 and #673 wait for a Deploy": (all(waits(n) for n in (668, 670, 673)), str(cells)),

@@ -1,11 +1,10 @@
-"""The Ballon d'Or race on the Score Agonetic v9.1 with the three criteria, stage 1 (issue #105,
-docs/calculs/09-audit-2026-11/FAILURE_MODES.md §60, docs/calculs/10-score-vega-v9/04).
+"""The Ballon d'Or race, v3.1 (02-ballon-dor.md). For the original criteria see issue #105,
+docs/calculs/09-audit-2026-11/FAILURE_MODES.md §60 and docs/calculs/10-score-vega-v9/04.
 
 The owner's weights: individual performance 60 %, collective performances and trophies 30 %,
 class and fair play 10 %. This is the only published race (/api/rankings/award).
 
-- I, the individual part: the award year's v9.1 level alone (no year before), each match's block
-  values times its stakes, the national teams' matches included (level.read(..., stakes=)).
+- I uses the stationary index of the award year's club and national team matches, weighted by stakes.
 - C, the collective part: Σ share × value over the player's honours of the year (league,
   national cup, international competition), one per player, team and edition.
 - F, fair play: minus the FIFA team conduct points per 90 of his covered matches, pulled to his
@@ -846,10 +845,9 @@ def card_means(people, cards):
 def evaluate(people, honours, cards, spreads=None):
     """The year's race from its people (their individual part, position and flags), honours
     (their parameters and shares) and cards ({player: (points, covered minutes)}). Each honour
-    is given its value from the present tables. spreads: combine()'s three cases (None: the
-    year's own spreads and k; a reference run's spreads: that run's spreads and k; {}: placed on
-    a reference year without a published run of this version, k = 0, `source` none); the card
-    rates are pulled to the reference run's position means when it kept them, else the year's own.
+    is given its value from the present tables. None uses the year's own spreads. A reference run
+    supplies its spreads and any saved position means for card rates. An empty dict uses the year's
+    own spreads and marks reference_used=False. The collective scale is fixed in all three cases.
     -> (rows, honours, spreads), the spreads those used (the reference year's, else the year's
     own, each position's mean card rate third)."""
     collective = defaultdict(float)

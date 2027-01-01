@@ -3,13 +3,11 @@
 // the browser returns to (1,100 → 563 px on a club's « Matchs et tendances »).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { compile, React, root, src } from "./support/render-component.mjs";
+import { requireLocal } from "./support/compile.mjs";
+import { compile, React, src } from "./support/render-component.mjs";
 
 process.env.NODE_ENV = "development";
-const { createRoot } = createRequire(`${root}/dashboard/package.json`)(
-  "react-dom/client",
-);
+const { createRoot } = requireLocal("react-dom/client");
 const h = React.createElement;
 
 /** The little of a browser that React needs to draw `component` at `address`; gives what each drawing showed. */

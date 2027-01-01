@@ -35,7 +35,7 @@ from datetime import date, timedelta
 import io
 import re
 
-from . import MAX_SILENT, SILENT, SourceError, failure, failure_once, fixture_identity, open_matchday_history, opta_leagues, same_match, snapshot
+from . import MAX_SILENT, SILENT, SourceError, failure, failure_once, fixture_identity, open_matchday_history, open_matchday_periods, opta_leagues, same_match, snapshot
 from .cups import _round, _team
 from .. import match_reports
 from ..scope import excluded_folder
@@ -556,6 +556,7 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
     league = opta_leagues.edition(conn, COPIES_OPTA.get(folder), label)
     if league is not None:
         before.update(snapshot.stored(conn, "open_matchday", league))
+    reviewed = open_matchday_periods.protected(before)
     try:
         _drop_stale_fixtures(snap)
     except SourceError:
@@ -625,6 +626,7 @@ def save(conn, folder, name, season, results, fixtures, now, *, declared_results
     ).fetchone()[0]
     elsewhere = snapshot.elsewhere(conn, "open_matchday", edition, [key for key in snap if key not in before])
     snapshot.guard("open_matchday", elsewhere, status, cup_key)
+    open_matchday_periods.guard_replay(conn, cup_key, reviewed, before, snap, elsewhere)
     before.update(elsewhere)
     changes = 0
     # Of a copied league, the results that left the window go to the league: the place they had is free.

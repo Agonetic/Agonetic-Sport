@@ -289,6 +289,7 @@ def main(argv=None) -> int:
             "repair-incompatible-merges", "unmerge-false-positives",
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
             "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-kick-periods", "repair-shootout-xg", "repair-shot-clocks",
+            "repair-open-matchday-periods", "rollback-open-matchday-periods",
             "repair-league-results", "link-league-archives", "restore-season-results", "restore-league-goals", "restore-missing-details", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
             "repair-reviewed-results", "repair-cup-overlap", "restore-reviewed-goals", "restore-matchday-goals",
             "restore-goal-attributions",
@@ -474,6 +475,18 @@ def main(argv=None) -> int:
                              at_most=args.at_most, plan_sha256=args.plan_sha256)
         print(json.dumps(summary))
         return 0 if summary["status"] == "ok" else 1
+    if args.mode in ("repair-open-matchday-periods", "rollback-open-matchday-periods"):
+        from ..sources.open_matchday_periods import repair
+        allowed = {"--mode", "--database-url", "--dry-run", "--at-most", "--plan-sha256"}
+        options = [a.partition("=")[0] for a in (sys.argv[1:] if argv is None else argv) if a.startswith("--")]
+        if not set(options) <= allowed or len(set(options)) != len(options):
+            print(json.dumps({"status": "invalid_scope"}))
+            return 1
+        with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
+            summary = repair(conn, dry_run=args.dry_run, at_most=args.at_most, plan_sha256=args.plan_sha256,
+                             rollback=args.mode == "rollback-open-matchday-periods")
+        print(json.dumps(summary))
+        return int(summary["status"] != "ok")
     if args.mode in ("repair-shot-names", "repair-shot-clocks"):
         allowed = {"--mode", "--database-url", "--opta-shot-events", "--dry-run", "--at-most", "--plan-sha256"}
         kwargs = {}

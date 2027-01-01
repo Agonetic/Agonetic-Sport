@@ -283,6 +283,11 @@ class ClientBudgetTest(unittest.TestCase):
 
 
 class PilotCliTest(unittest.TestCase):
+    def test_an_explicit_empty_selection_cannot_start_the_default_pilot(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            self.run_pilot(["--ordinals", ""], "pk_test_dummy")
+        self.assertEqual(error.exception.code, 2)
+
     def run_pilot(self, argv, key):
         environ = {k: v for k, v in os.environ.items() if k != "PITCHAPI_API_KEY"}
         if key is not None:

@@ -3,6 +3,21 @@ import assert from "node:assert/strict";
 import { loadClubFacts } from "../dashboard/frontend/src/services/club-facts.js";
 import { resolveClubIdentity } from "../dashboard/frontend/src/services/wikidata-club-identity.js";
 import { fetchWikidataClub } from "../dashboard/frontend/src/services/wikidata-club.js";
+import { upcomingClubMatches } from "../dashboard/frontend/src/services/club-analysis.js";
+
+test("untimed fixtures last through the Paris day while timed fixtures retain the delivery grace period", () => {
+  const date = "2026-07-14";
+  const upcoming = (now, timeUtc) =>
+    upcomingClubMatches(
+      { games: [{ status: "not_started", date, timeUtc }] },
+      Date.parse(`${date}T${now}Z`),
+    ).length;
+  assert.equal(upcoming("04:30:01"), 1);
+  assert.equal(upcoming("21:59:59"), 1);
+  assert.equal(upcoming("22:00:00"), 0);
+  assert.equal(upcoming("04:30:00", `${date}T00:00:00Z`), 1);
+  assert.equal(upcoming("04:30:01", `${date}T02:00:00+02:00`), 0);
+});
 
 test("club facts use the latest completed lineup and the latest home venue", async () => {
   const matches = [
@@ -195,6 +210,44 @@ test("ambiguous undated coaches are not presented as a current coach", async () 
     });
   const result = await fetchWikidataClub("1", { fetcher });
   assert.equal(result.coach, null);
+});
+
+test("the latest coach and stadium are chosen before requiring their labels", async () => {
+  const v = (value) => ({ value });
+  const row = (id, name, start) => ({
+    club: v("http://www.wikidata.org/entity/Q1"),
+    coach: v(id),
+    coachLabel: v(name),
+    coachStart: v(start),
+    stadium: v(id),
+    stadiumLabel: v(name),
+    groundStart: v(start),
+  });
+  const facts = (bindings) =>
+    fetchWikidataClub("1", {
+      fetcher: async () => Response.json({ results: { bindings } }),
+    });
+  for (const start of ["2025", undefined]) {
+    const first = row("Q2", "Prior", start && "2024");
+    for (const name of ["Q3", undefined]) {
+      const current = row("Q3", name, start);
+      const answer = await facts([first, current]);
+      assert.equal(answer.coach, null);
+      assert.equal(answer.stadium, null);
+      const labelled = row("Q3", "Current", "2024");
+      for (const duplicate of [
+        [labelled, current],
+        [current, labelled],
+      ]) {
+        assert.equal((await facts(duplicate)).coach?.name, "Current");
+      }
+    }
+  }
+  const latest = await facts([
+    row("Q2", "Q2", "2024"),
+    row("Q3", "Current", "2025"),
+  ]);
+  assert.equal(latest.coach.name, "Current");
 });
 
 test("name fallback accepts only one exact football-club identity in the right country", async () => {

@@ -6,7 +6,7 @@ import { useFootballData } from "../hooks/FootballContext.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 import { number, seasonLabel } from "../services/format.js";
-import { oppositionRows } from "../services/opposition.js";
+import { oppositionRows, strictlyAbove } from "../services/opposition.js";
 import { Card, ClubCrest, Missing, Segments, Skeleton } from "./UI.jsx";
 import {
   firstThreat,
@@ -86,7 +86,7 @@ function aboveBoth(row) {
     row.attack.count >= 3 &&
     row.defence.count >= 3 &&
     row.current !== null &&
-    row.current > Math.max(row.attack.mean, row.defence.mean)
+    strictlyAbove(row.current, Math.max(row.attack.mean, row.defence.mean))
   );
 }
 

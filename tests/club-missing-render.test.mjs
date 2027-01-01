@@ -71,6 +71,18 @@ const psg = {
 };
 const finite = (scale) => scale.ticks.length > 0 && scale.ticks.every((t) => Number.isFinite(t.at) && t.at > 0 && t.at < 1 && t.label);
 
+test("absents: each suspension occupies one squad cell independently of injury reads", () => {
+  const [a, b] = psg.absences.map((row) => ({ ...row, kind: "suspension" }));
+  for (const [players, read] of [[25, 0], [25, 1], [25, 10], [25, 25], [1, 0]]) {
+    const view = absences.absenceView({ squad: { players, read }, absences: [a, a, b] });
+    const markup = html(e(board.AbsenceCoverage, { view }));
+    assert.equal((markup.match(/data-kind=/g) || []).length, players);
+    assert.equal((markup.match(/data-kind="suspension"/g) || []).length, Math.min(2, players));
+    assert.equal((markup.match(/data-kind="available"/g) || []).length, Math.max(0, read - 2));
+    assert.ok(markup.includes(`<b>${read} / ${players}</b>`));
+  }
+});
+
 test("absents: no read date, the card holds (PSG in production)", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-23T10:00:00Z") });
   const view = absences.absenceView(psg);

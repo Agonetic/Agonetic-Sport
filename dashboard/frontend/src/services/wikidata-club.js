@@ -1,26 +1,27 @@
 const SPARQL = "https://query.wikidata.org/sparql";
 const COMMONS = "https://commons.wikimedia.org/w/api.php";
 
-function values(bindings, key, idKey, startKey) {
+// An unlabelled identity still competes for the current post or stadium.
+function currentStatement(bindings, idKey, startKey) {
   const found = new Map();
   for (const row of bindings) {
     const id = row[idKey]?.value;
-    const name = row[key]?.value;
-    if (!id || !name || /^Q\d+$/.test(name)) continue;
+    if (!id) continue;
+    const name = row[idKey + "Label"]?.value?.trim();
     const start = row[startKey]?.value || "";
-    const old = found.get(id);
-    if (!old || start > old.start)
-      found.set(id, { id, name, start, image: row.image?.value || null });
+    const item = found.get(id) || { id, start };
+    if (start > item.start) item.start = start;
+    if (name && !/^Q\d+$/.test(name)) item.name ||= name;
+    item.image ||= row.image?.value;
+    found.set(id, item);
   }
-  return [...found.values()];
-}
-
-// Multiple undated or equally recent statements do not identify one coach.
-function currentStatement(items) {
-  if (items.length === 1) return items[0];
-  if (!items.length || items.some((item) => !item.start)) return null;
-  items.sort((a, b) => b.start.localeCompare(a.start));
-  return items[0].start > items[1].start ? items[0] : null;
+  const items = [...found.values()];
+  if (items.length > 1) {
+    if (items.some((item) => !item.start)) return null;
+    items.sort((a, b) => b.start.localeCompare(a.start));
+    if (items[0].start === items[1].start) return null;
+  }
+  return items[0]?.name ? items[0] : null;
 }
 
 const plainText = (value) =>
@@ -145,12 +146,8 @@ export async function fetchWikidataClub(
     ...new Set(rows.map((row) => row.club?.value).filter(Boolean)),
   ];
   if (clubs.length !== 1) return null;
-  const coach = currentStatement(
-    values(rows, "coachLabel", "coach", "coachStart"),
-  );
-  const stadium = currentStatement(
-    values(rows, "stadiumLabel", "stadium", "groundStart"),
-  );
+  const coach = currentStatement(rows, "coach", "coachStart");
+  const stadium = currentStatement(rows, "stadium", "groundStart");
   let photo = null;
   try {
     photo = await commonsPhoto(coach?.image, fetcher);

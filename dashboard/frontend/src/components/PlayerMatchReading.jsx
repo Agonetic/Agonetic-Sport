@@ -283,7 +283,10 @@ export default function MatchReading({
         <small>
           {ref.count < 3
             ? td("player.x.under3")
-            : ref.count + td("player.x.prior") + show(ref.minutes) + " min"}
+            : td("player.x.prior", { count: ref.count }) +
+              " · " +
+              show(ref.minutes) +
+              " min"}
         </small>
         {href && (
           <Link prefetch={false} href={href}>

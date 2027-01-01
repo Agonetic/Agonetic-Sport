@@ -259,6 +259,7 @@
 }
 :root .tool-plans .an-head {
   min-height: 26px;
+  grid-template-columns: auto;
 }
 :root .tool-three {
   display: flex;

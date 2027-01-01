@@ -182,7 +182,8 @@ const plain = (name) =>
 /** Who was on the bench, spell by spell. The feed writes one name with and without accents. */
 export function coachSpells(rows) {
   const spells = [];
-  rows.forEach(({ coach }, i) => {
+  rows.forEach((row, i) => {
+    const coach = row.coach?.trim() || "";
     const last = spells.at(-1);
     if (last && (!coach || plain(last.name) === plain(coach))) {
       last.to = i;
@@ -195,9 +196,10 @@ export function coachSpells(rows) {
 /** The coach in post when he came during the season, or null: one back from a ban is not new. */
 export function newCoach(spells) {
   const now = spells.at(-1);
-  return spells.length > 1 &&
+  const prior = spells.slice(0, -1).filter((s) => s.name);
+  return prior.length &&
     now.name &&
-    spells.slice(0, -1).every((s) => plain(s.name) !== plain(now.name))
+    prior.every((s) => plain(s.name) !== plain(now.name))
     ? now
     : null;
 }

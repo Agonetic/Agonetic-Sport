@@ -12,7 +12,10 @@ import * as preview from "../dashboard/frontend/src/services/match-preview.js";
 import * as insights from "../dashboard/frontend/src/services/match-preview-insights.js";
 import { absenceView } from "../dashboard/frontend/src/services/team-absences.js";
 import { scoreGrid } from "../dashboard/shared/inplay.js";
-import { clubSquad } from "../dashboard/frontend/src/services/club-analysis.js";
+import {
+  beforeMatch,
+  clubSquad,
+} from "../dashboard/frontend/src/services/club-analysis.js";
 import { readFileSync } from "node:fs";
 import {
   readRecord,
@@ -93,7 +96,11 @@ const load = tree({
   "components/StatRows.jsx": { StatRows: empty },
   "services/resources.js": { useResource: () => ({ value: state.track }) },
   "services/match-alerts.js": { loadVerdictFeedback: empty },
-  "services/club-analysis.js": { clubSquad, clubSummary: (_, id) => team(id) },
+  "services/club-analysis.js": {
+    beforeMatch,
+    clubSquad,
+    clubSummary: (_, id) => team(id),
+  },
   "services/match-preview.js": { ...preview, useCompetitionTable: () => null },
   "services/match-preview-insights.js": {
     ...insights,
@@ -150,6 +157,41 @@ for (const tab of ["analysis", "bench"]) {
     },
   );
 }
+
+test("the form chart and previous meetings show the same visitor day", async (t) => {
+  const previous = {
+    id: "previous",
+    status: "finished",
+    date: "2026-08-16",
+    timeUtc: "2026-08-16T23:00:00Z",
+    home: { ...match.home, score: 1 },
+    away: { ...match.away, score: 0 },
+  };
+  state.context = { value: { ...clubs.value, fixtures: [previous] } };
+  state.tab = "history";
+  const page = openPage(t);
+  const screen = await page.mount(Preview, {
+    match: { ...match, date: "2026-08-19" },
+  });
+  const form = screen.find((el) => el.props.congestion);
+  const card = renderToStaticMarkup(
+    React.cloneElement(form, {
+      clubs: {
+        ...clubs,
+        home: {
+          ...clubs.home,
+          forms: [
+            { match: previous, side: "home", scoreFor: 1, scoreAgainst: 0 },
+          ],
+        },
+      },
+    }),
+  );
+  assert.match(card, /aria-label="Aug 17, 2026 · South/);
+  assert.match(card, />Aug 17, 2026 · South/);
+  const history = screen.find((el) => el.props.meetings);
+  assert.match(renderToStaticMarkup(history), /<small>Aug 17, 2026<\/small>/);
+});
 
 test("late style data chooses profiles until the visitor chooses face to face", async (t) => {
   const screen = await openPage(t).mount(StyleAndFaceCard, { match, clubs });

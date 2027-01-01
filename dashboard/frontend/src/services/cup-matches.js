@@ -165,8 +165,10 @@ export function numberedCupRounds(
   )) {
     const key = [...round.pairs].sort().join(",");
     const legs = groups.find((g) => g.key === key);
-    if (legs) legs.gws.push(round.gw);
-    else {
+    if (legs) {
+      legs.gws.push(round.gw);
+      if (round.last > legs.last) legs.last = round.last;
+    } else {
       round.key = key;
       round.gws = [round.gw];
       groups.push(round);

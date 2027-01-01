@@ -147,7 +147,6 @@ export const OPEN_CUP_CATALOG = [
     seasons: ["2025", "2023", "2021"],
     defaultSeason: "2025",
     aliases: ["CAN", "AFCON", "Africa Cup of Nations"],
-    coverage: "Résultats",
   },
   {
     id: "nations-results:copa-america",
@@ -158,7 +157,6 @@ export const OPEN_CUP_CATALOG = [
     seasons: ["2024"],
     defaultSeason: "2024",
     aliases: ["Copa America"],
-    coverage: "Résultats",
   },
   {
     id: "nations-results:asian-cup",
@@ -169,7 +167,6 @@ export const OPEN_CUP_CATALOG = [
     seasons: ["2023"],
     defaultSeason: "2023",
     aliases: ["AFC Asian Cup", "Asian Cup"],
-    coverage: "Résultats",
   },
   {
     id: "nations-results:gold-cup",
@@ -180,7 +177,6 @@ export const OPEN_CUP_CATALOG = [
     seasons: ["2025", "2023"],
     defaultSeason: "2025",
     aliases: ["CONCACAF Gold Cup"],
-    coverage: "Résultats",
   },
   {
     id: WORLD_CUP_ARCHIVE_ID,

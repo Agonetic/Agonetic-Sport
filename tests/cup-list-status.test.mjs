@@ -4,6 +4,8 @@ import { defaultI18nContext, defaultI18nStub, React, renderToStaticMarkup } from
 import { mount, tree } from "./support/render-tree.mjs";
 import { normalizeOpenCup, normalizeSupplementalCup, filterCupMatches } from "../dashboard/frontend/src/services/cup-matches.js";
 
+import { OPEN_CUP_CATALOG } from "../dashboard/frontend/src/services/cup-catalog.js";
+
 const h = React.createElement;
 const wrap = ({ children }) => children;
 const cup = { id: "cup", sourceKey: "test-cup", source: "open-matchday", name: "Cup",
@@ -11,10 +13,11 @@ const cup = { id: "cup", sourceKey: "test-cup", source: "open-matchday", name: "
   tables: { results: { rows: 0 }, fixtures: { rows: 16 } },
   editions: { "2028/2029": { results: { rows: 63 } } } };
 
-function setup(matches = []) {
+function setup(matches = [], language = defaultI18nStub) {
   const events = {}, resource = { value: { matches } };
   const load = tree({
-    "i18n/I18nProvider.jsx": defaultI18nStub,
+    "i18n/I18nProvider.jsx": language,
+    "components/KnockoutBracket.jsx": { __esModule: true, default: ({ trophy }) => { events.trophy = trophy; return null; } },
     "hooks/FootballContext.jsx": { useFootballData: () => ({}), useFootballFilters: () => ({}) },
     "services/resources.js": { useResource: () => resource },
     "services/cup-projection.js": { useCupProjectionState: () => ({ settled: true }) },
@@ -90,4 +93,25 @@ test("an open list drops yesterday’s scheduled fixture at Paris midnight", asy
   assert.equal(events.empty, undefined);
   await page.act(() => t.mock.timers.tick(3500));
   assert.equal(events.empty, defaultI18nContext.td("cup.noUpcoming"));
+});
+
+test("a results-only edition describes its source in the visitor’s language", () => {
+  const english = { ...defaultI18nContext, lang: "en", locale: "en-GB",
+    t: key => key === "calendar.results" ? "Results" : defaultI18nContext.t(key) };
+  const { default: Cup } = setup([], { useI18n: () => english });
+  for (const competition of OPEN_CUP_CATALOG.filter(c => c.source === "nations-results")) {
+    const html = renderToStaticMarkup(h(Cup, { competition, initialView: "matches" }));
+    assert.match(html, /class="cup-source">Results</);
+  }
+});
+
+test("World Cup trophy art uses the year even when the heading is in English", () => {
+  const { default: Cup, events } = setup();
+  const competition = OPEN_CUP_CATALOG.find(c => c.sourceKey === "world-cup-history");
+  const trophy = initialSeason => {
+    renderToStaticMarkup(h(Cup, { name: "World Cup", competition, initialSeason, initialView: "bracket" }));
+    return events.trophy;
+  };
+  assert.equal(trophy("2018"), "/trophies/world-cup.webp");
+  assert.equal(trophy("1970"), null);
 });

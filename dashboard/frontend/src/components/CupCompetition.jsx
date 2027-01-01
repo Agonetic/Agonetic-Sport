@@ -733,7 +733,9 @@ export default function CupCompetition({
               )
             ) : (
               <p className="cup-source">
-                {competition.coverage || td("cup.resultsAndFixtures")}
+                {mode === "results"
+                  ? t("calendar.results")
+                  : competition.coverage || td("cup.resultsAndFixtures")}
               </p>
             )}
             {competition.sourceKey === "euro" && season === "2028" && (
@@ -774,7 +776,7 @@ export default function CupCompetition({
                         season={season}
                         highlight={highlight}
                         trophy={trophyArt({
-                          title: name,
+                          title: archivedWorldCup ? "FIFA World Cup" : name,
                           trophyYear: Number(String(season).slice(0, 4)),
                         })}
                       />

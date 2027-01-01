@@ -2698,6 +2698,25 @@ class Postponed(Base):
         gone = self.match(self.edition, self.home, self.away, day, "postponed", round=round)
         return gone, self.match(self.edition, self.home, self.away, day + timedelta(days=moved), new, round=new_round or round, **more)
 
+    def test_unlabeled_edition_stays_identifiable_in_preview_and_after_merges(self):
+        first = self.pair(date(SEASON, 10, 5), 14, "8")
+        self.edition, (self.home, self.away, *_) = self.league("Other League")
+        self.x("UPDATE core.competition_seasons SET native_label=NULL WHERE id=%s", self.edition)
+        second = self.pair(date(SEASON, 10, 5), 14, "8")
+        before = self.state()
+        labels = {"Liga Profesional 2026/2027": 1, f"Other League (#{self.edition})": 1}
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                report = self.settle(dry_run=dry_run)
+                self.assertEqual(report["leagues"], labels)
+                self.assertEqual({r["league"] for r in report["pairs"]}, set(labels))
+                if dry_run:
+                    self.assertEqual(self.state(), before)
+                else:
+                    self.assertEqual(report["merged"], 2)
+                    for pair in (first, second):
+                        self.assertGone(*pair)
+
     def test_same_round_postponement_cannot_validate_an_impossible_result(self):
         for label, status, change in (
             ("half exceeds final", "finished", "home_score_ht=2,away_score_ht=0"),

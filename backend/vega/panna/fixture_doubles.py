@@ -311,8 +311,11 @@ def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None)
         by_league = defaultdict(list)
         for pair in plan:
             by_league[pair[1].edition].append(pair)
-        names = dict(conn.execute("""SELECT cs.id, c.name || ' ' || cs.native_label FROM core.competition_seasons cs JOIN core.competitions c ON c.id = cs.competition_id
-                                     WHERE cs.id = ANY(%s)""", (sorted({*by_league, *(gone.edition for (_, gone, _), _ in unsure)}),)).fetchall())
+        editions = sorted({*by_league, *(gone.edition for (_, gone, _), _ in unsure)})
+        names = dict(conn.execute(
+            """SELECT cs.id, c.name || ' ' || coalesce(nullif(btrim(cs.native_label), ''), '(#' || cs.id || ')')
+               FROM core.competition_seasons cs JOIN core.competitions c ON c.id = cs.competition_id
+               WHERE cs.id = ANY(%s)""", (editions,)))
         held, too_many = [], len(plan) > (AT_MOST if at_most is None else at_most)
         for edition in () if dry_run or too_many else sorted(by_league):
             pairs, why = by_league[edition], None
@@ -330,7 +333,7 @@ def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None)
             held += [_said(names, pair) | {"why": why or _why(conn, pair[1].id, pair[2].id)} for pair in pairs if pair[1].id in left]
         return {
             "status": "too_many" if too_many else "incomplete" if incomplete else "ok", "dry_run": dry_run, "found": len(plan), "merged": 0 if dry_run or too_many else len(plan) - len(held), "held": held,
-            "leagues": dict(sorted(Counter(names.get(gone.edition) for _, gone, _ in plan).items())),
+            "leagues": dict(sorted(Counter(names.get(gone.edition, f"#{gone.edition}") for _, gone, _ in plan).items())),
             "pairs": [_said(names, pair) for pair in plan], "unsure": [_said(names, pair) | {"why": doubt} for pair, doubt in unsure],
         }
     finally:

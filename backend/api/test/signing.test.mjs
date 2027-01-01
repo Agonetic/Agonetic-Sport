@@ -4,7 +4,7 @@
 import { before, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import pg from "pg";
+import { asOwner } from "./owner.mjs";
 import { isWinter, logit, percent, price, translate, vector } from "../src/signing.mjs";
 import { createSigningRoute } from "../src/routes/signing.mjs";
 import { counting, get, skip } from "./context.mjs";
@@ -66,10 +66,8 @@ for (const [label, intercept, fee, low, high] of [
 
 before(async () => {
   if (skip) return;
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  const x = (sql, values) => db.query(sql, values);
-  try {
+  await asOwner(async (db) => {
+    const x = db.query.bind(db);
     await x("INSERT INTO core.competitions(id,name,country_code,kind) VALUES ($1,'Ligue Ailleurs','FRA','league')", [ABROAD]);
     await x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('competition','pitchapi','l_9ailleu',$1)", [ABROAD]);
     await x("INSERT INTO agg.signing_models(id,version,as_of,arrivals,priced,payload) VALUES ($1,'signing-v1','2025-09-01',900,700,$2)", [MODEL_ID, model]);
@@ -87,7 +85,7 @@ before(async () => {
     await arrival(103, 1, "2024-07-01", "A", 0.5, 0.4, 3);
     for (let n = 0; n < 10; n++) await arrival(9310 + n, 1 + (n % 2), n < 5 ? "2025-01-01" : "2024-07-01", n === 9 ? "D" : "A", (10 - n) / 10.5, n === 1 ? null : 0.25, n * 4);
     await arrival(9310, 2, "2023-07-01", "A", 0.05, 0.3, 90);
-  } finally { await db.end(); }
+  });
 });
 
 const PLAYER = "/api/forecasts/signing?player=", EXAMPLE = "/api/forecasts/signing-example";
@@ -112,12 +110,8 @@ test("the example is the dearest player outside the five leagues, at every club,
   assert.deepEqual(body.stats, ["goals", "shots", "box_touches", "key_passes", "dribbles", "passes", "tackles"]);
   checkProjections(body, FORWARD);
   assert.deepEqual(body.leagues, [{ id: "l_3FJFUl", name: "Ligue 1" }]);
-  // The club it opens on: the strongest where he would start, else the one with his best chance.
-  const chance = (c) => percent(c.z + price(model.fee, 20));
-  const starts = body.clubs.filter((c) => chance(c) >= 50);
-  const strength = (c) => THERE[c.id.at(-1)].elo;
-  const best = starts.length ? starts.sort((a, b) => strength(b) - strength(a))[0] : body.clubs.sort((a, b) => chance(b) - chance(a))[0];
-  assert.equal(body.best, best.id);
+  // Both would start him (92% and 86% at €20m). The stronger club opens first.
+  assert.equal(body.best, "t_aaaaa1");
   assert.deepEqual(body.fee, [model.fee[0], model.fee[2], model.fee[3]]);
   assert.deepEqual(body.record, { arrivals: model.judged, since: model.since, bars: model.bars });
   // The largest fee of each club in the last two windows forecast, with what was said before: 25 for a quarter.
@@ -145,10 +139,10 @@ test("one transfer: the nearest past ones, one per player, never his own, and a 
   assert.equal(new Set(ids).size, 7);
   assert.ok(!ids.includes("Hugo Sud") && !ids.includes("Recrue 9"), "himself, or a defender");
   assert.deepEqual(body.near.map((p) => p.share), body.near.map((p) => p.share).sort((a, b) => a - b));
-  const z = logit(model, FORWARD, THERE[1], true);
-  const reach = [0, 80].map((fee) => percent(z + price(model.fee, fee))).sort((a, b) => a - b);
-  assert.deepEqual(Object.keys(body.dots).map(Number), Array.from({ length: reach[1] - reach[0] + 1 }, (_, i) => reach[0] + i));
-  for (const [chance, shares] of Object.entries(body.dots)) {
+  const second = (await get(`${PLAYER}p_aaaab3&club=t_aaaaa2`)).body;
+  assert.deepEqual(Object.keys(body.dots).map(Number), [92]);
+  assert.deepEqual(Object.keys(second.dots).map(Number), Array.from({ length: 14 }, (_, i) => 79 + i));
+  for (const [chance, shares] of [...Object.entries(body.dots), ...Object.entries(second.dots)]) {
     assert.equal(shares.length, 100);
     assert.equal(shares.filter((v) => v > 50).length, Number(chance));
   }
@@ -156,9 +150,7 @@ test("one transfer: the nearest past ones, one per player, never his own, and a 
 });
 
 test("retired club ids keep their rankings and both signing destinations, including the own-club exclusion", { skip }, async (t) => {
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  try {
+  await asOwner(async (db) => {
     await db.query(`INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
       VALUES ('team','pitchapi','t_old52a',1,false)`);
     for (const path of ["/api/rankings/club?club=", PLAYER + "p_aaaab3&club=", EXAMPLE + "?club="]) await t.test(path, async () => {
@@ -169,7 +161,7 @@ test("retired club ids keep their rankings and both signing destinations, includ
       assert.deepEqual(old.body, current.body);
     });
     assert.equal((await get(PLAYER + "p_aaaab4&club=t_old52a")).response.status, 404);
-  } finally { await db.end(); }
+  });
 });
 
 test("what cannot be answered", { skip }, async () => {
@@ -184,9 +176,7 @@ test("what cannot be answered", { skip }, async () => {
   assert.deepEqual([response.status, body.player, body.clubs, body.ideas.map((p) => p.id)], [200, null, undefined, ["p_aaaab3", "p_aaaab2"]]);
 });
 
-test("the players kept the evening before give the answer all of them give, and the whole is read when they cannot", { skip }, async () => {
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
+test("the players kept the evening before give the answer all of them give, and the whole is read when they cannot", { skip }, () => asOwner(async (db) => {
   const x = (sql, values) => db.query(sql, values);
   const day = (await x("SELECT as_of FROM api.signing_runs")).rows[0].as_of;
   // Emulate publication by the calculator, including the marks it observed.
@@ -257,56 +247,47 @@ test("the players kept the evening before give the answer all of them give, and 
     // A price can be published while the daily job has first made a new
     // candidate eligible in a concurrent, still uncommitted transaction.
     const row = (await x("DELETE FROM agg.signing_players WHERE player_id=9351 RETURNING *")).rows[0];
-    const writer = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-    await writer.connect();
-    try {
-      await x("BEGIN");
-      await x("INSERT INTO agg.signing_players VALUES (9351,$1)", [row.data]);
-      await ideas(saved);
-      await writer.query("SET statement_timeout='2s'");
-      await writer.query(rise);
-      await x("COMMIT");
-      assert.equal((await ask(EXAMPLE)).body.player.name, "Joueur 9351");
-    } catch (error) {
-      await x("ROLLBACK");
-      throw error;
-    } finally {
-      await writer.end();
-    }
+    await asOwner(async (writer) => {
+      try {
+        await x("BEGIN");
+        await x("INSERT INTO agg.signing_players VALUES (9351,$1)", [row.data]);
+        await ideas(saved);
+        await writer.query("SET statement_timeout='2s'");
+        await writer.query(rise);
+        await x("COMMIT");
+        assert.equal((await ask(EXAMPLE)).body.player.name, "Joueur 9351");
+      } catch (error) {
+        await x("ROLLBACK");
+        throw error;
+      }
+    });
   } finally {
     await x("UPDATE agg.signing_models SET payload = payload - 'ideas'");
     await x("DELETE FROM core.player_market_values WHERE player_id = ANY($1)", [added]);
     await x("DELETE FROM agg.signing_players WHERE player_id = ANY($1)", [added]);
-    await db.end();
   }
-});
+}));
 
 test("the past arrivals shown are chosen before their names and pictures are read", { skip }, async () => {
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  const ask = counting();
-  // One row at a time, whatever the size of the tables: the loops over the pictures are the pictures looked for.
-  for (const way of ["hashjoin", "mergejoin", "seqscan", "memoize"]) await db.query(`SET enable_${way} = off`);
-  const pictures = async (statement, values) => {
-    const { rows: [{ "QUERY PLAN": [{ Plan }] }] } = await db.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${statement.replace(/\$(\d)/g, (_, i) => values[i - 1])}`);
-    const read = (node) => (node["Relation Name"] === "assets" ? node["Actual Loops"] : 0) + (node.Plans ?? []).reduce((sum, child) => sum + read(child), 0);
-    return read(Plan);
-  };
-  try {
+  await asOwner(async (db) => {
+    const ask = counting();
+    // One row at a time, whatever the size of the tables: the loops over the pictures are the pictures looked for.
+    for (const way of ["hashjoin", "mergejoin", "seqscan", "memoize"]) await db.query(`SET enable_${way} = off`);
+    const pictures = async (statement, values) => {
+      const { rows: [{ "QUERY PLAN": [{ Plan }] }] } = await db.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${statement.replace(/\$(\d)/g, (_, i) => values[i - 1])}`);
+      const read = (node) => (node["Relation Name"] === "assets" ? node["Actual Loops"] : 0) + (node.Plans ?? []).reduce((sum, child) => sum + read(child), 0);
+      return read(Plan);
+    };
     const named = (statement) => /api\.signing_arrivals/.test(statement);
     const near = await ask(`${PLAYER}p_aaaab3&club=t_aaaaa1`), past = await ask(`${PLAYER}p_aaaab3`);
     // The player's and each of the two clubs', for the arrivals shown alone.
     assert.deepEqual([near.body.near.length, await pictures(near.statements.find(named), [MODEL_ID, "'A'", 0, 0.8, 25, 1, true, 103])], [7, 3 * 7]);
     assert.equal(await pictures(past.statements.find(named), [MODEL_ID]), 3 * past.body.past.length);
-  } finally {
-    await db.end();
-  }
+  });
 });
 
 test("before the first calculation there is nothing to show, and no error", { skip }, async () => {
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  try { await db.query("DELETE FROM agg.signing_models"); } finally { await db.end(); }
+  await asOwner((db) => db.query("DELETE FROM agg.signing_models"));
   const ask = counting();
   assert.equal((await ask(EXAMPLE)).status, 404);
   assert.equal((await ask(`${PLAYER}p_aaaab3`)).status, 404);

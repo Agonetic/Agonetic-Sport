@@ -5,6 +5,32 @@ from test_panna_halves_e2e import A, CARD, H, MISS, events_file, figures_file, r
 
 
 class EventEvidence(CupFilesCase):
+    def test_deleted_raw_actions_do_not_turn_added_time_into_extra_time(self):
+        from vega.panna.extra_time import repair_opta_extra_time
+        from vega.panna.halves import repair_opta_halves
+
+        # A withdrawn event retains its original clock and phase. A straight
+        # shoot-out may be reported in a separate file that arrives later.
+        cases = {"deleted": 43, "otherhalf": 43, "reviewed": 84, "played": 1, "unknown": None}
+        mids = {key: self.match(key, days=i + 2, competition_season_id=self.ed) for i, key in enumerate(cases)}
+        events = [event for key in cases for event in (goal(key, 30, H, "h1"), goal(key, 80, A, "a1"))]
+        raw = [(key, 100 + i, kind, 4 if key == "otherhalf" else 3, 91, 0, H, "h2")
+               for i, (key, kind) in enumerate(cases.items())]
+        raw.append(("played", 111, 43, 3, 90, 0, H, "h1"))
+        shots = [shot(key, 200, 104 if key == "played" else 94, H, "h2", MISS) for key in cases]
+        self.sync(events=events, shots=shots, raw=raw)
+        for key, mid in mids.items():
+            with self.subTest(key=key):
+                real = key == "played"
+                self.assertEqual(self.scores(mid), ((1, 1),) * 3 if real else self.as_filed(1, 1))
+                self.assertEqual(self.shots(mid)[200][1], "extra_time" if real else "second_half")
+        before = self.state(*mids.values())
+        absent = raw_file(self.dir / "new.parquet", [("other", 9, CARD, 1, 20, 0, H, "h1")])
+        for preview in (True, False):
+            self.assertEqual(repair_opta_extra_time(self.db, dry_run=preview)["matches"], 0)
+            self.assertEqual(repair_opta_halves(self.db, [absent], dry_run=preview)["matches"], 0)
+        self.assertEqual(self.state(*mids.values()), before)
+
     def test_one_sync_publishes_extra_time_proven_by_a_raw_card_shot_or_pass(self):
         from vega.panna.extra_time import _TO_READ, repair_opta_extra_time
         from vega.panna.halves import _EXTRA_PLAY, repair_opta_halves

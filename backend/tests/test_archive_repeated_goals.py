@@ -175,6 +175,16 @@ class ArchiveRepeatedGoals(unittest.TestCase):
             "UPDATE core.provider_ids SET is_current=false WHERE provider='fbref' AND entity_id=12850",
             "UPDATE core.provider_ids SET provider_key='different' WHERE provider='fbref' AND entity_type='match'",
             "UPDATE core.provider_ids SET is_current=false WHERE provider='opta'",
+            """INSERT INTO ops.identity_corrections(entity_type,provider,provider_key,entity_id,is_current,actor)
+               VALUES ('match','fbref','2405992a',734496,false,'test')""",
+            """INSERT INTO ops.identity_corrections(entity_type,provider,provider_key,entity_id,is_current,actor)
+               VALUES ('team','fbref','1c5a1dd7',12929,false,'test')""",
+            """INSERT INTO ops.native_identity_additions(entity_type,provider,provider_key,entity_id,batch)
+               VALUES ('match','fbref','2405992a',734497,gen_random_uuid())""",
+            """INSERT INTO ops.opta_goal_figures(season_id,match_id,player_id,team_id,goals,own_goals)
+               VALUES (2022,734496,123,12929,0,1)""",
+            """INSERT INTO core.match_goal_reports(season_id,match_id,source_url,adjustments,proof)
+               VALUES (2022,734496,'https://example.test/fixture','{"1":1}',decode(repeat('00',32),'hex'))""",
             """INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
                VALUES ('match','opta','unverified',734496,false)""",
             "UPDATE core.matches SET home_team_id=away_team_id,away_team_id=home_team_id",
@@ -223,6 +233,44 @@ class ArchiveRepeatedGoals(unittest.TestCase):
         self.assertEqual(self.x("SELECT count(*) FROM core.rounds").fetchone()[0], 0)
         self.assertEqual(self.x("SELECT count(*) FROM core.teams").fetchone()[0], 2)
         self.assertEqual(self.images(), initial)
+
+    def test_missing_linked_match_never_returns_from_a_tombstone_or_changed_source(self):
+        country = "France"
+        edition = dict(id="g:fra-coupe-de-france", name="Coupe de France", country=country)
+        game = dict(key=CASSEL, team1="Pays de Cassel", team2="CS Chaumontois", date="2022-10-29",
+                    country=country, competitionId=edition["id"], competition=edition["name"],
+                    dateNote=False, score=[2, 1], source=None, round="", notes=[], goals=[])
+        for i, (clock, name) in enumerate((("75", "Alexis Zmijak"), ("90", "Nicolas Bruneel"))):
+            game["goals"].append(dict(date=game["date"], player=name, minute=clock,
+                                      team=game["team1"], score=[i+1, 0], scoreDisagreement=True, side="home",
+                                      match="Pays de Cassel vs. CS Chaumontois 2:1", sourceSeason="2022-2023",
+                                      sourceFile="fra-coupe-de-france.csv.gz", sourceRow=5445+i))
+        for case in ("changed", "moved", "removed", "existing edition", "fresh"):
+            with self.subTest(case=case), self.db.transaction(force_rollback=True):
+                source = dict(competitions=[edition], matches=[game])
+                if case == "changed":
+                    source["matches"] = [game | dict(team2="Replacement", round="New round")]
+                if case == "moved":
+                    source["matches"] = [game | dict(key=CASSEL+"1", date="2022-10-30",
+                                                     goals=[g | dict(sourceRow=6000+i, date="2022-10-30")
+                                                            for i, g in enumerate(game["goals"])])]
+                if case == "removed":
+                    self.x("""INSERT INTO ops.archive_removals (kind,id,season_id,archive_key,plan_sha256)
+                              VALUES ('match',734496,2022,%s,repeat('e',64))""", (CASSEL,))
+                if case == "existing edition":
+                    self.cassel()
+                    self.x("DELETE FROM core.provider_ids WHERE entity_type='match'")
+                    self.x("DELETE FROM core.matches WHERE id=734496")
+                self.x("SET LOCAL ROLE vega_collect")
+                result = archives._season(self.db, "2022/2023", source, archives.provider_of, {}, {}, True)
+                self.assertIsNone(result["refused"])
+                self.assertEqual(self.x("SELECT count(*) FROM core.rounds").fetchone()[0], 0)
+                if case == "fresh":
+                    self.assertEqual(result["matches"][0]["class"], "new")
+                    self.assertEqual(len(self.images()[CASSEL]["events"]), 2)
+                else:
+                    self.assertEqual(result["matches"][0]["class"], "held")
+                    self.assertFalse(self.images())
 
     def test_direct_shootout_keeps_both_clocks_and_all_source_values(self):
         self.venissieux()

@@ -101,7 +101,6 @@ class _Wire:
 
     def __init__(self, handler, server):
         self.h, self.srv, self.closed = handler, server, False
-        self.stamps = []
 
     def chunk(self, data):
         if data:
@@ -111,7 +110,6 @@ class _Wire:
     def frame(self, doc=None, *, splits=(), gap=0.0, **kw):
         payload = _sse(doc, **kw)
         stamp = time.monotonic()
-        self.stamps.append(stamp)
         pos = 0
         for cut in [*sorted(splits), len(payload)]:
             self.chunk(payload[pos:cut])
@@ -584,8 +582,7 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
             return original(match, key, snap, err, meta)
 
         ing._on_stream_snapshot = counted
-        return type("Rig", (), {"srv": srv, "client": client, "store": store, "pub": pub, "logs": logs,
-                                "adapter": adapter, "ing": ing, "calls": calls})
+        return SimpleNamespace(srv=srv, store=store, pub=pub, logs=logs, adapter=adapter, ing=ing, calls=calls)
 
     def _pump(self, rig, until, timeout=5.0):
         deadline = time.monotonic() + timeout
@@ -855,11 +852,13 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         self.assertIsNotNone(st.get("last_stream_open_at"), "the open is a fenced, persisted dispatch")
         self.assertIsNone(st.get("last_polled_at"), "frames are not polls")
         # Change-to-commit: from the local server writing each frame to its revision being committed and broadcast.
-        published = {m["state"]["minute"]: t for t, m in pub.of("m_strm01")}
+        # Minute 20 is also the 0-0 baseline. A coalesced goal has no latency sample for that minute.
+        published = {m["state"]["minute"]: t for t, m in pub.of("m_strm01")
+                     if (m["state"]["home_score"], m["state"]["away_score"]) == (1, 0)}
         lat = [published[minute] - stamps[minute] for minute in stamps if minute in published]
         self.assertGreaterEqual(len(lat), 15, f"most frames must be committed one by one, got {len(lat)} of {len(stamps)}")
+        self.assertGreaterEqual(min(lat), 0, "a score cannot be committed before its frame was sent")
         summary = _stats_ms(lat)
-        _keep("stream_change_to_commit", {"description": "local SSE server write -> DynamoDB-compatible commit + broadcast, via main()", **summary})
         self.assertLess(summary["max_ms"], 1000.0, f"stream frames must be committed promptly while main() idles: {summary}")
         self.assertIn("outcome=stream_opened", logs)
         applied = [line for line in logs.splitlines() if "outcome=applied via=stream" in line]
@@ -870,6 +869,7 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         for forbidden in FORBIDDEN:
             self.assertNotIn(forbidden, ws, f"broadcast leaked {forbidden!r}")
         self.assertEqual(store.get_state(INGESTOR)["lease_until"], 0, "lease released on stop")
+        _keep("stream_change_to_commit", {"description": "local SSE server write -> DynamoDB-compatible commit + broadcast, via main()", **summary})
 
     # --- PL-35 / PL-40: end, duplicate, older, stale and late frames ----------------------------------------------------
 
@@ -879,7 +879,7 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         kickoff = base - timedelta(minutes=20)
         self._seed([(10, "m_endm01", kickoff, "in_play"), (11, "m_late01", kickoff, "in_play")])
         rig = self._rig(clock=lambda: now["t"])
-        steps = [threading.Event() for _ in range(5)]
+        steps = [threading.Event() for _ in range(4)]
         late_go = threading.Event()
         goal = _goal(12)
         a = _doc("m_endm01", home=1, minute=12, events=[goal], fetched_at=base - timedelta(seconds=5))
@@ -1020,7 +1020,6 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         self._seed([(100 + i, k, kickoff, "in_play") for i, k in enumerate(keys)])
         rig = self._rig(clock=lambda: now["t"])
         rig.srv.concurrent_limit = 7  # a leftover stream holds the 8th provider slot
-        rig.srv.limit_retry_after = "40"
         rig.srv.default_script = lambda mid: (lambda w: (w.frame({"data": _doc(mid, fetched_at=now["t"])}), w.hold(seconds=60, keepalive_every=0.2)))
         rest_at = {}
 
@@ -1193,8 +1192,7 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         self.assertEqual(rig.srv.count(stream=False), 1, "only the single poll made while the probe ran")
         # Stop: no frame is applied after stop; close() ends every stream thread promptly.
         rev = self._state(rig, "m_qt0001")["revision"]
-        stopped = [True]
-        rig.ing._stop = lambda: stopped[0]
+        rig.ing._stop = lambda: True
         after_stop.set()
         time.sleep(0.3)
         rig.ing._service_streams()
@@ -2175,13 +2173,11 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         store = MemoryStore()
         utc_day = base.strftime("%Y-%m-%d")
         store.record_provider_quota(utc_day, remaining=3001, reset_at=(base + timedelta(hours=4)).timestamp(), limit=7500, now=base.timestamp())
-        opened_paths = []
         hold = threading.Event()
 
         class SlowOpenClient:
             supports_streams = True
             def open_stream(self, ep):
-                opened_paths.append(ep)
                 hold.wait(3)
                 from vega.pitchapi import PitchError
                 raise PitchError("STOPPED")
@@ -2612,7 +2608,6 @@ deploy_live_stack
                 pub.flush(timeout=2.0)
             self.assertEqual(len(conn_ids), 1, f"Upgrade #1: expected persistent keep-alive reuse (1 TCP conn), got {len(conn_ids)}")
             # Now verify Match A slow publish does NOT block Match B, AND Match A revisions 1, 2, 3 stay strictly FIFO!
-            t_start = time.monotonic()
             pub.publish("m_slow01", [{"match": "m_slow01", "revision": 1}], committed_at=_utc())
             pub.publish("m_slow01", [{"match": "m_slow01", "revision": 2}], committed_at=_utc())
             pub.publish("m_slow01", [{"match": "m_slow01", "revision": 3}], committed_at=_utc())
@@ -2863,7 +2858,6 @@ deploy_live_stack
     def test_R4_P1_1_incumbent_losing_lease_between_rounds_raises_lease_lost_and_skips_flush(self):
         from botocore.credentials import Credentials
         from vega.live import ingestor as ing_mod
-        from vega.live.broadcast import AppSyncPublisher
         from vega.live.store import INGESTOR, LeaseLostError, MemoryStore
 
         base = _utc()
@@ -2967,7 +2961,7 @@ deploy_live_stack
 
     def test_R5_P2_1_rollover_ready_handshake_eliminates_blackout_and_keeps_disabled_immediate(self):
         from vega.live import ingestor as ing_mod
-        from vega.live.store import INGESTOR, MemoryStore, ROLLOVER_READY_KEY
+        from vega.live.store import INGESTOR, MemoryStore
 
         base = _utc()
         clk = {"now": base}
@@ -3405,10 +3399,9 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
         return RolloverDdb()
 
     def test_R15_final_P1_4_pending_embargo_cap_retry_and_atomic_store_embargo_clamping(self):
-        from botocore.exceptions import ClientError
         from vega.live.model import Fixture
         from vega.live.pitchapi_adapter import PitchApiLiveAdapter
-        from vega.live.store import DynamoStore, MemoryStore, QUOTA_ACCOUNT_KEY
+        from vega.live.store import DynamoStore, MemoryStore
         from vega.pitchapi import PitchError
 
         t_pre = datetime(2026, 12, 2, 11, 59, 59, tzinfo=timezone.utc)
@@ -3696,7 +3689,7 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
 
     def test_R15_r2_P1_4_failed_account_read_skips_uncapped_day_row_and_flush_reconciles(self):
         from vega.live.pitchapi_adapter import PitchApiLiveAdapter
-        from vega.live.store import DynamoStore, MemoryStore, QUOTA_ACCOUNT_KEY, QUOTA_PREFIX
+        from vega.live.store import DynamoStore, MemoryStore, QUOTA_PREFIX
 
         t_pre = datetime(2026, 12, 2, 11, 59, 59, tzinfo=timezone.utc)
         t_noon = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
@@ -4025,7 +4018,6 @@ deploy_live_stack
 
     def test_auditor_r1_pl60_main_wiring_and_pl62_post_lease_abort_and_pl59_monotonic(self):
         """Auditor R1 P1/P2: ScheduleGuard/adapter coerce print -> safe_log, _release_post_lease_abort logs rollover_lease_unresolved, and ROLLOVER_GRACE_DEFAULT >= 240s."""
-        import io
         from contextlib import redirect_stdout
         from vega.live import ingestor as ing_mod
         from vega.live.pitchapi_adapter import PitchApiLiveAdapter

@@ -9,7 +9,11 @@ import {
 import { tree } from "./support/render-tree.mjs";
 import * as formatters from "../dashboard/frontend/src/i18n/formatters.js";
 import { localizeMatchdaySummary } from "../dashboard/frontend/src/i18n/details-client.js";
-import { competitionHighlights } from "../dashboard/frontend/src/services/competition-highlights.js";
+import {
+  competitionHighlights,
+  highlightKickoff,
+} from "../dashboard/frontend/src/services/competition-highlights.js";
+import { upcomingFixtures } from "../dashboard/frontend/src/services/fixtures.js";
 import { defaultMatchday } from "../dashboard/frontend/src/services/competition-matchdays.js";
 import {
   navRounds,
@@ -51,6 +55,36 @@ for (const named of [true, false])
       }
     },
   );
+
+test("a timestamp without an offset supplies only its known calendar day", () => {
+  const raw = fixture("raw", null, "2027-07-07T22:30:00");
+  const now = Date.parse("2027-07-06T09:00:00Z");
+  const week = { start: "2027-07-05", end: "2027-07-11" };
+  assert.deepEqual(upcomingFixtures([raw], { now, week }), [
+    { fixture: raw, kickoff: null, day: "2027-07-07" },
+  ]);
+  assert.deepEqual(competitionHighlights([raw], now).upcoming, [raw]);
+  assert.match(
+    localizeMatchdaySummary(
+      { matches: [raw] },
+      defaultI18nContext.td,
+      "en-GB",
+      "Pacific/Auckland",
+    ),
+    /^7 Jul/,
+  );
+});
+
+test("an impossible calendar date cannot roll a kickoff into March", () => {
+  assert.equal(
+    highlightKickoff(fixture("bad", null, "2027-02-29T23:00:00Z")),
+    null,
+  );
+  assert.equal(
+    highlightKickoff({ timeUtc: "2028-02-29T23:00:00Z" }),
+    Date.UTC(2028, 1, 29, 23),
+  );
+});
 
 test("one zero-padded round number keeps every club in the next inferred round", () => {
   const games = ["AB", "CD", "EF", "AC", "BE", "DF"].map((id, i) => ({
@@ -143,6 +177,9 @@ test("the highlights keep date-only days and distinguish a real midnight from fi
   );
   assert.deepEqual(draw(midnight.slice(0, 1)), ["7 juil. 2027 · 12:00"]);
   assert.deepEqual(draw([fixture("other", date)]), ["7 juil. 2027"]);
+  assert.deepEqual(draw([fixture("raw", null, date + "T22:30:00")]), [
+    "7 juil. 2027",
+  ]);
   assert.deepEqual(draw(midnight), Array(4).fill("7 juil. 2027"));
 });
 

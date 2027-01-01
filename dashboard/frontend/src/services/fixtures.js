@@ -60,19 +60,25 @@ export function fixtureKickoff(source) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+const sourceTime = (match) => match?.time_utc || match?.timeUtc;
+export const competitionKickoff = (match) => fixtureKickoff(sourceTime(match));
+
+/** The recorded day, without interpreting a missing offset as the visitor's time zone. */
+export function fixtureDay(match) {
+  if (validDay(match.date)) return match.date;
+  const source = sourceTime(match);
+  const day = typeof source === "string" && source.slice(0, 10);
+  return validDay(day) ? day : null;
+}
+
 // Kickoff and Paris day depend only on the fixture: parsed once, not on every
 // clock tick, week change or search.
 const fixtureTimes = new WeakMap();
 function fixtureTime(fixture) {
   let time = fixtureTimes.get(fixture);
   if (!time) {
-    const kickoff = fixtureKickoff(fixture.time_utc || fixture.timeUtc);
-    const day =
-      kickoff !== null
-        ? parisDay(kickoff)
-        : validDay(fixture.date) || typeof source !== "string"
-          ? fixture.date
-          : source.slice(0, 10);
+    const kickoff = competitionKickoff(fixture);
+    const day = kickoff !== null ? parisDay(kickoff) : fixtureDay(fixture);
     time = { kickoff, day };
     fixtureTimes.set(fixture, time);
   }

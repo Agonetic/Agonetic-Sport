@@ -3,7 +3,7 @@ import Link from "next/link";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Card, Media } from "./UI.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
-import { validDay } from "../services/fixtures.js";
+import { fixtureDay } from "../services/fixtures.js";
 import { clubLabel } from "../services/club-names.js";
 import {
   competitionHighlights,
@@ -26,11 +26,7 @@ function HighlightMatch({ match, competition, season, upcoming }) {
   const timeZone = useVisitorTimeZone();
   const kickoff = highlightKickoff(match);
   const dateValue =
-    kickoff !== null
-      ? new Date(kickoff).toISOString()
-      : validDay(match.date)
-        ? match.date
-        : "";
+    kickoff !== null ? new Date(kickoff).toISOString() : fixtureDay(match);
   const label = dateValue
     ? formatLocalizedDate(dateValue, locale, {
         day: "numeric",

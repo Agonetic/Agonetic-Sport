@@ -1,7 +1,11 @@
 // Client-side on-demand detail dictionary loader, interpolator & render-time helpers (#111 / VI-62).
 // Fetches /i18n/details/<lang>.json on language switch (0 bytes in client JS chunks for non-FR locales).
-import { validDay, withoutResult, zonedDay } from "../services/fixtures.js";
-import { competitionKickoff } from "../services/competition-matches.js";
+import {
+  competitionKickoff,
+  fixtureDay,
+  withoutResult,
+  zonedDay,
+} from "../services/fixtures.js";
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "./config.js";
 import { formatOrdinal, pluralKey } from "./engine.js";
 import { localizeCountry } from "./countries.js";
@@ -369,11 +373,7 @@ export function localizeMatchdaySummary(
   const dated = matches
     .map((m) => {
       const kickoff = competitionKickoff(m);
-      return kickoff !== null
-        ? zonedDay(kickoff, timeZone)
-        : validDay(m.date)
-          ? m.date
-          : null;
+      return kickoff !== null ? zonedDay(kickoff, timeZone) : fixtureDay(m);
     })
     .filter(Boolean)
     .sort();

@@ -1,4 +1,10 @@
-import { parisDay, validDay, withoutResult } from "./fixtures.js";
+import {
+  competitionKickoff,
+  fixtureDay,
+  parisDay,
+  withoutResult,
+} from "./fixtures.js";
+export { competitionKickoff };
 
 const midnight = /T00:00(:00(\.0+)?)?Z$/;
 const kickoffUtc = (m) => m.timeUtc || m.time_utc || "";
@@ -46,27 +52,6 @@ function matchStatus(match) {
   return "unknown";
 }
 
-/** Only offset-bearing timestamps have an unambiguous kickoff time. */
-export function competitionKickoff(match) {
-  const timestamp = match?.time_utc || match?.timeUtc;
-  const parsed =
-    typeof timestamp === "string" &&
-    /T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(timestamp)
-      ? Date.parse(timestamp)
-      : NaN;
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function matchDate(match) {
-  const timestamp = match.time_utc || match.timeUtc;
-  const day = validDay(match.date)
-    ? match.date
-    : typeof timestamp === "string" && validDay(timestamp.slice(0, 10))
-      ? timestamp.slice(0, 10)
-      : null;
-  return { day, time: competitionKickoff(match) };
-}
-
 export function upcomingCompetitionMatches(matches, now) {
   const today = parisDay(now);
   return orderCompetitionMatches(matches, {
@@ -74,9 +59,7 @@ export function upcomingCompetitionMatches(matches, now) {
     now,
   }).filter((match) => {
     const kickoff = competitionKickoff(match);
-    return kickoff !== null
-      ? kickoff > now
-      : validDay(match.date) && match.date >= today;
+    return kickoff !== null ? kickoff > now : fixtureDay(match) >= today;
   });
 }
 
@@ -87,7 +70,12 @@ export function orderCompetitionMatches(matches, { status, now = Date.now() }) {
     .filter(
       (match) => matchStatus(match) === status && !withoutResult(match, now),
     )
-    .map((match, index) => ({ match, index, ...matchDate(match) }))
+    .map((match, index) => ({
+      match,
+      index,
+      day: fixtureDay(match),
+      time: competitionKickoff(match),
+    }))
     .sort((a, b) => {
       if (!a.day || !b.day) return a.day ? -1 : b.day ? 1 : a.index - b.index;
       const dayOrder = a.day.localeCompare(b.day);

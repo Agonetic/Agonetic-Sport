@@ -12,7 +12,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 import { formatLocalizedNumber } from "../i18n/formatters.js";
 import {
-  byClock,
+  byPeriod,
   clockOf,
   minuteOf,
   placeOf,
@@ -31,8 +31,9 @@ const CARDS = {
 /** His moments of the match, in order: goals, cards, the minute he came on or went off. `minute` is the whole match's clock. */
 export function playerMoments(events, playerId, td, t) {
   const out = [];
-  for (const e of [...(events || [])].sort(byClock)) {
-    const minute = e.minute == null ? null : clockOf(e);
+  const ordered = [...(events || [])].sort(byPeriod);
+  for (const e of ordered) {
+    const minute = Number.isFinite(e.minute) ? clockOf(e) : null;
     const at = minute == null ? "" : `${minuteOf(e)}′`;
     if (e.event_type === "goal" && placeOf(e) === "penalties") continue;
     // Sent off once: the source can add a red card to the second yellow one.
@@ -139,16 +140,18 @@ function Moments({ events, row }) {
           />
         )}
         <i className={s.half} />
-        {moments.map((m, i) => (
-          <span
-            key={i}
-            className={`${s.mark} ${s[m.kind] || ""}`}
-            style={{ left: pct(m.minute ?? 0) }}
-            title={`${m.at} ${m.text}`}
-          >
-            {ICON[m.kind] || <b />}
-          </span>
-        ))}
+        {moments
+          .filter((m) => m.minute != null)
+          .map((m, i) => (
+            <span
+              key={i}
+              className={`${s.mark} ${s[m.kind] || ""}`}
+              style={{ left: pct(m.minute) }}
+              title={`${m.at} ${m.text}`}
+            >
+              {ICON[m.kind] || <b />}
+            </span>
+          ))}
       </div>
       <div className={s.scale} aria-hidden="true">
         <span>0′</span>
@@ -214,6 +217,7 @@ function ShotPitch({ shots, side }) {
         />
       )}
       {shots.map((shot) => {
+        const minute = minuteOf(shot);
         const r = 0.9 + Math.sqrt(Math.max(0, shot.xg || 0)) * 3.2;
         return (
           <circle
@@ -226,7 +230,7 @@ function ShotPitch({ shots, side }) {
             fillOpacity={shot.isGoal ? 0.9 : 0}
           >
             <title>
-              {`${minuteOf(shot)}′ · ${formatLocalizedNumber(shot.xg, 2, locale)} xG${shot.isGoal ? td("player.matchSec.shotTipGoal") : onTarget(shot) ? td("player.matchSec.shotTipTarget") : ""}`}
+              {`${minute == null ? "" : `${minute}′ · `}${formatLocalizedNumber(shot.xg, 2, locale)} xG${shot.isGoal ? td("player.matchSec.shotTipGoal") : onTarget(shot) ? td("player.matchSec.shotTipTarget") : ""}`}
             </title>
           </circle>
         );

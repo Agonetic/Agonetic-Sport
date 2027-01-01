@@ -13,7 +13,7 @@ import {
   timeline,
 } from "../../../shared/inplay.js";
 import { forecastPercentages, matchForecast } from "./cup-matches.js";
-import { minuteOf } from "./match-clock.js";
+import { clockOf, minuteOf, periodKey } from "./match-clock.js";
 import { forecastKey, winProbabilityKey } from "./match-page-reads.js";
 import {
   effectiveLiveMinute,
@@ -400,17 +400,9 @@ function liveEvents(all, homeTeam, awayTeam) {
     const isGoal = LIVE_GOALS.has(e.type);
     const isRed = e.type === "red_card" || e.type === "second_yellow";
     if (!isGoal && !isRed) continue;
-    let minute = e.minute,
-      added = e.minuteAdded || 0;
-    if (e.period === "first_half" && minute > 45) {
-      added += minute - 45;
-      minute = 45;
-    } else if (e.period === "second_half" && minute > 90) {
-      added += minute - 90;
-      minute = 90;
-    } else if (e.period === "extra_time" && minute === 90) {
-      minute = 91;
-    }
+    let minute = e.period ? clockOf(e) : e.minute;
+    const added = e.minuteAdded || e.minute_added || e.minute - minute;
+    if (periodKey(e.period) === "extratime" && minute === 90) minute = 91;
     const event = {
       minute,
       added,
@@ -572,18 +564,23 @@ export function probabilityLines(answer) {
   const extra = answer.extraTime === true;
   const running = answer.status === "in_play" && !extra && !answer.shootout;
   const events = (answer.events || [])
-    .map((e) => ({
-      ...e,
-      minute: running ? regulationMinute(e.minute, e.added) : e.minute,
-      at: minuteOf({
-        minute: e.minute,
-        minuteAdded: e.added,
-        period: e.minute > 90 && (extra ? "extra_time" : "second_half"),
-      }),
-    }))
-    .sort((a, b) => a.minute - b.minute);
-  if (!running)
-    for (const e of events) e.minute = Math.min(e.minute, extra ? 120 : 90);
+    .map((e) => {
+      const end = extra ? 120 : 90;
+      const added = e.added || Math.max(0, e.minute - end);
+      return {
+        ...e,
+        added,
+        minute: running
+          ? regulationMinute(e.minute, added)
+          : Math.min(e.minute, end),
+        at: minuteOf({
+          minute: e.minute,
+          minuteAdded: added,
+          period: e.minute > 90 && (extra ? "extra_time" : "second_half"),
+        }),
+      };
+    })
+    .sort((a, b) => a.minute - b.minute || a.added - b.added);
   const byMinute = new Map(points.map((p) => [p.minute, p]));
   const score = [0, 0];
   const goals = events

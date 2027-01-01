@@ -460,3 +460,19 @@ test("the public replay keeps stoppage time distinct from the next period in the
   assert.deepEqual([...feed.matchAll(/<b>([^<>]+)′<\/b>/g)].map((hit) => hit[1]), ["45+2", "47", "90+6", "105+2", "120+3"]);
   assert.match(render(page.find(byName("Moment"))), /45\+2′/);
 });
+
+test("the board requires the linked attempts to match each reliable team total", async (t) => {
+  const { board } = pages(t);
+  for (const [home, away, reliable, complete] of [
+    [1, 0, true, true], [2, 0, false, true], [2, 0, true, false], [0, 1, true, false], [null, 1, true, false],
+  ]) {
+    const page = await board({
+      ...fixture, home: { ...fixture.home, shots: home }, away: { ...fixture.away, shots: away },
+      coverage: { shots: true, teamStatsReliable: reliable }, shots: [attempt(18, "first_half")],
+    });
+    const { shots, framed, box, xg } = props(page, "SoFar").totals.home;
+    assert.deepEqual([shots, framed, box, xg], complete ? [1, 1, 1, 0.2] : [null, null, null, null], [home, away, reliable].join());
+    assert.equal(props(page, "Controls").score, "1–0");
+    assert.equal(props(page, "Xg").coverage.xg, complete);
+  }
+});

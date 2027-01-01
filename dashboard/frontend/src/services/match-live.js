@@ -4,7 +4,7 @@
  * page shows. Pure: the state in, rows out.
  */
 
-import { halfOf, minuteOf, placeOf } from "./match-clock.js";
+import { byClock, halfOf, minuteOf, placeOf } from "./match-clock.js";
 
 export const LIVE_PERIODS = {
   first_half: "1re mi-temps",
@@ -350,8 +350,7 @@ function rawFeedEvents(live) {
   list.sort(
     (a, b) =>
       phaseOf(a, inExtra, live) - phaseOf(b, inExtra, live) ||
-      (a.minute ?? 0) - (b.minute ?? 0) ||
-      (a.minuteAdded ?? 0) - (b.minuteAdded ?? 0) ||
+      byClock(a, b) ||
       a.seq - b.seq,
   );
   return { list, inExtra };

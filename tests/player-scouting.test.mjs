@@ -73,7 +73,7 @@ test("only shots whose score depends on the missing clock lose their lead", () =
 });
 
 test("an unattributed penalty cannot turn evidence of an attempt into a measured zero", () => {
-  const saved = shot("saved", { playerId: null, period: null, type: "saved", situation: "Penalty", xg: 0.35, xgot: 0.42 });
+  const saved = shot("saved", { playerId: null, period: null, type: "saved", situation: "Penalty", isOnTarget: true, xg: 0.35, xgot: 0.42 });
   const appearance = { ...row("m"), shots: null, goals: 0, npxg: 0 };
   const measure = stats => scoutingGames([match("m", "2030-01-01", [saved], [0, 0])], [{ ...appearance, ...stats }], "p")[0];
   for (const stats of [{ shotsOnTarget: 1 }, { xg: 0.35 }, { xgot: 0.42 }]) {
@@ -83,6 +83,18 @@ test("an unattributed penalty cannot turn evidence of an attempt into a measured
   }
   saved.playerId = "p";
   assert.equal(measure({ xg: 0.35, shotsOnTarget: 1 }).measured, true);
+});
+
+test("a known off-target attempt cannot account for an unnamed penalty on target", () => {
+  const miss = shot("miss", { minute: 18, xg: 0.1, isOnTarget: false });
+  for (const isGoal of [true, false]) {
+    const penalty = shot("pen", { minute: 85, period: "second_half", playerId: null, xg: 0.76, isOnTarget: true, isGoal, situation: "Penalty" });
+    const stats = { ...row("m"), shots: null, goals: isGoal ? null : 0, shotsOnTarget: 1, npxg: 0.1, xg: 0.86, xgot: 0.42 };
+    const read = (first, last) => scoutingGames([match("m", "2030-01-01", [first, last], [+isGoal, 0])], [stats], "p")[0];
+    assert.equal(read(miss, penalty).measured, false);
+    assert.equal(read(miss, { ...penalty, playerId: "p" }).measured, true);
+    assert.equal(read({ ...miss, isOnTarget: null }, penalty).measured, true);
+  }
 });
 
 test("an unplaced shot cannot reverse known periods around it", () => {

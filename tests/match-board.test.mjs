@@ -29,6 +29,22 @@ const match = { home: { id: "h" }, away: { id: "a" } };
 const shot = (id, over) => ({ id, side: "home", minute: 10, period: "FirstHalf", playerId: "p1", player: "One", shotXg: 0.2, onTarget: true, ...over });
 const review = (rows, spots = {}) => ({ rows, sources: new Map(rows.map((r) => [r.id, spots[r.id] || { x: 95, y: 34 }])) });
 
+test("the board awards the earlier goal first across both added-time encodings", () => {
+  const finished = { home: { id: "h", score: 1 }, away: { id: "a", score: 1 } };
+  for (const [period, end] of [["first_half", 45], ["second_half", 90], ["extra_first_half", 105], ["extra_second_half", 120]]) {
+    const early = { event_type: "goal", period, minute: end + 2, team_id: "h" };
+    for (const field of ["minute_added", "minuteAdded"]) {
+      const late = { event_type: "goal", period, minute: end, [field]: 6, team_id: "a" };
+      for (const events of [[early, late], [late, early]]) {
+        const [first, last] = boardMoments(finished, null, events);
+        assert.deepEqual([first.score, last.score], ["1–0", "1–1"], period);
+        assert.equal(first.side, "home");
+        assert.ok(first.at < last.at, field);
+      }
+    }
+  }
+});
+
 test("an own goal counts for the other side, a second yellow card is one dismissal, a card to the bench is left out", () => {
   const card = (event_type, player, minute = 60) => ({ event_type, minute, period: "SecondHalf", team_id: "a", player });
   const moments = boardMoments(match, review([shot("1", { goal: true, ownGoal: true, side: "away", minute: 30 })]), [

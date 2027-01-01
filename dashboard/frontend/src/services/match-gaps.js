@@ -256,7 +256,7 @@ export function matchTimeline(events, match, players = []) {
           kind: KIND[e.event_type],
           side: sideOf(e),
           minute: e.minute ?? null,
-          minuteAdded: e.minute_added ?? null,
+          minuteAdded: e.minuteAdded ?? e.minute_added ?? null,
           period: e.period || null,
           player: person?.name || null,
           playerId: person?.id || null,

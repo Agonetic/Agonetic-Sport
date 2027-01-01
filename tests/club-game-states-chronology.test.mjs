@@ -33,6 +33,12 @@ test("a missed extra-time attempt extends a level game, a shoot-out alone does n
   assert.deepEqual(during({minute:92,period:"SecondHalf"}), {lead:40,level:53,behind:0});
 });
 
+test("the first extra half ends at 105 on the time-leading chart", () => {
+  const times = (minute, minuteAdded) => gameStates([row(1,0,[goal(minute,true,{minuteAdded,period:"ExtraFirstHalf"})])],CLUB).minutes;
+  assert.deepEqual(times(107, null), {lead:15,level:105,behind:0});
+  assert.deepEqual(times(105, 2), times(107, 2));
+});
+
 test("the two clock encodings of a 120+2 winner have one duration", () => {
   const times = minute => gameStates([row(1,0,[goal(minute,true,{minuteAdded:2,period:"extra_time"})])],CLUB).minutes;
   assert.deepEqual(times(122), times(120));

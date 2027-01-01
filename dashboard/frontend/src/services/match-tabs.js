@@ -14,6 +14,7 @@ import {
 } from "./match-gaps.js";
 import { matchGradeForDisplay } from "./grades.js";
 import { byClock, minuteOf, placeOf } from "./match-clock.js";
+import { shotsOf } from "./match-shots.js";
 
 const num = (value) => {
   const n =
@@ -67,8 +68,6 @@ export function cardCount(cards) {
   return count;
 }
 
-/** A penalty shoot-out's period, normalized or in the provider's spelling (club-scout.js matchShots). */
-const SHOOTOUT_PERIODS = new Set(["penalties", "Penalties"]);
 /**
  * A side's players by their shots: how many, their xG and goals, the most dangerous first. A
  * shooter's xG is known only when each of his shots has one (VI-23 B5); an unknown xG comes after
@@ -77,9 +76,8 @@ const SHOOTOUT_PERIODS = new Set(["penalties", "Penalties"]);
  */
 export function shootersOf(shots, teamId, limit = 3) {
   const by = new Map();
-  for (const s of shots || []) {
-    if (s.teamId !== teamId || s.isOwnGoal || SHOOTOUT_PERIODS.has(s.period))
-      continue;
+  for (const s of shotsOf(shots, "all")) {
+    if (s.teamId !== teamId || s.isOwnGoal) continue;
     const key = s.playerId || s.playerName;
     const row = by.get(key) || {
       id: s.playerId || null,

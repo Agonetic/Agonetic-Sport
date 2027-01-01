@@ -58,3 +58,26 @@ test("a second yellow card and its red card are one dismissal", async () => {
   assert.deepEqual(kinds(card("yellowcard", 50), card("secondyellow", 70), card("redcard", 70)), [["yellow", "50′"], ["red", "70′"]]);
   assert.deepEqual(kinds(card("redcard", 60, "other"), card("redcard", 80)), [["red", "80′"]]);
 });
+
+test("a first-half goal without a minute comes before the second-half substitution, without a kickoff marker", async () => {
+  const player = { id: "p" };
+  const events = [
+    { event_type: "substitution", player, minute: 66, period: "second_half" },
+    { event_type: "goal", player, minute: null, period: "FirstHalf" },
+  ];
+  const { default: Sections, playerMoments } = await load({ events: { events } });
+  const html = renderToStaticMarkup(React.createElement(Sections, { match: { id: "m" }, row: { playerId: "p" } }));
+  assert.equal(html.split("⚽").length - 1, 1);
+  assert.deepEqual(playerMoments(events, "p").map((m) => [m.kind, m.at]), [["goal", ""], ["off", "66′"]]);
+  assert.match(html, /title="66′ /);
+});
+
+test("shot labels keep the figure and outcome without inventing a minute", async () => {
+  const attempts = [null, 15].map((minute, id) => ({
+    id, minute, event_type: "Goal", x: 97, y: 33, expected_goals: 0.35, player: { id: "p" },
+  }));
+  const { default: Sections } = await load({ shots: { periods: [{ period: "FirstHalf", shots: attempts }] } });
+  const html = renderToStaticMarkup(React.createElement(Sections, { match: { id: "m" }, row: { playerId: "p" } }));
+  assert.match(html, /<title>0,35 xG · but<\/title>/);
+  assert.match(html, /<title>15′ · 0,35 xG · but<\/title>/);
+});

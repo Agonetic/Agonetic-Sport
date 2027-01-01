@@ -456,7 +456,7 @@ export function homeShotReview(match, t, td) {
         side,
         goal,
         minute: s.minute,
-        minuteAdded: s.minuteAdded,
+        minuteAdded: s.minuteAdded ?? s.minute_added,
         period: s.period ?? null,
         player: s.playerName,
         playerId: s.playerId,

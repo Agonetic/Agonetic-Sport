@@ -1,5 +1,5 @@
 import { matchTimeline } from "./match-gaps.js";
-import { periodKey } from "./match-clock.js";
+import { periodKey, placeOf } from "./match-clock.js";
 import { onPitch, shotBlocked } from "./match-shots.js";
 import { withoutCompanionReds } from "../../../shared/player-discipline.js";
 /**
@@ -19,7 +19,7 @@ export function boardClock(row, extra = false) {
   const { minute, minuteAdded, minute_added } = row;
   if (!Number.isFinite(minute)) return null;
   const key = periodKey(row.period),
-    end = END[key];
+    end = END[key] ?? (placeOf(row) === "first" ? 45 : undefined);
   const added =
     minuteAdded || minute_added || (minute > end ? minute - end : 0);
   if (end === 90 && minute <= 45) return 45.95;
@@ -95,7 +95,7 @@ export function boardMoments(
       at,
       minute: row.minute,
       period: row.period,
-      minuteAdded: row.minuteAdded,
+      minuteAdded: row.minuteAdded ?? row.minute_added,
       side: row.side,
       gains: row.ownGoal ? (row.side === "home" ? "away" : "home") : row.side,
       ownGoal: row.ownGoal,
@@ -148,7 +148,7 @@ export function boardMoments(
       at,
       minute: event.minute,
       period: event.period,
-      minuteAdded: event.minute_added,
+      minuteAdded: event.minuteAdded ?? event.minute_added,
       side,
       card: CARDS[event.event_type],
       playerId: event.player?.id,

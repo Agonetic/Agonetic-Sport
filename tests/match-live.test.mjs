@@ -60,6 +60,13 @@ const ev = (seq, extra) => ({
   ...extra,
 });
 
+test("the live score follows the clock when one event already includes the added minutes", () => {
+  const early = ev(2, { minute: 92, minuteAdded: 2, period: "second_half" });
+  const late = ev(1, { minute: 90, minuteAdded: 6, period: "second_half", teamId: MATCH.away.id });
+  const line = liveEvents(baseLive({ events: [late, early], period: "second_half", score: {home: 1, away: 1} }), MATCH);
+  assert.deepEqual(line.map(e => [e.minute, e.score]), [["90+2’", "1–0"], ["90+6’", "1–1"]]);
+});
+
 const baseLive = (overrides = {}) => ({
   match: MATCH.id,
   revision: 10,

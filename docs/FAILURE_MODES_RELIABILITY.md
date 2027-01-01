@@ -2,6 +2,8 @@
 
 Used by « Fiabilité », in a player's « Analyse » tab. A figure over a few matches mixes what the player is and what happened. The belief is the role's average moved towards the player's own figure, by a weight that grows with his minutes: `minutes / (minutes + needed)`. Averages, spreads between players and match-to-match noise come from the five leagues of 2025/2026, 2,122 outfield players (`docs/audits/2026-12-24/preuves/fiabilite/README.md`).
 
+The [two-season comparison behind TL-12](audits/2026-12-24/preuves/fiabilite/README.md#previous-season-weight-replayed-on-1-january-2027) tested seven weights. The 10 % gain is an average over twelve measures in that sample. The ten per-90 measures each used 1,031 players. Duel and pass rates used attempts, with 1,082 and 1,215 players respectively. The difference between the 60 % and 70 % weights was only 0.04 percentage points.
+
 - **TL-1. A hot start believed.** After 180 minutes a rate of 1.5 goals per 90 is not a level of 1.5: the belief stays near the role's average.
 - **TL-2. A full season doubted for ever.** With many minutes the belief joins the figure, and its range shrinks.
 - **TL-3. A certainty that does not exist.** The range is an 80 % one, never empty, and never below zero for a count.

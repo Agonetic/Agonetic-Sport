@@ -139,6 +139,106 @@ class ArchiveRepeatedGoals(unittest.TestCase):
             self.x("""INSERT INTO ops.identity_baseline_keys
                       VALUES (%s,'fbref',%s,%s,true,false,false)""", (kind, native, owner))
 
+    def counts(self, *args, status="ok"):
+        options = "-c%20role%3Dvega_calc"
+        if "--dry-run" in args:
+            options += "%20-c%20default_transaction_read_only%3Don"
+        run = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "refresh-archive-goal-counts", *args],
+                             env=dict(os.environ, V2_DATABASE_URL="", V2_CALC_DATABASE_URL=DSN+"?options="+options),
+                             capture_output=True, timeout=30, text=True)
+        self.assertNotIn(DSN, run.stdout+run.stderr)
+        self.assertEqual(run.returncode, int(status != "ok"), run.stderr[-250:])
+        report = json.loads(run.stdout)
+        self.assertEqual(report["status"], status)
+        return report
+
+    def test_score_repair_can_publish_the_same_goal_totals_without_a_whole_archive_pass(self):
+        self.venissieux()
+        self.cassel()
+        self.assertEqual(self.public(2022)[2], (2, 1, 2))
+        repair = self.cli("--dry-run")
+        self.assertEqual(self.cli("--at-most", "1", "--plan-sha256", repair["plan_sha256"])["updated"], 1)
+        unchanged = self.images()
+        rows = "SELECT season_id, xmin::text, to_jsonb(s) FROM agg.archive_seasons s ORDER BY 1"
+        before = self.x(rows).fetchall()
+        self.assertEqual([k for k, *_ in before], [2021, 2022])
+        one = ("--season", "2022")
+        preview = self.counts(*one, "--dry-run")
+        self.assertEqual((preview["changes"], preview["updated"], preview["season"]), (1, 0, 2022))
+        self.assertEqual((preview["before"]["goal_events"], preview["after"]["goal_events"]), (2, 3))
+        self.assertEqual((preview["before"]["score_disagreements"], preview["after"]["score_disagreements"]), (2, 0))
+        self.assertEqual(self.x(rows).fetchall(), before)
+        request = (*one, "--at-most", "1", "--plan-sha256", preview["plan_sha256"])
+        self.assertEqual(self.counts(*request)["updated"], 1)
+        after = self.x(rows).fetchall()
+        self.assertEqual(after[0], before[0])
+        self.assertEqual({k for k, v in after[1][2].items() if v != before[1][2][k]}, {"goal_events", "score_disagreements"})
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_read")
+            self.assertEqual(self.x("""SELECT events,matches,score_disagreements FROM api.archive_goal_seasons
+                                       WHERE season_id=2022""").fetchone(), (3, 1, 0))
+        self.counts(*request, status="plan_changed")
+        stable = self.counts(*one, "--dry-run")
+        self.assertEqual((stable["changes"], stable["updated"]), (0, 0))
+        self.assertEqual(self.counts(*one, "--at-most", "1", "--plan-sha256", stable["plan_sha256"])["updated"], 0)
+        self.assertEqual(self.images(), unchanged)
+        # Compare every field and the row versions against the actual nightly publication.
+        self.assertEqual(self.x("SELECT agg.refresh_archive_seasons()").fetchone()[0], 0)
+        self.assertEqual(self.x(rows).fetchall(), after)
+
+    def test_scoped_counts_prune_other_seasons_without_spilling_or_changing_the_index(self):
+        # Plans and original row versions cannot be observed through the CLI.
+        from vega.panna.archive_goal_counts import COUNTS
+
+        self.venissieux()
+        self.cassel()
+        self.public(2022)
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_calc")
+            self.x("SET LOCAL work_mem='4MB'")
+            prior = "SELECT season_id,xmin::text FROM agg.archive_seasons ORDER BY 1"
+            saved = self.x(prior).fetchall()
+            difference = f"""WITH expected AS (
+                SELECT goal_competitions,goal_matches,goal_events,score_disagreements,latest_goal_match
+                FROM agg.archive_seasons WHERE season_id=%(season)s
+            ), got AS ({COUNTS})
+            (TABLE got EXCEPT ALL TABLE expected) UNION ALL (TABLE expected EXCEPT ALL TABLE got)"""
+            for year in (2021, 2022):
+                args = {"season": year}
+                self.assertEqual(self.x(difference, args).fetchall(), [])
+                root = self.x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+COUNTS, args).fetchone()[0][0]["Plan"]
+                self.assertEqual(root["Temp Written Blocks"], 0)
+                pending = [root]
+                seen = set()
+                while pending:
+                    node = pending.pop()
+                    pending.extend(node.get("Plans", ()))
+                    name = node.get("Relation Name", "")
+                    if name.startswith("match_events") and node["Actual Loops"]:
+                        seen.add(name)
+                self.assertEqual(len(seen), 1)
+                self.assertIn(str(year), seen.pop())
+            self.assertEqual(self.x(prior).fetchall(), saved)
+
+    def test_archive_goal_counts_refuse_broad_requests_races_and_unknown_seasons(self):
+        self.cassel()
+        self.public(2022)
+        self.apply(1)
+        one = ("--season", "2022")
+        plan = self.counts(*one, "--dry-run")["plan_sha256"]
+        apply = ("--at-most", "1", "--plan-sha256", plan)
+        for invalid in [("--dry-run",), (*one,), (*one, "--dry-run", *apply), (*one, *apply, *one),
+                        (*one, "--at-most", "2", "--plan-sha256", plan), (*one, "--dry-run", "--force")]:
+            self.counts(*invalid, status="invalid_scope")
+        self.counts("--season", "2032", "--dry-run", status="unavailable")
+        with self.db.transaction():
+            self.x("SELECT pg_advisory_xact_lock(92003,0)")
+            self.counts(*one, *apply, status="locked")
+        self.x("UPDATE core.match_events SET score_disagreement=true WHERE season_id=2022 AND seq=1")
+        self.counts(*one, *apply, status="plan_changed")
+        self.assertEqual(self.x("SELECT goal_events,score_disagreements FROM agg.archive_seasons WHERE season_id=2022").fetchone(),
+                         (2, 2))
+
     def test_restore_one_equaliser_and_the_full_clock_with_original_owners_and_a_receipt(self):
         self.cassel()
         self.assertEqual(self.public(2022)[2], (2, 1, 2))

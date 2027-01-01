@@ -152,7 +152,6 @@ const listIds = (page) =>
       return null;
     }
   });
-const storedTheme = (page) => page.evaluate(() => localStorage.getItem("statarena.theme"));
 const markerOf = (page) => page.evaluate(() => localStorage.getItem("vega.account.merged.v1"));
 // The one on the screen: a club's page has two, its own and the phone's top bar's, and shows one of them.
 const bookmark = (page, saved) => page.locator(`button[aria-pressed="${saved}"][aria-label^="${saved ? "Retirer" : "Ajouter"} "]:visible`).first();
@@ -182,7 +181,6 @@ async function dismissOnboarding(page) {
 }
 const shot = async (page, file) => {
   await page.screenshot({ path: path.join(DIR, file) });
-  return file;
 };
 async function capture(page, file) {
   if (!CAPTURES) return;

@@ -1,3 +1,4 @@
+import { historicalFixture } from "../services/historical-matches.js";
 import "../match-pills.css";
 import "../competitions-pills.css";
 import { nationalFlagCode } from "../services/national-flags.js";
@@ -648,7 +649,7 @@ function LiveTimeline({ events, match }) {
 const teamHref = (f, match, team) =>
   nationalFlagCode(team.name, match.season)
     ? f.href("/nations/", { id: team.id })
-    : f.href("/clubs/", { id: team.id });
+    : f.href("/clubs/", { id: team.profileId || team.id });
 
 export default function MatchDetail({ match: initialMatch }) {
   const f = useFootball(),
@@ -672,7 +673,10 @@ export default function MatchDetail({ match: initialMatch }) {
       ? refreshedState.match
       : null;
   // What the base has of the match; what is drawn (`match`, below) keeps the feed's blocks until it has the details.
-  const core = refreshed || initialMatch;
+  const core = useMemo(
+    () => historicalFixture(refreshed || initialMatch),
+    [refreshed, initialMatch],
+  );
   // Before its parts read: they take theirs from the page's one answer.
   expectMatchPage(f.manifest, core);
   const detailPending = core.summaryState === "pending";

@@ -47,7 +47,7 @@ export function StyleAndFaceCard({ match, clubs, style }) {
     hasStyle && (!hasFace || tab !== "face") ? "profiles" : "face";
   const clubHref = (team) =>
     f.href("/clubs/", {
-      id: team.id,
+      id: team.profileId || team.id,
       season: clubs?.value?.season || "",
       league: match.leagueId || "",
     });

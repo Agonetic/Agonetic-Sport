@@ -18,14 +18,15 @@ test("the first load and refusal do not transfer the optional measurement client
   t.after(() => page.close());
   const scripts = [],
     measured = [];
-  page.on("response", (response) => {
+  const collect = (response) => {
     if (response.request().resourceType() === "script" && response.ok())
       scripts.push(
         response
           .text()
           .then((text) => /@vercel\/(?:analytics|speed-insights)/.test(text)),
       );
-  });
+  };
+  page.on("response", collect);
   await page.route("**/_vercel/**", (r) => {
     measured.push(new URL(r.request().url()).pathname);
     return r.fulfill({ contentType: "application/javascript", body: "" });
@@ -44,11 +45,24 @@ test("the first load and refusal do not transfer the optional measurement client
   const initial = await Promise.all(scripts);
   assert.ok(initial.length > 0);
   await page.locator(".consent-settings-link").first().press("Enter");
-  await buttons.last().press("Enter");
+  // The page can already be idle when these script elements are inserted.
+  // Wait for both requests after consent, even if the responses arrive later.
+  assert.deepEqual(measured, []);
+  await Promise.all([
+    ...["insights", "speed-insights"].map((client) =>
+      page.waitForResponse(
+        (response) =>
+          response.ok() &&
+          new URL(response.url()).pathname.startsWith(`/_vercel/${client}/`),
+      ),
+    ),
+    buttons.last().press("Enter"),
+  ]);
   await page.waitForFunction(
     () => document.querySelectorAll('script[src*="/_vercel/"]').length >= 2,
   );
   await page.waitForLoadState("networkidle");
+  page.off("response", collect);
   assert.ok(measured.some((s) => s.startsWith("/_vercel/insights/")));
   assert.ok(measured.some((s) => s.startsWith("/_vercel/speed-insights/")));
   assert.ok((await Promise.all(scripts)).some(Boolean));

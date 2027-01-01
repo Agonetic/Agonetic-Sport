@@ -10,14 +10,28 @@
 (`loading.jsx`). What decides is where the browser stops to draw: the script comes 119 KB after the end of the skeleton on the home, 41 to
 78 KB elsewhere. So the home was held in nearly every load on a computer, the others now and then.
 
-**The rule.** `$RT` always answers a time long past: React's script swaps as soon as it has something to swap. The swap is React's own.
+**The rule.** On the wide home, the match and the player share the first screen. A timer due immediately may run
+after the browser has drawn the skeleton. Let React see an unset frame time before the first visible frame so its
+own animation callback can show both cards there. At 979 px or narrower the grid stacks the player below the match.
+Keep the immediate task in that layout to avoid adding work to the first phone frame. Other routes, hidden tabs
+and data arriving after the first frame also keep skipping the fallback delay.
+
+A tab hidden after scheduling the frame can stop receiving animation callbacks. While that first frame is pending,
+the visibility listener lets React finish the queued pairs. Its own release function empties the queue in place.
+If the release function or queue is unavailable, keep the immediate timer path. Recheck these private React hooks
+when upgrading the renderer. The production browser exercise is in
+`tests/e2e/home-first-frame.e2e.mjs`.
 
 | # | What could go wrong | What must happen |
 |---|---|---|
 | HF-1 | The page is read after a frame of its skeleton | it takes its place at once, not 300 ms later |
-| HF-2 | No frame was drawn yet | it takes its place before the first frame |
+| HF-2 | The first frame precedes the timer | a ready match and player appear in that frame |
 | HF-3 | Another React keeps that time elsewhere | nothing changes: the 300 ms come back, HF-1 is red |
 | HF-4 | A page in another language | the same script in its head |
+| HF-5 | The tab is hidden at the start | the document can finish without drawing a frame |
+| HF-6 | The tab becomes hidden before painting | the page is ready in the background and the original nodes survive the return |
+| HF-7 | The player stacks below the match | the immediate task still works at 390 and 979 px, the wide frame applies above 979 px |
+| HF-8 | A different page opens on a wide screen | the calendar and its strip still appear with the immediate task |
 
 A page read by pieces (a line that stalls, a server that still reads) keeps its skeleton until its hidden part is read to its end, as before.
 

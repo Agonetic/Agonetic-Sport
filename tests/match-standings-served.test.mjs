@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { defaultI18nStub, resolveI18nStub } from "./support/render-component.mjs";
 import * as i18nEngine from "../dashboard/frontend/src/i18n/engine.js";
 import { compileSource } from "./support/compile.mjs";
+import { mount } from "./support/render-tree.mjs";
 import { clubLabel } from "../dashboard/frontend/src/services/club-names.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -54,7 +55,7 @@ async function standings(table, reads, source = "SportScore", season, more) {
     "../components/Hint.jsx": { Hint: () => null, Term: ({ children }) => children },
     "../services/glossary.js": { explain: () => null },
     react: React,
-    "next/link": { __esModule: true, default: ({ href, children, ...props }) => e("a", { href, ...props }, children) },
+    "next/link": { __esModule: true, default: ({ href, children, prefetch, ...props }) => e("a", { href, ...props }, children) },
     "../hooks/FootballContext.jsx": { get useFootballData() { return this.useFootball; }, get useFootballFilters() { return this.useFootball; }, useFootball: football },
     "./UI.jsx": { Empty: ({ children }) => e("div", { "data-empty": "" }, children), Media: () => null, Skeleton: ({ label }) => e("div", { role: "status" }, label) },
     "./CompetitionSkeleton.jsx": { StandingsTableSkeleton: ({ label }) => e("div", { role: "status", "data-page-loading": "" }, label) },
@@ -70,7 +71,7 @@ async function standings(table, reads, source = "SportScore", season, more) {
         reads.push({ key, enabled });
         if (!enabled) return { loading: true };
         loader();
-        if (more?.error) return more;
+        if (more?.error || more?.loading) return more;
         return { value: { source, ...(season && { season }), tables: table ? [table].flat() : [], ...more } };
       },
       json: (url) => reads.push({ url }),
@@ -97,6 +98,25 @@ const ROWS = [
   { id: "t_bbbbbb", name: "Bravo", imageUrl: null, position: 2, points: 73, played: 34, wins: 22, draws: 7, losses: 5, goalsFor: 70, goalsAgainst: 34, difference: 36 },
 ];
 const BUNDESLIGA = { id: "l_1Isor4", name: "Bundesliga", seasons: ["2026/2027", "2025/2026"] };
+
+test("the visible table held during a refresh is not sent as the new bracket table", async t => {
+  const read = {}, seen = [];
+  const Standings = await standings({ name: "", rows: ROWS }, [], "SportScore", "2026/2027", read);
+  const page = await mount(t);
+  const render = () => page.render(e(Standings, {
+    competition: BUNDESLIGA, season: "2026/2027", matches: [], served: true,
+    onStandings: value => seen.push(value),
+  }));
+  await render();
+  assert.equal(seen.at(-1).tables[0].rows[0].points, 89);
+  seen.length = 0;
+  read.loading = true;
+  await render();
+  assert.deepEqual(seen, []);
+  read.loading = false;
+  await render();
+  assert.equal(seen.at(-1).tables[0].rows[0].points, 89);
+});
 
 test("a past season's table is read from the API, and its rows link to their club without any fixture", async () => {
   const reads = [];

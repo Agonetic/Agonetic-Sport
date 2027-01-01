@@ -4,6 +4,8 @@ import { AsyncState } from "./UI.jsx";
 import KnockoutBracket from "./KnockoutBracket.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { json, useResource } from "../services/resources.js";
+import { compactGeneration } from "../services/compact-reads.js";
+import { standingsOfSeason } from "../services/competition-standings.js";
 import { cupWorkerSnapshot } from "../services/cup-worker-client.js";
 import { WORLD_CUP_ID } from "../services/cup-catalog.js";
 import { normalizeOpenCup } from "../services/cup-matches.js";
@@ -46,88 +48,88 @@ export default function NativeKnockoutBracket({
   const [activeBracketId, setActiveBracketId] = useState(null);
   useEffect(() => setActiveBracketId(null), [competition.id, season]);
 
-  const resource = useResource(
-    "knockout:" +
-      competition.id +
-      ":" +
-      season +
-      (domesticPlayoff ? ":dom" : ""),
-    async () => {
+  const publication = compactGeneration(f.manifest);
+  const supplied = rounds && Object.keys(rounds).length > 0;
+  const labelled = (match) => String(match.round_name ?? "").trim();
+  const inline = matches.some(labelled);
+  const needRounds =
+    !worldCup && !supplied && (!inline || !matches.every(labelled));
+  const needTable = domesticPlayoff && !standings;
+  const enabled = worldCup || needRounds || needTable;
+  // Only cache remote answers. A new fixture list or table can arrive under the same key.
+  const read = useResource(
+    `knockout:${competition.id}:${season}:${publication}:${domesticPlayoff}:${needRounds}:${needTable}`,
+    async ({ signal } = {}) => {
       if (worldCup) {
-        try {
-          const data = await cupWorkerSnapshot(
-            "open-cups",
-            "world-cup-history",
-            season,
-            "/api/open-cups?competition=world-cup-history&season=" +
-              encodeURIComponent(season),
-          );
-          return { matches: normalizeOpenCup(data.matches) };
-        } catch (error) {
-          if (rounds && Object.keys(rounds).length) return { rounds };
-          throw error;
-        }
+        const data = await cupWorkerSnapshot(
+          "open-cups",
+          "world-cup-history",
+          season,
+          "/api/open-cups?competition=world-cup-history&season=" +
+            encodeURIComponent(season),
+          { signal },
+        );
+        return { matches: normalizeOpenCup(data.matches) };
       }
-      if (domesticPlayoff) {
-        const [md, st] = await Promise.all([
-          rounds && Object.keys(rounds).length
-            ? Promise.resolve({ matches: rounds })
-            : json(
-                "/api/matchdays?competition=" +
-                  encodeURIComponent(competition.id) +
-                  "&season=" +
-                  encodeURIComponent(season),
-              ).catch(() => ({ matches: {} })),
-          standings
-            ? Promise.resolve(standings)
-            : json(
-                "/api/standings?competition=" +
-                  encodeURIComponent(competition.id) +
-                  "&season=" +
-                  encodeURIComponent(season),
-              ).catch(() => null),
-        ]);
-        return { rounds: md?.matches || {}, standings: st };
-      }
-      if (rounds && Object.keys(rounds).length) return { rounds };
-      const data = await json(
-        "/api/matchdays?competition=" +
-          encodeURIComponent(competition.id) +
-          "&season=" +
-          encodeURIComponent(season),
-      );
-      return { rounds: data.matches || {} };
+      const query =
+        "?" + new URLSearchParams({ competition: competition.id, season });
+      const [days, table] = await Promise.all([
+        needRounds
+          ? json("/api/matchdays" + query, { signal }).catch((error) => {
+              if (!domesticPlayoff) throw error;
+              return null;
+            })
+          : null,
+        needTable
+          ? json("/api/standings" + query, { signal }).catch(() => null)
+          : null,
+      ]);
+      return {
+        rounds: days?.matches,
+        standings: standingsOfSeason(table, season),
+      };
     },
+    enabled,
   );
-
-  const domesticBrackets = useMemo(() => {
-    if (!domesticPlayoff || !resource.value) return [];
-    return domesticPlayoffBrackets(matches, resource.value.rounds, {
-      standings: resource.value.standings,
-      competitionId: competition.id,
-    });
-  }, [domesticPlayoff, matches, resource.value, competition.id]);
-
+  const fallback = !enabled || (read.error && (supplied || inline));
+  const resource = fallback ? { value: null } : read;
+  const fetched = resource.value?.rounds;
+  const byMatch = useMemo(() => {
+    if (supplied) return rounds;
+    if (!fetched || !inline) return fetched;
+    // The matchdays lookup fills gaps only. Keep the fixture's own label.
+    const extra = { ...fetched };
+    for (const match of matches) if (labelled(match)) delete extra[match.id];
+    return extra;
+  }, [supplied, rounds, fetched, inline, matches]);
+  const table = standings || resource.value?.standings;
+  const domesticBrackets = useMemo(
+    () =>
+      domesticPlayoff
+        ? domesticPlayoffBrackets(matches, byMatch, {
+            standings: table,
+            competitionId: competition.id,
+          })
+        : [],
+    [domesticPlayoff, matches, byMatch, table, competition.id],
+  );
+  const activeDomestic =
+    domesticBrackets.find((b) => b.id === activeBracketId) ||
+    domesticBrackets[0];
   const bracketMatches = useMemo(() => {
-    if (!resource.value) return [];
-    if (domesticPlayoff) {
-      const selected =
-        domesticBrackets.find((b) => b.id === activeBracketId) ||
-        domesticBrackets[0];
-      return selected ? selected.matches : [];
-    }
-    return worldCup && resource.value.matches
+    if (domesticPlayoff) return activeDomestic?.matches || [];
+    return worldCup && resource.value?.matches
       ? attachNativeMatches(resource.value.matches, matches, sameNationalTeam)
       : FEATURED_EUROPE_IDS.includes(competition.id)
-        ? nativeKnockoutMatches(matches, resource.value.rounds)
-        : nativeSingleKnockoutMatches(matches, resource.value.rounds);
+        ? nativeKnockoutMatches(matches, byMatch)
+        : nativeSingleKnockoutMatches(matches, byMatch);
   }, [
     domesticPlayoff,
-    domesticBrackets,
-    activeBracketId,
+    activeDomestic,
     worldCup,
     competition.id,
     matches,
+    byMatch,
     resource.value,
   ]);
 
@@ -138,10 +140,6 @@ export default function NativeKnockoutBracket({
       competition: competition.id,
       sourceSeason: season,
     });
-
-  const activeDomestic =
-    domesticBrackets.find((b) => b.id === activeBracketId) ||
-    domesticBrackets[0];
 
   return (
     <AsyncState resource={resource}>

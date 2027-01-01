@@ -412,7 +412,12 @@ export default function CompetitionsPage() {
         {selected ? (
           <>
             {selected.sourceKey === "nations-league" ? (
-              <NationsCompetition key={selected.id} competition={selected} />
+              <NationsCompetition
+                key={selected.id}
+                competition={selected}
+                initialView={edition.initialView}
+                onView={edition.onView}
+              />
             ) : selected.source ? (
               <CupCompetition
                 key={`${selected.id}:${requestedEdition}`}

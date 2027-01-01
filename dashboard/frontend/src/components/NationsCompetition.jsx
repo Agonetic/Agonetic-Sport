@@ -1,9 +1,12 @@
 "use client";
-import React, { useMemo, useState } from "react";
-import Icon from "./Icon.jsx";
+import React, { useEffect, useMemo, useState } from "react";
 import { AsyncState, Card, Segments } from "./UI.jsx";
-import EditionHeader, { useEditionPage } from "./EditionHeader.jsx";
-import { CupMatchList } from "./CupCompetition.jsx";
+import EditionHeader from "./EditionHeader.jsx";
+import {
+  CupMatchList,
+  CupMatchFilters,
+  CupStandingsHead,
+} from "./CupCompetition.jsx";
 import KnockoutBracket from "./KnockoutBracket.jsx";
 import { useResource } from "../services/resources.js";
 import { useFootballData } from "../hooks/FootballContext.jsx";
@@ -23,8 +26,8 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeCountry } from "../i18n/countries.js";
 import { localizeNationsColumn } from "../i18n/details-client.js";
 
-function Groups({ matches }) {
-  const { t, td, lang } = useI18n();
+function Groups({ matches, season }) {
+  const { td, lang } = useI18n();
   const groups = useMemo(() => nationsStandings(matches), [matches]);
   return (
     <>
@@ -39,45 +42,14 @@ function Groups({ matches }) {
                   group: group.group,
                 })}
               >
-                <thead>
-                  <tr>
-                    <th scope="col">#</th>
-                    <th scope="col">
-                      <Term label="Équipe">{t("report.teamCol")}</Term>
-                    </th>
-                    <th scope="col">
-                      <Term label="J">{t("competitions.colPlayed")}</Term>
-                    </th>
-                    <th scope="col">
-                      <Term label="G">{t("competitions.colWon")}</Term>
-                    </th>
-                    <th scope="col">
-                      <Term label="N">{t("competitions.colDrawn")}</Term>
-                    </th>
-                    <th scope="col">
-                      <Term label="D">{t("competitions.colLost")}</Term>
-                    </th>
-                    <th scope="col">
-                      <Term label="BP">{t("competitions.colGF")}</Term>
-                    </th>
-                    <th scope="col">
-                      <Term label="BC">{t("competitions.colGA")}</Term>
-                    </th>
-                    <th scope="col">
-                      <Term label="Diff.">{t("competitions.colGD")}</Term>
-                    </th>
-                    <th scope="col">
-                      <Term label="Pts">{t("competitions.colPts")}</Term>
-                    </th>
-                  </tr>
-                </thead>
+                <CupStandingsHead />
                 <tbody>
                   {group.rows.map((team) => (
                     <tr key={team.id}>
                       <td>{team.position}</td>
                       <th scope="row">
                         <span className="national-team">
-                          <NationalFlag name={team.name} season="2026/2027" />
+                          <NationalFlag name={team.name} season={season} />
                           {localizeCountry(team.name, lang)}
                         </span>
                       </th>
@@ -112,9 +84,10 @@ function Groups({ matches }) {
   );
 }
 /** The league's groups replayed to their end (125): each nation's chance of each place, and League A's Final Four. */
-function Projection({ projection, league }) {
+function Projection({ projection, league, season }) {
   const { t, td, lang } = useI18n();
   const { rows, columns } = nationsProjectionRows(projection, league);
+  const grouped = league !== "A" || !columns.length;
   const localizedCols = columns.map((col) =>
     localizeNationsColumn(col, td, lang),
   );
@@ -134,7 +107,7 @@ function Projection({ projection, league }) {
             <tr>
               <th scope="col">#</th>
               <th scope="col">
-                <Term label="Sélection">{t("nations.colTeam")}</Term>
+                <Term label="Équipe">{t("nations.colTeam")}</Term>
               </th>
               <th scope="col" title={td("comp.nations.groupTitle")}>
                 {td("comp.nations.groupShort")}
@@ -161,18 +134,16 @@ function Projection({ projection, league }) {
           </thead>
           <tbody>
             {rows.map((row, index) => {
-              const start =
-                  league !== "A" && rows[index - 1]?.group !== row.group,
-                rank =
-                  league === "A"
-                    ? index + 1
-                    : index - rows.findIndex((r) => r.group === row.group) + 1;
+              const start = grouped && rows[index - 1]?.group !== row.group,
+                rank = !grouped
+                  ? index + 1
+                  : index - rows.findIndex((r) => r.group === row.group) + 1;
               return (
                 <tr key={row.id} data-group-start={start || undefined}>
                   <td>{rank}</td>
                   <th scope="row">
                     <span className="national-team">
-                      <NationalFlag name={row.name} season="2026/2027" />
+                      <NationalFlag name={row.name} season={season} />
                       {localizeCountry(nationName(row.name), lang)}
                     </span>
                   </th>
@@ -207,45 +178,49 @@ function Projection({ projection, league }) {
     </>
   );
 }
-export default function NationsCompetition({ competition }) {
+export default function NationsCompetition({
+  competition,
+  initialView,
+  onView,
+}) {
   const f = useFootballData();
   const { t, td } = useI18n();
   const hrefForMatch = (key) => cupMatchHref(f?.href, key);
-  const titled = useEditionPage();
+  const season = competition.defaultSeason;
   const [league, setLeague] = useState("A"),
-    [view, setView] = useState("standings"),
+    [view, setView] = useState(initialView),
     [status, setStatus] = useState("finished"),
     [query, setQuery] = useState(""),
     [page, setPage] = useState(1);
-  const leagueA = useResource(
-    "nations-league-a:2026/2027",
+  useEffect(() => setView(initialView), [initialView]);
+  const chooseView = (next) => {
+    setView(next);
+    onView?.(next);
+  };
+  const top = league === "A";
+  const resource = useResource(
+    `nations-league-${top ? "a" : "other"}:${season}`,
     () =>
       cupWorkerSnapshot(
-        "openligadb",
+        top ? "openligadb" : "nations-results",
         "nations-league",
-        "2026/2027",
-        "/api/openligadb?competition=nations-league&season=2026%2F2027",
+        season,
+        (top
+          ? "/api/openligadb?competition=nations-league&season="
+          : "/api/nations-results?season=") + encodeURIComponent(season),
       ),
-    league === "A",
   );
-  const otherLeagues = useResource(
-    "nations-league-other:2026/2027",
-    () =>
-      cupWorkerSnapshot(
-        "nations-results",
-        "nations-league",
-        "2026/2027",
-        "/api/nations-results?season=2026%2F2027",
-      ),
-    league !== "A",
-  );
-  const resource = league === "A" ? leagueA : otherLeagues;
-  const projection = useNationsProjection(league, "2026/2027"),
-    projected = nationsProjectionRows(projection, league).rows.length > 0;
-  const shown = view === "projection" && !projected ? "standings" : view;
+  const projection = useNationsProjection(league, season);
+  const projected = nationsProjectionRows(projection, league).rows.length > 0;
+  const shown =
+    view === "matches" ||
+    (view === "projection" && projected) ||
+    (view === "bracket" && top)
+      ? view
+      : "standings";
   const chooseLeague = (next) => {
     setLeague(next);
-    if (view === "bracket" && next !== "A") setView("standings");
+    if (view === "bracket" && next !== "A") chooseView("standings");
     setPage(1);
   };
   // On the competition page (§ 82) the head is the page's title, above the card.
@@ -253,15 +228,15 @@ export default function NationsCompetition({ competition }) {
     <EditionHeader
       imageUrl={competition.imageUrl}
       name={competition.name}
-      season="2026/2027"
+      season={season}
       onSeason={() => {}}
       label={td("cup.editionLabel")}
-      editions={[{ season: "2026/2027", id: competition.id }]}
+      editions={[{ season, id: competition.id }]}
     >
       <Segments
         label={t("competitions.viewAria")}
         value={shown}
-        onChange={setView}
+        onChange={chooseView}
         items={[
           ["standings", td("comp.nations.standingsPlural")],
           ["matches", t("ranking.matches")],
@@ -277,9 +252,8 @@ export default function NationsCompetition({ competition }) {
   );
   return (
     <>
-      {titled && head}
+      {head}
       <Card className="cup-detail nations-detail edition-card">
-        {!titled && head}
         <div className="nations-league-switch">
           <span>{td("comp.nations.leagueLabel")}</span>
           <Segments
@@ -295,71 +269,52 @@ export default function NationsCompetition({ competition }) {
           />
         </div>
         {shown === "matches" && (
-          <div className="cup-controls">
-            <>
-              <Segments
-                label={t("calendar.matchesViewAria")}
-                value={status}
-                onChange={(next) => {
-                  setStatus(next);
-                  setPage(1);
-                }}
-                items={[
-                  ["finished", t("calendar.results")],
-                  ["scheduled", t("calendar.upcoming")],
-                  ["all", t("ui.allMasculine")],
-                ]}
-              />
-              <label className="home-settings-search">
-                <Icon name="search" />
-                <input
-                  type="search"
-                  aria-label={t("nations.searchPlaceholder")}
-                  placeholder={td("comp.nations.searchPlaceholder")}
-                  value={query}
-                  onChange={(event) => {
-                    setQuery(event.target.value);
-                    setPage(1);
-                  }}
-                />
-              </label>
-            </>
-          </div>
+          <CupMatchFilters
+            status={status}
+            setStatus={setStatus}
+            query={query}
+            setQuery={setQuery}
+            setPage={setPage}
+            label={t("nations.searchPlaceholder")}
+            placeholder={td("comp.nations.searchPlaceholder")}
+          />
         )}
         {league !== "A" && (
           <p className="cup-source">{td("comp.nations.otherLeaguesNote")}</p>
         )}
-        <AsyncState resource={resource}>
-          {(value) => {
-            const matches =
-              league === "A"
-                ? value.matches
-                : value.matches.filter((match) => match.league === league);
-            return shown === "projection" ? (
-              <Projection projection={projection} league={league} />
-            ) : shown === "standings" ? (
-              <Groups matches={matches} />
-            ) : shown === "matches" ? (
-              <CupMatchList
-                matches={matches}
-                hrefForMatch={hrefForMatch}
-                status={status}
-                query={query}
-                page={page}
-                onPage={setPage}
-                nationalTeams
-                season="2026/2027"
-              />
-            ) : (
-              <KnockoutBracket
-                matches={matches}
-                hrefForMatch={hrefForMatch}
-                nationalTeams
-                season="2026/2027"
-              />
-            );
-          }}
-        </AsyncState>
+        {shown === "projection" ? (
+          <Projection projection={projection} league={league} season={season} />
+        ) : (
+          <AsyncState resource={resource}>
+            {(value) => {
+              const matches =
+                league === "A"
+                  ? value.matches
+                  : value.matches.filter((match) => match.league === league);
+              return shown === "standings" ? (
+                <Groups matches={matches} season={season} />
+              ) : shown === "matches" ? (
+                <CupMatchList
+                  matches={matches}
+                  hrefForMatch={hrefForMatch}
+                  status={status}
+                  query={query}
+                  page={page}
+                  onPage={setPage}
+                  nationalTeams
+                  season={season}
+                />
+              ) : (
+                <KnockoutBracket
+                  matches={matches}
+                  hrefForMatch={hrefForMatch}
+                  nationalTeams
+                  season={season}
+                />
+              );
+            }}
+          </AsyncState>
+        )}
       </Card>
     </>
   );

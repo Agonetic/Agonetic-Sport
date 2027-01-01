@@ -69,9 +69,89 @@ function editionLabel(competition, season, td) {
     ? td("cup.euro2020Played2021")
     : season;
 }
+export function CupMatchFilters({
+  status,
+  setStatus,
+  query,
+  setQuery,
+  setPage,
+  label,
+  placeholder,
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="cup-controls">
+      <Segments
+        label={t("calendar.matchesViewAria")}
+        value={status}
+        onChange={(next) => {
+          setStatus(next);
+          setPage(1);
+        }}
+        items={[
+          ["finished", t("calendar.results")],
+          ["scheduled", t("calendar.upcoming")],
+          ["all", t("ui.allMasculine")],
+        ]}
+      />
+      <label className="home-settings-search">
+        <Icon name="search" />
+        <input
+          type="search"
+          aria-label={label}
+          placeholder={placeholder}
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setPage(1);
+          }}
+        />
+      </label>
+    </div>
+  );
+}
+
+export function CupStandingsHead() {
+  const { t } = useI18n();
+  return (
+    <thead>
+      <tr>
+        <th scope="col">#</th>
+        <th scope="col">
+          <Term label="Équipe">{t("report.teamCol")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="J">{t("competitions.colPlayed")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="G">{t("competitions.colWon")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="N">{t("competitions.colDrawn")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="D">{t("competitions.colLost")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="BP">{t("competitions.colGF")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="BC">{t("competitions.colGA")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="Diff.">{t("competitions.colGD")}</Term>
+        </th>
+        <th scope="col">
+          <Term label="Pts">{t("competitions.colPts")}</Term>
+        </th>
+      </tr>
+    </thead>
+  );
+}
+
 /** A complementary league's standings, from the results its source gives (VI-19). */
 function LeagueStandings({ name, matches }) {
-  const { t, td } = useI18n();
+  const { td } = useI18n();
   const rows = useMemo(() => leagueTable(matches), [matches]);
   if (!rows.length) return <Empty>{td("cup.noResultEdition")}</Empty>;
   const aria = td("cup.standingsOfAria", { name });
@@ -84,38 +164,7 @@ function LeagueStandings({ name, matches }) {
         tabIndex={0}
       >
         <table className="data-table nations-table" aria-label={aria}>
-          <thead>
-            <tr>
-              <th scope="col">#</th>
-              <th scope="col">
-                <Term label="Équipe">{t("report.teamCol")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="J">{t("competitions.colPlayed")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="G">{t("competitions.colWon")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="N">{t("competitions.colDrawn")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="D">{t("competitions.colLost")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="BP">{t("competitions.colGF")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="BC">{t("competitions.colGA")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="Diff.">{t("competitions.colGD")}</Term>
-              </th>
-              <th scope="col">
-                <Term label="Pts">{t("competitions.colPts")}</Term>
-              </th>
-            </tr>
-          </thead>
+          <CupStandingsHead />
           <tbody>
             {rows.map((row) => (
               <tr key={row.name}>
@@ -250,7 +299,7 @@ function CupMatch({ match, nationalTeams, season, highlight, hrefForMatch }) {
   const href = match.id && hrefForMatch ? hrefForMatch(match.id) : null;
   const Row = href ? Link : "div";
   // International Results' scorers, only when the list is complete (§57).
-  const scorers = scorerLines(match.scorers);
+  const scorers = scorerLines(match.scorers, td);
   return (
     <Row
       {...(href ? { href, prefetch: false } : {})}
@@ -636,34 +685,15 @@ export default function CupCompetition({
       <Card className="cup-detail edition-card">
         {!titled && head}
         {view === "matches" && (
-          <div className="cup-controls">
-            <Segments
-              label={t("calendar.matchesViewAria")}
-              value={status}
-              onChange={(next) => {
-                setStatus(next);
-                setPage(1);
-              }}
-              items={[
-                ["finished", t("calendar.results")],
-                ["scheduled", t("calendar.upcoming")],
-                ["all", t("ui.allMasculine")],
-              ]}
-            />
-            <label className="home-settings-search">
-              <Icon name="search" />
-              <input
-                type="search"
-                aria-label={td("cup.searchTeamAria")}
-                placeholder={td("cup.searchTeamPlaceholder")}
-                value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                  setPage(1);
-                }}
-              />
-            </label>
-          </div>
+          <CupMatchFilters
+            status={status}
+            setStatus={setStatus}
+            query={query}
+            setQuery={setQuery}
+            setPage={setPage}
+            label={td("cup.searchTeamAria")}
+            placeholder={td("cup.searchTeamPlaceholder")}
+          />
         )}
         {awaitingProjection ? (
           <Skeleton label={t("competitions.loadingProjection")} lines={8} />

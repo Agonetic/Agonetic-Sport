@@ -60,7 +60,8 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
-from math import fsum, isfinite, log
+from decimal import Decimal
+from math import isfinite, log
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -71,7 +72,7 @@ from vega.sources import footballdata  # noqa: E402
 SCHEMA = "vega-forecast-evaluation-input/1"
 REPORT = "vega-forecast-evaluation-report/1"
 KINDS = ("log", "snapshot", "kickoff-point", "backtest", "synthetic")
-TOLERANCE = 0.01  # how far three chances may be from 1
+TOLERANCE = Decimal("0.01")  # how far three chances may be from 1
 MAX_LEAD = timedelta(days=15)  # a kept forecast older than this at the kick-off is stale (a postponed match)
 RESAMPLES, SEED = 1000, 89  # the bootstrap of a difference
 FAVOURITE = (0.0, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0)
@@ -111,7 +112,7 @@ def _chances(value, where):
     if not all(isinstance(p, (int, float)) and not isinstance(p, bool) and isfinite(p) and 0 < p < 1 for p in trio):
         raise Rejected("probability", f"{where}: a chance outside ]0, 1[")
     total = sum(trio)
-    if not 1 - TOLERANCE <= fsum(trio) <= 1 + TOLERANCE:
+    if abs(sum(Decimal(str(p)) for p in trio) - 1) > TOLERANCE:
         raise Rejected("probability", f"{where}: the three chances add up to {total:.4f}")
     return [p / total for p in trio]
 

@@ -83,6 +83,8 @@ class PublishedForecasts(unittest.TestCase):
                 p = ev.validate(data)[0]["p"]
                 self.assertAlmostEqual(sum(p), 1)
                 self.assertAlmostEqual(p[2], away / (.7 + away))
+        tiny = ev._chances({"home": .01, "draw": .29, "away": .69}, "fixture")
+        self.assertAlmostEqual(tiny[0], .01 / .99)
         for away in (.2899999, .3100001):
             with self.assertRaisesRegex(ev.Rejected, "probability"):
                 ev._chances({"home": .4, "draw": .3, "away": away}, "fixture")

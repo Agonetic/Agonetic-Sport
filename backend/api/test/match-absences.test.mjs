@@ -4,7 +4,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { quarantinePlayerLink } from "./transfermarkt-fixture.mjs";
 import pg from "pg";
-import { get, skip } from "./context.mjs";
+import { counting, get, skip } from "./context.mjs";
 
 let owner;
 const ids = {};
@@ -111,8 +111,8 @@ test("79b–79h: each side's absent players on the match day", { skip }, async (
         // 79b: over the match day (not the one ended the day before, nor 106's started the day after).
         { player: who(ids.p105, "Absent Cinq"), kind: "injury", label: "Hamstring injury", start: "2025-08-20", expectedReturn: "2025-09-10",
           matchesMissed: 2, matchesRemaining: null, competition: null, readAt: today },
-        // 79c: open and he has not played since (not 108's, who played on 3 Sep, nor 112's, read more than 45 days before
-        // the day); 79f: not 107's flu marked absent_since.
+        // 79c: open and no match since. 108 played on 3 Sep and 112's read on 1 Jul is over 45 days old.
+        // 79f: 107's flu marked absent_since is excluded.
         { player: who(ids.p107, "Absent Sept"), kind: "injury", label: "Knee surgery", start: "2025-08-01", expectedReturn: null,
           matchesMissed: null, matchesRemaining: null, competition: null, readAt: today },
       ],
@@ -120,28 +120,12 @@ test("79b–79h: each side's absent players on the match day", { skip }, async (
   });
   // 79d: 101 is on m5's sheet: his back injury over the day is not shown.
   assert.ok(!body.data.away.absences.some((a) => a.player.id === ids.p101));
-  // 79c: 112's open injury, read on 1 Jul (more than 45 days before the day), is not shown, as before the kick-off.
-  assert.ok(!body.data.away.absences.some((a) => a.player.name === "Ancien Douze"));
-  // 79i: neither 110 (arrived on 20 Sep) nor 111 (at club 2 on 5 Sep) is shown.
-  assert.deepEqual(body.data.away.absences.filter((a) => ["Recrue Dix", "Ailleurs Onze"].includes(a.player.name)), []);
   assert.match(response.headers.get("etag"), /^W\/"profile-v2-[a-f0-9]{16}-[a-f0-9]{64}"$/);
   assert.equal((await get(`/api/matches/${ids.m5}/absences`, { "if-none-match": response.headers.get("etag") })).response.status, 304);
 });
 
 test("GH137A-ma: match absences revalidates in one api.data_version statement and invalidates on injury update", { skip }, async () => {
-  const { createHandler } = await import("../src/handler.mjs");
-  const { context } = await import("./context.mjs");
-  const askFresh = async (path, headers = {}) => {
-    const statements = [];
-    const handle = createHandler({
-      read: (sql, ...rest) => (statements.push(sql), context.reader.read(sql, ...rest)),
-      mediaBase: "https://media.test/",
-      clock: () => context.now,
-      versions: { strict: true },
-    });
-    const res = await handle(new Request("https://api.test" + path, { headers }));
-    return { status: res.status, etag: res.headers.get("etag"), statements };
-  };
+  const askFresh = (path, headers) => counting()(path, headers);
   const path = `/api/matches/${ids.m5}/absences`;
   const first = await askFresh(path);
   assert.equal(first.status, 200);

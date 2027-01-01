@@ -44,7 +44,7 @@ async function visit(t, accounts = true) {
   function Form() {
     const f = useFootballData(),
       research = useResearch();
-    const clubs = useSuggestions("clubs", "");
+    const { value: clubs } = useSuggestions("clubs", "");
     const [address, type] = React.useState("");
     React.useEffect(() => {
       shown = { f, research, address, type, clubs };

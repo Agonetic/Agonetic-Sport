@@ -125,3 +125,23 @@ test("DA-5: a line back after the last try asks once more, and a closed page ask
   assert.equal(page.heard.online.size, 0);
   t.mock.timers.reset();
 });
+
+test("reconnecting during the first download keeps the entire retry schedule", async (t) => {
+  const pending = Promise.withResolvers();
+  const page = await site(t, [() => pending.promise, lost, lost, lost, given]);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    await page.code();
+    await page.send("online");
+    await page.send("online");
+    assert.equal(page.asked.length, 1);
+    await page.act(() => pending.resolve({ ok: false }));
+    for (const [index, delay] of [1_000, 3_000, 9_000, 27_000].entries()) {
+      await page.act(() => t.mock.timers.tick(delay));
+      assert.equal(page.asked.length, index + 2);
+    }
+    assert.equal(page.word(), "word");
+  } finally {
+    t.mock.timers.reset();
+  }
+});

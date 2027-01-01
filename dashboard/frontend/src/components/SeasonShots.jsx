@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { isNumber } from "../services/format.js";
 import { minuteOf } from "../services/match-clock.js";
+import { shotsOf } from "../services/match-shots.js";
 import {
   matchedShotGames,
   shotOutcome,
@@ -487,7 +488,7 @@ export default function SeasonShots({
   const heading = title || td("player.shots.defaultTitle");
   const shots = useMemo(
     () =>
-      sourceShots.map((source, index) => {
+      shotsOf(sourceShots, "all").map((source, index) => {
         const shot =
           legacyPitchApi && !source.coordinateFrame && !source.coordinate_frame
             ? { ...source, coordinateFrame: "acting_ltr" }

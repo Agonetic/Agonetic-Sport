@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import signal
 import sys
 import threading
 import time
@@ -25,6 +26,7 @@ REPO = ROOT.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from cli_signals import run_cli  # noqa: E402
 from template_base import fresh  # noqa: E402
 
 DSN = os.environ.get("VEGA_V2_LIVE_TEST_DSN")
@@ -510,7 +512,9 @@ class PitchApiLivePureContractTest(unittest.TestCase):
         fake_store = MemoryStore()
         fake_store.lease(INGESTOR, "already-running", int(time.time()) + 600, int(time.time()))
 
-        rc = ing_mod.main(
+        signals = signal.SIGTERM, signal.SIGINT
+        before = list(map(signal.getsignal, signals))
+        rc = run_cli(ing_mod.main,
             ["--once"],
             env={
                 "V2_LIVE_PROVIDER": "pitchapi",
@@ -525,6 +529,7 @@ class PitchApiLivePureContractTest(unittest.TestCase):
             connect_fn=lambda *a, **kw: db_connects.__setitem__(0, db_connects[0] + 1),
         )
         self.assertEqual(rc, 0)
+        self.assertEqual(list(map(signal.getsignal, signals)), before)
         self.assertEqual(db_connects[0], 0, "duplicate ingestor must exit 0 before opening any RDS connection")
 
         # 5. PL-16 Node live.mjs check: persistent race returns HTTP 503 no-store Retry-After: 1 (NEVER partial 200).
@@ -923,7 +928,7 @@ class PitchApiLivePureContractTest(unittest.TestCase):
             return FakeConn()
 
         with patch("time.sleep", return_value=None):
-            rc = ing_mod.main(
+            rc = run_cli(ing_mod.main,
                 ["--once"],
                 env={
                     "V2_LIVE_PROVIDER": "pitchapi",
@@ -945,7 +950,7 @@ class PitchApiLivePureContractTest(unittest.TestCase):
         # P2-09: Invalid fractional V2_LIVE_MAX_RPM raises cleanly AND releases lease#ingestor!
         bad_store = MemoryStore()
         with self.assertRaises(ValueError):
-            ing_mod.main(
+            run_cli(ing_mod.main,
                 ["--once"],
                 env={
                     "V2_LIVE_PROVIDER": "pitchapi",
@@ -991,7 +996,7 @@ class PitchApiLivePureContractTest(unittest.TestCase):
 
         with patch.object(ing_mod, "AppSyncPublisher", RecordingAppSync), \
              patch.dict(ing_mod.ADAPTERS, {"pitchapi": lambda **kw: OneShotAdapter()}):
-            rc_shadow = ing_mod.main(
+            rc_shadow = run_cli(ing_mod.main,
                 ["--once"],
                 env={
                     "V2_LIVE_PROVIDER": "pitchapi",
@@ -1026,7 +1031,7 @@ class PitchApiLivePureContractTest(unittest.TestCase):
 
         with patch("time.sleep", return_value=None), \
              patch.dict(ing_mod.ADAPTERS, {"pitchapi": lambda **kw: TimeoutThenOkAdapter()}):
-            rc_q = ing_mod.main(
+            rc_q = run_cli(ing_mod.main,
                 ["--until-idle"],
                 env={
                     "V2_LIVE_PROVIDER": "pitchapi",
@@ -2626,7 +2631,7 @@ class Lot1LiveHardeningContractTest(unittest.TestCase):
             out = io.StringIO()
             conn_opened = [0]
             with contextlib.redirect_stdout(out):
-                rc = ing_mod.main(
+                rc = run_cli(ing_mod.main,
                     ["--replay", feed_path, "--once"],
                     env=env,
                     store_factory=lambda _: st,
@@ -2720,7 +2725,7 @@ class Lot1LiveHardeningContractTest(unittest.TestCase):
             }
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                rc = ing_mod.main(
+                rc = run_cli(ing_mod.main,
                     ["--replay", feed_path],
                     env=env,
                     store_factory=lambda _: bst,

@@ -67,12 +67,10 @@
 .list li > button:first-child {
   flex: 1;
   min-width: 0;
-  padding: 0 10px;
-  overflow: hidden;
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
   color: var(--ink);
   text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 /* An alert: what it watches, then whom it found last. */
 /* Its two lines' height, kept while it asks before it deletes. */

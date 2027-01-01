@@ -242,15 +242,17 @@ export const ahead = (key, a, b) => {
  * and its range, then the luck of the matches themselves. */
 export function atLeastNext({ value, sd }, matches) {
   const mean = value * matches,
-    shape = (value / sd) ** 2,
-    miss = shape / (shape + mean),
+    dispersion = value ? (sd ** 2 * matches) / value : 0,
+    // At 100 standard deviations, the remaining mass is at most 1e-4.
+    end = mean + 100 * Math.sqrt(mean * (1 + dispersion)),
     out = [1];
-  let p = miss ** shape,
-    left = 1 - p;
-  for (let n = 1; n < 400 && (left > 1e-4 || n < 4); n++) {
+  // The negative binomial's first probability can underflow for hundreds of touches.
+  let logP = dispersion ? (-mean * Math.log1p(dispersion)) / dispersion : -mean,
+    left = 1 - Math.exp(logP);
+  for (let n = 1; n < 4 || (n < end && left > 1e-4); n++) {
     out.push(Math.max(0, left));
-    p *= ((shape + n - 1) / n) * (1 - miss);
-    left -= p;
+    logP += Math.log((mean + (n - 1) * dispersion) / (n * (1 + dispersion)));
+    left -= Math.exp(logP);
   }
   return out;
 }

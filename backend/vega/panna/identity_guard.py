@@ -156,9 +156,18 @@ LEFT JOIN (SELECT entity_type,entity_id,normalized FROM core.entity_names
 # Mirror ops.identity_live_keys on just the additions. Joining the whole view
 # here can hash the entire registry a second time. Blocked entities include
 # redirects and cross-provider disputes, while ignored aliases are key-only.
+# A withdrawn cup draw keeps its original registration. Accept only the latest
+# approved removal of that key and only while the recorded fixture is gone.
 _BATCH = """
 SELECT count(*) FILTER(WHERE a.retired_at IS NULL AND
-       (p.entity_id IS DISTINCT FROM a.entity_id OR NOT p.is_current
+       (CASE WHEN p.entity_id IS NULL AND a.entity_type='match' AND a.provider='opta' THEN
+           (SELECT c.actor='replaced-ties' AND c.entity_id IS NULL AND c.recorded_at>=a.recorded_at AND m.id IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM ops.identity_guard_blocks b
+                                   WHERE (b.entity_type,b.provider,b.provider_key)=(a.entity_type,a.provider,a.provider_key))
+            FROM ops.identity_corrections c LEFT JOIN core.matches m ON m.id=a.entity_id
+            WHERE c.entity_type=a.entity_type AND c.provider=a.provider AND c.provider_key=a.provider_key
+            ORDER BY c.id DESC LIMIT 1) IS NOT TRUE
+        ELSE p.entity_id IS DISTINCT FROM a.entity_id OR NOT p.is_current END
         OR (a.entity_type,a.entity_id) IN (SELECT entity_type,entity_id FROM ops.identity_blocked_entities)
         OR (a.entity_type,a.provider,a.provider_key) IN (
             SELECT entity_type,provider,provider_key FROM ops.identity_review WHERE status='ignored'

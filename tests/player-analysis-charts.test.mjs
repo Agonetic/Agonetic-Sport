@@ -73,6 +73,7 @@ test("an unranked forward waits for shots, then gets either the chart or an empt
     render({
       shots: [
         { situation: "penalty", xg: 0.7 },
+        { period: "Penalties", isGoal: true, xg: 0.8 },
         { isOwnGoal: true, xg: 0.1 },
       ],
     }),

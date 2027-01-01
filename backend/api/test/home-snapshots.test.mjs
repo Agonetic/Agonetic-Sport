@@ -130,6 +130,11 @@ test("HR-B3 HR-B4 a kept home is the live one byte for byte, in two statements, 
   assert.deepEqual(keep(...answers), scopes.map(() => true));
   for (const [n, filters] of scopes.entries()) {
     const kept = await ask(pathOf(filters));
+    if (!filters.archive && !filters.scope.leagueIds) {
+      const { data } = JSON.parse(kept.text);
+      assert.ok(data.ranks.some(([, entry]) => entry.leagueId === "l_3FJFUl"));
+      assert.deepEqual(data.potwRecent.map((row) => row.minutes), [70, 90]);
+    }
     assert.deepEqual([kept.text, kept.etag, kept.cache], [live[n].text, live[n].etag, live[n].cache]);
     assert.deepEqual([kept.live, kept.statements.length, kept.source, kept.line.kept], [false, 2, "kept", "kept"]);
     const again = await ask(pathOf(filters), { "if-none-match": kept.etag });

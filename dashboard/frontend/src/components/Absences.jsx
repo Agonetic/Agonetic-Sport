@@ -339,8 +339,21 @@ export function MatchAbsences({ match }) {
   // episodes known with an end over it are there: those are shown (§ 79.4).
   const value = (key) => {
     const sideOf = day.value?.[key];
-    return sideOf?.squad?.read > 0 || sideOf?.absences?.length
-      ? { id: sideOf.team, ...sideOf }
+    // A dated injury can overlap an actual start. Use only a reviewed
+    // player ID on this team's sheet, never a shared surname.
+    const confirmed = match.archive?.starterIds?.[key];
+    const absences =
+      confirmed &&
+      day.value?.id === match.id &&
+      day.value.on === match.date &&
+      sideOf?.team === match[key].id
+        ? sideOf.absences?.filter(
+            (row) =>
+              !match.archive.starters[key].includes(confirmed[row.player?.id]),
+          )
+        : sideOf?.absences;
+    return sideOf?.squad?.read > 0 || absences?.length
+      ? { id: sideOf.team, ...sideOf, absences }
       : null;
   };
   // Not read (404, a failure) or neither side read: no card rather than two empty halves.

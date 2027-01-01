@@ -23,7 +23,7 @@ from psycopg import sql
 
 from ..period_scores import combine
 from ..sources import normalize, team_name_key
-from .reconcile import _parse_review_context
+from .reconcile import _create_team, _review_team_fields
 
 _VALID_REVIEW_ENTITY_TYPES = ("team", "player", "match", "competition")
 _VALID_ALIAS_ENTITY_TYPES = ("team", "player")
@@ -705,21 +705,12 @@ def resolve_identity_review(
                 raise ValueError(
                     f"Key ({et}, {prov}, {pkey}) is already bound to entity_id={existing[0]}; use --action link instead"
                 )
-            country_code = None
-            if et == "team":
-                _, parsed_country = _parse_review_context(ctx)
-                if parsed_country:
-                    ok_c = conn.execute("SELECT 1 FROM core.countries WHERE code = %s", (parsed_country,)).fetchone()
-                    if ok_c:
-                        country_code = parsed_country
+            team_fields = _review_team_fields(conn, pname, ctx) if et == "team" else {}
             new_id = None
             if not dry_run:
                 # Phase 1: core.{teams|players} + core.provider_ids
                 if et == "team":
-                    new_id = conn.execute(
-                        "INSERT INTO core.teams(name, country_code) VALUES (%s, %s) RETURNING id",
-                        (pname, country_code),
-                    ).fetchone()[0]
+                    new_id = _create_team(conn, pname, **team_fields)
                 else:
                     new_id = conn.execute(
                         "INSERT INTO core.players(name) VALUES (%s) RETURNING id",
@@ -744,7 +735,7 @@ def resolve_identity_review(
             return {
                 "status": "ok", "dry_run": dry_run, "review_id": rid,
                 "entity_type": et, "provider": prov, "provider_key": pkey,
-                "provider_name": pname, "country_code": country_code,
+                "provider_name": pname, "country_code": team_fields.get("country"),
                 "action": "create", "resolved_entity_id": new_id, "key_mode": "created_current",
             }
 

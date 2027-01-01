@@ -11,16 +11,21 @@ const nothing = () => null;
 const partly = (own = {}) => new Proxy(own, { get: (known, name) => (name in known ? known[name] : name === "__esModule" ? true : nothing) });
 
 /** The page's column, as the page draws it: opened from its HTML or from another page, with a saved club or none, on a view. */
-async function column({ fromHtml, saved, view = "", club = null }) {
-  const f = { manifest: { seasons: [{ id: "2026/2027" }], competitions: [] }, data: { matches: [], competitions: [], fixtures: [] }, season: "2026/2027", href: () => "/clubs", preferences: {} };
+async function column({ fromHtml, saved, view = "", club = null, fantasy = false }) {
+  const f = { manifest: { seasons: [{ id: "2026/2027" }], competitions: [] }, data: { matches: [], competitions: [], fixtures: [] }, season: "2026/2027", href: (path, params) => path + "?" + new URLSearchParams(params), preferences: {} };
   const parts = {
+    react: { ...React, lazy: () => nothing },
     "next/navigation": { useSearchParams: () => new URLSearchParams(club || (view && { clubsView: view })) },
-    "next/link": { __esModule: true, default: ({ children }) => h("a", null, children) },
+    "next/link": { __esModule: true, default: ({ prefetch, ...props }) => {
+      assert.equal(prefetch, false);
+      return h("a", props);
+    } },
+    "../components/PlanGate.jsx": { LockMark: ({ feature }) => h("i", { "data-feature": feature }) },
     "../hooks/useStaticRender.js": { useStaticHydration: () => fromHtml, useStaticQuery: (query) => query },
     "../hooks/FootballContext.jsx": partly({ useFootball: () => f, useFootballData: () => f }),
     "../components/ResearchUI.jsx": { useHasSaved: () => saved, ResearchLists: () => h("ol", { id: "own-list" }) },
     "../components/Layout.jsx": partly({ default: ({ className, children }) => h("main", { className }, children) }),
-    "../hooks/useFantasySquads.js": partly({ default: () => ({}) }),
+    "../hooks/useFantasySquads.js": partly({ default: () => ({ hasFantasyPlayers: fantasy }) }),
     "../hooks/useCompactRead.js": partly({ default: () => ({}) }),
     "../hooks/useDebouncedValue.js": partly({ default: (value) => value }),
     "../components/ClubDirectoryBoard.jsx": partly({ default: () => h("div", { id: "directory" }) }),
@@ -30,6 +35,26 @@ async function column({ fromHtml, saved, view = "", club = null }) {
   const page = await compile("views/ClubsPage.jsx", known);
   return renderToStaticMarkup(h(page.default));
 }
+
+test("the clubs switch keeps one current tab, saved-first order and fantasy visibility", async () => {
+  for (const [view, saved, fantasy, current] of [
+    ["", true, false, "saved"], ["unknown", true, false, "explore"], ["explore", true, true, "explore"],
+    ["opposition", false, false, "opposition"], ["styles", true, true, "styles"], ["fantasy", false, false, "fantasy"],
+  ]) {
+    const html = await column({ view, saved, fantasy });
+    const order = saved ? ["saved", "explore"] : ["explore", "saved"];
+    order.push("opposition", "styles");
+    if (fantasy || current === "fantasy") order.push("fantasy");
+    assert.deepEqual([...html.matchAll(/href="\/clubs\/\?clubsView=(\w+)"/g)].map(([, key]) => key), order);
+    assert.equal(html.includes("data-secondary-nav"), current !== "fantasy");
+    assert.match(html, /clubsView=styles"[^>]*>[^<]*<i data-feature="clubStats"/);
+    assert.equal(html.match(/aria-current="page"/g)?.length, 1);
+    assert.ok(html.includes(`clubsView=${current}" aria-current="page"`));
+  }
+  const standings = await column({ club: { clubsView: "opposition", clubLeague: "l_v0000001", clubSeason: "2026/2027", clubTeam: "Un" } });
+  assert.match(standings, /id="club"/);
+  assert.doesNotMatch(standings, /matches-view-switch/);
+});
 
 test("CS-1 the footer is held below the screen when the reader's own list takes the directory's place", async () => {
   const own = await column({ fromHtml: true, saved: true });

@@ -91,23 +91,36 @@ export function matchTurns(review, past, seconds) {
         (timed ? seconds.get(a.id) - seconds.get(b.id) : 0),
     );
   const events = past.events || [];
-  const goals = (list, k) => list.filter((e) => e === k).length;
-  const mine = shots.filter((s) => s.goal).map((s) => s.k),
-    model = events.filter((e) => e.kind === "goal").map((e) => sideOf(e.side));
-  if ([0, 1].some((k) => goals(mine, k) !== goals(model, k))) return null;
+  const goals = shots.filter((s) => s.goal);
+  const model = events.filter((e) => e.kind === "goal");
+  // The model's states change by side and minute. It folds stoppage time into 45 and 90.
+  const minutes = (list) =>
+    list
+      .map((e) => Math.min(90, e.minute))
+      .sort()
+      .join();
+  const score = [0, 1].map((k) => goals.filter((s) => s.k === k));
+  if (
+    score.some(
+      (mine, k) =>
+        minutes(mine) !== minutes(model.filter((e) => sideOf(e.side) === k)),
+    )
+  )
+    return null;
+  const reds = events
+    .filter((e) => e.kind === "red")
+    .map((e) => ({
+      k: sideOf(e.side),
+      minute: e.minute >= 90 ? 90 + (e.added || e.minute - 90) : e.minute,
+      late: lateAt45({ minute: e.minute, minuteAdded: e.added }),
+      at: minuteOf({ minute: e.minute, minuteAdded: e.added }),
+    }));
   return {
     odds: reader(past),
     shots,
-    reds: events
-      .filter((e) => e.kind === "red")
-      .map((e) => ({
-        k: sideOf(e.side),
-        minute: e.minute >= 90 ? 90 + (e.added || e.minute - 90) : e.minute,
-        late: lateAt45({ minute: e.minute, minuteAdded: e.added }),
-        at: minuteOf({ minute: e.minute, minuteAdded: e.added }),
-      })),
-    score: [goals(mine, 0), goals(mine, 1)],
-    length: Math.max(LEAST, ...shots.map((s) => s.minute + 1)),
+    reds,
+    score: score.map((side) => side.length),
+    length: Math.max(LEAST, ...[...shots, ...reds].map((s) => s.minute + 1)),
   };
 }
 
@@ -130,7 +143,7 @@ export function play(game, side, { flips, red } = {}) {
         kind: "shot",
         goal: turned ? !s.goal : s.goal,
         // A wide shot that goes in was not wide: where it ended is unknown.
-        xgot: turned && s.xgot === 0 ? null : s.xgot,
+        xgot: turned && s.row.onTarget === false ? null : s.xgot,
       };
     }),
   ].sort(
@@ -275,7 +288,7 @@ export function weights({ rows }, side) {
     shooters: [...people.values()],
     faced: [0, 1].map((k) => {
       const against = shots.filter(
-        (e) => e.k !== k && e.xgot !== 0 && e.keeper != null,
+        (e) => e.k !== k && (e.goal || e.row.onTarget) && e.keeper != null,
       );
       return {
         k,
@@ -285,7 +298,9 @@ export function weights({ rows }, side) {
         ),
         shots: against.length,
         goals: against.filter((e) => e.goal).length,
-        xgot: sum(against, (e) => e.xgot ?? e.xg),
+        xgot: against.some((e) => e.xgot == null)
+          ? null
+          : sum(against, (e) => e.xgot),
       };
     }),
   };

@@ -4,7 +4,7 @@
 // (AssistantConversations.jsx) and gives each its address, /agon/<its name>.
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ASSISTANT_LEVEL,
   QUESTION_MAX,
@@ -212,6 +212,16 @@ export default function AssistantChat({ copy, isPast }) {
   // The account's week, null until read. The assistant belongs to the paid plans: `isOffered`, somebody without one
   // reads which plans have it.
   const [quota, setQuota] = useState(null);
+  // The account read can finish after a question. Its earlier usage or plan
+  // must never replace a newer decision from the assistant.
+  const pendingQuota = useRef(null);
+  const readQuota = useCallback(() => {
+    const read = fetchAssistant();
+    pendingQuota.current = read;
+    read.then((answer) => {
+      if (pendingQuota.current === read && answer) setQuota(answer);
+    });
+  }, []);
   const field = useRef(null);
   const thread = useRef(null);
   const running = useRef(null);
@@ -236,7 +246,7 @@ export default function AssistantChat({ copy, isPast }) {
   useEffect(() => {
     if (!accountId) return undefined;
     let isHere = true;
-    fetchAssistant().then((answer) => isHere && answer && setQuota(answer));
+    readQuota();
     // Without them the page still answers.
     call("GET", "/conversations").then(
       ({ conversations }) => isHere && setList(conversations),
@@ -245,10 +255,12 @@ export default function AssistantChat({ copy, isPast }) {
     fetchAlerts().then((held) => isHere && held && setWatched(held));
     return () => {
       isHere = false;
+      pendingQuota.current = null;
+      setQuota(null);
       setList([]);
       setWatched(null);
     };
-  }, [accountId]);
+  }, [accountId, readQuota]);
   // The address says which conversation is on the page, however it came: a link, the list, the browser's own buttons.
   useEffect(() => {
     if (status === "signed-out") setOpening(null);
@@ -296,6 +308,7 @@ export default function AssistantChat({ copy, isPast }) {
   async function ask(asked, before = turns) {
     const question = asked.trim();
     if (!question || running.current) return;
+    pendingQuota.current = null;
     const controller = (running.current = new AbortController());
     const name = (before.length && id) || crypto.randomUUID();
     /** In the account from now on: in the list, and at its own address. */
@@ -367,14 +380,17 @@ export default function AssistantChat({ copy, isPast }) {
           : { error: end.data, answer: "", charts: undefined }),
       });
       const { used, resetsOn } = end.data;
-      if (resetsOn) setQuota((was) => ({ ...was, used, resetsOn }));
+      if (resetsOn) {
+        pendingQuota.current = null;
+        setQuota((was) => ({ ...was, used, resetsOn }));
+      }
     } catch (error) {
       cancelAnimationFrame(frame);
       if (controller.signal.aborted) {
         // Kept up to here, as a whole answer is.
         if (written.trim()) keep();
         close(name, { answer: written, stop: "stopped" });
-        fetchAssistant().then((answer) => answer && setQuota(answer));
+        readQuota();
       } else if (
         ["QUOTA_REACHED", "LEVEL_REQUIRED"].includes(error.code) ||
         error.status === 401
@@ -383,6 +399,7 @@ export default function AssistantChat({ copy, isPast }) {
         if (shown.current === name && !before.length) shown.current = null;
         setTurns(before);
         setText(question);
+        pendingQuota.current = null;
         if (error.status === 401) refreshSession({ force: true });
         else if (error.code === "LEVEL_REQUIRED") setQuota({ level: 1 });
         else setQuota({ ...error.details, used: 100 });
@@ -481,8 +498,10 @@ export default function AssistantChat({ copy, isPast }) {
   const say = (key, values) => translate(copy, key, values, lang);
   const { level, used, resetsOn } = quota ?? {};
   const spent = used >= 100;
+  // A streamed settlement reports usage without the plan. Unknown is
+  // still allowed to ask, subject to the server's decision on every turn.
   const isOffered =
-    status === "signed-out" || Boolean(quota && !(level >= ASSISTANT_LEVEL));
+    status === "signed-out" || (level != null && level < ASSISTANT_LEVEL);
   // The week starts on a Monday at midnight UTC: said at the reader's own hour, which may be a Sunday's.
   const reset =
     resetsOn &&
@@ -634,7 +653,7 @@ export default function AssistantChat({ copy, isPast }) {
           ) : spent && !isRunning ? (
             <div className={s.closed} role="status">
               <p>{say("spent", { date: reset })}</p>
-              {paywallMode() && !(level >= LEVELS.pro) && (
+              {paywallMode() && level != null && level < LEVELS.pro && (
                 <Link
                   prefetch={false}
                   className={`${s.pill} ${s.main}`}

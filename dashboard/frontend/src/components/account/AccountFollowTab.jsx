@@ -34,7 +34,7 @@ import {
 import { fmt, percent } from "../../services/format.js";
 import { clubLabel } from "../HomeCommon.jsx";
 import { LockMark } from "../PlanGate.jsx";
-import { Media, Modal } from "../UI.jsx";
+import { Media, Missing, Modal } from "../UI.jsx";
 
 const PAGES = {
   clubs: "/clubs/",
@@ -332,7 +332,8 @@ function ClubRow({ entry, href, onKnown, onDrop }) {
 function AddDialog({ kind, ids, onToggle, onClose }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
-  const items = useSuggestions(kind, query);
+  const read = useSuggestions(kind, query);
+  const items = read.value;
   return (
     <Modal
       title={t(kind === "clubs" ? "follow.addClub" : "follow.addPlayer")}
@@ -381,6 +382,7 @@ function AddDialog({ kind, ids, onToggle, onClose }) {
       {items?.length === 0 && (
         <p className="follow-none">{t("follow.nothing")}</p>
       )}
+      {!items && read.error && <Missing read={read} />}
     </Modal>
   );
 }

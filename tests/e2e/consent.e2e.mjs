@@ -88,10 +88,11 @@ const desktop = { width: 1440, height: 900 };
 const phone = { width: 390, height: 844 };
 
 /** A browser with the given geolocation headers on the site's own requests, and the measurement requests counted. */
-async function open({ geo = null, viewport = desktop, stored, init, label }) {
+async function open({ geo = null, viewport = desktop, stored, init, theme, label }) {
   const context = await browser.newContext({
     locale: "fr-FR",
     timezoneId: "Europe/Paris",
+    colorScheme: theme,
     viewport,
     ...(viewport.width < 600 ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}),
   });
@@ -425,7 +426,7 @@ try {
       geo: EU,
       viewport: phone,
       label: `E13-${theme}`,
-      init: theme === "light" ? () => localStorage.setItem("statarena.theme", "light") : undefined,
+      theme,
     });
     await goto(page, "/");
     const layout = await page.evaluate(() => {
@@ -435,6 +436,7 @@ try {
       return {
         scrollWidth: document.documentElement.scrollWidth,
         width: window.innerWidth,
+        theme: document.documentElement.dataset.theme,
         banner: box(region),
         tabbar: box(bar),
         buttons: region ? [...region.querySelectorAll("button")].map((b) => box(b)) : [],
@@ -445,7 +447,7 @@ try {
       `E13-${theme}`,
       "390 px: no sideways scroll, banner above the tab bar, buttons side by side, 44 px high or more",
       layout,
-      layout.banner && layout.scrollWidth <= layout.width && layout.tabbar && layout.banner.bottom <= layout.tabbar.top + 0.5 &&
+      layout.theme === theme && layout.banner && layout.scrollWidth <= layout.width && layout.tabbar && layout.banner.bottom <= layout.tabbar.top + 0.5 &&
         b1 && b2 && Math.abs(b1.top - b2.top) < 1 && b1.height >= 44 && b2.height >= 44 && layout.banner.left >= 0 && layout.banner.right <= layout.width,
     );
     await shot(page, `E13-phone-${theme}`);
@@ -481,6 +483,8 @@ try {
     let ok = true;
     for (const route of ["/", "/clubs/", "/confidentialite", "/conditions-utilisation", "/conditions-generales-de-vente"]) {
       await goto(page, route);
+      // The preceding route finished with the pointer over a link.
+      if (viewport === desktop) await page.mouse.move(0, 0);
       const column = page.locator('.site-footer nav[aria-label="Informations"]');
       await column.scrollIntoViewIfNeeded({ timeout: 10000 }).catch(() => {});
       const look = await page.evaluate(() => {

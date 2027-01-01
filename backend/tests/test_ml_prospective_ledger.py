@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from prerequisites import required  # noqa: E402
 from ml_matchnet_release import BUNDLE_ROOT, FrozenRunner  # noqa: E402
-from test_ml_shadow_registry import ReleaseFixture, _gate, _GATES  # noqa: E402
+from test_ml_shadow_registry import ReleaseFixture, _digest as _sha, _gate, _GATES  # noqa: E402
 from vega import forecast, migrate, ml_archive, ml_evaluation, ml_grid, ml_ledger, ml_observations, ml_registry, ml_settlement  # noqa: E402
 
 try:
@@ -58,10 +58,6 @@ ONE_SECOND = timedelta(seconds=1)
 UTC = timezone.utc
 
 _FROZEN_MODEL = {"home": (0.28, 0.95), "away": (-0.02, 0.92), "rho": -0.06}
-
-
-def _sha(label: str) -> bytes:
-    return hashlib.sha256(label.encode("utf-8")).digest()
 
 
 def _make_poisson_grid(lh: float, la: float, size: int) -> tuple[tuple[float, ...], ...]:
@@ -423,6 +419,33 @@ class GateDProspectiveLedgerE2ETest(ProspectiveLedgerFixture):
         with self.assertRaises(ml_ledger.DuplicateConflictError):
             self.evaluate("J2", version="conflicting")
 
+    def test_schedule_revisions_require_the_same_system_and_every_original_loss(self):
+        opp = self.opportunity("J2")
+        issue = self.issue(self.challenger(opp))
+        self.settle(opp)
+        self.evaluate("J2", version="reference")
+        with self.role("evaluator"):
+            self.db.execute("""INSERT INTO ml_shadow.forecast_evaluations
+                (issue_id,outcome_id,evaluation_version,included_in_primary,inclusion_reason,
+                 ll_1x2,ll_score_common_11,ll_score_native,ll_ou25,ll_btts,brier_1x2)
+                SELECT issue_id,outcome_id,v.name,v.included,v.reason,
+                       ll_1x2+v.delta,ll_score_common_11,ll_score_native,ll_ou25,ll_btts,brier_1x2
+                FROM ml_shadow.forecast_evaluations
+                CROSS JOIN (VALUES ('other-system',false,'EXCLUDED_CANCELLED',0),
+                                   ('first-loss',false,'EXCLUDED_CANCELLED',1),
+                                   ('before-result',true,'PRIMARY_COMPLETE',0)) v(name,included,reason,delta)
+                WHERE issue_id=%s AND evaluation_version='reference'""", (issue["issue_id"],))
+        self.event(opp, "cancelled", system=INCUMBENT)
+        with self.assertRaises(ml_ledger.DuplicateConflictError):
+            self.evaluate("J2", version="other-system")
+        self.event(opp, "cancelled", system=CHALLENGER)
+        with self.assertRaises(ml_ledger.DuplicateConflictError):
+            self.evaluate("J2", version="first-loss")
+        # The result arrives after the withdrawal, so no cutoff could
+        # have included this result before the withdrawal took effect.
+        with self.assertRaises(ml_ledger.DuplicateConflictError):
+            self.evaluate("J2", version="before-result")
+
     def test_both_native_systems_and_xi_survive_admission_recovery_and_settlement(self):
         self._native_pair_through_both_admissions()
         with self.role("evaluator"):
@@ -702,13 +725,21 @@ class GateDProspectiveLedgerE2ETest(ProspectiveLedgerFixture):
             WHERE issue_id IN (%s,%s) AND NOT included_in_primary AND ll_1x2 IS NOT NULL""",
             (f_inc["issue_id"], f_ch["issue_id"])).fetchone()[0], 2)
         with self.role("evaluator"):
-            day = self.now().date()
-            digest = ml_ledger.export_daily_ledger_digest(self.db, for_date=day, archive=self.archive)
-            data = (self.root / f"daily-digests/{day}.json").read_bytes()
-            self.assertEqual(hashlib.sha256(data).hexdigest(), digest["digest_sha256"])
-            self.assertEqual(json.loads(data)["issue_count"], digest["issue_count"])
-            self.assertGreaterEqual(digest["issue_count"], 8)
-            self.assertEqual(digest, ml_ledger.export_daily_ledger_digest(self.db, for_date=day, archive=self.archive))
+            recorded = dict(self.db.execute("""
+                SELECT issue_id::text, (recorded_at AT TIME ZONE 'UTC')::date
+                FROM ml_shadow.forecast_issues WHERE experiment_id=%s""", (self.exp,)).fetchall())
+            self.assertEqual(len(recorded), 9)
+            for day in sorted(set(recorded.values())):
+                digest = ml_ledger.export_daily_ledger_digest(self.db, for_date=day, archive=self.archive)
+                data = (self.root / f"daily-digests/{day}.json").read_bytes()
+                self.assertEqual(hashlib.sha256(data).hexdigest(), digest["digest_sha256"])
+                payload = json.loads(data)
+                self.assertEqual(payload["issue_count"], digest["issue_count"])
+                self.assertCountEqual(
+                    [e["issue_id"] for e in payload["entries"] if e["issue_id"] in recorded],
+                    [issue for issue, recorded_day in recorded.items() if recorded_day == day],
+                )
+                self.assertEqual(digest, ml_ledger.export_daily_ledger_digest(self.db, for_date=day, archive=self.archive))
 
         # Exercise the production callback on each actual stored pair, then run
         # both horizons as the provisioned evaluator. Only advance its read clock
@@ -976,7 +1007,8 @@ class GateDProspectiveLedgerE2ETest(ProspectiveLedgerFixture):
         self.assertEqual(recovered["record_sha256"], original["record_sha256"])
         self.assertEqual(self.db.execute(query, (args["identity_map_sha256"],)).fetchone(), (22,))
 
-    def test_pg18_batched_settlement_6000_fixtures_parity_plan_and_noop(self):
+    @contextmanager
+    def historical_matches(self, count):
         # Historical planner fixture only. Two live, validated native issues supply the
         # exact row shapes. Owner COPY shifts their clocks across a season in a rolled
         # back transaction. Runtime writers have no COPY or direct INSERT permission.
@@ -993,9 +1025,9 @@ class GateDProspectiveLedgerE2ETest(ProspectiveLedgerFixture):
                  scheduled_kickoff_at,horizon,target_issue_at,window_open_at,eligibility_rule_sha256,
                  schedule_snapshot_sha256)
                 SELECT gen_random_uuid(),%s,2026,1000000+i,61,'men',1,ts+interval '48 hours','J2',
-                       ts,ts-%s,%s,%s FROM generate_series(1,6000) i
+                       ts,ts-%s,%s,%s FROM generate_series(1,%s) i
                 CROSS JOIN LATERAL (SELECT %s::timestamptz+i*interval '40 minutes' AS ts) d""",
-              (self.exp, TOLERANCE, _sha("rule"), _sha("snapshot"), self.start - timedelta(days=190)))
+              (self.exp, TOLERANCE, _sha("rule"), _sha("snapshot"), count, self.start - timedelta(days=190)))
             with self.db.cursor() as cur, tempfile.TemporaryFile() as staging:
                 with cur.copy("""COPY (
                     SELECT f.* FROM ml_shadow.forecast_opportunities o
@@ -1021,7 +1053,79 @@ class GateDProspectiveLedgerE2ETest(ProspectiveLedgerFixture):
                 (season_id,match_id,outcome_revision,source,status,home_goals_90,away_goals_90,
                  regulation_complete,observed_at,source_hash)
                 SELECT 2026,1000000+i,1,'test','finished',i/300 %% 4,i %% 3,true,%s,%s
-                FROM generate_series(1,6000) i""", (self.start, _sha("historical")))
+                FROM generate_series(1,%s) i""", (self.start, _sha("historical"), count))
+            yield
+
+    def test_a_late_schedule_correction_keeps_each_settlement_replayable(self):
+        x = self.db.execute
+
+        def horizon(cutoff):
+            with self.role("evaluator"):
+                return ml_settlement._horizon(self.db, self.exp, "J2", cutoff, 2)
+
+        def stored():
+            return x("""SELECT e.evaluation_id,e.xmin::text,e.evaluated_at,e.issue_id,e.outcome_id,e.evaluation_version,
+                               e.included_in_primary,e.inclusion_reason,e.ll_1x2
+                        FROM ml_shadow.forecast_evaluations e JOIN ml_shadow.forecast_issues i USING (issue_id)
+                        WHERE i.experiment_id=%s ORDER BY e.evaluation_id""", (self.exp,)).fetchall()
+
+        with self.historical_matches(2):
+            oid, = x("""SELECT opportunity_id FROM ml_shadow.forecast_opportunities
+                        WHERE experiment_id=%s AND match_id=1000001""", (self.exp,)).fetchone()
+            first = self.now()
+            complete = horizon(first)
+            self.assertEqual(complete["paired"]["jointly_evaluated"], 2)
+            initial = stored()
+            self.assertEqual(len(initial), 4)
+            self.event({"opportunity_id": oid}, "cancelled")
+            later = self.now()
+            cancelled = horizon(later)
+            self.assertEqual(cancelled["paired"]["jointly_evaluated"], 1)
+            for counts in cancelled["denominators"].values():
+                self.assertEqual(counts["cancelled"], 1)
+            after = stored()
+            self.assertEqual(after[:4], initial)
+            self.assertEqual([row[6:8] for row in after[4:]], [(False, "EXCLUDED_CANCELLED")] * 2)
+            self.assertEqual(horizon(first), complete)
+            self.assertEqual(horizon(later), cancelled)
+            self.assertEqual(stored(), after)
+
+    def test_an_existing_cancellation_survives_an_earlier_replay_and_a_new_result(self):
+        x = self.db.execute
+        probe = """SELECT e.evaluation_id,e.xmin::text,e.evaluated_at,e.outcome_id,e.evaluation_version,e.inclusion_reason
+                   FROM ml_shadow.forecast_evaluations e JOIN ml_shadow.forecast_issues i USING (issue_id)
+                   WHERE i.experiment_id=%s ORDER BY e.evaluation_id"""
+        with self.historical_matches(1):
+            oid, = x("""SELECT opportunity_id FROM ml_shadow.forecast_opportunities
+                        WHERE experiment_id=%s AND match_id=1000001""", (self.exp,)).fetchone()
+            first = self.now()
+            self.event({"opportunity_id": oid}, "cancelled")
+            later = self.now()
+            cancelled = self.evaluate("J2", version="original", as_of=later)
+            original = x(probe, (self.exp,)).fetchall()
+            self.assertEqual([row[4:] for row in original], [("original", "EXCLUDED_CANCELLED")] * 2)
+            earlier = self.evaluate("J2", version="original", as_of=first)
+            self.assertEqual(earlier["paired"]["jointly_evaluated"], 1)
+            with self.role("evaluator"):
+                replacement = ml_ledger.record_match_outcome(
+                    self.db, season_id=2026, match_id=1000001, source="opta", status="cancelled",
+                    home_goals_90=None, away_goals_90=None, regulation_complete=False, observed_at=self.now())
+            final = self.now()
+            corrected = self.evaluate("J2", version="original", as_of=final)
+            self.assertEqual(corrected["paired"]["jointly_evaluated"], 0)
+            for counts in corrected["denominators"].values():
+                self.assertEqual(counts["cancelled"], 1)
+            rows = x(probe, (self.exp,)).fetchall()
+            self.assertEqual(rows[:2], original)
+            self.assertEqual([row[5] for row in rows[2:4]], ["PRIMARY_COMPLETE"] * 2)
+            self.assertEqual([row[3] for row in rows[4:]], [replacement["outcome_id"]] * 2)
+            for cutoff, report in ((later, cancelled), (first, earlier), (final, corrected)):
+                self.assertEqual(self.evaluate("J2", version="original", as_of=cutoff), report)
+            self.assertEqual(x(probe, (self.exp,)).fetchall(), rows)
+
+    def test_pg18_batched_settlement_6000_fixtures_parity_plan_and_noop(self):
+        x = self.db.execute
+        with self.historical_matches(6000):
             for table in ("forecast_opportunities", "forecast_issues", "forecast_opportunity_events", "match_outcomes"):
                 x(f"ANALYZE ml_shadow.{table}")
             as_of = self.now()
@@ -1082,6 +1186,11 @@ class GateDProspectiveLedgerE2ETest(ProspectiveLedgerFixture):
             retry_plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + retry_sql, keys).fetchone()[0][0]["Plan"]
             self.assertEqual(retry_plan["Actual Rows"], 256)
             check(retry_plan)
+            # Only divergent issue/result pairs need their schedule history.
+            affected = dict(ids=keys["ids"][:2], outcomes=keys["outcomes"][:2], events=list(ml_ledger.SCHEDULE_EXCLUSIONS))
+            event_plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + ml_evaluation._PRIOR_EVENTS, affected).fetchone()[0][0]["Plan"]
+            self.assertEqual(event_plan["Actual Rows"], 0)
+            check(event_plan)
             self.assertIsNone(x(f"""WITH actual AS ({retry_sql}), expected AS (
                 SELECT issue_id,outcome_id,evaluation_version,included_in_primary,inclusion_reason,
                        ll_1x2,ll_score_common_11,ll_score_native,ll_ou25,ll_btts,brier_1x2

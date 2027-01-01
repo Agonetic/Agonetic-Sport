@@ -15,8 +15,8 @@ const missing = (error) =>
 export function useNations(season) {
   return useResource(
     `nations:${season}`,
-    () =>
-      json(`/api/nations?${new URLSearchParams({ season })}`).then(
+    ({ signal } = {}) =>
+      json(`/api/nations?${new URLSearchParams({ season })}`, { signal }).then(
         (body) => body?.data ?? null,
       ),
     Boolean(season),
@@ -36,9 +36,10 @@ export function sameScale(points = []) {
 /** One nation's shared read: its key and loader. */
 const nationResource = (id, season) => [
   `nation:${id}:${season}`,
-  () =>
+  ({ signal } = {}) =>
     json(
       `/api/nations/${encodeURIComponent(id)}?${new URLSearchParams({ season })}`,
+      { signal },
     )
       .then((body) => body?.data ?? null)
       .catch(missing),
@@ -56,10 +57,10 @@ export function useNationLines(ids, season) {
   const nations = [...ids].sort().join();
   return useResource(
     `nation-lines:${season}:${nations}`,
-    () =>
-      json(
-        `/api/nations/lines?${new URLSearchParams({ season, nations })}`,
-      ).then((body) => body?.data?.nations ?? []),
+    ({ signal } = {}) =>
+      json(`/api/nations/lines?${new URLSearchParams({ season, nations })}`, {
+        signal,
+      }).then((body) => body?.data?.nations ?? []),
     ids.length > 0,
   );
 }

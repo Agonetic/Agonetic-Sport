@@ -64,7 +64,7 @@ test("U1 the addresses are those of the page's own reads", async () => {
     );
     forecasts.useMatchForecast(MATCH.id);
     const insights = await hooks(
-      "match-preview-insights.js", "./public-half.js", "./club-analysis.js", "./match-preview.js", "./format.js", "./grades.js",
+      "match-preview-insights.js", "./resource-cache.js", "./public-half.js", "./club-analysis.js", "./match-preview.js", "./format.js", "./grades.js",
     );
     insights.useMatchPreviewInsights(MATCH.id);
     await headToHeadFixtures(MATCH.home.id, MATCH.away.id).catch(() => {});

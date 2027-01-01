@@ -50,6 +50,13 @@ def _goals(sheet, goals, clubs):
 
 
 def _check(row, sheet, context, goals, bindings, retired, propose):
+    # All ordinary stage repairs require a real last goal.
+    return _check_total(row, sheet, context, goals, bindings, retired, propose,
+                        total=goals[-1][5:7] if goals else None)
+
+
+def _check_total(row, sheet, context, goals, bindings, retired, propose, *, total):
+    """Verify the complete sealed preimage against an independently established total."""
     mid, rev, sid, _, key, h, a = row[:7]
     if (not sheet or mid != sheet.mid or rev not in (sheet.revision, sheet.revision + 1)
             or not h or not a or h == a or not context or context[-1] or row[-1]):
@@ -61,7 +68,7 @@ def _check(row, sheet, context, goals, bindings, retired, propose):
     if not _goals(sheet, goals, (h, a)):
         return "events"
     patch = propose(row, sheet, goals)
-    if not patch or patch.final != goals[-1][5:7]:
+    if not patch or patch.final != total:
         return "score"
     known = rev == sheet.revision + 1
     if row[9:11] + row[19:23] != (patch.phases if known else (None,) * 6):
@@ -102,6 +109,10 @@ _ACTIONS = """
 SELECT match_id FROM core.match_actions WHERE season_id=%(sid)s::smallint AND match_id=ANY(%(mids)s::int[])
 UNION ALL
 SELECT match_id FROM ops.match_report_actions WHERE season_id=%(sid)s::smallint AND match_id=ANY(%(mids)s::int[])
+UNION ALL
+SELECT match_id FROM core.match_goal_reports WHERE season_id=%(sid)s::smallint AND match_id=ANY(%(mids)s::int[])
+UNION ALL
+SELECT match_id FROM ops.opta_goal_figures WHERE season_id=%(sid)s::smallint AND match_id=ANY(%(mids)s::int[])
 """
 
 

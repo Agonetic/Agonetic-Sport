@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from urllib.parse import urlparse
 
-from template_base import fresh
+from template_base import fresh, role_dsn
 from vega.store import Store
 
 DSN = os.getenv("VEGA_V2_SOURCES_TEST_DSN")
@@ -91,10 +91,8 @@ class LeagueSheets(unittest.TestCase):
     def command(self, *args, status="ok", published=False, mode="repair-league-results"):
         path = "vega/sources/data/historical_league_results.json"
         (self.base / path).write_text((ROOT / path).read_text() if published else json.dumps([self.review]))
-        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
+        env = dict(os.environ, V2_DATABASE_URL=role_dsn(DSN, dry_run="--dry-run" in args),
                    PYTHONPATH=os.pathsep.join((str(self.base), str(ROOT))))
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
         result = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", mode, *args],
                                 cwd=self.base, env=env, capture_output=True, text=True, timeout=30)
         self.assertNotIn(DSN, result.stdout + result.stderr)

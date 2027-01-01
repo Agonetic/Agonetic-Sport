@@ -265,7 +265,7 @@ function Panel({
 /** `bare`: the chart without its own card (a view of the Résumé's « Le match minute par minute »). */
 export default function MatchMomentum({ match, points, events, bare = false }) {
   const { td } = useI18n();
-  const data = momentumPanels(points, events, { homeId: match.home.id });
+  const data = momentumPanels(points, events, { match });
   const [ref, measured] = useBoxWidth(900);
   const [at, setAt] = useState(null);
   const bubble = useHoverBubble({ width: 220, follow: true });

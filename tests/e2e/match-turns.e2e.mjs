@@ -6,7 +6,7 @@
 // the keyboard or a finger, a view the page forgets on reload, the other views lost, a match
 // the model cannot explain left loading, and a text missing from a language.
 import assert from "node:assert/strict";
-import { onScreens, SCREENS } from "./support/analysis-page.mjs";
+import { onScreens, SCREENS, selectScreens } from "./support/analysis-page.mjs";
 const [
   ,
   ,
@@ -15,16 +15,13 @@ const [
   only,
 ] = process.argv;
 const [chromium, , webkit] = SCREENS.map(([engine]) => engine);
-const screens = [
+const screens = selectScreens([
   ...SCREENS,
   [chromium, 1024],
   [chromium, 1440, "ru"],
   [webkit, 390, "de"],
   [webkit, 320, "en"],
-].filter(
-  ([engine, width, lang = "fr"]) =>
-    !only || only === `${engine.name()}-${width}-${lang}`,
-);
+], only);
 const page_ = (id, competition, hash = "") =>
   `${root}/matchs?season=2026%2F2027&focus=europe&id=${id}&competition=${competition}&view=analyses${hash}`;
 const MATCHES = [
@@ -182,11 +179,7 @@ await onScreens(
 
     // A match without shots: the view is not offered and nothing loads forever.
     await go("m_v0762063", "l_2WZ2tt", "#turns");
-    await page.waitForFunction(
-      () => !document.querySelector(".ma-analyses, .panel .skeleton"),
-      null,
-      { timeout: 20000 },
-    );
+    await $('.match-view-panel[aria-labelledby$="-analyses"] > .chart-empty:not([role="alert"])').waitFor({ timeout: 20000 });
     assert.equal(await $("[data-turns]").count(), 0);
   },
   screens,

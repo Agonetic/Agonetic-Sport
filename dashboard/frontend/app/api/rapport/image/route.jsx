@@ -16,7 +16,11 @@ import {
   requestCardLanguage,
 } from "../../../../src/i18n/cards-server.js";
 import { fetchCardImageDataUrl } from "../../../../src/server/safe-card-image.js";
-import { reportImageUrl } from "../../../../src/services/reports.js";
+import { loadServerCoreMessages } from "../../../../src/i18n/server-messages.js";
+import {
+  reportStatus,
+  reportImageUrl,
+} from "../../../../src/services/reports.js";
 
 export const dynamic = "force-dynamic";
 
@@ -88,19 +92,25 @@ export async function GET(request) {
         headers: { "Cache-Control": "public, s-maxage=60" },
       });
     const urls = [...new Set(cardImages(report, n).filter(Boolean))];
-    const [loaded, fontData] = await Promise.all([
+    const status =
+      report.match?.home.score == null && reportStatus(report.match?.status);
+    const [loaded, fontData, messages] = await Promise.all([
       Promise.all(urls.map(dataUrl)),
       loadFonts(),
+      status ? loadServerCoreMessages(lang) : null,
     ]);
     const images = Object.fromEntries(
       urls.map((url, i) => [url, loaded[i]]).filter(([, data]) => data),
     );
-    return new ImageResponse(card(report, n, images, lang), {
-      width: WIDTH,
-      height: HEIGHT,
-      fonts: fontData,
-      headers: cardCacheHeaders(request),
-    });
+    return new ImageResponse(
+      card(report, n, images, lang, messages?.[status]),
+      {
+        width: WIDTH,
+        height: HEIGHT,
+        fonts: fontData,
+        headers: cardCacheHeaders(request),
+      },
+    );
   } catch (error) {
     console.error("report image failed", id, n, error?.message);
     return new Response("Image momentanément indisponible.", {

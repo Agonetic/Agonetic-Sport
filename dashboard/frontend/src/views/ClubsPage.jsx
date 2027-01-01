@@ -29,7 +29,9 @@ import {
   useFootballData,
 } from "../hooks/FootballContext.jsx";
 import { Skeleton } from "../components/UI.jsx";
-import ClubDirectoryBoard from "../components/ClubDirectoryBoard.jsx";
+import ClubDirectoryBoard, {
+  clubSearch,
+} from "../components/ClubDirectoryBoard.jsx";
 const LazyProfile = lazy(loadClubProfile);
 const loadOpposition = codeOf(() => import("../components/ClubOpposition.jsx"));
 const loadStyles = codeOf(
@@ -71,47 +73,32 @@ import { localizeCountry } from "../i18n/countries.js";
 import { loadClubProfile } from "../services/page-code.js";
 const EMPTY_FIXTURES = [];
 
-function ClubsViewSwitch({
-  activeView = "explore",
-  savedFirst = false,
-  hasFantasy = false,
-  sticky = true,
-  href,
-}) {
+function ClubsViewSwitch({ activeView, savedFirst, hasFantasy, href }) {
   const { t } = useI18n();
   const tabs = [
-    ["explore", t("clubs.explore"), activeView === "explore"],
-    ["saved", t("clubs.myClubs"), activeView === "saved"],
+    ["explore", t("clubs.explore")],
+    ["saved", t("clubs.myClubs")],
   ];
   if (savedFirst) tabs.reverse();
   tabs.push(
-    ["opposition", t("research.compare"), activeView === "opposition"],
-    [
-      "styles",
-      t("nav.styles"),
-      activeView === "styles",
-      <LockMark key="lock" feature="clubStats" />,
-    ],
+    ["opposition", t("research.compare")],
+    ["styles", t("nav.styles"), <LockMark key="lock" feature="clubStats" />],
   );
-  if (hasFantasy) {
-    tabs.push([
-      "fantasy",
-      t("account.fantasy.filterMySquad"),
-      activeView === "fantasy",
-    ]);
+  if (hasFantasy || activeView === "fantasy") {
+    tabs.push(["fantasy", t("account.fantasy.filterMySquad")]);
   }
   return (
     <nav
       className="matches-view-switch"
-      data-secondary-nav={sticky ? "" : undefined}
+      data-secondary-nav={activeView === "fantasy" ? undefined : ""}
       aria-label={t("clubs.viewAria")}
     >
-      {tabs.map(([view, label, current, lock]) => (
+      {tabs.map(([view, label, lock]) => (
         <Link
           prefetch={false}
           key={view}
           href={href("/clubs/", { clubsView: view })}
-          aria-current={current ? "page" : undefined}
+          aria-current={activeView === view ? "page" : undefined}
         >
           {label}
           {lock}
@@ -177,7 +164,13 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
     if (id && Profile === DeferredProfile)
       void loadClubProfile().catch(() => {});
   }, [id, Profile]);
-  const opposition = !id && params.get("clubsView") === "opposition";
+  const requested =
+    params.get("clubsView") || (hasSavedClubs ? "saved" : "explore");
+  const opposition = !id && requested === "opposition";
+  const view =
+    opposition || ["saved", "styles", "fantasy"].includes(requested)
+      ? requested
+      : "explore";
   const clubId = (key) => {
     const value = params.get(key);
     return /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(value || "") ? value : null;
@@ -214,19 +207,10 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
   const typed = useDeferredValue(query).trim(),
     search = normalizeText(typed),
     remoteQuery = useDebouncedValue(typed),
-    fantasyView = params.get("clubsView") === "fantasy",
-    stylesView = params.get("clubsView") === "styles",
-    savedView =
-      !fantasyView &&
-      (params.get("clubsView") === "saved" ||
-        (!params.get("clubsView") && hasSavedClubs)),
     directoryView =
       !id &&
-      !savedView &&
-      !fantasyView &&
-      !stylesView &&
       !fromStandings &&
-      !(opposition && teamA && teamB),
+      (view === "explore" || (opposition && !(teamA && teamB))),
     preselectionReady = f.preferencesReady !== false,
     bootstrap = useResourceBootstrap(),
     clubsParams = clubsReadParams(f.manifest, {
@@ -280,7 +264,7 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
       }
     return [...map.values()]
       .sort((a, b) => a.name.localeCompare(b.name))
-      .map((club) => ({ ...club, search: normalizeText(club.name) }));
+      .map((club) => ({ ...club, search: clubSearch(club.name) }));
   }, [f.data, f.manifest?.clubCountries]);
   const remoteDirectory = f.compactMode && !id,
     clubs = remoteDirectory ? directory.value?.data.clubs || [] : localClubs;
@@ -434,29 +418,35 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
       title={t("nav.clubs")}
       hideHeading={Boolean(selected)}
       className={
-        selected || fantasyView
+        selected || view === "fantasy"
           ? "team-page club-page"
-          : savedView && fromHtml && !fromStandings
+          : view === "saved" && fromHtml && !fromStandings
             ? "clubs-kept"
             : ""
       }
       loader={id ? <ClubSkeleton /> : undefined}
     >
+      {!selected && !fromStandings && (
+        <ClubsViewSwitch
+          activeView={view}
+          savedFirst={hasSavedClubs}
+          hasFantasy={hasFantasy}
+          href={f.href}
+        />
+      )}
       {selected ? (
-        <>
-          <ClubProfileScope profileData={profileData}>
-            <Profile
-              key={selected.id}
-              clubId={selected.id}
-              club={selected}
-              backHref={f.href("/clubs/", {
-                clubView: "",
-                clubScope: "",
-                vs: "",
-              })}
-            />
-          </ClubProfileScope>
-        </>
+        <ClubProfileScope profileData={profileData}>
+          <Profile
+            key={selected.id}
+            clubId={selected.id}
+            club={selected}
+            backHref={f.href("/clubs/", {
+              clubView: "",
+              clubScope: "",
+              vs: "",
+            })}
+          />
+        </ClubProfileScope>
       ) : fromStandings ? (
         loadFixtures && additional.loading ? (
           <Skeleton data-page-loading="" label={t("clubs.loadingTeam")} />
@@ -470,83 +460,44 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
           />
         )
       ) : opposition ? (
-        <>
-          <ClubsViewSwitch
-            activeView="opposition"
-            savedFirst={hasSavedClubs}
-            hasFantasy={hasFantasy}
-            href={f.href}
+        <Apart
+          code={loadOpposition}
+          fallback={
+            <Skeleton label={t("research.loadingComparison")} lines={6} />
+          }
+        >
+          <ClubOpposition
+            teamA={teamA}
+            teamB={teamB}
+            // The directory's first page also supplies the first suggestions.
+            suggestions={clubs.slice(0, CLUBS_PAGE_SIZE)}
+            loading={remoteDirectory && directory.loading}
           />
-          <Apart
-            code={loadOpposition}
-            fallback={
-              <Skeleton label={t("research.loadingComparison")} lines={6} />
-            }
-          >
-            <ClubOpposition
-              teamA={teamA}
-              teamB={teamB}
-              // The directory's first page also supplies the first suggestions.
-              suggestions={clubs.slice(0, CLUBS_PAGE_SIZE)}
-              loading={remoteDirectory && directory.loading}
+        </Apart>
+      ) : view === "styles" ? (
+        <Apart
+          code={loadStyles}
+          fallback={<Skeleton data-page-loading="" lines={12} />}
+        >
+          <StyleAtlas />
+        </Apart>
+      ) : view === "fantasy" ? (
+        <Suspense
+          fallback={
+            <Skeleton
+              data-page-loading=""
+              kind="table"
+              lines={8}
+              label={t("fantasyClub.loading")}
             />
-          </Apart>
-        </>
-      ) : stylesView ? (
-        <>
-          <ClubsViewSwitch
-            activeView="styles"
-            savedFirst={hasSavedClubs}
-            hasFantasy={hasFantasy}
-            href={f.href}
-          />
-          <Apart
-            code={loadStyles}
-            fallback={<Skeleton data-page-loading="" lines={12} />}
-          >
-            <StyleAtlas />
-          </Apart>
-        </>
-      ) : fantasyView ? (
-        <>
-          <ClubsViewSwitch
-            activeView="fantasy"
-            savedFirst={hasSavedClubs}
-            hasFantasy
-            sticky={false}
-            href={f.href}
-          />
-          <Suspense
-            fallback={
-              <Skeleton
-                data-page-loading=""
-                kind="table"
-                lines={8}
-                label={t("fantasyClub.loading")}
-              />
-            }
-          >
-            <FantasyClubDashboard />
-          </Suspense>
-        </>
-      ) : savedView ? (
-        <>
-          <ClubsViewSwitch
-            activeView="saved"
-            savedFirst={hasSavedClubs}
-            hasFantasy={hasFantasy}
-            href={f.href}
-          />
-          <ResearchLists kind="clubs" />
-        </>
+          }
+        >
+          <FantasyClubDashboard />
+        </Suspense>
+      ) : view === "saved" ? (
+        <ResearchLists kind="clubs" />
       ) : (
         <>
-          <ClubsViewSwitch
-            activeView="explore"
-            savedFirst={hasSavedClubs}
-            hasFantasy={hasFantasy}
-            href={f.href}
-          />
           <div className="clubs-toolbar club-directory-toolbar">
             <div className="home-settings-search club-directory-search">
               <Icon name="search" />

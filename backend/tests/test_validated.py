@@ -5,16 +5,17 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-try:
-    import psycopg
-except ImportError:
-    psycopg = None
-DSN = os.environ.get("VEGA_V2_VALIDATED_TEST_DSN")
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from vega.seasons import season_id, sporting_season
-from vega.store import round_stage
+from prerequisites import available, required
 from template_base import fresh
+
+DSN = os.environ.get("VEGA_V2_VALIDATED_TEST_DSN")
+HAS_PSYCOPG = available("psycopg")
+if HAS_PSYCOPG:
+    import psycopg
+    from vega.store import round_stage
 
 
 class SeasonRuleTest(unittest.TestCase):
@@ -41,6 +42,7 @@ class SeasonRuleTest(unittest.TestCase):
         self.assertEqual(season_id("2025/2026"), 2025)
         self.assertIsNone(season_id("2026"))
 
+    @required(HAS_PSYCOPG, "vega.store requires psycopg")
     def test_round_stages(self):
         cases = {
             "Regular Season - 12": "regular",
@@ -61,7 +63,7 @@ class SeasonRuleTest(unittest.TestCase):
             self.assertEqual(round_stage(name), stage, name)
 
 
-@unittest.skipUnless(DSN and psycopg, "requires disposable local validated DB and psycopg")
+@required(DSN and HAS_PSYCOPG, "requires disposable local validated DB and psycopg")
 class ValidatedStoreTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

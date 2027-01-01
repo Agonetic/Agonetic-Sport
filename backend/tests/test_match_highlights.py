@@ -1,5 +1,6 @@
 """Unit and contract tests for official YouTube match highlights (219_match_highlights.sql, vega/highlights.py)."""
 
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
@@ -7,9 +8,10 @@ import os
 import subprocess
 from pathlib import Path
 import random
+import shutil
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -316,6 +318,20 @@ class MatcherTest(unittest.TestCase):
             )
         )
 
+    def test_reserve_suffix_is_preserved_in_mixed_script_titles(self):
+        senior = _fixture(home_name="SL Benfica", away_name="FC Porto")
+        reserves = _fixture(home_name="SL Benfica B", away_name="FC Porto B")
+        for cue in ("Highlights", "ハイライト", "ملخص"):
+            with self.subTest(cue=cue):
+                video = _video(title=f"Benfica B 2-1 Porto B | {cue}")
+                self.assertIsNone(score_match(video, senior))
+                self.assertIsNotNone(score_match(video, reserves))
+                self.assertIsNone(score_match(_video(title=f"Benfica FC B 2-1 Porto | {cue}"), senior))
+        attached = _video(title="ベンフィカＢ 2-1 ポルトＢ | ハイライト")
+        self.assertIsNone(score_match(attached, senior))
+        reserves = replace(reserves, home_unicode_aliases=("ベンフィカb",), away_unicode_aliases=("ポルトb",))
+        self.assertIsNotNone(score_match(attached, reserves))
+
     def test_matches_bundesliga_description_highlight_when_title_omits_word(self):
         fix = _fixture(
             competition_key=highlights_catalog.BUNDESLIGA,
@@ -490,6 +506,47 @@ class MatcherTest(unittest.TestCase):
 
 
 class FetcherTest(unittest.TestCase):
+    def test_a_provisional_video_outside_the_detail_batch_is_not_declared_missing(self):
+        channel = next(ch for ch in highlights.CATALOG if ch.channel_key == "global_laliga")
+        conn = MagicMock()
+        requests = []
+
+        def fixtures(db, now, whole_at, *, pending):
+            pending[channel.channel_key] = {i: (f"Video{i:06d}", now - timedelta(minutes=i)) for i in range(51)}
+            return ([_fixture(match_id=i) for i in range(51)], {})
+
+        def get(url):
+            requests.append(url)
+            return {"items": []}
+
+        with (
+            patch.object(highlights, "CATALOG", (channel,)),
+            patch.object(highlights, "sync_catalog", return_value={}),
+            patch.object(highlights, "load_recent_fixtures", side_effect=fixtures),
+        ):
+            highlights.refresh(conn, get, now=NOW, api_key="fake")
+        self.assertEqual(len(requests), 2)
+        checked = parse_qs(urlparse(requests[-1]).query)["id"][0].split(",")
+        self.assertEqual(set(checked), {f"Video{i:06d}" for i in range(1, 51)})
+        deleted = [call.args[1][2] for call in conn.execute.call_args_list if "DELETE FROM" in call.args[0]]
+        self.assertCountEqual(deleted, checked)
+
+    def test_provisional_ids_share_one_detail_batch_with_a_full_listing(self):
+        ids = [f"Video{i:06d}" for i in range(50)]
+        for pending in (["OffListing1"], [ids[1], "OffListing1", "OffListing2"]):
+            with self.subTest(pending=pending):
+                batches = []
+
+                def get(url):
+                    if "/playlistItems?" in url:
+                        return {"items": [{"contentDetails": {"videoId": vid, "videoPublishedAt": KICKOFF.isoformat()}}
+                                          for vid in ids]}
+                    batches.append(parse_qs(urlparse(url).query)["id"][0].split(","))
+                    return {"items": []}
+
+                fetch_channel_videos_api(get, "UC1234567890123456789012", "fake", since=KICKOFF, verify=pending)
+                self.assertEqual(batches, [list(dict.fromkeys([*pending, *ids]))[:50]])
+
     def test_parse_rss_feed_marks_shorts_and_extracts_metadata(self):
         xml = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015"
@@ -656,8 +713,6 @@ class FetcherTest(unittest.TestCase):
         self.assertGreater(found, 100)
 
     def test_refresh_keeps_covered_fixtures_in_ambiguity_guard_and_honors_time_budget(self):
-        from unittest.mock import patch
-
         earlier = _fixture(
             match_id=701,
             competition_key=highlights_catalog.PREMIER_LEAGUE,
@@ -689,17 +744,11 @@ class FetcherTest(unittest.TestCase):
             def fetchone(self):
                 return None
 
-        class FakeTx:
-            def __enter__(self):
-                return self
-            def __exit__(self, *args):
-                return False
-
         class FakeConn:
             def __init__(self):
                 self.inserts = []
             def transaction(self):
-                return FakeTx()
+                return nullcontext()
             def execute(self, sql, params=None):
                 if "INSERT INTO core.match_highlights" in sql:
                     self.inserts.append(params)
@@ -1003,6 +1052,50 @@ class LookTest(unittest.TestCase):
         self.assertEqual((served["status"], served["conditional"]), (200, 304))
         return [v["video_id"] for v in served["body"]["data"]["highlights"]]
 
+    def test_rechecked_video_can_lose_permission_even_when_its_confidence_falls(self):
+        self._three_channels()
+        self.tick(0)
+        self.tick(5)
+        read = "SELECT video_id, embeddable, region_blocked FROM core.match_highlights"
+        self.assertEqual(self.db.execute(read).fetchall(), [("ShortVideo1", True, None)])
+
+        def restrict(url):
+            body = self.youtube(url)
+            if "/videos?" in url:
+                for item in body["items"]:
+                    item["status"]["embeddable"] = False
+                    item["contentDetails"]["regionRestriction"] = {"blocked": ["FR"]}
+            return body
+
+        self.worker.source_get = restrict
+        self.tick(31)
+        self.tick(62)
+        self.assertEqual(self.db.execute(read).fetchall(), [("ShortVideo1", False, ["FR"])])
+
+    def test_match_page_stamp_distinguishes_allowed_and_blocked_territories(self):
+        from vega.match_pages import stamps
+
+        self._three_channels()
+        self.tick(0)
+        self.tick(5)
+        mid, _ = self.kept()[0]
+        self.db.execute("RESET ROLE")
+        # Set up a page the keeper can retain after the simulated video clock has finished.
+        self.db.execute("SELECT core.ensure_season_partitions(season_id) FROM core.matches WHERE id = %s", (mid,))
+        self.db.execute("UPDATE core.matches SET kickoff_at = now() - interval '1 day' WHERE id = %s", (mid,))
+        self.db.execute("""INSERT INTO core.match_coverage(season_id, match_id, events)
+                           SELECT season_id, id, 'ok' FROM core.matches WHERE id = %s""", (mid,))
+        mark = lambda: stamps(self.db, [mid])[mid][3]
+        original = mark()
+        self.db.execute("UPDATE core.match_highlights SET region_allowed='{FR}'")
+        allowed = mark()
+        self.db.execute("UPDATE core.match_highlights SET region_allowed=NULL, region_blocked='{FR}'")
+        blocked = mark()
+        self.assertEqual(len({original, allowed, blocked}), 3)
+        self.db.execute("UPDATE core.match_highlights SET fetched_at=fetched_at + interval '1 hour'")
+        self.assertEqual(mark(), blocked)
+
+    @required(shutil.which("node") and (ROOT / "api/node_modules/pg").is_dir(), "requires node and backend/api/node_modules")
     def test_empty_list_confirms_with_video_id_and_recovers_after_an_outage(self):
         channel = self._three_channels()
         self.tick(0)
@@ -1025,6 +1118,22 @@ class LookTest(unittest.TestCase):
         self.tick(93)
         self.assertEqual(self.kept(), [])
         self.assertFalse(any("ShortVideo1" in url for url in self.requests))
+
+    def test_confirmed_uploads_leave_a_full_verification_queue_even_with_the_same_time(self):
+        channel = self._three_channels()
+        self.match(highlights_catalog.LALIGA, "Sevilla FC", "Valencia CF")
+        self.uploads.append((channel.youtube_channel_id, "NewUpload01", self.start + timedelta(minutes=2),
+                             "Sevilla FC 2-1 Valencia CF | Highlights", 300))
+        self.tick(0)
+        self.tick(5)
+        self.assertEqual(len(self.kept()), 2)
+        with patch.object(highlights, "YOUTUBE_BATCH", 1):
+            ids = []
+            for minute in (31, 62, 93):
+                self.tick(minute)
+                ids += [parse_qs(urlparse(url).query)["id"][0] for url in self.requests if "/videos?" in url]
+            self.assertCountEqual(ids, ["ShortVideo1", "NewUpload01"])
+        self.assertEqual(len(self.kept()), 2)
 
     def test_listing_omission_alone_does_not_remove_a_public_video(self):
         self._three_channels()

@@ -476,6 +476,14 @@ const scoreSheet = `(SELECT true FROM api.league_score_sheets s
 
 const summarySql = `WITH f AS MATERIALIZED (SELECT * FROM api.match_detail_fixtures WHERE match_id=api.internal_id('match',$1))
 SELECT g.version||':'||f.revision AS version,row_to_json(f) AS fixture, sheet.match_id IS NOT NULL AS sheet_only, sheet.half_time,
+ CASE WHEN f.status='finished' THEN
+   (SELECT json_build_array(s.home_score_90,s.away_score_90,s.home_score_et,s.away_score_et,
+       CASE WHEN s.home_score_et IS NULL OR s.away_score_et IS NULL THEN
+         (SELECT true FROM api.match_event_rows e
+          WHERE e.season_id=f.season_id AND e.match_id=f.match_id AND e.period='extra_time' LIMIT 1)
+       END)
+    FROM api.match_period_scores s WHERE s.match_id=f.match_id AND s.season_id=f.season_id LIMIT 1)
+ END AS periods,
  (SELECT json_agg(s ORDER BY s.side DESC) FROM api.match_sides s WHERE s.season_id=f.season_id AND s.match_id=f.match_id) sides,
  (SELECT coalesce(json_agg(json_build_object('id',x.id,
    'team_id',CASE WHEN x.team_id=f.home_internal_id THEN f.home_team_id WHEN x.team_id=f.away_internal_id THEN f.away_team_id ELSE x.team_public_id END,
@@ -592,7 +600,26 @@ export function summaryMatch(r) {
 }
 
 // Representation suffix for summary ETag invalidation across schema/label fixes (GH #417 Astra #9).
-const SUMMARY_TAG_VER = "s5";
+const SUMMARY_TAG_VER = "s6";
+
+const validScore = (n) => Number.isInteger(n) && n >= 0;
+export function finalPenalties(home, away) {
+  return validScore(home) && validScore(away) && home !== away ? [home, away] : null;
+}
+
+// The published score can be complete even when the goal list cannot produce a timeline.
+function addDecision(match, { fixture: f, periods, shots }) {
+  if (f.status !== "finished" || !validScore(f.score_home) || !validScore(f.score_away)) return;
+  const [h, a, endHome, endAway, extraEvent] = periods || [];
+  if (validScore(h) && validScore(a) && h <= f.score_home && a <= f.score_away) {
+    match.regulation = [h, a];
+    match.extraTime = h < f.score_home || a < f.score_away;
+  }
+  // Neither a late clock nor a shoot-out alone proves that play continued.
+  if ((endHome === f.score_home && endAway === f.score_away)
+      || extraEvent || shots?.some((s) => s.period === "extra_time")) match.extraTime = true;
+  match.penalties = finalPenalties(f.score_penalty_home, f.score_penalty_away);
+}
 // Coverage is evaluated before the visitor's plan is applied. Missing history
 // between two clubs is normal. A failed read is never evidence of absence.
 const statistics = ["lineups","team_stats","player_stats","events","shots","player_halves","advanced","advanced_players","network","heatmaps","momentum"];
@@ -637,6 +664,7 @@ export async function summary(req, mid, read, clock = Date.now) {
   const [r] = await read(summarySql, [mid], KEPT_PLAN);
   if (!r) reject(404, "Match introuvable.");
   const { state, match } = summaryMatch(r);
+  addDecision(match, r);
   const message = notice(r, clock());
   if (message) match.coverage.notice = message;
   if (r.fixture.status === "finished" && (r.has_passes || r.gaps?.has_network))

@@ -133,6 +133,7 @@ export async function comparisonSamples(
           available,
         };
       if (!selectedIds.length) return empty;
+      const himself = (profile) => profile.id === entry.id;
       // The inline directory table only needs the selected players. Retain the
       // full cohort for medians and percentiles in the comparison dialog.
       if (
@@ -177,8 +178,7 @@ export async function comparisonSamples(
             );
           return cohorts.get(key);
         };
-        const himself = (profile) => profile.id === entry.id,
-          need = needs[index];
+        const need = needs[index];
         let profiles = await read(need),
           profile = profiles.find(himself);
         // His peers are those of the role the API gives him: found under another, or not at all, everyone is read.
@@ -245,8 +245,7 @@ export async function comparisonSamples(
         profiles = aggregateSeasonPlayers(rows);
       return {
         ...entry,
-        profile:
-          profiles.find((profile) => profile.id === entry.id) || empty.profile,
+        profile: profiles.find(himself) || empty.profile,
         profiles,
         available,
         cohortScope,
@@ -268,7 +267,6 @@ const BASE_KEYS = [
   ["centiles", "player.cmp.basis.centiles"],
 ];
 
-/** A player's card: who, which season and competitions, his matches, minutes and note. */
 function PlayerCard({
   entry,
   replaces,
@@ -283,10 +281,9 @@ function PlayerCard({
   const { t, td, locale } = useI18n();
   const profile = sample?.profile;
   const power = usePlayerPower(entry.season, entry.id);
-  const vegaScore =
-    power?.score != null && Number.isFinite(power.score)
-      ? Math.round(power.score)
-      : null;
+  const vegaScore = Number.isFinite(power?.score)
+    ? Math.round(power.score)
+    : null;
   return (
     <article
       className={c.card}
@@ -374,38 +371,16 @@ function PlayerCard({
         />
       </div>
       <dl className={c.facts}>
-        <div>
-          <dt>{td("player.tab.games")}</dt>
-          <dd>
-            {profile
-              ? formatLocalizedNumber(
-                  profileValue(profile, "matches"),
-                  0,
-                  locale,
-                )
-              : "—"}
-          </dd>
-        </div>
-        <div>
-          <dt>{t("report.minutes")}</dt>
-          <dd>
-            {profile
-              ? formatLocalizedNumber(
-                  profileValue(profile, "minutes"),
-                  0,
-                  locale,
-                )
-              : "—"}
-          </dd>
-        </div>
-        <div>
-          <dt>{t("players.colVegaScore")}</dt>
-          <dd>
-            {vegaScore != null
-              ? formatLocalizedNumber(vegaScore, 0, locale)
-              : "—"}
-          </dd>
-        </div>
+        {[
+          [td("player.tab.games"), profile?.matches],
+          [t("report.minutes"), profile?.minutes],
+          [t("players.colVegaScore"), vegaScore],
+        ].map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{formatLocalizedNumber(value, 0, locale)}</dd>
+          </div>
+        ))}
       </dl>
     </article>
   );
@@ -431,15 +406,7 @@ export function ComparisonRadar({
     const a = -Math.PI / 2 + (i * 2 * Math.PI) / n;
     return [cx + Math.cos(a) * R * (v / 100), cy + Math.sin(a) * R * (v / 100)];
   };
-  const polygon = (values) =>
-    values
-      .map((v, i) =>
-        at(i, v ?? 0)
-          .map((x) => x.toFixed(1))
-          .join(","),
-      )
-      .join(" ");
-  const ring = (k) => polygon(keys.map(() => k));
+  const ring = (k) => keys.map((_, i) => at(i, k)).join(" ");
   return (
     <figure className={c.radar} data-comparison-radar="">
       <svg
@@ -451,14 +418,25 @@ export function ComparisonRadar({
           <polygon key={k} className={c.grid} points={ring(k)} />
         ))}
         {withMedian && <polygon className={c.median} points={ring(50)} />}
-        {samples.map((sample, i) => (
-          <polygon
-            key={i}
-            points={polygon(keys.map((key) => centiles[i][key]))}
-            style={{ "--c": COLORS[i % 4] }}
-            className={c.series}
-          />
-        ))}
+        {samples.map((_, i) => {
+          const color = COLORS[i % 4];
+          const points = keys.map((key, j) =>
+            centiles[i][key] == null ? null : at(j, centiles[i][key]),
+          );
+          return points.every(Boolean) ? (
+            <polygon
+              key={i}
+              points={points.join(" ")}
+              style={{ "--c": color }}
+              className={c.series}
+            />
+          ) : (
+            points.map(
+              (p, j) =>
+                p && <circle key={j} cx={p[0]} cy={p[1]} r="3" fill={color} />,
+            )
+          );
+        })}
         {keys.map((key, i) => {
           const [x, y] = at(i, 122);
           const on = active === key;
@@ -592,21 +570,25 @@ function ComparisonContent({
     const medians = tableMedians[index] || [];
     const counts = samples.map((_, i) => metric(i, key).count);
     const inverse = basis !== "centiles" && SCOUT_METRICS[key].lowerIsBetter;
-    const ordered = values
+    // Compare the values a reader sees in both the leader gap and the reference column.
+    const shown = values.map((v) =>
+      isNumber(v)
+        ? Number(
+            formatLocalizedNumber(v, precision(key), "en").replaceAll(",", ""),
+          )
+        : null,
+    );
+    const ordered = shown
       .map((v, i) => ({ v, i }))
-      .filter(({ v }) => isNumber(v))
+      .filter(({ v }) => v !== null)
       .sort((a, b) => (inverse ? a.v - b.v : b.v - a.v));
-    // Display a gap that reconciles with the precision of the two visible values.
-    const shown = (n) => Number(n.toFixed(precision(key)));
-    const gap =
-      ordered.length > 1
-        ? Math.abs(shown(ordered[0].v) - shown(ordered[1].v))
-        : 0;
-    const best = Number(gap.toFixed(precision(key))) > 0 ? ordered[0].i : -1;
-    const max =
-      Math.max(...values.filter(isNumber), ...medians.filter(isNumber), 0) *
-        1.1 || 1;
-    return { key, values, medians, best, gap, max, counts };
+    const gap = ordered.length > 1 ? Math.abs(ordered[0].v - ordered[1].v) : 0;
+    const best = gap ? ordered[0].i : -1;
+    const scale = [0, ...values, ...medians].filter(isNumber);
+    const min = Math.min(...scale) * 1.1;
+    const range = Math.max(...scale) * 1.1 - min || 1;
+    const width = (v) => `${isNumber(v) ? (100 * (v - min)) / range : 0}%`;
+    return { key, values, shown, medians, best, gap, width, counts };
   });
   const leads = rows.filter((row) => row.best >= 0);
   const table = !duel && (
@@ -626,7 +608,7 @@ function ComparisonContent({
           </tr>
         </thead>
         <tbody>
-          {rows.map(({ key, values, medians, best, max }) => (
+          {rows.map(({ key, values, shown, medians, best, width }) => (
             <tr
               key={key}
               className={active === key ? c.rowOn : ""}
@@ -642,9 +624,9 @@ function ComparisonContent({
                 const delta =
                   reference >= 0 &&
                   i !== reference &&
-                  isNumber(v) &&
-                  isNumber(values[reference])
-                    ? v - values[reference]
+                  shown[i] != null &&
+                  shown[reference] != null
+                    ? shown[i] - shown[reference]
                     : null;
                 return (
                   <td key={i}>
@@ -683,8 +665,8 @@ function ComparisonContent({
                       <span
                         className={c.bar}
                         style={{
-                          "--w": `${isNumber(v) ? (100 * v) / max : 0}%`,
-                          "--m": `${isNumber(medians[i]) ? (100 * medians[i]) / max : 0}%`,
+                          "--w": width(v),
+                          "--m": width(medians[i]),
                         }}
                         title={
                           withMedian

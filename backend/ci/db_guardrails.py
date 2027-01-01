@@ -1557,7 +1557,6 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
             # _repair_duplicate_players_impl
             "428260855d0c92db", "3ca7e069eb316ec3", "803081a24176d6e0", "105f4829f3bd28de",
             "be635a4b033c504b",
-            "47acd53275d1506c", "47acd53275d1506c",  # unmerge_incompatible_merges
         ),
         "W5": (
             "7b7476a12a676684",  # _find_played_fact_mids
@@ -1566,8 +1565,6 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
             "882ae3fc35cd229e",  # _find_opta_colisted_pairs
             # _repair_duplicate_players_impl
             "8953985bbae51f1e", "428260855d0c92db", "b8d479ea76f67b76", "803081a24176d6e0",
-            # unmerge_incompatible_merges
-            "47acd53275d1506c", "47acd53275d1506c", "690e4c5a61e90491",
             # repair_opta_over11_starters
             "82e6c378034349ef", "50c8f9c24afe5588", "d1c00450894a2387", "3bc768bc0fbce142",
             "9a8c7ab55c568f26", "4e722a2845166d3d", "9a8c7ab55c568f26", "18961e9dfed5756c",
@@ -1591,7 +1588,6 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "backend/vega/probable.py": {"W5": ("9b4e35e8063de0f0",)},  # SHEETS_BY_SEASON
     "backend/vega/scope.py": {"W3": ("8ee616f232a32713",)},  # purge
-    "backend/vega/sources/international_goals.py": {"W3": ("205ab8213b3aeb5e",)},  # link
     "backend/vega/sources/wikidata.py": {"W3": ("022996e4e93ccc50",)},  # _prepare_portraits
     "backend/vega/xg.py": {"W3": ("3fee6fd05b88398d",)},  # _SHOTS
 }

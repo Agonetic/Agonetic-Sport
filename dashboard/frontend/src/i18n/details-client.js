@@ -1,6 +1,11 @@
 // Client-side on-demand detail dictionary loader, interpolator & render-time helpers (#111 / VI-62).
 // Fetches /i18n/details/<lang>.json on language switch (0 bytes in client JS chunks for non-FR locales).
-import { withoutResult } from "../services/fixtures.js";
+import {
+  competitionKickoff,
+  fixtureDay,
+  withoutResult,
+  zonedDay,
+} from "../services/fixtures.js";
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "./config.js";
 import { formatOrdinal, pluralKey } from "./engine.js";
 import { localizeAbsenceReason } from "./absence-reason.js";
@@ -330,7 +335,6 @@ function localizeSingleStage(part, td, locale) {
 export function localizeRoundLabel(raw, td, locale = "fr-FR") {
   const s = String(raw || "").trim();
   if (!s || !td) return s;
-  if (EXACT_STAGE_TD_KEYS[s]) return td(EXACT_STAGE_TD_KEYS[s]);
 
   let m;
   if ((m = /^Play-offs · (.+)$/.exec(s))) {
@@ -370,21 +374,18 @@ export function localizeMatchdaySummary(
   // A date without its time is the same day everywhere.
   const dated = matches
     .map((m) => {
-      const kickoff = m.time_utc || m.timeUtc;
-      return {
-        time: Date.parse(kickoff || m.date || ""),
-        zone: kickoff ? timeZone : "UTC",
-      };
+      const kickoff = competitionKickoff(m);
+      return kickoff !== null ? zonedDay(kickoff, timeZone) : fixtureDay(m);
     })
-    .filter(({ time }) => Number.isFinite(time))
-    .sort((a, b) => a.time - b.time);
+    .filter(Boolean)
+    .sort();
   let days = "";
   if (dated.length) {
-    const [first, last] = [dated[0], dated.at(-1)].map(({ time, zone }) =>
-      formatLocalizedDate(new Date(time), locale, {
+    const [first, last] = [dated[0], dated.at(-1)].map((day) =>
+      formatLocalizedDate(day, locale, {
         day: "numeric",
         month: "short",
-        timeZone: zone,
+        timeZone: "UTC",
       }),
     );
     days = first === last ? first : `${first} – ${last}`;

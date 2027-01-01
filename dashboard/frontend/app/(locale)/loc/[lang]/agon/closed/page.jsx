@@ -1,3 +1,4 @@
+import "../../assistant-styles.js";
 // /agon seen from a country where the assistant is closed (proxy.js, services/assistant-country.js)
 import {
   closedPageOf,

@@ -700,12 +700,11 @@ class AlarmsOfGH204Test(unittest.TestCase):
         self.assertTrue(cw_matches(panna_pat, '{"event":"scheduled_sync_complete","status":"ok","reep_status":"ok","errors":0}'))
         self.assertFalse(cw_matches(panna_pat, '{"event": "sync_complete", "at": "2026-12-02T16:12:00+00:00", "status": "partial", "errors": 1}'))
         self.assertFalse(cw_matches(panna_pat, '{"event": "sync_start", "status": "ok"}'))
-        # deploy.sh wires WatchPannaSync to alerts.yaml conditionally (panna_sync_on array) without perturbing default deploys.
+        # A retry must carry the disabled state even if the worker has already changed.
         self.assertIn("WatchPannaSync:", self.alerts)
         self.assertIn("PannaSync: !Equals [!Ref WatchPannaSync, 'true']", self.alerts)
-        self.assertIn('panna_sync_on=(WatchPannaSync="$watch_panna_sync")', self.deploy)
         alerts_call = one(r"(stack vega-v2-alerts alerts\.yaml [^\n]*\n[^\n]*)", self.deploy, "alerts stack deployed")
-        self.assertIn('${panna_sync_on[@]+"${panna_sync_on[@]}"}', alerts_call)
+        self.assertIn('WatchPannaSync="$watch_panna_sync"', alerts_call)
 
     def test_panna_data_and_identity_results_are_independent(self):
         # Replay the 16–20 December sequence plus a verified recovery. Only actual scheduled

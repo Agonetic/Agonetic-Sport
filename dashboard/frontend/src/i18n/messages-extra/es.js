@@ -194,7 +194,7 @@ export default {
     "Inicia sesión en fantasy.premierleague.com, abre la pestaña Points y copia el número de la URL (…/entry/21918/event/…), o pega la URL completa aquí.",
   "account.fantasy.teamPlaceholder": "ID de equipo, ej. {example}",
   "account.fantasy.invalidId":
-    "ID no válido (usa letras, números, puntos o guiones).",
+    "ID no válido. Ejemplo para esta liga: {example}",
   "account.fantasy.savedStatus": "ID guardado.",
   "account.fantasy.linkedBadge": "Vinculado",
   "account.fantasy.syncReadyBadge": "Sincr. lista",

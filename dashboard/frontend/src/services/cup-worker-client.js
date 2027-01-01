@@ -1,5 +1,6 @@
 import { publicApiFetch } from "./public-api-fetch.js";
 import { completeFixtures } from "./fixture-pages.js";
+import { standingsOfSeason } from "./competition-standings.js";
 import { apiUrl } from "../data-url.js";
 import { cupId, cupPaths } from "./api-routes.js";
 
@@ -76,7 +77,10 @@ export async function cupWorkerSnapshot(
       matches.find((row) => row.season === String(season))?.editionArtwork;
     return { ...saved, matches, rounds, editionArtwork };
   }
-  const value = fresh || saved;
+  const value =
+    kind === "standings"
+      ? standingsOfSeason(fresh, season) || standingsOfSeason(saved, season)
+      : fresh || saved;
   if (
     value &&
     Array.isArray(kind === "standings" ? value.tables : value.matches)

@@ -6,6 +6,7 @@ import { Media } from "./UI.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { number } from "../services/format.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { useVisitorTimeZone } from "../i18n/formatters.js";
 import { GradePill, tally } from "./HomeGrade.jsx";
 import { clubLabel, Kicker, shortDay, relativeDay } from "./HomeCommon.jsx";
 import { weekPeriodLabel } from "../services/home-insights.js";
@@ -15,6 +16,7 @@ const capitalized = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 export default function YourPlayers({ players, period, now }) {
   const f = useFootballData();
   const { lang, t } = useI18n();
+  const timeZone = useVisitorTimeZone();
   if (!players?.length) return null;
   return (
     <>
@@ -104,7 +106,7 @@ export default function YourPlayers({ players, period, now }) {
                         <span>
                           <b>
                             {capitalized(
-                              relativeDay(p.next.time, now, lang, t),
+                              relativeDay(p.next.time, now, lang, t, timeZone),
                             )}
                           </b>{" "}
                           · {clubLabel(p.next.home.name)} –{" "}
@@ -270,9 +272,6 @@ const styles = /* CSS */ `
   flex: none;
   margin-left: 0.3em;
 }
-:root .home-page .home-list-line.is-next > span::before {
-  content: none;
-}
 :root .home-page .home-list-line b {
   color: var(--ink);
   font-weight: 600;
@@ -291,22 +290,16 @@ const styles = /* CSS */ `
   :root .home-page .home-span-6 .home-list {
     grid-template-columns: minmax(0, 1fr);
   }
-  :root .home-page .home-span-6 .home-list > li:nth-child(-n + 2) {
+  :root .home-page .home-span-6 .home-list > li:nth-child(2) {
     border-top: 1px solid var(--border);
-  }
-  :root .home-page .home-span-6 .home-list > li:first-child {
-    border-top: 0;
   }
 }
 @media (max-width: 900px) {
   :root .home-page .home-list {
     grid-template-columns: minmax(0, 1fr);
   }
-  :root .home-page .home-list > li:nth-child(-n + 2) {
+  :root .home-page .home-list > li:nth-child(2) {
     border-top: 1px solid var(--border);
-  }
-  :root .home-page .home-list > li:first-child {
-    border-top: 0;
   }
 }
 @media (max-width: 640px) {

@@ -584,6 +584,28 @@ class NativeSync(unittest.TestCase):
         self.assertEqual(result["errors"], 0)
         self.db.execute("UPDATE core.matches SET updated_at=now()-interval '1 day'")
 
+    def test_identical_event_files_skip_for_all_accepted_digest_formats(self):
+        self.load_facts()
+        name = "opta_events.parquet"
+        asset = self.assets[name]
+        digest = asset["sha256"]
+        with redirect_stdout(io.StringIO()):
+            loaded = sync.run_sync(self.db, assets=[dict(asset, sha256=digest.upper())], force=True)
+            self.assertEqual((loaded["errors"], loaded["assets_processed"]), (0, 1))
+            receipt = self.checkpoints()[name]
+            for value in (digest, "SHA256:" + digest.upper(), digest.upper()):
+                done = sync.run_sync(self.db, assets=[dict(asset, sha256=value)])
+                self.assertEqual((done["errors"], done["assets_processed"], done["assets_skipped"]), (0, 0, 1))
+                self.assertEqual(self.checkpoints()[name], receipt)
+
+        def current(value):
+            return sync._asset_is_current(self.db, asset["release_tag"], name, value, asset["updated_at"])
+
+        self.assertFalse(current("sha256:invalid"))
+        sync._set_state(self.db, dict(asset, sha256="Legacy.Label"), "ok")
+        self.assertTrue(current("Legacy.Label"))
+        self.assertFalse(current("legacy.label"))
+
     def test_pending_native_recovery_only_reconciles_identity_once(self):
         from vega.panna import ingest
 

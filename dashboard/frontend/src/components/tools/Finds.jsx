@@ -16,6 +16,7 @@ import { json, useResource } from "../../services/resources.js";
 import { duelHref } from "../../services/duel.js";
 import { digitsOf, nameOf } from "../PlayerTruth.jsx";
 import ToolView, { ToolFailed } from "../ToolView.jsx";
+import Range from "./Range.jsx";
 import { Empty, Segments, Skeleton } from "../UI.jsx";
 import {
   Block,
@@ -257,20 +258,15 @@ function FindsTool({ role, read, state, patch }) {
           onChange={(profil) => patch({ profil })}
           items={kinds.map((k) => [k, tl(`finds.kind.${k}`)])}
         />
-        <label className="tool-range">
-          <span>
-            {tl("finds.under")} <b>{fmt(most, 0)}′</b>
-          </span>
-          <input
-            type="range"
-            min="180"
-            max="2100"
-            step="60"
-            value={most}
-            style={{ "--v": `${((most - 180) / 1920) * 100}%` }}
-            onChange={(e) => patch({ moins: +e.target.value })}
-          />
-        </label>
+        <Range
+          label={tl("finds.under")}
+          text={`${fmt(most, 0)}′`}
+          min={180}
+          max={2100}
+          step={60}
+          value={most}
+          onChange={(moins) => patch({ moins })}
+        />
       </div>
       {read.error ? (
         <ToolFailed onRetry={read.retry} />

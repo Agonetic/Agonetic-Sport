@@ -9,6 +9,7 @@ import { before, after, test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
 import { get, skip } from "./context.mjs";
+import { officialRace } from "../../../dashboard/frontend/src/services/home-race.js";
 
 const home = "/api/read/home?season=2025/2026&leagues=all";
 // A league of the title race outside the Top 7, whose name sorts before the cup's.
@@ -37,11 +38,16 @@ const CUP_MATCHES = [
   [9109, 9105, 4, 3, 4, 0, "2025-08-28", true],
   [9110, 9106, 1, 2, 5, 0, "2025-08-29"],
 ];
-// The second league's own clubs, one finished match each.
-const SECOND_TEAMS = [9201, 9202, 9203, 9204];
+// Eight clubs, only the first six reach the home page.
+const SECOND_TEAMS = [9201, 9202, 9203, 9204, 9205, 9206, 9207, 9208];
 const SECOND_MATCHES = [
   [9201, 9201, 9202, 1, 0, "2025-08-10"],
   [9202, 9203, 9204, 0, 0, "2025-08-10"],
+  [9203, 9205, 9206, 2, 0, "2025-08-10"],
+  [9204, 9207, 9208, 3, 2, "2025-08-10"],
+  [9205, 9205, 9203, 0, 0, "2025-08-17"],
+  [9206, 9207, 9204, 0, 0, "2025-08-17"],
+  [9207, 9205, 9204, 0, 0, "2025-08-24"],
 ];
 
 let owner;
@@ -92,4 +98,25 @@ test("home: the Champions League's league phase joins the title race", { skip },
   );
   // Three cup wins in a row are no streak of the home; half of Ligue 1 is played.
   assert.deepEqual([d.streak, d.seasonProgress], [null, 0.5]);
+});
+
+test("home: new ties use goal difference then goals scored, not alphabetical order", { skip }, async () => {
+  const table = (await get(home)).body.data.tables.find((t) => t.leagueId === SECOND[2]);
+  const [first, second] = table.rows;
+  assert.deepEqual([first.points, second.points], [5, 4]);
+  const race = officialRace(table, new Map([[first.id, 2], [second.id, 1]]));
+  assert.deepEqual(race.slice(0, 3).map((r) => [r.name, r.points]), [
+    ["Club 9205", 3], // +2
+    ["Club 9207", 3], // +1, three goals scored
+    ["Club 9201", 3], // +1, one goal scored
+  ]);
+});
+
+test("home: an unseen seventh club can pass the sixth after a deduction", { skip }, async () => {
+  const table = (await get(home)).body.data.tables.find((t) => t.leagueId === SECOND[2]);
+  assert.equal(table.rows.length, 6);
+  const sixth = table.rows.at(-1);
+  assert.deepEqual([sixth.name, sixth.points], ["Club 9208", 0]);
+  assert.deepEqual(officialRace(table, new Map([[sixth.id, 1]])), table.rows.slice(0, 5));
+  assert.equal(table.teamCount, SECOND_TEAMS.length);
 });

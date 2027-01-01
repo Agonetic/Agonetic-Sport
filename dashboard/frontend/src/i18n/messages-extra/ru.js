@@ -191,8 +191,7 @@ export default {
   "account.fantasy.findIdAnswer":
     "Войдите на fantasy.premierleague.com, откройте вкладку Points и скопируйте число из адреса (…/entry/21918/event/…) или вставьте всю ссылку сюда.",
   "account.fantasy.teamPlaceholder": "ID команды, напр. {example}",
-  "account.fantasy.invalidId":
-    "Некорректный ID (только буквы, цифры, точки и дефисы).",
+  "account.fantasy.invalidId": "Неверный ID. Пример для этой лиги: {example}",
   "account.fantasy.savedStatus": "ID сохранён.",
   "account.fantasy.linkedBadge": "Привязано",
   "account.fantasy.syncReadyBadge": "Готово к синхр.",

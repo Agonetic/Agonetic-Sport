@@ -4,6 +4,8 @@ import Link from "next/link";
 import Icon from "./Icon.jsx";
 import { Media } from "./UI.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
+import useBoxWidth from "../hooks/useBoxWidth.js";
+import { officialRace } from "../services/home-race.js";
 import { usePointsTaken } from "../hooks/usePointsTaken.js";
 
 import { useI18n } from "../i18n/I18nProvider.jsx";
@@ -22,64 +24,45 @@ const P = { l: 26, r: 30, t: 12, b: 22 };
 const playedOf = (team) =>
   Number.isFinite(team?.played) ? team.played : (team?.cumulative?.length ?? 0);
 
-/**
- * A race's clubs (`points`, and `cumulative` after each match) at their official points, `taken` by club. The table
- * does not say when the league took them: they leave the last match, what a club had before it stays.
- */
-function officialRace(rows, taken = new Map()) {
-  if (!rows.some((row) => taken.get(row.id))) return rows;
-  return rows
-    .map((row) => {
-      const points = row.points - (taken.get(row.id) ?? 0);
-      return points === row.points
-        ? row
-        : {
-            ...row,
-            points,
-            cumulative: row.cumulative.map((before, i, all) =>
-              i === all.length - 1 ? points : before,
-            ),
-          };
-    })
-    .sort((a, b) => b.points - a.points);
-}
-
 /** Points after every matchday; hovering shows the table at that matchday. */
 function RaceChart({ teams, played, focus, onFocus }) {
   const { t } = useI18n();
   const [day, setDay] = useState(null);
-  const container = useRef(null);
-  const [width, setWidth] = useState(520);
-  useEffect(() => {
-    const node = container.current;
-    if (!node) return;
-    const observer = new ResizeObserver(([entry]) => {
-      setWidth(Math.max(280, Math.round(entry.contentRect.width)));
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-  const W = width,
-    H = Math.round(Math.max(198, Math.min(254, width * 0.56)));
+  const [container, width] = useBoxWidth(520);
+  const W = Math.max(280, width),
+    H = Math.round(Math.max(198, Math.min(254, W * 0.56)));
+  if (!teams.length)
+    return (
+      <div className="home-viz" ref={container}>
+        <svg
+          className="home-race-chart"
+          viewBox={`0 0 ${W} ${H}`}
+          aria-hidden="true"
+        />
+      </div>
+    );
   const counts = teams.map((team) => team.cumulative.length);
   const n = Math.max(1, ...counts),
     minPlayed = counts.length ? Math.min(...counts) : n,
     uneven = minPlayed < n,
     // A docked club may have had more before its last match than any has now.
-    top = Math.max(3, ...teams.flatMap((t) => [t.points, ...t.cumulative])) + 2;
+    values = teams.flatMap((t) => [t.points, ...t.cumulative]),
+    top = Math.max(3, ...values) + 2,
+    low = Math.min(0, ...values);
   const X = (i) => P.l + (i / n) * (W - P.l - P.r),
-    Y = (v) => H - P.b - (v / top) * (H - P.t - P.b);
-  const step = top > 60 ? 20 : top > 30 ? 10 : 5;
+    Y = (v) => H - P.b - ((v - low) / (top - low)) * (H - P.t - P.b);
+  const step = top - low > 60 ? 20 : top - low > 30 ? 10 : 5;
+  const first = Math.ceil(low / step);
   const grid = Array.from(
-    { length: Math.floor(top / step) + 1 },
-    (_, i) => i * step,
+    { length: Math.floor(top / step) - first + 1 },
+    (_, i) => (first + i) * step,
   );
   const every = Math.max(
     n > 24 ? 4 : n > 12 ? 2 : 1,
     Math.ceil((n * 42) / (W - P.l - P.r)),
   );
   const points = (t, j) =>
-    j === 0 ? 0 : t.cumulative[Math.min(j, t.cumulative.length) - 1];
+    t.cumulative[Math.min(j, t.cumulative.length) - 1] ?? 0;
   function move(event) {
     const rect = event.currentTarget.getBoundingClientRect(),
       vx = ((event.clientX - rect.left) / rect.width) * W;
@@ -249,7 +232,10 @@ export default function TitleRace({ tables, competitions, initial }) {
   const table = tables.find((tbl) => tbl.leagueId === league) || tables[0];
   const taken = usePointsTaken(table?.leagueId, f.season);
   if (!table) return null;
-  const topTeams = officialRace(table.rows.slice(0, RACE_SIZE), taken),
+  const topTeams = (taken ? officialRace(table, taken) : table.rows).slice(
+      0,
+      RACE_SIZE,
+    ),
     leader = topTeams[0],
     second = topTeams[1],
     playedCounts = topTeams.map(playedOf),
@@ -323,7 +309,7 @@ export default function TitleRace({ tables, competitions, initial }) {
             </div>
             <RaceChart
               key={table.leagueId}
-              teams={topTeams}
+              teams={taken ? topTeams : []}
               played={table.played}
               focus={focus}
               onFocus={setFocus}
@@ -357,23 +343,25 @@ export default function TitleRace({ tables, competitions, initial }) {
                   />
                   <span className="home-table-club" title={team.name}>
                     {clubLabel(team.name)}
-                    <span className="sr-only">
-                      {i
-                        ? leader.points > team.points
-                          ? t("home.pointsBehind", {
-                              diff: leader.points - team.points,
-                            })
-                          : t("home.levelOnPoints")
-                        : second && leader.points > second.points
-                          ? t("home.pointsAhead", {
-                              diff: leader.points - second.points,
-                            })
-                          : t("home.levelOnPoints")}
-                    </span>
+                    {taken && second && (
+                      <span className="sr-only">
+                        {i
+                          ? leader.points > team.points
+                            ? t("home.pointsBehind", {
+                                diff: leader.points - team.points,
+                              })
+                            : t("home.levelOnPoints")
+                          : leader.points > second.points
+                            ? t("home.pointsAhead", {
+                                diff: leader.points - second.points,
+                              })
+                            : t("home.levelOnPoints")}
+                      </span>
+                    )}
                   </span>
                   <FormDots letters form={team.form} />
                   <span className="home-race-pts">
-                    <b>{team.points}</b>
+                    <b>{taken ? team.points : "—"}</b>
                     {uneven && (
                       <small
                         className={
@@ -440,7 +428,6 @@ const styles = /* CSS */ `
   color: var(--ink-strong);
 }
 .home-race-pts {
-  flex-direction: column;
   align-items: flex-end;
   line-height: 1;
 }
@@ -459,9 +446,6 @@ const styles = /* CSS */ `
 .home-race g.is-dim,
 .home-race-row.is-dim > i {
   opacity: 0.3;
-}
-.home-race path {
-  transition: opacity 0.15s;
 }
 
 :root .home-page .home-tabs {

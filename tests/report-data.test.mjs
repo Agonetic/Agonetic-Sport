@@ -16,11 +16,10 @@ const side = (id, name, score, xg) => ({ id, name, score, xg, imageUrl: null });
 const french = (key, vars) => translateDetail({}, key, vars);
 const pack = (part, lang) => JSON.parse(readFileSync(new URL(`../dashboard/frontend/public/i18n/${part}/${lang}.json`, import.meta.url), "utf8"));
 const { card } = tree({ "brand-mark.js": brandMark })("server/report-cards.jsx");
-/** The technical view of the report's page. */
-const technicalView = async (report, lang) => {
+const reportPage = async (report, lang, view = "technical") => {
   const [messages, details] = [pack("core", lang), pack("details", lang)];
   const { default: ReportPage } = await compile("views/ReportPage.jsx", {
-    react: { ...React, useState: () => ["technical", () => {}] },
+    react: { ...React, useState: (initial) => [initial === "thread" ? view : initial, () => {}] },
     "next/navigation": { useSearchParams: () => new URLSearchParams("id=" + report.id) },
     "../components/BackLink.jsx": () => null,
     "../components/Layout.jsx": ({ children }) => children,
@@ -315,7 +314,7 @@ test("a club's report names the league it plays most, and gives no points to a r
   assert.deepEqual([report.club.league, asked], ["Premier League", ["l2"]]);
   assert.deepEqual([report.record.matches, report.record.wins, report.record.draws], [3, 2, 1]);
   for (const lang of SUPPORTED_LANGUAGES) {
-    const text = (await technicalView(report, lang)).replace(/<[^>]*>/g, " ");
+    const text = (await reportPage(report, lang)).replace(/<[^>]*>/g, " ");
     assert.match(text, /Premier League/);
     assert.match(text, /\b2 [^\d]{1,3}, 1 [^\d]{1,3}, 0 /u, lang);
     assert.doesNotMatch(text, /7 (pts?|Pkt|pnt|очк)|\{/u, lang);
@@ -342,13 +341,19 @@ test("a player's report shows his profile by phase of play, that of the position
     const image = written(striker, 3, lang);
     assert.deepEqual(image.filter((text) => phases.includes(text)), phases, lang);
     assert.deepEqual(image.filter((text) => /^[+−]/.test(text)).map((text) => text.replace(",", ".")), ["+1.0", "+0.6", "+2.3", "+1.0", "−0.2"], lang);
-    const rows = [...(await technicalView(striker, lang)).matchAll(/<td>([^<]*)<\/td><td>([+−][^<]*) σ<\/td>/g)];
+    const rows = [...(await reportPage(striker, lang)).matchAll(/<td>([^<]*)<\/td><td>([+−][^<]*) σ<\/td>/g)];
     assert.deepEqual(rows.map((m) => [m[1], m[2].replace(",", ".")]), phases.map((name, i) => [name, ["+1.03", "+0.57", "+2.34", "+0.98", "−0.22"][i]]), lang);
   }
   // A goalkeeper is judged on his shots faced: no phase, so no image nor table for him.
   const keeper = report("goalkeeper", [{ positionKey: "goalkeeper", judged: true, minutes: 2070, talents: null }]);
   assert.deepEqual(reportImages(keeper), [1, 2, 4, 5, 6]);
-  assert.doesNotMatch(await technicalView(keeper, "fr"), / σ</);
+  for (const [player, expected] of [[keeper, 5], [striker, 6]]) {
+    const page = await reportPage(player, "en", "thread");
+    const alts = [...page.matchAll(/alt="[^"]*image (\d+) of (\d+)"/g)];
+    assert.deepEqual(alts.map(([, i, n]) => [+i, +n]),
+      Array.from({ length: expected }, (_, i) => [i + 1, expected]));
+  }
+  assert.doesNotMatch(await reportPage(keeper, "fr"), / σ</);
 });
 
 // S070-03: one scale for a match grade, the pages', on every image and in the text, in every language.
@@ -381,7 +386,7 @@ test("a match report's technical view names its statistics in the reader's langu
     match: { data: { date: "2026-11-07", home_team: { id: "t1", name: "Valencia" }, away_team: { id: "t2", name: "Real Madrid" }, score_home: 0, score_away: 3 } },
     stats: { data: { periods: [{ period: "All", groups: [{ items: keys.map((key) => ({ key, home: "1", away: "2" })) }] }] } }, grades: null, live: null }, today);
   const names = async (lang) =>
-    [...(await technicalView(report, lang)).matchAll(/<td>1<\/td><td>(.*?)<\/td><td>2<\/td>/g)].map((m) => m[1]);
+    [...(await reportPage(report, lang)).matchAll(/<td>1<\/td><td>(.*?)<\/td><td>2<\/td>/g)].map((m) => m[1]);
   assert.deepEqual(await names("en"), ["xG", "Shots", "Shots on target", "Big chances", "Possession", "Accurate passes", "Touches in the box", "Corners", "Saves", "Fouls", "Yellow cards", "Red cards"]);
   assert.deepEqual((await names("ru")).filter((name) => /[a-z]/i.test(name)), ["xG"]);
   assert.equal((await names("fr"))[9], "Fautes");
@@ -398,8 +403,38 @@ test("a value is written one way: on the player's page, his report's table and i
     if (lang === "fr") assert.deepEqual(page, ["850 k€", "17 M€", "17,5 M€", "180 M€"]);
     if (lang === "en") assert.deepEqual(page, ["€850K", "€17M", "€17.5M", "€180M"]);
     for (const [i, value] of values.entries()) {
-      assert.match(await technicalView(report(value), lang), new RegExp(`<td>2026-06-01</td><td>${page[i].replace(/[.$]/g, "\\$&")}</td>`), lang);
+      assert.match(await reportPage(report(value), lang), new RegExp(`<td>2026-06-01</td><td>${page[i].replace(/[.$]/g, "\\$&")}</td>`), lang);
       assert.ok(written(report(value), 5, lang).includes(page[i]), `${lang}: ${page[i]} | ${written(report(value), 5, lang).join(" | ")}`);
     }
   }
+});
+
+test("a fixture with no score shows its actual status in the report", async () => {
+  for (const [status, key] of Object.entries({
+    canceled: "calendar.canceled", postponed: "calendar.postponed", awarded: "calendar.awarded",
+    not_started: "report.toBePlayed", in_play: "common.live",
+  })) {
+    const report = buildMatchReport({ id: "m_status", match: {data: {
+      status, date:"2027-03-05", time_utc:"2027-03-05T13:00:00Z", round_name: "Final",
+      home_team: {name:"North"}, away_team: {name:"South"},
+    }}}, today);
+    for (const lang of ["en","fr","es"]) {
+      const expected = pack("core",lang)[key];
+      const page = await reportPage(report, lang);
+      assert.ok(page.includes(expected), status + " " + lang + " " + expected);
+      if (lang === "en") assert.doesNotMatch(page, /Matchday Final/);
+      const caption = written(report,1,lang).join(" ");
+      if (status === "not_started") assert.match(caption,/\(Paris\)/);
+      else assert.doesNotMatch(caption,/\(Paris\)/);
+    }
+  }
+});
+
+test("one drawn opener has one match and one point, without placing the club by its forecast",async()=>{
+  const teams=["t1","t2"].map((id,i)=>({id,name:id,points:1,played:1,projectedPoints:45+i}));
+  const r=buildClubReport({id:"t1",season:"2026/2027",read:{data:{teams}},projection:{teams,model:{replays:500}}},today);
+  const page=await reportPage(r,"en");
+  assert.doesNotMatch(page,/1 matches|1 points|0th|Outside top 200/);
+  assert.match(page,/45/);
+  assert.doesNotMatch(written(r,5,"en").join(" "),/1 matchdays|#0|\{position\}|\{league\}/);
 });

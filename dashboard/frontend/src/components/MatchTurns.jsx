@@ -457,6 +457,7 @@ function ShotPanel({ e, first, last, turned, names, side, match, images, on }) {
     (1 - (v - Math.min(scored, e.base)) / Math.max(0.0001, Math.abs(e.stake))) *
       (FORK - 40);
   const expected = e.own ? null : e.base + e.stake * e.xg;
+  const wide = !e.goal && e.row.onTarget === false;
   const arm = (v, share, taken, label) => (
     <g data-off={!taken || undefined}>
       <path
@@ -489,14 +490,12 @@ function ShotPanel({ e, first, last, turned, names, side, match, images, on }) {
           : [
               [
                 td("analysis.turns.strike"),
-                e.xgot === 0
-                  ? td("club.shots.outcome.off")
-                  : `xGOT ${fmt(e.xgot, 2)}`,
+                wide ? td("club.shots.outcome.off") : `xGOT ${fmt(e.xgot, 2)}`,
                 e.strike,
               ],
               [
                 td("analysis.line.goal"),
-                e.xgot === 0
+                wide
                   ? "–"
                   : td(
                       e.goal
@@ -871,7 +870,10 @@ export default function MatchTurns({ match, game, players, images }) {
             name:
               one?.name ?? td("analysis.turns.keepersOf", { team: names[f.k] }),
             url: one?.imageUrl,
-            detail: `${td(pluralKey("analysis.turns.faced", f.goals), { count: f.goals })} · ${fmt(f.xgot, 1)} xGOT`,
+            detail:
+              td(pluralKey("analysis.turns.faced", f.goals), {
+                count: f.goals,
+              }) + (f.xgot == null ? "" : ` · ${fmt(f.xgot, 1)} xGOT`),
           };
         }),
     ];
@@ -880,7 +882,10 @@ export default function MatchTurns({ match, game, players, images }) {
     () =>
       who &&
       (who.startsWith?.("keeper-")
-        ? (e) => e.k !== Number(who.at(-1)) && e.xgot !== 0 && e.keeper != null
+        ? (e) =>
+            e.k !== Number(who.at(-1)) &&
+            e.keeper != null &&
+            (e.goal || e.row.onTarget)
         : (e) => (e.row.playerId ?? e.row.player) === who),
     [who],
   );

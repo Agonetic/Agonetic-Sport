@@ -1,47 +1,25 @@
 import React from "react";
 import { number } from "../services/format.js";
-import { FIXTURE_TIME_ZONE, zonedDay } from "../services/fixtures.js";
+import { FIXTURE_TIME_ZONE, shiftDay, zonedDay } from "../services/fixtures.js";
 import { minuteOf } from "../services/match-clock.js";
 import { formatOrdinal, languageMeta } from "../i18n/engine.js";
+import { getDateFormatter } from "../i18n/formatters.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
 export const ordinal = (n, lang = "fr") => formatOrdinal(n, lang);
 export const lastName = (name = "") =>
   String(name).trim().split(/\s+/).at(-1) || name;
-// Short display labels from the Overview design. Links retain their actual club IDs.
-const dayFormatters = new Map();
-const weekdayFormatters = new Map();
-function dayFormatFor(lang = "fr") {
-  const locale = languageMeta(lang).locale;
-  let fmt = dayFormatters.get(locale);
-  if (!fmt) {
-    fmt = new Intl.DateTimeFormat(locale, {
-      weekday: "short",
-      day: "numeric",
-      month: "short",
-      timeZone: "UTC",
-    });
-    dayFormatters.set(locale, fmt);
-  }
-  return fmt;
-}
-function weekdayFormatFor(lang = "fr") {
-  const locale = languageMeta(lang).locale;
-  let fmt = weekdayFormatters.get(locale);
-  if (!fmt) {
-    fmt = new Intl.DateTimeFormat(locale, {
-      weekday: "long",
-      timeZone: "UTC",
-    });
-    weekdayFormatters.set(locale, fmt);
-  }
-  return fmt;
-}
+
+const dayLabel = (day, lang, options) =>
+  getDateFormatter(languageMeta(lang).locale, {
+    ...options,
+    timeZone: "UTC",
+  }).format(new Date(day.slice(0, 10) + "T12:00:00Z"));
 export const shortDay = (day, lang = "fr") =>
   day
-    ? dayFormatFor(lang).format(new Date(day.slice(0, 10) + "T12:00:00Z"))
+    ? dayLabel(day, lang, { weekday: "short", day: "numeric", month: "short" })
     : "";
-/** "Aujourd’hui", "Demain" or the weekday of a kickoff, in Paris time. */
+/** The visitor's calendar day at kickoff, Paris by default. */
 export function relativeDay(
   time,
   now,
@@ -51,10 +29,10 @@ export function relativeDay(
 ) {
   const day = zonedDay(time, timeZone),
     today = zonedDay(now, timeZone),
-    tomorrow = zonedDay(now + 864e5, timeZone);
+    tomorrow = shiftDay(today, 1);
   if (day === today) return t ? t("common.today") : "Aujourd’hui";
   if (day === tomorrow) return t ? t("common.tomorrow") : "Demain";
-  return weekdayFormatFor(lang).format(new Date(day + "T12:00:00Z"));
+  return dayLabel(day, lang, { weekday: "long" });
 }
 export function countdown(time, now, t) {
   const hours = Math.round((time - now) / 36e5);

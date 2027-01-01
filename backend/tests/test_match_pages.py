@@ -50,6 +50,7 @@ class Base:
             self.pages[ident] = (mark, answer["form"])
             if ident in self.changed:
                 self.changed.remove(ident)
+            return True
 
         def prune(conn):
             self.pruned += 1
@@ -58,7 +59,8 @@ class Base:
                               stamps=lambda conn, ids: {i: self.marks[i] for i in ids if i in self.marks})
 
     def execute(self, sql, args=None):
-        last = list(self.pages.items())[-1:]
+        aside = args[0] if args else ()
+        last = [(i, page) for i, page in self.pages.items() if i not in aside][-1:]
         return type("Cursor", (), {"fetchone": lambda _: (last[0][0], last[0][1][1]) if last else None})()
 
 
@@ -132,6 +134,31 @@ class KeeperTest(unittest.TestCase):
         seen, _ = self.run_for(base, self.page, 61, self.keeper, self.clock)
         self.assertEqual([done for _, done in seen], ["written"], "its data arrived: within a minute")
 
+    def test_an_idle_probe_honours_the_retry_deadline_on_a_saved_page(self):
+        base = Base([1])
+        base.pages[1] = (base.marks[1], "1")
+        _, asked = self.run_for(base, lambda ident: {"form": "1"}, 3600)
+        self.assertEqual(len(asked), 3)
+        self.assertGreaterEqual(asked[2][0] - asked[1][0], 2 * match_pages.ASIDE_SECONDS)
+
+    def test_a_probe_can_use_another_page_while_the_latest_waits(self):
+        base = Base([1, 2])
+        base.pages = {i: (base.marks[i], "1") for i in (1, 2)}
+        clock = Clock()
+        keeper = match_pages.Keeper(None, "https://api.test", "k", clock=clock)
+        keeper._leave(2, base.marks[2], clock())
+        _, asked = self.run_for(base, self.page, 10, keeper, clock)
+        self.assertEqual(asked, [(0, 1)])
+
+    def test_a_write_superseded_in_flight_is_not_a_successful_refresh(self):
+        base = Base([1])
+        keeper = match_pages.Keeper(lambda *a, **k: self.page(), "https://api.test", "k")
+        with base.patched(), patch.object(match_pages, "write", return_value=False) as save:
+            outcome = keeper.step(base)
+        save.assert_called_once()
+        self.assertIsNone(outcome)
+        self.assertFalse(keeper.aside)
+
     def test_MK_E5_an_api_that_fails_is_asked_less_and_less_far_from_the_alarm(self):
         def down(ident):
             raise SourceError("HTTP_503")
@@ -165,7 +192,7 @@ class KeeperTest(unittest.TestCase):
         def refuse(conn, ident, mark, answer):
             if ident == 2:
                 raise SourceError("base")
-            write(conn, ident, mark, answer)
+            return write(conn, ident, mark, answer)
 
         clock, asked = Clock(), []
         keeper = match_pages.Keeper(lambda url, **kw: asked.append(url[-1]) or self.page(), "https://api.test", "k", clock=clock)

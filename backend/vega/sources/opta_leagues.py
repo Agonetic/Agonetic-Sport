@@ -65,7 +65,9 @@ def _identities(copy, league):
         (best, count), (_, second) = [*votes[club].most_common(2), (None, 0), (None, 0)][:2]
         if count >= max(RESULTS, AGREEMENT * compared[club]) and 2 * second < count:
             same[club] = best
-        elif played[club] - compared[club] < RESULTS:
+        # A newcomer needs no matching result and a clear majority of games
+        # missing from the league. Sparse agreement cannot justify a second copy.
+        elif count or played[club] - compared[club] < RESULTS or compared[club] * 2 >= played[club]:
             unknown.add(club)
     # Two clubs of the copy cannot be one club of the league.
     owners = Counter(same.values())

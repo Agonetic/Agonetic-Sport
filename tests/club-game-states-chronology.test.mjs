@@ -17,6 +17,33 @@ const CLUB = "t_club", OTHER = "t_other";
 const goal = (minute, mine, extra = {}) => ({ isGoal: true, minute, teamId: mine ? CLUB : OTHER, ...extra });
 const row = (gf, ga, shots) => ({ gf, ga, points: gf > ga ? 3 : gf === ga ? 1 : 0, result: gf > ga ? "V" : gf === ga ? "N" : "D", match: { shots } });
 
+test("the source orders goals in overlapping extra-time halves, with or without a shot feed", () => {
+  const goals = [goal(107, true, {period:"extra_time"}), goal(106, false, {period:"extra_time"})];
+  for (const match of [{ shots:goals }, { goals }]) {
+    const states = gameStates([{...row(1,1,[]), match}], CLUB);
+    assert.deepEqual([states.scoredFirst.matches, states.pointsDropped, states.pointsFromBehind], [1,2,0]);
+    assert.equal(states.minutes.lead + states.minutes.level + states.minutes.behind,120);
+  }
+});
+
+test("a missed extra-time attempt extends a level game, a shoot-out alone does not", () => {
+  const shots = [goal(30,true), goal(70,false), goal(120,true,{period:"Penalties"}), goal(120,false,{period:"penalty_shootout"})];
+  const during = (extra) => gameStates([row(1,1,[...shots,extra])],CLUB).minutes;
+  assert.deepEqual(during({minute:110,period:"extra_time"}), {lead:40,level:80,behind:0});
+  assert.deepEqual(during({minute:92,period:"SecondHalf"}), {lead:40,level:53,behind:0});
+});
+
+test("the first extra half ends at 105 on the time-leading chart", () => {
+  const times = (minute, minuteAdded) => gameStates([row(1,0,[goal(minute,true,{minuteAdded,period:"ExtraFirstHalf"})])],CLUB).minutes;
+  assert.deepEqual(times(107, null), {lead:15,level:105,behind:0});
+  assert.deepEqual(times(105, 2), times(107, 2));
+});
+
+test("the two clock encodings of a 120+2 winner have one duration", () => {
+  const times = minute => gameStates([row(1,0,[goal(minute,true,{minuteAdded:2,period:"extra_time"})])],CLUB).minutes;
+  assert.deepEqual(times(122), times(120));
+});
+
 test("a goal without a minute leaves its match out of every count", () => {
   const states = gameStates([
     // 1-0 at minute 20: known.

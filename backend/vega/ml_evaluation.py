@@ -170,6 +170,36 @@ _RETRY_PAGE = """
     ) e
 """
 
+# A result first becomes usable when both it and its issue are known. At
+# that cutoff only the latest withdrawal applies. A later one can change
+# eligibility until a newer result supersedes this one.
+_PRIOR_EVENTS = """
+    WITH affected AS (
+        SELECT i.issue_id,i.opportunity_id,i.system_id,m.season_id,m.match_id,m.outcome_revision,
+               greatest(o.scheduled_kickoff_at,o.registered_at,i.issued_at,m.observed_at,m.recorded_at) AS first_cutoff
+        FROM unnest(%(ids)s::uuid[], %(outcomes)s::bigint[]) k(issue_id,outcome_id)
+        JOIN ml_shadow.forecast_issues i ON i.issue_id=k.issue_id
+        JOIN ml_shadow.forecast_opportunities o ON o.opportunity_id=i.opportunity_id
+        JOIN ml_shadow.match_outcomes m ON m.outcome_id=k.outcome_id
+    )
+    SELECT DISTINCT ON (a.issue_id,greatest(a.first_cutoff,e.recorded_at))
+           a.issue_id,e.event_type,e.recorded_at<=a.first_cutoff
+    FROM affected a
+    JOIN ml_shadow.forecast_opportunity_events e ON e.opportunity_id=a.opportunity_id
+      AND (e.system_id IS NULL OR e.system_id=a.system_id)
+    WHERE e.event_type=ANY(%(events)s::text[])
+      AND NOT EXISTS (
+          SELECT FROM ml_shadow.match_outcomes newer
+          WHERE newer.season_id=a.season_id AND newer.match_id=a.match_id
+            AND newer.outcome_revision>a.outcome_revision
+            AND newer.observed_at<=e.recorded_at AND newer.recorded_at<=e.recorded_at
+      )
+    ORDER BY a.issue_id,greatest(a.first_cutoff,e.recorded_at),e.recorded_at DESC,e.event_id DESC
+"""
+
+_POSTPONED = ("postponed", "superseded_schedule", "replaced_by")
+_CANCELLED = ("cancelled", "non_exact_kickoff_excluded")
+
 
 def _counts():
     return dict(all_eligible_opportunities=0, all_successful_issues=0, confirmed_xi_t60_cases=0,
@@ -178,10 +208,10 @@ def _counts():
 
 
 def _classify(row, counts, horizon):
-    if row["event_type"] in ("postponed", "superseded_schedule", "replaced_by") or row["status"] == "postponed":
+    if row["event_type"] in _POSTPONED or row["status"] == "postponed":
         counts["postponed_or_superseded_cases"] += 1
         return False, "EXCLUDED_POSTPONED_OR_REPLACED"
-    if row["event_type"] in ("cancelled", "non_exact_kickoff_excluded") or row["status"] == "cancelled":
+    if row["event_type"] in _CANCELLED or row["status"] == "cancelled":
         counts["cancelled"] += 1
         return False, "EXCLUDED_CANCELLED"
     counts["all_eligible_opportunities"] += 1
@@ -238,6 +268,49 @@ def _losses(row):
             ml_grid.brier_1x2(*result, h, a))
 
 
+def _save_page(conn, cur, pending, page, horizon):
+    """Keep the original evaluation, including when a later cutoff was settled first.
+
+    An opportunity can be withdrawn independently of its immutable result.
+    Only a proven change of eligibility can add a version for the same pair.
+    """
+    def conflicts(rows):
+        cur.executemany(_SAVE, rows)
+        if cur.rowcount == len(rows):
+            return []
+        keys = dict(ids=[r[0] for r in rows], outcomes=[r[1] for r in rows], version=rows[0][2])
+        stored = {r[:2]: r for r in conn.execute(_RETRY_PAGE, keys)}
+        return [(r, stored.get(r[:2])) for r in rows if stored.get(r[:2]) != r]
+
+    changed = conflicts(pending)
+    if not changed:
+        return
+    # This history only verifies the previously stored decision. The current
+    # report and its eligibility come exclusively from the requested cutoff.
+    events = defaultdict(lambda: {None})
+    keys = dict(ids=[r[0] for r, _ in changed], outcomes=[r[1] for r, _ in changed], events=list(_POSTPONED + _CANCELLED))
+    for issue, event, at_start in conn.execute(_PRIOR_EVENTS, keys):
+        if at_start:
+            events[issue].discard(None)
+        events[issue].add(event)
+    items = {item["issue_id"]: item for pair in page for item in pair}
+    revisions = defaultdict(list)
+    for row, prior in changed:
+        issue, outcome, version, included, reason, *losses = row
+        if prior is None:
+            raise DuplicateConflictError(f"Missing forecast evaluation for {issue}/{outcome}/{version}")
+        _, _, _, was_included, previous_reason, *previous_losses = prior
+        if previous_losses != losses or (was_included, previous_reason) not in {
+            _classify(dict(items[issue], event_type=event), _counts(), horizon)
+            for event in events[issue]
+        }:
+            raise DuplicateConflictError(f"Divergent forecast evaluation for {issue}/{outcome}/{version}")
+        revisions[reason].append((issue, outcome, f"{version}:eligibility:{reason}", included, reason, *losses))
+    for rows in revisions.values():
+        if conflicts(rows):
+            raise DuplicateConflictError(f"Divergent forecast evaluation for {rows[0][2]}")
+
+
 def settle(conn, experiment, horizon, version, as_of, systems, batch_size, *, visit_page=None):
     from psycopg.rows import dict_row
     from uuid import UUID
@@ -257,8 +330,7 @@ def settle(conn, experiment, horizon, version, as_of, systems, batch_size, *, vi
                 right = next(cur)
                 if left["opportunity_id"] != right["opportunity_id"]:
                     raise RuntimeError("Incomplete paired evaluation page")
-                if visit_page is not None:
-                    page.append((left, right))
+                page.append((left, right))
                 scores = []
                 for item in (left, right):
                     include, reason = _classify(item, counts[item["system_id"]], horizon)
@@ -293,14 +365,10 @@ def settle(conn, experiment, horizon, version, as_of, systems, batch_size, *, vi
                             summary.add(left["scheduled_kickoff_at"], diff)
                 params.update(after_target=left["target_issue_at"], after_id=left["opportunity_id"])
             end = cur.rowcount < 2 * batch_size
-            if page:
+            if visit_page is not None and page:
                 visit_page(page)
             if pending:
-                cur.executemany(_SAVE, pending)
-                if cur.rowcount != len(pending):
-                    keys = dict(ids=[r[0] for r in pending], outcomes=[r[1] for r in pending], version=version)
-                    if set(conn.execute(_RETRY_PAGE, keys)) != set(pending):
-                        raise DuplicateConflictError(f"Divergent forecast evaluation for {experiment}/{horizon}/{version}")
+                _save_page(conn, cur, pending, page, horizon)
         if end:
             break
 

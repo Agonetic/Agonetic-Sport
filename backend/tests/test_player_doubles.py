@@ -56,6 +56,34 @@ class Base(clubs.Base):
 
 
 class Proof(Base):
+    def test_only_the_affected_matches_and_the_players_earlier_season_refresh(self):
+        from vega import calculator
+
+        old = self.league("Earlier", 2021)
+        action, advanced, event, shot, untouched = matches = [
+            self.match(old, self.home, self.away, date(2021, 4, day), (1, 0), "opta") for day in range(1, 6)
+        ]
+        self.x("""INSERT INTO core.match_actions(season_id, match_id, player_id, ordinal)
+                  VALUES (2021,%s,%s,0),(2021,%s,%s,1)""", action, self.gone, action, self.gone)
+        self.x("""INSERT INTO core.player_match_advanced(season_id, match_id, team_id, player_id, minutes_played)
+                  VALUES (2021,%s,%s,%s,90)""", advanced, self.home, self.gone)
+        self.x("""INSERT INTO core.match_events(season_id, match_id, team_id, related_player_id, seq)
+                  VALUES (2021,%s,%s,%s,1)""", event, self.home, self.gone)
+        self.x("""INSERT INTO core.shots(season_id, match_id, team_id, keeper_id, shot_no)
+                  VALUES (2021,%s,%s,%s,1)""", shot, self.away, self.gone)
+        self.x("INSERT INTO ops.resource_versions(resource_kind, resource_id) SELECT 'match', unnest(%s::int[])", matches)
+        versions = """SELECT resource_id, version FROM ops.resource_versions
+                      WHERE resource_kind='match' AND resource_id=ANY(%s)"""
+        for dry, joined in ((True, 0), (False, 1), (False, 0)):
+            self.assertEqual(self.settle(dry_run=dry)["joined"], joined)
+            self.assertEqual(dict(self.x(versions, matches)), {m: 1 if dry or m == untouched else 2 for m in matches})
+        self.assertEqual(self.x("""SELECT scope_kind, player_id, team_id FROM ops.dirty_scopes
+                                   WHERE competition_season_id=%s""", old).fetchall(), [("player_season", self.stays, self.home)])
+        with self.roles() as calc:
+            calculator.process_dirty(calc)
+        self.assertEqual(self.x("""SELECT player_id,team_id,minutes FROM agg.player_season_stats
+                                   WHERE competition_season_id=%s""", old).fetchall(), [(self.stays, self.home, 90)])
+
     def test_pd1_one_number_in_one_club_and_season(self):
         done = self.settle()
         self.assertEqual((done["found"], done["joined"], done["held"], done["unsure"]), (1, 1, [], []), done)
@@ -365,6 +393,25 @@ class Undo(Base):
         from vega.panna.reconcile import unmerge_incompatible_merges
         return unmerge_incompatible_merges(self.db, since="2020-01-01", **kwargs)
 
+    def test_undo_refreshes_both_players_and_only_the_match_whose_detail_moves(self):
+        other, restored = self._disputed_redirects()
+        self.stamp(self.tie, restored)
+        changed = {("player", p) for p in (self.stays, other, restored)} | {
+            ("match", self.told), ("competition_season", self.league_),
+        }
+        untouched = {("player", self.gone), ("match", self.tie), ("competition_season", self.cup)}
+        for kind, key in changed | untouched:
+            self.x("INSERT INTO ops.resource_versions(resource_kind, resource_id) VALUES (%s, %s)", kind, key)
+        for dry, undone in ((True, 0), (False, 2), (False, 0)):
+            with self.roles():
+                self.assertEqual(self.undo(dry_run=dry)["unmerged"], undone)
+            versions = {(kind, key): version for kind, key, version in self.x(
+                "SELECT resource_kind,resource_id,version FROM ops.resource_versions WHERE resource_kind <> 'home'")}
+            self.assertEqual(versions, {pair: 1 if dry or pair in untouched else 2 for pair in changed | untouched})
+        self.assertEqual(set(self.x("""SELECT player_id, team_id, competition_season_id FROM ops.dirty_scopes
+                                      WHERE scope_kind='player_season'""")),
+                         {(p, self.home, self.league_) for p in (self.stays, restored)})
+
     def test_merge_and_undo_agree_on_supported_names_and_one_day_birth_differences(self):
         from vega.panna.reconcile import repair_duplicate_players
 
@@ -514,6 +561,84 @@ class GoalFigures(Base):
 
 
 class DatedHistory(Base):
+    def test_correcting_a_namesake_or_the_owner_keeps_the_expiry_with_its_read_date(self):
+        from vega.panna.ownership import _AbortPass1Pair, _cleanup_wrong_homonym_tm_history_tx, _merge_player_full
+
+        self.x("""INSERT INTO core.player_contracts(player_id,team_id,start_date,end_date,source,as_of) VALUES
+                  (%s,%s,'2024-01-01',NULL,'transfermarkt','2025-01-01'),
+                  (%s,%s,'2024-01-01','2029-01-01','transfermarkt','2026-01-01')""",
+               self.stays, self.home, self.gone, self.home)
+        for path in ("namesake", "owner", "withdrawn"):
+            with self.subTest(path=path), self.roles(), self.db.transaction(force_rollback=True):
+                if path == "withdrawn":
+                    self.x("UPDATE core.player_contracts SET superseded_on='2025-06-01' WHERE player_id=%s", self.stays)
+                    with self.assertRaises(_AbortPass1Pair):
+                        _cleanup_wrong_homonym_tm_history_tx(self.db, self.gone, self.stays, ["20719"], move_to_target=True)
+                    self.assertEqual(self.one("SELECT count(*) FROM core.player_contracts"), 2)
+                    continue
+                if path == "namesake":
+                    _cleanup_wrong_homonym_tm_history_tx(self.db, self.gone, self.stays, ["20719"], move_to_target=True)
+                else:
+                    _merge_player_full(self.db, self.gone, self.stays, [("core", "player_contracts", "player_id")])
+                self.assertEqual(self.x("SELECT player_id,end_date,as_of FROM core.player_contracts").fetchall(),
+                                 [(self.stays, date(2029, 1, 1), date(2026, 1, 1))])
+
+    def test_an_older_blank_does_not_replace_a_reported_contract_or_price(self):
+        for player, observed, expiry, price in (
+            (self.stays, "2025-01-01", None, None),
+            (self.gone, "2026-01-01", "2029-01-01", 136000),
+        ):
+            self.x("""INSERT INTO core.player_contracts(player_id,team_id,start_date,end_date,source,as_of)
+                      VALUES (%s,%s,'2024-01-01',%s,'transfermarkt',%s)""", player, self.home, expiry, observed)
+            self.x("""INSERT INTO core.player_market_values(player_id,valued_at,value_eur,source,as_of)
+                      VALUES (%s,'2024-01-01',%s,'transfermarkt',%s)""", player, price, observed)
+        self.x("UPDATE core.player_contracts SET agent='Sam' WHERE player_id=%s", self.stays)
+        self.x("UPDATE core.player_contracts SET source_url='https://club/terms',release_clause_eur=700000 WHERE player_id=%s",
+               self.gone)
+        for joined in (1, 0, 0):
+            self.assertEqual(self.settle()["joined"], joined)
+            self.assertEqual(self.x("""SELECT player_id, value_eur, as_of FROM core.player_market_values""").fetchall(),
+                             [(self.stays, 136000, date(2026, 1, 1))])
+            self.assertEqual(self.x("""SELECT player_id, end_date, as_of, source_url, agent, release_clause_eur
+                                       FROM core.player_contracts""").fetchall(),
+                             [(self.stays, date(2029, 1, 1), date(2026, 1, 1), "https://club/terms", "Sam", 700000)])
+
+    def test_disputed_or_withdrawn_terms_cannot_be_filled_from_another_contract(self):
+        self.x("""INSERT INTO core.player_contracts(player_id,team_id,start_date,end_date,source,as_of,source_url) VALUES
+                  (%s,%s,'2024-01-01',NULL,'transfermarkt','2025-01-01','https://club/terms'),
+                  (%s,%s,'2024-01-01','2029-01-01','transfermarkt','2026-01-01','https://club/terms')""",
+               self.stays, self.home, self.gone, self.home)
+        for change in ("source='other'", "source_url='https://club/revised'", "superseded_on='2025-06-01'",
+                       "end_date='2028-07-01'", "end_season_year=2029, end_season_competition='League'"):
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                self.x(f"UPDATE core.player_contracts SET {change} WHERE player_id=%s", self.stays)
+                rows = "SELECT * FROM core.player_contracts ORDER BY player_id"
+                before = self.x(rows).fetchall()
+                for dry in (True, False):
+                    result = self.settle(dry_run=dry)
+                    self.assertEqual((result["joined"], result["held"]), (0, [[self.gone, self.stays]]))
+                    self.assertEqual(self.x(rows).fetchall(), before)
+                    self.assertEqual(self.merged(), {})
+
+    def test_a_late_conflicting_release_clause_holds_the_whole_player_pair(self):
+        from vega.panna import reconcile
+
+        self.x("""INSERT INTO core.player_contracts(player_id,team_id,start_date,release_clause_eur,source,as_of) VALUES
+                  (%s,%s,'2024-01-01',NULL,'transfermarkt','2025-01-01'),
+                  (%s,%s,'2024-01-01',1000000,'transfermarkt','2026-01-01')""", self.stays, self.home, self.gone, self.home)
+        discover = reconcile._load_player_fks
+
+        def late_change(conn):
+            with clubs.psycopg.connect(clubs.DSN) as other:
+                other.execute("UPDATE core.player_contracts SET release_clause_eur=800000 WHERE player_id=%s", (self.stays,))
+            return discover(conn)
+
+        with patch.object(reconcile, "_load_player_fks", side_effect=late_change):
+            result = self.settle()
+        self.assertEqual((result["joined"], result["held"]), (0, [[self.gone, self.stays]]))
+        self.assertEqual(self.x("SELECT release_clause_eur FROM core.player_contracts ORDER BY 1").fetchall(),
+                         [(800000,), (1000000,)])
+
     def _history(self):
         self.key("player", "transfermarkt", self.stays, "20719")
         old, new = self.stays, self.gone

@@ -148,3 +148,50 @@ test("A5–A8 without a usable billboard, today's choice from highlights", () =>
   assert.deepEqual(ids(chooseUpcoming({ editorial, now, billboard: kicked })), ids(today));
   assert.ok(today.every((m) => !m.billboard));
 });
+
+test("favourites cannot mask the highlights fallback when no common or local match remains", () => {
+  const now = Date.parse("2026-11-24T07:00:00Z");
+  const editorial = [entry("first", "2026-11-29T07:00:00Z", 5), entry("second", "2026-11-29T19:00:00Z", 2)];
+  const matches = [match("psg", "2026-11-30T13:00:00Z", { favourites: ["t_psg"] })];
+  for (const priority of ["importance", "location"]) {
+    const options = { now, editorial, favourites: FAVOURITES, matches, priority };
+    for (const billboard of [[], [entry("past", "2026-11-24T01:00:00Z", 8, "finished")]]) {
+      const selected = chooseUpcoming({ ...options, billboard });
+      assert.deepEqual(selected, chooseUpcoming(options));
+      assert.deepEqual(ids(selected), ["first", "psg", "second"]);
+    }
+    const local = [entry("local", "2026-11-25T13:00:00Z", 1)];
+    assert.deepEqual(ids(chooseUpcoming({ ...options, billboard: [], local })), ["local", "psg"]);
+  }
+});
+
+test("a missing or cancelled common card cannot lend an old weight to a future favourite", () => {
+  const now = at("2026-11-24T07:00:00Z");
+  const other = entry("other", "2026-11-25T10:00:00Z", 2);
+  const past = entry("psg", "2026-11-24T04:00:00Z", 8, "canceled");
+  const favourite = match("psg", "2026-11-26T11:00:00Z", { favourites: ["t_psg"] });
+  for (const source of ["billboard", "editorial"]) {
+    const selected = chooseUpcoming({ now, [source]: [null, past, other], favourites: FAVOURITES, matches: [favourite] });
+    assert.deepEqual(ids(selected), ["other", "psg"]);
+    assert.equal(selected[1].weight, 0);
+  }
+});
+
+test("outside the 48-hour window a shared favourite can be the heaviest of all selected games", () => {
+  const now = Date.parse("2026-11-24T07:00:00Z");
+  for (const priority of ["importance", "location"]) {
+    for (const source of ["billboard", "editorial"]) {
+      const common = [entry("other", "2026-11-25T11:00:00Z", 2), entry("psg", "2026-11-26T11:00:00Z", 6.52)];
+      const favourite = match("psg", "2026-11-26T11:00:00Z", { favourites: ["t_psg"] });
+      const options = { now, [source]: common, favourites: FAVOURITES, priority, matches: [favourite] };
+      const selected = chooseUpcoming(options);
+      assert.deepEqual(ids(selected), ["psg", "other"]);
+      assert.equal(selected[0].weight, 6.52);
+      assert.equal(selected[0].favourite, true);
+      common[0].weight = 8;
+      assert.deepEqual(ids(chooseUpcoming(options)), ["other", "psg"]);
+      favourite.time = now + 48 * H;
+      assert.deepEqual(ids(chooseUpcoming(options)), ["psg", "other"]);
+    }
+  }
+});

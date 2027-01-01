@@ -5,7 +5,6 @@ in two ties of one day. A club plays once a day in a cup, so the one it did not 
 again (reconcile.reconcile_matches). Only in a country's cup, and only a tie that Opta alone gives: a cancelled friendly is a
 fact, and a league match not played is played later."""
 
-from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import json
 
@@ -24,19 +23,38 @@ def settled(day, now=None):
     return day is not None and day <= (now or datetime.now(timezone.utc)).date() - SETTLED
 
 
-def replaced(items):
+def check_replacements(conn, keys, seen):
+    """Count a withdrawn key once per import, excluding withdrawals already approved."""
+    seen.update(keys)
+    if len(seen) <= AT_MOST:
+        return
+    approved = conn.execute(
+        """SELECT provider_key FROM ops.identity_corrected_keys
+           WHERE entity_type='match' AND provider='opta' AND entity_id IS NULL AND provider_key=ANY(%s)""",
+        (sorted(seen),),
+    ).fetchall()
+    seen.difference_update(key for key, in approved)
+    if len(seen) > AT_MOST:
+        raise ValueError(f"Too many replaced cup ties in the fixture list ({len(seen)} > {AT_MOST})")
+
+
+def replaced(items, protected=()):
     """The Opta keys, among the fixtures of whole editions, of the ties that another one replaced."""
-    played, open_ties = defaultdict(set), []
+    played, reported, open_ties = set(), set(protected), []
     for item in items:
         if not _is_domestic_cup_comp(item["fx"]["competition"]) or not settled(item["mday"]):
             continue
-        if item["status"] in ("finished", "awarded") and None not in (item["hs"], item["as_"]):
-            for club in (item["htid"], item["atid"]):
-                played[item["ed_id"], item["mday"], club].add(frozenset((item["htid"], item["atid"])))
+        day = item["ed_id"], item["mday"]
+        clubs = frozenset((item["htid"], item["atid"]))
+        if item["status"] in ("finished", "awarded"):
+            # Any report protects this pairing. Only a complete result can displace another one.
+            reported.add((day, clubs))
+            if None not in (item["hs"], item["as_"]):
+                played.update((day, club) for club in clubs)
         elif item["status"] in NEVER_PLAYED and all(item[k] is None for k in ("hs", "as_", "hs_ht", "as_ht")):
-            open_ties.append(item)
-    return {i["opta_mid"] for i in open_ties
-            if (ties := played[i["ed_id"], i["mday"], i["htid"]] | played[i["ed_id"], i["mday"], i["atid"]]) and frozenset((i["htid"], i["atid"])) not in ties}
+            open_ties.append((item["opta_mid"], day, clubs))
+    return {key for key, day, clubs in open_ties
+            if (day, clubs) not in reported and any((day, club) in played for club in clubs)}
 
 
 def _found(conn, *, check=None):
@@ -70,6 +88,28 @@ def _found(conn, *, check=None):
     return rows
 
 
+def _registration_holds(conn, rows):
+    """Only a live registration for the draw's own current Opta key is its import receipt."""
+    if not rows:
+        return set()
+    # snapshot.remove checks all these keys again under lock, including the former aliases it deletes.
+    owners = {key: row["id"] for row in rows.values() for provider, key, _ in row["keys"] if provider == "opta"}
+    held = set()
+    for mid, provider, key, active in conn.execute(
+        """SELECT n.entity_id, n.provider, n.provider_key, n.retired_at IS NULL AND k.is_current AND NOT k.withheld
+           FROM ops.native_identity_additions n
+           LEFT JOIN ops.identity_live_keys k USING (entity_type, provider, provider_key, entity_id)
+           WHERE n.entity_type='match' AND (n.entity_id=ANY(%s) OR (n.provider='opta' AND n.provider_key=ANY(%s)))""",
+        (sorted(set(owners.values())), sorted(owners)),
+    ):
+        if provider == "opta" and active and key in rows and rows[key]["id"] == mid:
+            continue
+        held.add(mid)
+        if provider == "opta" and key in owners:
+            held.add(owners[key])
+    return held
+
+
 def settle_replaced_ties(conn, *, dry_run=False):
     """Remove them. `held`: those another source or another fact keeps, and which. More than AT_MOST: `too_many`, nothing goes."""
     if not dry_run and not conn.execute(f"SELECT pg_try_advisory_lock({_LOCK})").fetchone()[0]:
@@ -85,6 +125,9 @@ def settle_replaced_ties(conn, *, dry_run=False):
             # key that is gone (identity_guard.require_preserved).
             rows, held = snapshot.of_matches(conn, "opta", done["matches"]), {}
             if not dry_run:
+                # The same-pair veto can change on a third match. Serialize the recheck with both fixture writers.
+                for edition in sorted({row[1] for row in found}):
+                    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{edition}",))
                 conn.execute("SELECT set_config('vega.identity_correction', 'replaced-ties', true)")
                 live = set(_found(conn, check=done["matches"]))
                 eligible = {row[0] for row in found if row in live}
@@ -94,12 +137,16 @@ def settle_replaced_ties(conn, *, dry_run=False):
             other = {mid for mid, in conn.execute(
                 """SELECT DISTINCT match_id FROM ops.match_observations WHERE match_id=ANY(%s)
                    AND (provider<>'opta' OR family<>'summary')""", (done["matches"],))}
+            registered = _registration_holds(conn, rows)
             for key, row in rows.items():
                 if row["id"] in other:
                     held[key] = ("MATCH_HAS_DEPENDENTS", "another observation")
+                elif row["id"] in registered:
+                    held[key] = ("MATCH_HAS_DEPENDENTS", "ops.native_identity_additions.entity_id")
             done["removed"] = snapshot.remove(
                 conn, "opta", {key:row for key,row in rows.items() if key not in held}, (), held=held,
-                follows=(*OURS, "ops.match_observations.match_id"), own_fields=True, dry_run=dry_run)
+                follows=(*OURS, "ops.match_observations.match_id", "ops.native_identity_additions.entity_id"),
+                own_fields=True, dry_run=dry_run)
 
             done["held"] = [{"match": rows[key]["id"], "why": why[0], "by": why[1].rsplit(" is held by ", 1)[-1]} for key, why in sorted(held.items())]
             unseen = set(done["matches"]) - {m["id"] for m in rows.values()}

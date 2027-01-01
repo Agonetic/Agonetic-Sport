@@ -16,6 +16,60 @@ _TABLES = {
 }
 
 
+def contract_conflicts(cur, pairs, *, lock=False, transfermarkt_only=False):
+    """Missing terms can be filled from the same report. An exact date and a season are different claims."""
+    pairs = sorted(pairs)
+    if not pairs:
+        return {}
+    collisions = cur.execute(
+        """SELECT d.player_id, c.player_id, d.team_id, d.start_date,
+                  c.source <> d.source
+                  OR (c.source_url IS NOT NULL AND d.source_url IS NOT NULL AND c.source_url <> d.source_url)
+                  OR c.superseded_on IS DISTINCT FROM d.superseded_on
+                  OR (c.agent IS NOT NULL AND d.agent IS NOT NULL AND c.agent <> d.agent)
+                  OR (c.release_clause_eur IS NOT NULL AND d.release_clause_eur IS NOT NULL
+                      AND c.release_clause_eur <> d.release_clause_eur)
+                  OR ((c.end_date IS NOT NULL OR c.end_season_year IS NOT NULL)
+                      AND (d.end_date IS NOT NULL OR d.end_season_year IS NOT NULL)
+                      AND (c.end_date, c.end_season_year, c.end_season_competition)
+                          IS DISTINCT FROM (d.end_date, d.end_season_year, d.end_season_competition))
+           FROM unnest(%s::integer[],%s::integer[]) p(donor,keeper)
+           JOIN core.player_contracts d ON d.player_id=p.donor
+           JOIN core.player_contracts c ON c.player_id=p.keeper AND c.team_id=d.team_id AND c.start_date=d.start_date
+           WHERE NOT %s OR d.source='transfermarkt'
+           ORDER BY d.player_id,c.player_id,d.team_id,d.start_date""" + (" FOR NO KEY UPDATE OF d,c" if lock else ""),
+        (*map(list, zip(*pairs)), transfermarkt_only),
+    ).fetchall()
+    conflicts = {}
+    for donor, keeper, team, start, disputed in collisions:
+        if disputed:
+            conflicts.setdefault((donor, keeper), (team, start))
+    return conflicts
+
+
+def fill_contract_terms(cur, pairs, *, transfermarkt_only=False):
+    """Fill complementary fields only after the locked contracts have passed the source and expiry check."""
+    cur.execute(
+        """UPDATE core.player_contracts c SET
+               end_date=coalesce(c.end_date,d.end_date),
+               end_season_year=coalesce(c.end_season_year,d.end_season_year),
+               end_season_competition=coalesce(c.end_season_competition,d.end_season_competition),
+               source_url=coalesce(c.source_url,d.source_url),
+               agent=coalesce(c.agent,d.agent), release_clause_eur=coalesce(c.release_clause_eur,d.release_clause_eur),
+               as_of=greatest(c.as_of,d.as_of), updated_at=now()
+           FROM unnest(%s::integer[],%s::integer[]) p(donor,keeper)
+           JOIN core.player_contracts d ON d.player_id=p.donor
+           WHERE c.player_id=p.keeper AND c.team_id=d.team_id AND c.start_date=d.start_date AND c.source=d.source
+             AND (NOT %s OR d.source='transfermarkt')
+             AND (d.as_of > c.as_of OR (c.end_date IS NULL AND d.end_date IS NOT NULL)
+               OR (c.end_season_year IS NULL AND d.end_season_year IS NOT NULL)
+               OR (c.source_url IS NULL AND d.source_url IS NOT NULL)
+               OR (c.agent IS NULL AND d.agent IS NOT NULL)
+               OR (c.release_clause_eur IS NULL AND d.release_clause_eur IS NOT NULL))""",
+        (*map(list, zip(*pairs)), transfermarkt_only),
+    )
+
+
 def _combine(left, right):
     """as_of dates the listed facts. absent_since dates the first subsequent omission."""
     old, new = sorted((left, right), key=lambda row: row[0])

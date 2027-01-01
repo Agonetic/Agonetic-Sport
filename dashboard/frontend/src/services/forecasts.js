@@ -12,8 +12,14 @@ import {
   regulationMinute,
   timeline,
 } from "../../../shared/inplay.js";
-import { forecastPercentages, matchForecast } from "./cup-matches.js";
-import { minuteOf } from "./match-clock.js";
+import {
+  forecastPercentages,
+  matchForecast,
+  lineupForecast,
+  previewChances,
+  percentageLabel,
+} from "./cup-matches.js";
+import { clockOf, minuteOf, periodKey } from "./match-clock.js";
 import { forecastKey, winProbabilityKey } from "./match-page-reads.js";
 import {
   effectiveLiveMinute,
@@ -44,9 +50,9 @@ export function seasonProjectionResource(competitionId, season, depth = "") {
   const url = seasonProjectionUrl(competitionId, normalized);
   return [
     `season-projection:${competitionId || "none"}:${normalized || "none"}${depth && ":" + depth}`,
-    () =>
+    ({ signal } = {}) =>
       url
-        ? json(depth ? `${url}&depth=${depth}` : url).catch(none)
+        ? json(depth ? `${url}&depth=${depth}` : url, { signal }).catch(none)
         : Promise.resolve(null),
   ];
 }
@@ -78,10 +84,11 @@ export function useMatchForecast(matchId, enabled = true) {
     "matchScores",
     (depth) => [
       forecastKey(matchId, depth),
-      () =>
+      ({ signal } = {}) =>
         json(
           "/api/forecasts/match?" +
             new URLSearchParams({ match: matchId, ...(depth && { depth }) }),
+          { signal },
         ).catch(none),
     ],
     publicForecast,
@@ -93,9 +100,7 @@ export function useMatchForecast(matchId, enabled = true) {
 /** A share as the site writes it: "—" for none, "< 1 %" below one, else a whole percentage. */
 export function share(value) {
   if (!Number.isFinite(value) || value <= 0) return "—";
-  if (value < 0.005) return "< 1 %";
-  if (value > 0.995 && value < 1) return "> 99 %";
-  return `${Math.round(value * 100)} %`;
+  return `${percentageLabel(value)} %`;
 }
 
 /**
@@ -109,10 +114,11 @@ export function shareTriplet(home, draw, away, live = false) {
   }
   const total = vals[0] + vals[1] + vals[2];
   if (total <= 0) return { home: "—", draw: "—", away: "—" };
-  const norm = vals.map((v) => v / total);
-  if (!live && norm.some((p) => (p > 0 && p < 0.005) || (p > 0.995 && p < 1))) {
-    const fmt = (p) => (p === 0 ? "0 %" : share(p));
-    return { home: fmt(norm[0]), draw: fmt(norm[1]), away: fmt(norm[2]) };
+  if (!live) {
+    const [h, d, a] = previewChances({ home, draw, away }).map((p) =>
+      p === 0 ? "0 %" : share(p),
+    );
+    return { home: h, draw: d, away: a };
   }
   const pct = forecastPercentages({ home, draw, away }, live);
   return {
@@ -276,8 +282,8 @@ export function elevenTag(deviation) {
  */
 export function matchForecastReading(answer, home, away) {
   if (!answer?.forecast) return null;
-  const read = answer.lineups?.forecast;
-  if (!read || !answer.lineups.home || !answer.lineups.away)
+  const read = lineupForecast(answer);
+  if (!read)
     return {
       forecast: answer.forecast,
       lineups: false,
@@ -400,17 +406,9 @@ function liveEvents(all, homeTeam, awayTeam) {
     const isGoal = LIVE_GOALS.has(e.type);
     const isRed = e.type === "red_card" || e.type === "second_yellow";
     if (!isGoal && !isRed) continue;
-    let minute = e.minute,
-      added = e.minuteAdded || 0;
-    if (e.period === "first_half" && minute > 45) {
-      added += minute - 45;
-      minute = 45;
-    } else if (e.period === "second_half" && minute > 90) {
-      added += minute - 90;
-      minute = 90;
-    } else if (e.period === "extra_time" && minute === 90) {
-      minute = 91;
-    }
+    let minute = e.period ? clockOf(e) : e.minute;
+    const added = e.minuteAdded || e.minute_added || e.minute - minute;
+    if (periodKey(e.period) === "extratime" && minute === 90) minute = 91;
     const event = {
       minute,
       added,
@@ -570,16 +568,25 @@ export function probabilityLines(answer) {
   const points = answer?.points || [];
   if (points.length < 2) return null;
   const extra = answer.extraTime === true;
-  const running = answer.status === "in_play" && !extra;
-  const events = (answer.events || []).map((e) => ({
-    ...e,
-    minute: running ? regulationMinute(e.minute, e.added) : e.minute,
-    at: minuteOf({
-      minute: e.minute,
-      minuteAdded: e.added,
-      period: e.minute > 90 && (extra ? "extra_time" : "second_half"),
-    }),
-  }));
+  const running = answer.status === "in_play" && !extra && !answer.shootout;
+  const events = (answer.events || [])
+    .map((e) => {
+      const end = extra ? 120 : 90;
+      const added = e.added || Math.max(0, e.minute - end);
+      return {
+        ...e,
+        added,
+        minute: running
+          ? regulationMinute(e.minute, added)
+          : Math.min(e.minute, end),
+        at: minuteOf({
+          minute: e.minute,
+          minuteAdded: added,
+          period: e.minute > 90 && (extra ? "extra_time" : "second_half"),
+        }),
+      };
+    })
+    .sort((a, b) => a.minute - b.minute || a.added - b.added);
   const byMinute = new Map(points.map((p) => [p.minute, p]));
   const score = [0, 0];
   const goals = events
@@ -657,10 +664,10 @@ export function useMatchOdds(match, enabled = isUpcomingForOdds(match)) {
   );
   const resource = useResource(
     `match-odds:${matchId}:${match?.leagueId}:${match?.season}:${home}:${away}:${kickoff}`,
-    () =>
-      json(
-        "/api/forecasts/odds?" + new URLSearchParams({ match: matchId }),
-      ).catch(none),
+    ({ signal } = {}) =>
+      json("/api/forecasts/odds?" + new URLSearchParams({ match: matchId }), {
+        signal,
+      }).catch(none),
     on,
   );
   const odds = on && !resource.error ? resource.value : null;

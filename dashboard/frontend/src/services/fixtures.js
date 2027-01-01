@@ -58,27 +58,36 @@ export function fixtureWeek(day) {
   const start = shiftDay(day, -((weekday + 6) % 7));
   return { start, end: shiftDay(start, 6) };
 }
+export function fixtureKickoff(source) {
+  // A timestamp without an offset is ambiguous; retain only its known date.
+  const parsed =
+    typeof source === "string" &&
+    validDay(source.slice(0, 10)) &&
+    /T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(source)
+      ? Date.parse(source)
+      : NaN;
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+const sourceTime = (match) => match?.time_utc || match?.timeUtc;
+export const competitionKickoff = (match) => fixtureKickoff(sourceTime(match));
+
+/** The recorded day, without interpreting a missing offset as the visitor's time zone. */
+export function fixtureDay(match) {
+  if (validDay(match.date)) return match.date;
+  const source = sourceTime(match);
+  const day = typeof source === "string" && source.slice(0, 10);
+  return validDay(day) ? day : null;
+}
+
 // Kickoff and Paris day depend only on the fixture: parsed once, not on every
 // clock tick, week change or search.
 const fixtureTimes = new WeakMap();
 function fixtureTime(fixture) {
   let time = fixtureTimes.get(fixture);
   if (!time) {
-    // A timestamp without an offset is ambiguous; retain only its known date.
-    const source = fixture.time_utc || fixture.timeUtc;
-    const parsed =
-      typeof source === "string" &&
-      validDay(source.slice(0, 10)) &&
-      /T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(source)
-        ? Date.parse(source)
-        : NaN;
-    const kickoff = Number.isFinite(parsed) ? parsed : null;
-    const day =
-      kickoff !== null
-        ? parisDay(kickoff)
-        : validDay(fixture.date) || typeof source !== "string"
-          ? fixture.date
-          : source.slice(0, 10);
+    const kickoff = competitionKickoff(fixture);
+    const day = kickoff !== null ? parisDay(kickoff) : fixtureDay(fixture);
     time = { kickoff, day };
     fixtureTimes.set(fixture, time);
   }

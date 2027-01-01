@@ -548,6 +548,10 @@ export function editionView(page) {
   return "tableau";
 }
 
+// Keep a calendar-year sprint distinct from the full season starting that year.
+export const editionKey = (season) =>
+  String(season).replace(/^(\d{4})-(\d{4})$/, "$1/$2");
+
 /**
  * The editions a competition's page offers, latest first, each with the competition that holds it: the World Cup's
  * collected editions and its archive under one selector, a league and its Sprint Season or its twin too, any other
@@ -574,7 +578,7 @@ export function competitionEditions(competition, catalog = []) {
   return sisters
     .flatMap((id) => own(of(id)))
     .filter((edition) => {
-      const key = edition.season.replace("-", "/");
+      const key = editionKey(edition.season);
       return !seen.has(key) && seen.add(key);
     })
     .sort((a, b) => b.season.localeCompare(a.season));
@@ -596,7 +600,8 @@ export function editionHolder(competition, edition, catalog, day) {
     );
   const running = sprint && day >= sprint.from && (day < sprint.until || !next);
   const id = edition
-    ? editions.find((item) => item.season === edition)?.id
+    ? editions.find((item) => editionKey(item.season) === editionKey(edition))
+        ?.id
     : sprint && (competition.id === sprint.id || running)
       ? sprint.id
       : sister.league;

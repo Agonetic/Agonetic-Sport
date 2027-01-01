@@ -9,11 +9,11 @@ import math
 import random
 import sys
 import unittest
-from math import atan2, hypot
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+from xg_shots import BODIES, SITUATIONS, geometry, shot_bins
 from vega import embedding, xg
 
 
@@ -106,31 +106,9 @@ class EmbeddingEligibilityTest(unittest.TestCase):
 
 # ---------------------------------------------------------------------- B9 xG (16a)
 
-# The validation model of docs/calculs/02-metriques-attendues/05-xg-agonetic.md (audit annex B).
-DOCUMENTED = [-1.375, 1.027, -0.167, 0.155, 1.467, 0.114, -0.177, -0.706, -0.414, 0.510, 0.608, -0.478, -0.377, -1.374]
-BODIES = ("right_foot", "left_foot", "header", "other")
-SITUATIONS = ("regular_play", *xg.SITUATIONS)
+# The model in audit annex B predates log_distance. Its weight is zero for this replay.
+DOCUMENTED = [-1.375, 1.027, -0.167, 0.155, 1.467, 0.114, -0.177, -0.706, -0.414, 0.510, 0.608, -0.478, -0.377, -1.374, 0.0]
 T = {name: i for i, name in enumerate(xg.TERMS)}
-
-
-def geometry(dx, dy):
-    """Distance and angle as the SQL scores them (xg._GEOMETRY), dx the metres to the goal line."""
-    angle = max(0.0, atan2(xg.GOAL_WIDTH * max(dx, 0.01), dx * dx + dy * dy - (xg.GOAL_WIDTH / 2) ** 2))
-    return hypot(dx, dy), angle
-
-
-def bins():
-    """Shot bins from the audit model, including long shots beyond half way."""
-    out = []
-    reach = (2, 5, 8, 11, 15, 20, 26, 33, 45, 60, 75, 90)
-    for i, situation in enumerate(SITUATIONS):
-        for j, body in enumerate(BODIES):
-            for dx in reach:
-                for dy in (0, 4, 9, 15):
-                    distance, angle = geometry(dx, dy)
-                    n = 40 + 3 * ((i + j + dx + dy) % 5)
-                    out.append((situation, body, distance, angle, n, n * xg.probability(DOCUMENTED, xg.features(situation, body, distance, angle))))
-    return out
 
 
 def violations(beta, tolerance=1e-12):
@@ -139,6 +117,7 @@ def violations(beta, tolerance=1e-12):
         "distance <= 0": beta[T["distance"]] <= tolerance,
         "distance_sq <= 0": beta[T["distance_sq"]] <= tolerance,
         "header_distance <= 0": beta[T["header_distance"]] <= tolerance,
+        "log_distance <= 0": beta[T["log_distance"]] <= tolerance,
         "angle >= 0": beta[T["angle"]] >= -tolerance,
         "angle_distance = 0": abs(beta[T["angle_distance"]]) <= tolerance,
     }
@@ -162,7 +141,9 @@ def rebounds(beta):
         header = 1.0 if body == "header" else 0.0
         for angle in [k / 20 for k in range(0, 63)]:
             for d in range(0, 126):
-                slope = beta[T["distance"]] + 2 * beta[T["distance_sq"]] * d / 100 + beta[T["angle_distance"]] * angle / 10 + beta[T["header_distance"]] * header / 10
+                slope = (beta[T["distance"]] + 2 * beta[T["distance_sq"]] * d / 100
+                         + beta[T["angle_distance"]] * angle / 10 + beta[T["header_distance"]] * header / 10
+                         + beta[T["log_distance"]] / (1 + d))
                 if slope > 1e-12:
                     found.append((body, "angle", angle, d))
                     break
@@ -184,7 +165,7 @@ class ConstrainedXgTest(unittest.TestCase):
         self.assertAlmostEqual(chance(100), 0.19365, places=5)
         self.assertTrue(violations(DOCUMENTED) and rebounds(DOCUMENTED))
 
-        data = bins()
+        data = shot_bins(DOCUMENTED, long_range=True)
         found, info = xg.fit(data, diagnostics=True)
         self.assertEqual(found, xg.fit(data))
         self.assertEqual(violations(found), [])
@@ -193,6 +174,13 @@ class ConstrainedXgTest(unittest.TestCase):
         self.assertGreaterEqual(info["iterations"], 1)
         self.assertTrue(math.isfinite(info["objective"]))
         self.assertLessEqual(info["max_violation"], 1e-12)
+
+    def test_log_distance_is_checked_even_when_the_distance_term_masks_it_at_long_range(self):
+        beta = [0.0] * len(xg.TERMS)
+        beta[T["log_distance"]] = 0.1
+        beta[T["distance"]] = -0.09
+        self.assertIn("log_distance <= 0", violations(beta))
+        self.assertIn(("right_foot", "angle", 0.0, 0), rebounds(beta))
 
 
 if __name__ == "__main__":

@@ -2,8 +2,6 @@
  * Penalties; the season's record of a match (backend/api/src/match-record.mjs) carries the base's first_half,
  * second_half, extra_time, penalties. Both read the same here. */
 
-import { shotOnTarget, shotPeriod } from "./shot.js";
-
 /** The periods a shot can belong to, in the order of the match, and how the choice names them. */
 export const SHOT_PERIODS = [
   ["FirstHalf", "1re mi-temps"],
@@ -14,7 +12,43 @@ export const SHOT_PERIODS = [
   ["Penalties", "Tirs au but"],
 ];
 export const SHOOTOUT = "Penalties";
-export { shotOnTarget, shotPeriod };
+
+const saved = (s) => s.type === "AttemptSaved" || s.type === "saved";
+export const shotBlocked = (s) =>
+  s.isBlocked ||
+  s.type === "BlockedShot" ||
+  s.type === "Blocked" ||
+  (saved(s) && s.isOnTarget === false);
+
+/** Some summaries only carry the score and xG. A non-goal alone says nothing about the target. */
+export function shotOnTarget(s) {
+  if (s.isOwnGoal || shotBlocked(s)) return false;
+  if (s.isGoal) return true;
+  if (typeof s.isOnTarget === "boolean") return s.isOnTarget;
+  if (saved(s)) return true;
+  if (
+    ["Miss", "miss", "MissedShots", "MissedShot", "Post", "post"].includes(
+      s.type,
+    )
+  )
+    return false;
+  if (Number.isFinite(s.xgot) && s.xgot > 0 && s.xgot <= 1) return true;
+  return null;
+}
+
+const BASE = {
+  first_half: "FirstHalf",
+  second_half: "SecondHalf",
+  extra_time: "ExtraTime",
+  extra_first_half: "ExtraFirstHalf",
+  extra_second_half: "ExtraSecondHalf",
+  penalties: "Penalties",
+  penalty_shootout: "Penalties",
+};
+
+/** A shot's period in the family's spelling, whichever it came in; null without one. */
+export const shotPeriod = (shot) =>
+  shot?.period ? BASE[shot.period] || shot.period : null;
 
 /** The choice of periods: « Match » (every period but the shoot-out), then each period with a shot; none without periods. */
 export function shotPeriods(shots) {
@@ -30,7 +64,34 @@ export function shotsOf(shots, period) {
   );
 }
 
-const finite = (value) => typeof value === "number" && Number.isFinite(value);
+export function shotPosition(s) {
+  const frame = s.coordinateFrame ?? s.coordinate_frame;
+  if (frame && frame !== "acting_ltr") return null;
+  const length = Number(s.pitchLengthM ?? s.pitch_length_m ?? 105);
+  const width = Number(s.pitchWidthM ?? s.pitch_width_m ?? 68);
+  if (
+    !(length > 0 && width > 0) ||
+    !Number.isFinite(s.x) ||
+    !Number.isFinite(s.y) ||
+    s.x < 0 ||
+    s.x > length ||
+    s.y < 0 ||
+    s.y > width
+  )
+    return null;
+  const verified = frame === "acting_ltr";
+  return {
+    x: s.x / length,
+    y: s.y / width,
+    distance: verified ? Math.hypot(length - s.x, width / 2 - s.y) : null,
+    approximate:
+      (s.pitchLengthM == null && s.pitch_length_m == null) ||
+      (s.pitchWidthM == null && s.pitch_width_m == null),
+    verified,
+  };
+}
+
+const finite = Number.isFinite;
 
 /** Where a shot crossed the goal line, { y, z } in metres: the family's goalY / goalZ or the record's
  * goalCrossedY / goalCrossedZ (§ 63.7); null without both. */
@@ -95,7 +156,6 @@ export function shotTrajectoryPath(shot, { flip = (x, y) => [x, y] } = {}) {
     y1 = by;
     measured = true;
   } else if (finite(gy)) {
-    x1 = 105;
     y1 = gy;
     measured = true;
   }
@@ -109,19 +169,18 @@ export function shotTrajectoryPath(shot, { flip = (x, y) => [x, y] } = {}) {
   const rawSwerve = shot?.swerveSignedM ?? shot?.swerve_signed_m;
   const isDeflected = Boolean(shot?.isDeflected ?? shot?.is_deflected);
 
-  if (chord < 2.0) {
-    return {
-      kind: "line",
-      start,
-      end,
-      control: null,
-      controls: null,
-      measured,
-      curve,
-      isDeflected,
-      swerveM: 0,
-    };
-  }
+  const line = () => ({
+    kind: "line",
+    start,
+    end,
+    control: null,
+    controls: null,
+    measured,
+    curve,
+    isDeflected,
+    swerveM: 0,
+  });
+  if (chord < 2.0) return line();
 
   const nLeftX = -dy / chord;
   const nLeftY = dx / chord;
@@ -155,19 +214,7 @@ export function shotTrajectoryPath(shot, { flip = (x, y) => [x, y] } = {}) {
     swerveM = -Math.min(2.6, Math.max(0.75, chord * 0.095));
   }
 
-  if (Math.abs(swerveM) < 0.2) {
-    return {
-      kind: "line",
-      start,
-      end,
-      control: null,
-      controls: null,
-      measured,
-      curve,
-      isDeflected,
-      swerveM: 0,
-    };
-  }
+  if (Math.abs(swerveM) < 0.2) return line();
 
   // Quadratic Bézier midpoint B(0.5) = M + 0.5*(C - M); bulge = -swerveM along n_left.
   const mx = 0.5 * (x0 + x1);
@@ -201,4 +248,26 @@ export function shotTrajectorySvgD(geom, mapX = (x) => x, mapY = (y) => y) {
     return `M ${fmt(geom.start)} C ${fmt(geom.controls[0])} ${fmt(geom.controls[1])} ${fmt(geom.end)}`;
   }
   return `M ${fmt(geom.start)} L ${fmt(geom.end)}`;
+}
+
+/** Keep plotted shot coordinates within the 105 × 68 m pitch rectangle (FAILURE_MODES § 90). */
+export const onPitch = (x, y) => [
+  Math.min(105, Math.max(0, x)),
+  Math.min(68, Math.max(0, y)),
+];
+
+const situations = new Map([
+  ["regularplay", "regularPlay"],
+  ["individualplay", "individual"],
+  ["fastbreak", "fastBreak"],
+  ["fromcorner", "corner"],
+  ["setpiece", "setPiece"],
+  ["throwinsetpiece", "throwIn"],
+  ["freekick", "freeKick"],
+  ["penalty", "penalty"],
+]);
+export function shotSituation(value) {
+  return (
+    situations.get(String(value).replaceAll("_", "").toLowerCase()) ?? "other"
+  );
 }

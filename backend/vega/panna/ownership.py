@@ -42,7 +42,7 @@ from .goal_figures import figure_conflicts, move_player_figures
 from .halves import KeptHalves, Row, order_halves, seat_events
 from .identity_guard import guarded_repair, identity_approval
 from .own_goals import other_side
-from .player_history import reconcile_dated_history
+from .player_history import contract_conflicts, fill_contract_terms, reconcile_dated_history
 from .reconcile import (
     _can_delete_agg,
     _is_abbreviated_player_name,
@@ -1946,34 +1946,17 @@ def _defer_history_conflict(cur, dup_pid: int, canon_pid: int, *, dry_run: bool 
                 context=f"table={'ops' if table == 'opta_goal_figures' else 'core'}.{table}",
             )
         return True
-    # A missing expiry can be filled from the same source. A season and a date
-    # are mutually exclusive, even if the date falls within the named season.
-    collisions = cur.execute(
-        """SELECT d.team_id, d.start_date,
-                  c.source <> d.source
-                  OR (c.source_url IS NOT NULL AND d.source_url IS NOT NULL AND c.source_url <> d.source_url)
-                  OR c.superseded_on IS DISTINCT FROM d.superseded_on
-                  OR ((c.end_date IS NOT NULL OR c.end_season_year IS NOT NULL)
-                      AND (d.end_date IS NOT NULL OR d.end_season_year IS NOT NULL)
-                      AND (c.end_date, c.end_season_year, c.end_season_competition)
-                          IS DISTINCT FROM (d.end_date, d.end_season_year, d.end_season_competition))
-           FROM core.player_contracts d
-           JOIN core.player_contracts c USING (team_id, start_date)
-           WHERE d.player_id = %s AND c.player_id = %s
-           ORDER BY d.team_id, d.start_date""" + ("" if dry_run else " FOR NO KEY UPDATE OF d, c"),
-        (dup_pid, canon_pid),
-    ).fetchall()
-    for team_id, start_date, disputed in collisions:
-        if not disputed:
-            continue
-        if not dry_run:
-            record_review(
-                cur, "player", "opta", f"history_conflict:player_contracts:{canon_pid}:{dup_pid}",
-                f"player:{canon_pid}", [canon_pid, dup_pid], "CONFLICTING_HISTORY_VALUE",
-                context=f"table=core.player_contracts;team_id={team_id};start_date={start_date}",
-            )
-        return True
-    return False
+    dispute = contract_conflicts(cur, [(dup_pid, canon_pid)], lock=not dry_run).get((dup_pid, canon_pid))
+    if not dispute:
+        return False
+    if not dry_run:
+        team_id, start_date = dispute
+        record_review(
+            cur, "player", "opta", f"history_conflict:player_contracts:{canon_pid}:{dup_pid}",
+            f"player:{canon_pid}", [canon_pid, dup_pid], "CONFLICTING_HISTORY_VALUE",
+            context=f"table=core.player_contracts;team_id={team_id};start_date={start_date}",
+        )
+    return True
 
 
 def _remaining_player_fks(conn):
@@ -2034,8 +2017,11 @@ def _merge_player_full(
     pair = [(dup_pid, canon_pid)]
     if figure_conflicts(cur, pair, lock=True):
         raise _AbortPass1Pair("Conflicting goal figures after the identity check")
+    if contract_conflicts(cur, pair, lock=True):
+        raise _AbortPass1Pair("Conflicting contract terms after the identity check")
     if reconcile_dated_history(cur, pair, apply=True):
         raise _AbortPass1Pair("Conflicting dated observations after the identity check")
+    fill_contract_terms(cur, pair)
     move_player_figures(cur, pair)
 
     # 0. Record demonstrably issued native p_v* markers BEFORE rebinding provider_ids!
@@ -2510,8 +2496,13 @@ def _cleanup_wrong_homonym_tm_history_tx(
     # Authorize Transfermarkt history deletion under keep_transfermarkt_history trigger (139_transfermarkt_history.sql).
     cur.execute("SET LOCAL vega.allow_history_delete = 'on'")
     can_move = bool(move_to_target and to_pid is not None and to_pid != from_pid)
-    if can_move and reconcile_dated_history(cur, [(from_pid, to_pid)], apply=True):
-        raise _AbortPass1Pair("Conflicting dated observations on the adopted identity")
+    if can_move:
+        pair = [(from_pid, to_pid)]
+        if contract_conflicts(cur, pair, lock=True, transfermarkt_only=True):
+            raise _AbortPass1Pair("Conflicting contract terms on the adopted identity")
+        if reconcile_dated_history(cur, pair, apply=True):
+            raise _AbortPass1Pair("Conflicting dated observations on the adopted identity")
+        fill_contract_terms(cur, pair, transfermarkt_only=True)
     # 1. core.player_fact_observations (PK (source, source_player_id), UNIQUE (source, player_id))
     #    Require BOTH transfermarkt source AND exact wrong-homonym source_player_id (never touch other sources or valid TM IDs!).
     tm_list = [str(k) for k in (tm_keys or ()) if k]
@@ -2918,6 +2909,7 @@ _OPTA_PS_CARD_ONLY_COLS = frozenset({
 })
 # Opta match_actions type_code values that do NOT represent on-pitch gameplay (17=Card, 43=DeletedEvent — PN-91).
 _NON_PLAYING_OPTA_ACTION_CODES = (17, 43)
+_REVIEW_DELETED_OPTA_ACTION = 84
 _BENCH_CARD_EVENT_TYPES = ("yellow_card", "red_card", "second_yellow")
 
 
@@ -11628,9 +11620,12 @@ def _classify_pms_player_activity(
     if unres_on_pitch or any(spk not in p_keys for _, spk in ma_rows):
         return "unverified_or_conflict"
 
-    if any(tc is not None and int(tc) not in _NON_PLAYING_OPTA_ACTION_CODES for tc, _ in ma_rows):
+    # A review withdrawal alone proves neither time on the pitch nor that it
+    # is safe to remove a previously recorded appearance.
+    if any(tc is not None and int(tc) != _REVIEW_DELETED_OPTA_ACTION
+           and int(tc) not in _NON_PLAYING_OPTA_ACTION_CODES for tc, _ in ma_rows):
         return "verified_on_pitch"
-    if any(tc is None for tc, _ in ma_rows):
+    if any(tc is None or int(tc) == _REVIEW_DELETED_OPTA_ACTION for tc, _ in ma_rows):
         return "unverified_or_conflict"
 
     # P0-6: NEVER heal an unused bench sub from un-replayed shots or non-card events without verified on-pitch actions!

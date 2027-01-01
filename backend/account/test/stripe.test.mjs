@@ -43,7 +43,7 @@ async function open({ key = KEY, env = {}, id = `acc-${++person}`, email = `${id
   stripe.calls.length = 0;
   const mail = { fail: false, noTerms: false }, neon = { ok: true }, base = { isDown: false }, store = localInvoker(createStore({ pool }).handle);
   const fetch = async (url, options) => {
-    if (url.startsWith(SITE_URL)) return mail.noTerms ? new Response("no", { status: 404 }) : new Response(termsPage(new URL(url).pathname));
+    if (url.startsWith(SITE_URL)) return mail.noTerms ? new Response("no", { status: 404 }) : new Response(termsPage(new URL(url).pathname + (mail.edition ?? "")));
     if (!url.startsWith("https://api.resend.com/")) return stripe.fetch(url, options);
     if (mail.fail) return new Response("{}", { status: 500 });
     sent.push({ ...JSON.parse(options.body), key: options.headers["idempotency-key"] });
@@ -1593,6 +1593,110 @@ test("M6: the terms cannot be read: the confirmation waits for them two days, th
   assert.equal((await s.daily()).sent, 1);
   assert.ok(s.sent[0].text.includes(`${SITE_URL}/conditions-generales-de-vente`));
   assert.equal(termsLines("<html>404</html>"), null);
+});
+
+test("M5: orders predating the archive keep the first available text through a delivery retry", { skip }, async () => {
+  const s = await open();
+  await s.ask("POST", "/account/checkout", order);
+  const sub = s.stripe.pay(s.session().id);
+  delete s.held(sub).metadata.vega_edition;
+  s.mail.fail = true;
+  s.mail.edition = "available";
+  assert.equal((await s.daily()).sent, 0);
+  s.mail.fail = false;
+  s.mail.edition = "changed";
+  s.at.offset = DAY;
+  assert.equal((await s.daily()).sent, 1);
+  assert.match(s.sent[0].text, /venteavailable/);
+  assert.doesNotMatch(s.sent[0].text, /ventechanged/);
+});
+
+test("M5: delayed confirmations retain each buyer's checkout text, even when the displayed date does not change", { skip }, async () => {
+  const first = await open(), second = await open();
+  for (const [s, edition] of [[first, "original"], [second, "revised"]]) {
+    s.mail.edition = edition;
+    assert.equal((await s.ask("POST", "/account/checkout", { ...order, terms: "uk", locale: "en" })).status, 200);
+    s.stripe.pay(s.session().id, { email: s.email }); // no webhook
+    s.mail.edition = "later";
+  }
+  assert.equal((await first.ask("PUT", "/account/preferences", { v: 1, language: "fr" })).status, 200);
+  for (const [s, edition] of [[first, "original"], [second, "revised"]]) {
+    s.at.offset = DAY;
+    assert.equal((await s.daily()).sent, 1);
+    const [receipt] = s.sent;
+    for (const body of [receipt.text, receipt.html]) {
+      assert.ok(body.includes("/royaume-uni" + edition));
+      assert.doesNotMatch(body, /later/);
+      assert.match(body, /En bref/);
+    }
+    assert.match(receipt.html, s === first ? /lang="fr"/ : /lang="en"/);
+    assert.equal((await s.daily()).sent, 0);
+  }
+});
+
+test("M2, M5: a failed delivery retries with the original terms after edits and a site outage", { skip }, async () => {
+  const s = await open();
+  s.mail.fail = true;
+  s.mail.edition = "purchase";
+  await s.buy();
+  s.mail.edition = "revised";
+  assert.equal((await s.daily()).sent, 0);
+  s.at.offset = DAY;
+  s.mail.fail = false;
+  s.mail.noTerms = true;
+  assert.equal((await s.daily()).sent, 1);
+  assert.match(s.sent[0].text, /ventepurchase/);
+  assert.doesNotMatch(s.sent[0].html, /venterevised/);
+});
+
+test("M2, M6: a missing edition or store outage cannot substitute another edition", { skip }, async () => {
+  const s = await open();
+  s.mail.fail = true;
+  const sub = await s.buy();
+  s.mail.fail = false;
+  s.mail.edition = "edited";
+  s.base.isDown = true;
+  assert.equal((await s.daily()).sent, 0);
+  s.base.isDown = false;
+  s.held(sub).metadata.vega_edition = "0".repeat(64);
+  s.at.offset = DAY;
+  assert.equal((await s.daily()).sent, 0);
+  s.at.offset = 2 * DAY + 1;
+  assert.equal((await s.daily()).sent, 1);
+  assert.match(s.sent[0].text, /conditions-generales-de-vente/);
+  assert.doesNotMatch(s.sent[0].text, /1\. Objet|edited/);
+});
+
+test("M6: a previously unavailable checkout page cannot supply a new contract on retry", { skip }, async () => {
+  const s = await open();
+  s.mail.noTerms = true;
+  await s.buy();
+  s.mail.noTerms = false;
+  s.mail.edition = "edited";
+  s.at.offset = DAY;
+  assert.equal((await s.daily()).sent, 0);
+  s.at.offset = 2 * DAY + 1;
+  assert.equal((await s.daily()).sent, 1);
+  assert.doesNotMatch(s.sent[0].text, /1\. Objet|edited/);
+});
+
+test("K17: the same public terms are stored once and an updated edition is a different offer", { skip }, async () => {
+  const s = await open();
+  const page = async () => {
+    assert.equal((await s.ask("POST", "/account/checkout", order)).status, 200);
+    return s.session();
+  };
+  s.mail.edition = "first";
+  const one = await page(), same = await page();
+  s.mail.edition = "updated";
+  const another = await page();
+  assert.equal(one.metadata.vega_offer, same.metadata.vega_offer);
+  assert.notEqual(one.metadata.vega_offer, another.metadata.vega_offer);
+  const edition = (page) => page.asked.subscription_data.metadata.vega_edition;
+  assert.equal(edition(one), edition(same));
+  assert.notEqual(edition(one), edition(another));
+  const { rows } = await db.query("SELECT edition FROM account.sale_terms WHERE edition = ANY($1)", [[edition(one), edition(another)]]);
+  assert.equal(rows.length, 2);
 });
 
 test("M3: the reminders the law asks for: a year 35 days before, a month every half year, never to someone who left", () => {

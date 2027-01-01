@@ -68,6 +68,17 @@ test("the ball moves along its leg, and playing on lasts what the legs last", ()
   assert.ok(Math.abs(playOn(track, 0, track.legs[0].ms) - track.legs[1].at) < 1e-9);
 });
 
+test("the last pass has time to reach its destination before the board stops in added time", () => {
+  for (const minute of [91, 94]) {
+    const end = 90.6;
+    const last = action(4, { at: minute * 60, period: 2, x: 35, ex: 94, ey: 52 });
+    const late = ballTrack([...ACTIONS.slice(0, 4), last], [goal], end);
+    assert.ok(late.legs.at(-1).at < end);
+    assert.equal(ballAt(late, end).x, 94 * 1.05);
+    assert.equal(late.end, end);
+  }
+});
+
 test("a player stands where he last touched the ball, or where the pass to him lands", () => {
   const during = lastTouches(track, track.starts[1]);
   assert.deepEqual(during.get("c"), track.legs[track.starts[1]].to);

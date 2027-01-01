@@ -340,7 +340,14 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "351_match_action_own_goals.sql",
          "352_shot_xg_version.sql",
          "353_shot_input_version.sql",
-         "354_match_shot_scores.sql"]
+         "354_match_shot_scores.sql",
+         "355_preview_squad_links.sql",
+         "356_league_move_inputs.sql",
+         "357_signing_link_decisions.sql",
+         "358_disputed_player_facts.sql",
+         "359_match_period_scores.sql", "360_cup_current_match_key.sql",
+         "361_preview_coverage_and_groups.sql",
+         "362_market_price_receipt.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -440,6 +447,12 @@ class ChecksumPreflightTest(unittest.TestCase):
                 shutil.copyfile(path, previous / "sql" / path.name)
         migrate(previous)
         x = self.db.execute
+        # A private quote may already have replaced earlier prices. The upgrade
+        # cannot infer their dates or rewrite the last one still held.
+        held = x("""INSERT INTO core.market_odds(match_id,season_id,kickoff_at,home,draw,away,bookmakers,goals_bookmakers,
+                      fetched_at,quoted_edition_id,quoted_home_id,quoted_away_id,quoted_kickoff_at)
+                    VALUES (9609,2026,'2027-01-05 15:00Z',2,3,4,1,0,'2027-01-01 09:00Z',9601,9602,9603,'2027-01-05 15:00Z')
+                    RETURNING xmin,fetched_at""").fetchone()
         # 337 already reads the identity ledger through the archive decisions.
         # A clean database built in one pass misses the intermediate tracking sweep.
         self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
@@ -448,14 +461,29 @@ class ChecksumPreflightTest(unittest.TestCase):
             WHERE tgrelid = 'ops.reep_links'::regclass AND NOT tgisinternal ORDER BY tgname"""
         before = x(triggers).fetchall()
         self.assertEqual(len([r for r in before if r[0].startswith("vega_change_")]), 4)
+        installed = None
         for _ in range(2):
             done = run_cli(ROOT, "--online")
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            self.assertEqual(x(triggers).fetchall(), before)
+            after = x(triggers).fetchall()
+            signing = {"signing_link_held", "signing_link_removed", "signing_link_decision"}
+            self.assertEqual([r for r in after if r[0] not in signing], before)
+            self.assertCountEqual([name for name, state, body in after
+                                   if name in signing and state == "O" and "ops.mark_signing_ideas()" in body], signing)
+            if installed is not None:
+                self.assertEqual(after, installed)
+            installed = after
             self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
                 WHERE source = 'ops.reep_links' AND relation = 'api.player_profiles')""").fetchone()[0])
         self.assertIn("migrations applied=0 ", done.stdout)
         self.verify(ROOT, 0, "unknown=0 changed=0 pending=0")
+        self.assertEqual(x("SELECT xmin,fetched_at,earliest_retained_at FROM core.market_odds WHERE match_id=9609").fetchone(),
+                         (*held, None))
+        with self.db.transaction(force_rollback=True):
+            x("SET LOCAL ROLE vega_collect")
+            receipt = x("""UPDATE core.market_odds SET fetched_at=fetched_at+interval '1 day'
+                           WHERE match_id=9609 RETURNING earliest_retained_at""").fetchone()
+            self.assertEqual(receipt, (held[1],))
 
     def test_verify_cannot_be_combined_with_apply(self):
         for args in (("--online", "--verify-checksums"), ("--verify-checksums", "--online")):

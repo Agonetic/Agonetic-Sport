@@ -80,6 +80,16 @@ class Base(unittest.TestCase):
             self.key("match", provider, found)
         return found
 
+    def play(self, home, away, day, score, name=None):
+        """A finished match with an optional round stored as the collector stores it."""
+        from vega.store import round_stage
+        match = self.match(self.edition, home, away, day, score, "pitchapi")
+        if name:
+            found = self.one("""INSERT INTO core.rounds(competition_season_id, name, stage) VALUES (%s, %s, %s)
+                                ON CONFLICT (competition_season_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id""", self.edition, name, round_stage(name))
+            self.x("UPDATE core.matches SET round_id = %s WHERE id = %s", found, match)
+        return match
+
     def told(self, match, home, away, minute):
         """What a provider says of a match: elevens, goals and shots."""
         # The positive control describes the same observations on both
@@ -116,6 +126,9 @@ class Base(unittest.TestCase):
 
     def state(self):
         return [self.x(query).fetchall() for query in STATE]
+
+    def asked(self):
+        return [edition for (edition,) in self.x("SELECT competition_season_id FROM ops.dirty_scopes WHERE scope_kind = 'competition_season'").fetchall()]
 
     def table(self, edition):
         """The table the calculator makes: {club: (played, points)}."""
@@ -584,9 +597,6 @@ class PastTable(Archive):
         self.assertEqual(self.settle()["joined"], 2)
         self.x("DELETE FROM ops.dirty_scopes")
         self.assertEqual(self.table(self.edition)[self.clubs[0]], self.late[self.clubs[0]])
-
-    def asked(self):
-        return [edition for (edition,) in self.x("SELECT competition_season_id FROM ops.dirty_scopes WHERE scope_kind = 'competition_season'").fetchall()]
 
     def test_cd13_the_next_run_asks_for_a_table_left_late(self):
         self.forget()

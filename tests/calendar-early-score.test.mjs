@@ -101,6 +101,20 @@ test("K3 what needs other words stays for the page", async (t) => {
   assert.deepEqual((await opened(html, KICKOFF + 3 * HOUR, { m_a: feed() }, false)).shown, {}, "the live is off");
 });
 
+for (const source of ["live", "fixtures"]) {
+  test("an award keeps its ruling and only a complete score from " + source, (t) => {
+    for (const away of [3, null]) {
+      const regular = { status: "awarded", score_home: 0, score_away: away };
+      const live = feed({ status: "abandoned", statusReason: "awarded", score: { home: 0, away } });
+      const html = drawn(t, [fixture("m_a", source === "fixtures" ? regular : {})], KICKOFF + 3 * HOUR, { m_a: live });
+      assert.ok(html.includes(defaultI18nContext.t("calendar.awarded")));
+      assert.equal(placesOf(html).length, 0);
+      assert.equal(html.includes('<span data-side="home">0</span> – <span data-side="away">3</span>'), away === 3);
+      if (away === null) assert.doesNotMatch(html, /calendar-scoreline/);
+    }
+  });
+}
+
 test("K4 nothing is asked that cannot serve", async (t) => {
   const html = drawn(t, [fixture("m_a")]);
   assert.equal((await opened(html, KICKOFF - 60_000, {})).reads, 0, "before the kick-off");

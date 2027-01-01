@@ -32,34 +32,30 @@ class Base(clubs.Base):
         self.eight = [self.club(f"Club {i}") for i in range(8)]
 
     def play(self, day, home, away, name=None, score=(2, 1)):
-        """A finished match by the places of its clubs; `name`: its round's, stored as the collector stores it."""
-        from vega.store import round_stage
-        match = self.match(self.edition, self.eight[home], self.eight[away], day, score, "pitchapi")
-        if name:
-            found = self.one("""INSERT INTO core.rounds(competition_season_id, name, stage) VALUES (%s, %s, %s)
-                                ON CONFLICT (competition_season_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id""", self.edition, name, round_stage(name))
-            self.x("UPDATE core.matches SET round_id = %s WHERE id = %s", found, match)
-        return match
+        return super().play(self.eight[home], self.eight[away], day, score, name)
 
-    def tournament(self, start=START, places=range(8), named=None, apart=7):
+    def tournament(self, start=START, places=range(8), named=None):
         """A single round robin, a day a week: seven matches a club of the eight. Its last day. `named`: the number of its first round."""
         for n, pairs in enumerate(days(places)):
             for home, away in pairs:
-                self.play(start + timedelta(days=apart * n), home, away, named and str(named + n))
-        return start + timedelta(days=apart * n)
+                self.play(start + timedelta(days=7 * n), home, away, named and str(named + n))
+        return start + timedelta(days=7 * n)
+
+    def before_last_day(self):
+        *first, last = days(range(8))
+        for n, pairs in enumerate(first):
+            for home, away in pairs:
+                self.play(START + timedelta(days=7 * n), home, away)
+        return last
 
     def playoffs(self, day):
-        """Two semi-finals in two legs and a final: five matches of the first four clubs. The final's day."""
+        """Two semi-finals in two legs and a final, five matches of the first four clubs."""
         for after, home, away in ((5, 0, 3), (6, 1, 2), (9, 3, 0), (10, 2, 1), (21, 0, 1)):
             self.play(day + timedelta(days=after), home, away)
-        return day + timedelta(days=21)
 
     def made(self):
         self.dirty(self.edition)
         return self.played()
-
-    def asked(self):
-        return [edition for (edition,) in self.x("SELECT competition_season_id FROM ops.dirty_scopes WHERE scope_kind = 'competition_season'").fetchall()]
 
     def played(self):
         table = {club: played for club, (played, _) in self.table(self.edition).items()}
@@ -74,8 +70,11 @@ class BracketTest(unittest.TestCase):
 
         league = [(7 * n, home, away) for n, pairs in enumerate(days(range(8))) for home, away in pairs]
         games = league + [(league[-1][0] + after, home, away) for after, home, away in ties]
-        matches = [Match(i, START + timedelta(days=day), home, away, False) for i, (day, home, away) in enumerate(games)]
-        self.assertEqual(playoffs(matches), set(range(len(league), len(games))))
+        for named in (False, True):
+            with self.subTest(named=named):
+                matches = [Match(i, START + timedelta(days=day), home, away, named and i < len(league))
+                           for i, (day, home, away) in enumerate(games)]
+                self.assertEqual(playoffs(matches), set(range(len(league), len(games))))
 
     def test_po2_byes_and_ties_in_three_matches(self):
         self.assertPlayoffs(((4, 3, 4), (8, 0, 4), (9, 1, 2), (12, 4, 0), (13, 2, 1), (16, 0, 4), (17, 1, 2), (30, 0, 1)))
@@ -84,15 +83,39 @@ class BracketTest(unittest.TestCase):
         self.assertPlayoffs(((4, 2, 5), (4, 3, 4), (8, 0, 3), (9, 1, 2), (15, 3, 2), (16, 0, 1)))
 
     def test_po11_a_play_in_whose_loser_plays_again(self):
-        self.assertPlayoffs(((4, 2, 3), (5, 4, 5), (8, 3, 4), (12, 0, 3), (13, 1, 2), (20, 0, 1)))
+        play_in = ((4, 2, 3), (5, 4, 5), (8, 3, 4), (12, 0, 3), (13, 1, 2))
+        self.assertPlayoffs((*play_in, (20, 0, 1)))
+        self.assertPlayoffs((*play_in, (19, 3, 2), (20, 0, 1)))
+        self.assertPlayoffs((*play_in, (20, 0, 1), (21, 3, 2)))
+
+    def test_a_missing_fixture_elsewhere_keeps_the_extra_bracket(self):
+        from vega.playoffs import Match, playoffs
+
+        league = [(7 * n, h, a) for n, pairs in enumerate(days(range(8))) for h, a in pairs if {h, a} != {5, 6}]
+        matches = [Match(i, START + timedelta(days=d), h, a, True) for i, (d, h, a) in enumerate(league)]
+        knockouts = [(51, 0, 3), (52, 1, 2), (58, 3, 0), (59, 2, 1), (70, 0, 1)]
+        games = [Match(i, START + timedelta(days=d), h, a, False) for i, (d, h, a) in enumerate(knockouts, len(league))]
+        self.assertEqual(playoffs(matches + games), {m.id for m in games})
+
+    def test_delayed_returns_can_look_like_a_final_and_third_place(self):
+        from vega.playoffs import Match, playoffs
+
+        delayed = [(1, 2), (3, 4), (1, 3), (2, 4), (5, 6), (6, 5)]
+        for size in (6, 8):
+            clubs = range(1, size + 1)
+            omitted = delayed + ([(7, 8), (8, 7)] if size == 8 else [])
+            league = [(h, a) for h in clubs for a in clubs if h != a and (h, a) not in omitted]
+            for named in (True, False):
+                with self.subTest(size=size, named=named):
+                    games = [Match(i, START + timedelta(days=i), h, a, named and i <= len(league))
+                             for i, (h, a) in enumerate(league + omitted, 1)]
+                    self.assertEqual(playoffs(games[:len(league) + 5]), set())
+                    self.assertEqual(playoffs(games), set())
 
 
 class PastSeason(Base):
     def test_po3_between_two_tournaments(self):
-        *first, late = days(range(8))
-        for n, pairs in enumerate(first):
-            for home, away in pairs:
-                self.play(START + timedelta(days=7 * n), home, away)
+        late = self.before_last_day()
         end = START + timedelta(days=42)
         at_the_end = sorted(late, key=lambda pair: not {0, 3} & set(pair))  # clubs 0 and 3 first: their semi-final is on the others' last day
         for n, (home, away) in enumerate(at_the_end):
@@ -178,10 +201,7 @@ class PastSeason(Base):
 
     def test_po13_league_matches_the_same_days(self):
         """Two league matches of the last day beside a play-off that starts: no shape tells which is which."""
-        *first, late = days(range(8))
-        for n, pairs in enumerate(first):
-            for home, away in pairs:
-                self.play(START + timedelta(days=7 * n), home, away)
+        late = self.before_last_day()
         end = START + timedelta(days=42)
         beside, rest = late[:2], late[2:]
         for home, away in rest:
@@ -265,34 +285,31 @@ class OneMatch(Base):
         self.tournament(start=last + timedelta(days=25))
         self.assertEqual(self.made(), [14] * 8)
 
-    def test_po22_the_same_two_clubs_before_and_after_the_winter(self):
-        *first, late = days(range(8))
-        for n, pairs in enumerate(first):
+    def other_returns(self, start, already_played):
+        for n, pairs in enumerate(days(range(8), home=1)):
             for home, away in pairs:
-                self.play(START + timedelta(days=7 * n), home, away)
+                if {home, away} != already_played:
+                    self.play(START + timedelta(days=start + 7 * n), home, away)
+
+    def test_po22_the_same_two_clubs_before_and_after_the_winter(self):
+        late = self.before_last_day()
         for home, away in late[1:]:
             self.play(START + timedelta(days=42), home, away)
         home, away = late[0]
         self.play(START + timedelta(days=43), home, away)
         self.play(START + timedelta(days=113), away, home)
-        for n, pairs in enumerate(days(range(8), home=1)):
-            for one, other in pairs:
-                if {one, other} != {home, away}:
-                    self.play(START + timedelta(days=124 + 7 * n), one, other)
+        self.other_returns(124, {home, away})
         self.assertEqual(self.made(), [14] * 8)
 
     def test_po22_the_same_two_clubs_two_weeks_in_a_row(self):
         """The last match of the first half and the first of the second: the others play the next days."""
-        first, second = list(days(range(8))), list(days(range(8), home=1))
+        first = list(days(range(8)))
         for n, pairs in enumerate(first):
             for i, (home, away) in enumerate(reversed(pairs)):
                 self.play(START + timedelta(days=7 * n + (i == 3)), home, away)
         home, away = first[-1][0]
         self.play(START + timedelta(days=48), away, home)
-        for n, pairs in enumerate(second):
-            for one, other in pairs:
-                if {one, other} != {home, away}:
-                    self.play(START + timedelta(days=50 + 7 * n), one, other)
+        self.other_returns(50, {home, away})
         self.assertEqual(self.made(), [14] * 8)
 
     def test_po22_a_tie_in_two_legs_of_a_cup(self):
@@ -301,18 +318,22 @@ class OneMatch(Base):
         self.assertEqual(self.made(), [4, 4, 3, 3, 1, 1, 1, 1])
 
     def test_po23_two_semi_finals_the_third_place_and_the_final(self):
-        last = self.tournament()
-        for after, home, away in ((1, 0, 3), (2, 1, 2), (6, 3, 2), (6, 6, 7), (7, 0, 1)):
-            self.play(last + timedelta(days=after), home, away)
-        self.assertEqual(self.made(), [7] * 8)
+        for named in (None, 1):
+            with self.subTest(named=named):
+                self.x("DELETE FROM core.matches WHERE competition_season_id = %s", self.edition)
+                last = self.tournament(named=named)
+                for after, home, away in ((1, 0, 3), (2, 1, 2), (6, 3, 2), (6, 6, 7), (7, 0, 1)):
+                    self.play(last + timedelta(days=after), home, away)
+                self.assertEqual(self.made(), [7] * 8)
 
 
 class UnderWay(Base):
     def test_po7_a_season_that_is_not_over(self):
-        for since, counts in ((29, [10, 10, 9, 9, 7, 7, 7, 7]), (31, [7] * 8)):
+        today = self.one("SELECT current_date")
+        for since, counts in ((29, [10, 10, 9, 9, 7, 7, 7, 7]), (30, [7] * 8), (31, [7] * 8)):
             with self.subTest(days_since_the_last_match=since):
                 self.x("DELETE FROM core.matches WHERE competition_season_id = %s", self.edition)
-                self.playoffs(self.tournament(start=date.today() - timedelta(days=since + 21 + 42)))
+                self.playoffs(self.tournament(start=today - timedelta(days=since + 21 + 42)))
                 self.assertEqual(self.made(), counts)
 
     def test_po7_a_match_to_come(self):
@@ -334,7 +355,6 @@ class PastTable(Base):
             self.x("UPDATE agg.standings SET played = played + %s WHERE competition_season_id = %s AND team_id = %s", more, self.edition, club)
         done = self.settle()
         self.assertEqual((done["tables"], self.asked()), ([{"edition": self.edition, "league": "League One 2021/2022", "too_many": 10}], [self.edition]), done)
-        self.table(self.edition)
         self.assertEqual((self.played(), self.settle()["tables"], self.asked(), self.state()), ([7] * 8, [], [], before))
 
 
@@ -344,26 +364,30 @@ class Rescheduled(Base):
     END = {(0, 3): 105, (1, 2): 105, (0, 1): 112}
     BREAK = {(0, 1): 45, (1, 0): 49}
 
-    def season(self, moved, missing=()):
+    def season(self, moved, missing=(), *, named=False):
         calendar = sorted((moved.get((h, a), 7 * (8 * half + n)), h, a)
                           for half in (0, 1) for n, pairs in enumerate(days(range(8), home=half))
                           for h, a in pairs if (h, a) not in missing)
         self.assertEqual(len({(d, c) for d, h, a in calendar for c in (h, a)}), 2 * len(calendar))
         for day, h, a in calendar:
-            self.play(START + timedelta(days=day), h, a)
+            self.play(START + timedelta(days=day), h, a, str(day // 7 + 1) if named and (h, a) not in moved else None)
         return START + timedelta(days=calendar[-1][0])
 
     def test_calendar_dates_alone_never_exclude_league_results(self):
         for moves in (self.END, self.BREAK):
             for missing in ((), ((5, 6),)):
-                with self.subTest(moves=moves, missing=missing):
-                    self.x("DELETE FROM core.matches WHERE competition_season_id = %s", self.edition)
-                    self.season(moves, missing)
-                    self.assertEqual(self.made(), [14 - int(any(i in pair for pair in missing)) for i in range(8)])
+                for named in (False, True):
+                    with self.subTest(moves=moves, missing=missing, named=named):
+                        self.x("DELETE FROM core.matches WHERE competition_season_id = %s", self.edition)
+                        self.season(moves, missing, named=named)
+                        self.assertEqual(self.made(), [14 - int(any(i in pair for pair in missing)) for i in range(8)])
 
     def test_rescheduled_matches_still_count_before_real_extra_playoffs(self):
-        self.playoffs(self.season(self.BREAK))
-        self.assertEqual(self.made(), [14] * 8)
+        for moves, missing, named in ((self.BREAK, (), False), (self.END, ((5, 6),), True)):
+            with self.subTest(moves=moves):
+                self.x("DELETE FROM core.matches WHERE competition_season_id = %s", self.edition)
+                self.playoffs(self.season(moves, missing, named=named))
+                self.assertEqual(self.made(), [14 - int(any(i in pair for pair in missing)) for i in range(8)])
 
     def test_undercounted_completed_calendar_rebuilds_once(self):
         self.season(self.END)

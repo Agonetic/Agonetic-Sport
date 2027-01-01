@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import json
 import os
 import sys
@@ -18,10 +19,17 @@ import sys
 import psycopg
 
 from .. import calculator, forecast, models
-from .reconcile import _in_transaction, _queue_repair_editions, _run_tx_with_retry, filter_safe_rebuild_editions
+from .reconcile import (
+    UEFA_OPTA_KEYS,
+    UEFA_PITCHAPI_KEYS,
+    _UEFA_COMPETITIONS,
+    _in_transaction,
+    _qualifying_round_id,
+    _queue_repair_editions,
+    _run_tx_with_retry,
+    filter_safe_rebuild_editions,
+)
 
-
-UEFA_PITCHAPI_KEYS = ("l_0bfbkO", "l_38d9HA", "l_2WZ2tt")
 DAILY_LOCK_NAME = "vega_v2_daily_pass"
 
 _OUTFIELD_POLLUTED_PREDICATE = """
@@ -189,7 +197,6 @@ def repair_outfield_keeper_pollution(
 
     candidate_rows = 0
     candidate_matches = 0
-    updated_rows = 0
     chunks = 0
     dirty_editions: dict[int, dict[tuple[int, int], tuple[int, int]]] = {}
     per_season: dict[int, dict[str, int]] = {}
@@ -208,8 +215,7 @@ def repair_outfield_keeper_pollution(
         if not match_ids:
             continue
         candidate_matches += len(match_ids)
-        s_cand = 0
-        s_upd = 0
+        season_rows = 0
         for start in range(0, len(match_ids), chunk_matches):
             batch_mids = match_ids[start : start + chunk_matches]
             if not apply:
@@ -220,7 +226,7 @@ def repair_outfield_keeper_pollution(
                               AND {_OUTFIELD_POLLUTED_PREDICATE}""",
                         (sid, batch_mids),
                     ).fetchone()[0]
-                s_cand += int(cnt)
+                season_rows += int(cnt)
                 continue
 
             def _apply_chunk(sid_=sid, mids_=batch_mids):
@@ -262,16 +268,14 @@ def repair_outfield_keeper_pollution(
             rows_updated, scopes = _run_tx_with_retry(
                 conn, _apply_chunk, label=f"repair_outfield:{sid}:{start}",
             )
-            s_cand += rows_updated
-            s_upd += rows_updated
+            season_rows += rows_updated
             for edition, player, team, scope, revision in scopes:
                 requests = dirty_editions.setdefault(edition, {})
                 if refresh_agg:
                     requests[player, team] = (scope, revision)
             chunks += 1
-        candidate_rows += s_cand
-        updated_rows += s_upd
-        per_season[sid] = {"matches": len(match_ids), "candidate_rows": s_cand, "updated_rows": s_upd}
+        candidate_rows += season_rows
+        per_season[sid] = {"matches": len(match_ids), "candidate_rows": season_rows, "updated_rows": season_rows if apply else 0}
 
     refreshed_editions = 0
     if apply and refresh_agg and dirty_editions:
@@ -300,7 +304,7 @@ def repair_outfield_keeper_pollution(
         "apply": apply,
         "candidate_matches": candidate_matches,
         "candidate_rows": candidate_rows,
-        "updated_rows": updated_rows,
+        "updated_rows": candidate_rows if apply else 0,
         "chunks": chunks,
         "dirty_editions_queued": len(dirty_editions),
         "refreshed_editions": refreshed_editions,
@@ -338,23 +342,18 @@ def repair_uefa_qualifying_rounds(
     transactions to preserve 017_roles.sql privilege isolation and prevent AB/BA deadlocks vs store.save_matches.
     """
     season_filter = ""
-    params: list = [list(UEFA_PITCHAPI_KEYS)]
+    params: list = [list(UEFA_PITCHAPI_KEYS), list(UEFA_OPTA_KEYS)]
     if seasons is not None:
         season_filter = " AND cs.season_id = ANY(%s)"
         params.append(sorted({int(s) for s in seasons}))
 
     with conn.transaction():
         editions = conn.execute(
-            f"""SELECT cs.id, cs.season_id, p.provider_key, c.name
+            f"""SELECT cs.id, cs.season_id, p.provider, p.provider_key, c.name
                 FROM core.competition_seasons cs
                 JOIN core.competitions c ON c.id = cs.competition_id
-                JOIN core.provider_ids p
-                  ON p.entity_type = 'competition'
-                 AND p.entity_id = cs.competition_id
-                 AND p.provider = 'pitchapi'
-                 AND p.is_current
-                WHERE p.provider_key = ANY(%s)
-                  AND cs.season_id >= 2021
+                JOIN ({_UEFA_COMPETITIONS}) p ON p.entity_id = cs.competition_id
+                WHERE cs.season_id >= 2021
                   AND cs.cup_key IS NULL
                   AND cs.archive_key IS NULL
                   {season_filter}
@@ -368,7 +367,7 @@ def repair_uefa_qualifying_rounds(
     touched_seasons: set[int] = set()
     details: list[dict] = []
 
-    for cs_id, sid, pkey, cname in editions:
+    for cs_id, sid, provider, pkey, cname in editions:
         cs_i, sid_i = int(cs_id), int(sid)
         with conn.transaction():
             targets = conn.execute(
@@ -392,28 +391,17 @@ def repair_uefa_qualifying_rounds(
                 ]
                 if not locked_mids:
                     return 0
-                existing_r = conn.execute(
-                    "SELECT id FROM core.rounds WHERE competition_season_id = %s AND name = 'Qualifying' AND stage = 'qualifying'",
-                    (cs_,),
-                ).fetchone()
-                if existing_r:
-                    qual_rid = int(existing_r[0])
-                else:
-                    upserted_r = conn.execute(
-                        """INSERT INTO core.rounds(competition_season_id, name, seq, stage)
-                           VALUES (%s, 'Qualifying', 0, 'qualifying')
-                           ON CONFLICT (competition_season_id, name) DO UPDATE
-                           SET stage = 'qualifying', updated_at = now()
-                           WHERE core.rounds.stage IS DISTINCT FROM 'qualifying'
-                           RETURNING id""",
-                        (cs_,),
-                    ).fetchone()
-                    if upserted_r is None:
-                        upserted_r = conn.execute(
-                            "SELECT id FROM core.rounds WHERE competition_season_id = %s AND name = 'Qualifying'",
-                            (cs_,),
-                        ).fetchone()
-                    qual_rid = int(upserted_r[0])
+                # The selected competition key can retire between preview and the edition lock.
+                if not conn.execute(
+                    """SELECT 1 FROM core.competition_seasons cs
+                       JOIN core.provider_ids p ON p.entity_type='competition' AND p.entity_id=cs.competition_id
+                       WHERE cs.id=%s AND cs.season_id=%s AND cs.cup_key IS NULL AND cs.archive_key IS NULL
+                         AND p.provider=%s AND p.provider_key=%s AND p.is_current
+                       FOR SHARE OF cs, p""",
+                    (cs_, sid_, provider, pkey),
+                ).fetchone():
+                    return 0
+                qual_rid = _qualifying_round_id(conn, cs_)
                 n_upd = conn.execute(
                     """UPDATE core.matches
                        SET round_id = %s, revision = revision + 1, updated_at = now()
@@ -504,8 +492,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--calc-dsn", default=None, help="Calculator PostgreSQL DSN (defaults to V2_CALC_DATABASE_URL or --dsn).")
     args = parser.parse_args(argv)
 
-    run_outfield = args.outfield or not (args.outfield or args.uefa)
-    run_uefa = args.uefa or not (args.outfield or args.uefa)
     dsn = args.dsn or os.environ.get("V2_DATABASE_URL") or os.environ.get("DATABASE_URL")
     calc_dsn = args.calc_dsn or os.environ.get("V2_CALC_DATABASE_URL")
     if not dsn:
@@ -514,36 +500,20 @@ def main(argv: list[str] | None = None) -> int:
 
     out = {}
     with psycopg.connect(dsn, autocommit=True) as conn:
-        if calc_dsn and calc_dsn != dsn:
-            with psycopg.connect(calc_dsn, autocommit=True) as calc_conn:
-                if run_uefa:
-                    out["uefa"] = repair_uefa_qualifying_rounds(
-                        conn,
-                        calc_conn=calc_conn,
-                        apply=args.apply,
-                        refresh_forecasts=args.refresh_forecasts,
-                        seasons=args.seasons,
-                    )
-                if run_outfield:
-                    out["outfield"] = repair_outfield_keeper_pollution(
-                        conn,
-                        calc_conn=calc_conn,
-                        apply=args.apply,
-                        refresh_agg=args.refresh_agg,
-                        chunk_matches=args.chunk_matches,
-                        seasons=args.seasons,
-                    )
-        else:
-            if run_uefa:
+        target = psycopg.connect(calc_dsn, autocommit=True) if calc_dsn and calc_dsn != dsn else nullcontext()
+        with target as calc_conn:
+            if args.uefa or not args.outfield:
                 out["uefa"] = repair_uefa_qualifying_rounds(
                     conn,
+                    calc_conn=calc_conn,
                     apply=args.apply,
                     refresh_forecasts=args.refresh_forecasts,
                     seasons=args.seasons,
                 )
-            if run_outfield:
+            if args.outfield or not args.uefa:
                 out["outfield"] = repair_outfield_keeper_pollution(
                     conn,
+                    calc_conn=calc_conn,
                     apply=args.apply,
                     refresh_agg=args.refresh_agg,
                     chunk_matches=args.chunk_matches,

@@ -29,7 +29,12 @@ async function open(env = {}) {
   const stripe = createStripeStandIn({ clock });
   await setUpStripe({ secretKey: KEY, accountApi: "https://account.example/", fetch: stripe.fetch, say() {} });
   const broken = { store: false, writes: false, mail: false, neon: false, erased: false, refused: null, quota: null };
+  const editions = new Map();
   const answers = {
+    keepTerms: ({ edition, lines }) => {
+      if (!editions.has(edition)) editions.set(edition, lines);
+    },
+    getTerms: ({ edition }) => editions.get(edition) ?? null,
     getBilling: () => ({ hasActiveSubscription: false, hasStripeCustomer: customers.has(id) }),
     getCustomer: () => ({ customerId: customers.get(id) ?? null }),
     beginWithdrawal: ({ ids, at }) => ids.length ? { ids, at } : null,

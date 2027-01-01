@@ -1,3 +1,4 @@
+import "../../assistant-styles.js";
 // /agon/<a past conversation>
 import {
   metadataOf,

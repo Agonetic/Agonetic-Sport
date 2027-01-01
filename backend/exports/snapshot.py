@@ -67,7 +67,11 @@ def dependencies(method, engine):
     else:
         names = ["backend/exports/engine.py", "backend/vega/__init__.py", f"backend/vega/{method}.py"]
         if method != "xg":
-            names += ["backend/vega/power.py", "dashboard/shared/club-projections.json"]
+            names += [
+                "backend/vega/league_rounds.py",
+                "backend/vega/power.py",
+                "dashboard/shared/club-projections.json",
+            ]
         if method == "inplay":
             names.append("backend/vega/forecast.py")
     return {path: source(path) for path in names}

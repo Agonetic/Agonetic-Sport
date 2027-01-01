@@ -1,4 +1,5 @@
 import { isNumber, date } from "./format.js";
+import { validDay } from "./fixtures.js";
 import { metricValue, positionOf } from "./player-profile.js";
 
 /** Advanced filters of the players page. They live in the URL so a filtered
@@ -49,7 +50,13 @@ export const CONDITION_METRICS = [
 ];
 export const MAX_CONDITIONS = 3;
 const metricKeys = new Set(CONDITION_METRICS.map(([key]) => key));
-const day = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(value || "") ? value : "");
+const day = (value) =>
+  validDay(value) && !value.startsWith("0000") ? value : "";
+export function filterPeriod(start, end) {
+  const from = day(start),
+    to = day(end);
+  return from && to && from > to ? null : { from, to };
+}
 const option = (value, list) =>
   list.some(([key]) => key === value) ? value : "all";
 
@@ -79,6 +86,8 @@ export const publicFilters = (advanced) => ({
 export function parseAdvanced(params) {
   const grade = Number.parseFloat(params.get("gmin") ?? "");
   const minScore = Number.parseFloat(params.get("smin") ?? "");
+  const period =
+    filterPeriod(params.get("from"), params.get("to")) || EMPTY_ADVANCED;
   return {
     positions: (params.get("pos") || "")
       .split(",")
@@ -91,8 +100,8 @@ export function parseAdvanced(params) {
       Number.isFinite(minScore) && minScore >= 0 && minScore <= 100
         ? minScore
         : null,
-    from: day(params.get("from")),
-    to: day(params.get("to")),
+    from: period.from,
+    to: period.to,
     conditions: (params.get("stats") || "")
       .split(",")
       .map((part) => {
@@ -206,6 +215,23 @@ export function advancedTest(advanced, matches) {
   };
 }
 
+// Rows can move between renders. A shared URL may repeat a metric; if one
+// occurrence disappeared, wait for the next render before editing another.
+export function editConditions(conditions, rendered, index, change) {
+  const same = (c) => c.key === rendered[index].key;
+  const seen = rendered.filter(same),
+    current = conditions.filter(same);
+  if (
+    seen.length !== current.length ||
+    (change?.key && conditions.some((c) => c.key === change.key))
+  )
+    return conditions;
+  const target = current[seen.indexOf(rendered[index])];
+  return change
+    ? conditions.map((c) => (c === target ? { ...c, ...change } : c))
+    : conditions.filter((c) => c !== target);
+}
+
 const labelOf = (list, key) => list.find(([value]) => value === key)?.[1];
 /** Removable chips for the active filters: { key, label, clear(advanced) }. */
 export function advancedChips(advanced) {
@@ -263,7 +289,7 @@ export function advancedChips(advanced) {
       label: `${labelOf(CONDITION_METRICS, condition.key)} ≥ ${String(condition.min).replace(".", ",")}`,
       clear: (a) => ({
         ...a,
-        conditions: a.conditions.filter((_, i) => i !== index),
+        conditions: editConditions(a.conditions, advanced.conditions, index),
       }),
     }),
   );

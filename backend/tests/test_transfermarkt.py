@@ -454,8 +454,10 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(links(), identities)
 
     def test_the_reader_links_reads_and_pauses(self):
+        self.enterContext(self.db.transaction(force_rollback=True))
         api = FakeApi()
-        now = datetime.now(timezone.utc)
+        # A newly queued read must already be due at the transaction's now().
+        now = self.db.execute("SELECT now()").fetchone()[0]
         reader = tm.Reader(self.db, api, interval=0, jitter=0, sleep=lambda s: None, clock=lambda: now, log=lambda *a, **k: None)
         q = lambda sql, *a: self.db.execute(sql, a or None).fetchall()
         # The first step plans: the snapshot's five links, each with its five units (the suspensions since §59).

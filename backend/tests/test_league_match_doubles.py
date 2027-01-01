@@ -1722,6 +1722,25 @@ class TwoSources(Base):
         self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number)
                   VALUES (%s,%s,%s,%s,true,%s)""", SEASON, game, team, player, number)
 
+    def test_a_retired_prediction_does_not_override_another_reports_bench(self):
+        def match(day, **options):
+            return self.match(self.edition, self.home, self.away, date(SEASON, 12, day),
+                              round="12", score=(2, 1), **options)
+
+        report = match(2, by="opta")
+        played = match(3)
+        postponed = match(10, status="postponed")
+        player, = self.players("Bench")
+        for mid, starter in ((report, False), (postponed, True)):
+            self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+                      VALUES (%s,%s,%s,%s,%s)""", SEASON, mid, self.home, player, starter)
+        done = self.settle()
+        self.assertEqual((done["merged"], done["held"]), (2, []))
+        for mid in (report, postponed):
+            self.assertGone(mid, played)
+        self.assertEqual(self.x("SELECT match_id, player_id, is_starter FROM core.lineup_players").fetchall(),
+                         [(played, player, False)])
+
     def test_a_prediction_cannot_make_a_twelfth_starter(self):
         day = date(SEASON, 12, 3)
         probable = self.match(self.edition, self.home, self.away, day, status="not_started")
@@ -2382,6 +2401,73 @@ class MatchRepairs(Base):
                 return repair_duplicate_entities(self.db, calc_conn=calc, dry_run=dry_run, **kwargs)
             finally:
                 self.x("RESET ROLE")
+
+    def histories(self, earlier, later, *, rounds=(None, None)):
+        edition, (home, away, *_) = self.league("Reports")
+        mids = []
+        for records, label in zip((earlier, later), rounds):
+            mid = self.match(edition, home, away, date(SEASON, 10, 4), round=label)
+            mids.append(mid)
+            self.x("""INSERT INTO core.match_h2h(season_id, match_id, home_wins, draws, away_wins, total_matches)
+                      VALUES (%s,%s,2,0,0,2)""", SEASON, mid)
+            for seq, day, score in records:
+                self.x("""INSERT INTO core.match_h2h_meetings(season_id,match_id,seq,kickoff_at,home_team_id,away_team_id,
+                          home_score,away_score,finished) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                       SEASON, mid, seq, date(SEASON, 1, day), home, away, *(score or (None, None)), score is not None)
+        return mids
+
+    def history(self):
+        return self.x("""SELECT extract(day FROM kickoff_at)::int, home_score, away_score, finished
+                         FROM core.match_h2h_meetings WHERE season_id=%s ORDER BY match_id,seq""", SEASON).fetchall()
+
+    def test_a_corrected_previous_score_needs_review_before_combining_match_histories(self):
+        mids = self.histories([(0, 3, (2, 1))], [(0, 3, (3, 1))])
+        before = self.history()
+        for attempt in range(2):
+            self.assertEqual(self.repair()["pitch_dup_matches_merged"], 0)
+            self.assertEqual(self.history(), before)
+            self.assertEqual(self.x("""SELECT candidate_entity_ids FROM ops.identity_review
+                                       WHERE reason='CONFLICTING_MATCH_H2H_MEETINGS_PAYLOAD'""").fetchall(), [(mids,)])
+
+    def test_different_round_labels_do_not_bypass_the_previous_score_check(self):
+        mids = self.histories([(0, 3, (2, 1))], [(0, 3, (3, 1))], rounds=("1", "2"))
+        # When both reports have match data the correction also requires matching starters.
+        for team in self.x("SELECT home_team_id,away_team_id FROM core.matches WHERE id=%s", mids[0]).fetchone():
+            for n in range(5):
+                player = self.one("INSERT INTO core.players(name) VALUES (%s) RETURNING id", f"Player {team} {n}")
+                for mid in mids:
+                    self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+                              VALUES (%s,%s,%s,%s,true)""", SEASON, mid, team, player)
+        before = self.history()
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 0)
+        self.assertEqual(self.history(), before)
+        self.assertEqual(self.x("""SELECT count(*) FROM ops.identity_review
+                                   WHERE reason='CONFLICTING_MATCH_H2H_MEETINGS_PAYLOAD'""").fetchone()[0], 1)
+
+    def test_match_histories_merge_in_kickoff_order_even_with_a_sparse_last_sequence(self):
+        self.histories([(32767, 3, (2, 1))], [(0, 9, (1, 0)), (1, 3, (2, 1))])
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 1)
+        self.assertEqual(self.history(), [(9, 1, 0, True), (3, 2, 1, True)])
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 0)
+        self.assertEqual(self.history(), [(9, 1, 0, True), (3, 2, 1, True)])
+
+    def test_a_preview_and_its_final_score_are_one_previous_match(self):
+        self.histories([(0, 3, None)], [(0, 3, (2, 1))])
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 1)
+        self.assertEqual(self.history(), [(3, 2, 1, True)])
+
+    def test_an_unknown_completion_flag_cannot_erase_a_different_score(self):
+        mids = self.histories([(0, 3, (3, 1))], [(0, 3, (2, 1))])
+        self.x("UPDATE core.match_h2h_meetings SET finished=NULL WHERE match_id=%s AND season_id=%s", mids[0], SEASON)
+        before = self.history()
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 0)
+        self.assertEqual(self.history(), before)
+
+    def test_two_undated_wins_keep_their_multiplicity(self):
+        self.histories([(0, 3, (2, 1)), (1, 9, (2, 1))], [(0, 3, (2, 1))])
+        self.x("UPDATE core.match_h2h_meetings SET kickoff_at=NULL WHERE season_id=%s", SEASON)
+        self.assertEqual(self.repair()["pitch_dup_matches_merged"], 1)
+        self.assertEqual(self.history(), [(None, 2, 1, True)] * 2)
 
     def postponed(self, label, later="not_started"):
         edition, (home, away, *_) = self.league(label)

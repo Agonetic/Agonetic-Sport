@@ -2918,6 +2918,7 @@ _OPTA_PS_CARD_ONLY_COLS = frozenset({
 })
 # Opta match_actions type_code values that do NOT represent on-pitch gameplay (17=Card, 43=DeletedEvent — PN-91).
 _NON_PLAYING_OPTA_ACTION_CODES = (17, 43)
+_REVIEW_DELETED_OPTA_ACTION = 84
 _BENCH_CARD_EVENT_TYPES = ("yellow_card", "red_card", "second_yellow")
 
 
@@ -11628,9 +11629,12 @@ def _classify_pms_player_activity(
     if unres_on_pitch or any(spk not in p_keys for _, spk in ma_rows):
         return "unverified_or_conflict"
 
-    if any(tc is not None and int(tc) not in _NON_PLAYING_OPTA_ACTION_CODES for tc, _ in ma_rows):
+    # A review withdrawal alone proves neither time on the pitch nor that it
+    # is safe to remove a previously recorded appearance.
+    if any(tc is not None and int(tc) != _REVIEW_DELETED_OPTA_ACTION
+           and int(tc) not in _NON_PLAYING_OPTA_ACTION_CODES for tc, _ in ma_rows):
         return "verified_on_pitch"
-    if any(tc is None for tc, _ in ma_rows):
+    if any(tc is None or int(tc) == _REVIEW_DELETED_OPTA_ACTION for tc, _ in ma_rows):
         return "unverified_or_conflict"
 
     # P0-6: NEVER heal an unused bench sub from un-replayed shots or non-card events without verified on-pitch actions!

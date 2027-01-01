@@ -105,6 +105,29 @@ export default function MatchHighlights({ match, children = null }) {
 
   if (!watchUrl) return children;
 
+  const playLabel = td("match.highlights.playAria", {
+    broadcaster: active.broadcaster_name,
+  });
+  const poster = (
+    <>
+      {thumbUrl && (
+        <DirectMediaImage
+          className={styles.thumb}
+          src={thumbUrl}
+          alt={active.title}
+          width={640}
+          height={360}
+          referrerPolicy="no-referrer"
+        />
+      )}
+      <span className={styles.scrim} aria-hidden="true" />
+      <span className={styles.playButton} aria-hidden="true">
+        <PlayIcon />
+      </span>
+      {duration && <span className={styles.duration}>{duration}</span>}
+    </>
+  );
+
   return (
     <Card
       title={td("match.highlights.title")}
@@ -145,25 +168,9 @@ export default function MatchHighlights({ match, children = null }) {
               type="button"
               className={styles.poster}
               onClick={() => setPlaying(true)}
-              aria-label={td("match.highlights.playAria", {
-                broadcaster: active.broadcaster_name,
-              })}
+              aria-label={playLabel}
             >
-              {thumbUrl && (
-                <DirectMediaImage
-                  className={styles.thumb}
-                  src={thumbUrl}
-                  alt={active.title}
-                  width={640}
-                  height={360}
-                  referrerPolicy="no-referrer"
-                />
-              )}
-              <span className={styles.scrim} aria-hidden="true" />
-              <span className={styles.playButton} aria-hidden="true">
-                <PlayIcon />
-              </span>
-              {duration && <span className={styles.duration}>{duration}</span>}
+              {poster}
             </button>
           ) : (
             <a
@@ -171,25 +178,9 @@ export default function MatchHighlights({ match, children = null }) {
               href={watchUrl}
               target="_blank"
               rel="noopener noreferrer"
-              aria-label={td("match.highlights.playAria", {
-                broadcaster: active.broadcaster_name,
-              })}
+              aria-label={playLabel}
             >
-              {thumbUrl && (
-                <DirectMediaImage
-                  className={styles.thumb}
-                  src={thumbUrl}
-                  alt={active.title}
-                  width={640}
-                  height={360}
-                  referrerPolicy="no-referrer"
-                />
-              )}
-              <span className={styles.scrim} aria-hidden="true" />
-              <span className={styles.playButton} aria-hidden="true">
-                <PlayIcon />
-              </span>
-              {duration && <span className={styles.duration}>{duration}</span>}
+              {poster}
             </a>
           )}
         </div>

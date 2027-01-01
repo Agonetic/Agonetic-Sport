@@ -11,7 +11,9 @@ const FULL = { home: 0.5, draw: 0.3, away: 0.2, homeGoals: 1.6, awayGoals: 0.9, 
 
 test("F1 a match's public forecast holds its three chances, and nothing that gives the score", () => {
   const answer = { match: "m1", forecast: FULL, form: true, lineups: { home: { deviation: 0 }, away: { deviation: 1 }, forecast: { ...FULL, home: 0.6 } } };
-  const half = publicForecast(answer);
+  const half = publicForecast({ ...answer, neutral: true, rho: -0.13 });
+  assert.equal(half.neutral, true);
+  assert.ok(!("rho" in half));
   assert.deepEqual(half.forecast, { home: 0.5, draw: 0.3, away: 0.2 });
   assert.deepEqual(half.lineups.forecast, { home: 0.6, draw: 0.3, away: 0.2 });
   assert.equal(half.form, true);

@@ -57,35 +57,23 @@ export function useMatchPreviewInsights(matchId, enabled = true) {
   };
 }
 
-/** Last-6 goals vs xG clinical delta for a club (returns null delta if fewer than 4 of the 6 have xG). */
+/** Restrict both totals to matches with xG inside the latest six. */
 export function lastSixSummary(club) {
   const rows = formMatches(club, 6);
   if (rows.length < 3) return null;
-  let goals = 0;
-  let xg = 0;
-  let xgCount = 0;
-  for (const r of rows) {
-    if (isNumber(r.scoreFor)) goals += r.scoreFor;
-    if (isNumber(r.xgFor)) {
-      xg += r.xgFor;
-      xgCount += 1;
-    }
-  }
-  const hasXg = xgCount >= Math.min(4, rows.length) && xgCount >= 3;
-  // When only a subset has xG, restrict goals to the same xG-covered subset so delta is apples-to-apples.
-  let coveredGoals = goals;
-  if (hasXg && xgCount < rows.length) {
-    coveredGoals = rows.reduce(
-      (acc, r) =>
-        isNumber(r.xgFor) && isNumber(r.scoreFor) ? acc + r.scoreFor : acc,
-      0,
-    );
-  }
+  const covered = rows.filter((r) => isNumber(r.xgFor));
+  const hasXg = covered.length >= Math.min(4, rows.length);
+  const goals = (hasXg ? covered : rows).reduce(
+    (sum, r) => sum + (isNumber(r.scoreFor) ? r.scoreFor : 0),
+    0,
+  );
+  const xg = covered.reduce((sum, r) => sum + r.xgFor, 0);
   return {
     matches: rows.length,
-    goals: coveredGoals,
+    covered: covered.length,
+    goals,
     xg: hasXg ? Number(xg.toFixed(1)) : null,
-    delta: hasXg ? Number((coveredGoals - xg).toFixed(1)) : null,
+    delta: hasXg ? Number((goals - xg).toFixed(1)) : null,
   };
 }
 
@@ -143,8 +131,15 @@ export function verdictSummary(reading, homeName, awayName, clubs, absents) {
     verdictKey = f.away >= 0.62 ? "awayStrong" : "awayEdge";
   }
   const missingStars = topAbsentStars(clubs, absents, 2);
+  // A prior meeting is present in both clubs' season records.
+  const homeGames = new Set(clubs?.home?.forms?.map(({ match }) => match.id));
+  const shared = clubs?.away?.forms?.filter(
+    ({ match }) => match.id != null && homeGames.has(match.id),
+  );
   const sampleMatches =
-    (clubs?.home?.matches || 0) + (clubs?.away?.matches || 0);
+    (clubs?.home?.matches || 0) +
+    (clubs?.away?.matches || 0) -
+    (shared?.length || 0);
   return {
     confidence,
     verdictKey,
@@ -224,6 +219,7 @@ export function computeMatchupModel(matchup, dir = "home", metric = "gi") {
     laneKey: MATCHUP_LANES.find((l) => l.slots.includes(slot))?.key || "centre",
     index: i,
   }))
+    .filter((entry) => entry.value > 0)
     .sort((a, b) => b.value - a.value || a.index - b.index)
     .slice(0, 3);
 

@@ -212,6 +212,22 @@ test("the forecast's steps end on the published chances", () => {
   );
 });
 
+test("a neutral preview gives no home advantage to either form or a substitution", () => {
+  const elo = { home: 1640, away: 1590 };
+  const form = { home: 8, away: -2 };
+  const rho = -0.13;
+  const goals = rates(MODEL, elo.home + form.home, elo.away + form.away, true);
+  const published = outcomeOf(goals, rho);
+  const steps = forecastSteps({ model: MODEL, elo, form, published, rho, neutral: true });
+  assert.deepEqual(steps.map(s => s.key), ["even", "level", "form", "rest"]);
+  near(steps[1].home, outcomeOf(rates(MODEL, elo.home, elo.away, true), rho).home);
+  near(steps.at(-1).gain.home, 0);
+  const shifted = shiftRates(goals, 25, MODEL, true);
+  const direct = rates(MODEL, elo.home + form.home + 25, elo.away + form.away, true);
+  near(shifted[0], direct[0]);
+  near(shifted[1], direct[1]);
+});
+
 // a leads b by one point with c far behind. b receives a, then each plays c.
 const side = (id) => ({ id: "t_" + id, name: id });
 const done = (id, h, a, sh, sa) => ({

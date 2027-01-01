@@ -8,19 +8,20 @@ import { isCoreStat } from "../../../shared/core-stats.js";
 const chances = ({ home, draw, away }) => ({ home, draw, away });
 
 /** A match's forecast: its three chances. */
-export const publicForecast = (answer) =>
-  answer?.forecast
-    ? {
-        ...answer,
-        forecast: chances(answer.forecast),
-        ...(answer.lineups?.forecast && {
-          lineups: {
-            ...answer.lineups,
-            forecast: chances(answer.lineups.forecast),
-          },
-        }),
-      }
-    : answer;
+export function publicForecast(answer) {
+  if (!answer?.forecast) return answer;
+  const { rho: _, ...open } = answer;
+  return {
+    ...open,
+    forecast: chances(answer.forecast),
+    ...(answer.lineups?.forecast && {
+      lineups: {
+        ...answer.lineups,
+        forecast: chances(answer.lineups.forecast),
+      },
+    }),
+  };
+}
 
 /** What is known before a match (/api/matches/{id}/preview) without its styles: the reserved parts the API names. */
 export const publicInsights = (insights) => {

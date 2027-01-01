@@ -919,10 +919,10 @@ function FormCard({ match, clubs, congestion = [] }) {
                   <span
                     className={s.clinicalBadge}
                     data-tone={last6.delta >= 0 ? "good" : "bad"}
-                    title={td("match.preview.last6Tooltip")}
+                    title={td("match.preview.last6Tooltip", last6)}
                   >
                     {td("match.preview.last6Short", {
-                      goals: last6.goals,
+                      ...last6,
                       xg: number(last6.xg, 1),
                     })}{" "}
                     <b>

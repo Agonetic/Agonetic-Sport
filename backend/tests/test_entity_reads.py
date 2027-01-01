@@ -160,6 +160,29 @@ class EntityReads(unittest.TestCase):
         rows = self.fetched("SELECT * FROM api.nation_players(101)", "player_match_stats")
         self.assertLess(rows, self.fetched("SELECT * FROM was.nation_players(101)", "player_match_stats"))
 
+    def test_squad_alias_looks_only_in_the_season_and_match_it_played(self):
+        from test_classements_plans import body, explain, nodes
+
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""
+                INSERT INTO core.teams(id, name, is_national, merged_into)
+                  VALUES (105, 'Current', true, NULL), (106, 'Former', true, 105);
+                INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, match_date)
+                  VALUES (200001, 2003, 2026, 'pitchapi', 'finished', 101, 106, '2026-10-01');
+                INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played)
+                  VALUES (2026, 200001, 106, 1, 80);
+            """)
+            self.assertEqual(self.db.execute("SELECT player_key, matches, minutes FROM api.nation_squad(105)").fetchall(),
+                             [(1, 1, 80)])
+            # EXPLAIN of the function itself hides the scans inside it.
+            sql = body(self.db, "api.nation_squad(integer)").replace("team_key", "105")
+            plan = explain(self.db, sql, (), analyze=True)
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            scans = [n for n in nodes(plan) if n["Actual Loops"] and n.get("Relation Name", "").startswith("player_match_stats")]
+            self.assertEqual({n["Relation Name"] for n in scans}, {"player_match_stats_s2026"})
+            self.assertLessEqual(sum(n["Actual Loops"] * (n["Actual Rows"] + n.get("Rows Removed by Filter", 0))
+                                     for n in scans), 4)
+
     def test_e5_two_clubs_at_the_same_time(self):
         """Two matches without a kick-off nor a day: the last recorded, always."""
         with self.db.transaction():

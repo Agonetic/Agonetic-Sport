@@ -20,11 +20,13 @@ const reply = (route, json, status = 200) =>
   route.fulfill({ json, status, headers });
 const failed = [];
 try {
-  for (const [status, pens, expected, minutes] of [
+  for (const [status, pens, expected, minutes, card] of [
     ["finished", [3, 4], "3–4", 90],
     ["finished", [4, 3], "4–3", 90],
     ["finished", null, "prolongation", 120],
     ["finished", null, "", 90],
+    ["finished", null, "prolongation", 120, "recorded"],
+    ["finished", null, "", 90, "cancelled"],
     ["in_play", undefined, "4–3", 120],
   ]) {
     const page = await browser.newPage({
@@ -49,7 +51,8 @@ try {
       stats: [],
       coverage: {},
       summaryVersion: 1,
-      extraTime: status === "finished" ? minutes === 120 : undefined,
+      regulation: status === "finished" ? [1, 1] : undefined,
+      extraTime: status === "finished" ? !card && minutes === 120 : undefined,
       penalties: pens,
     };
     const live = {
@@ -99,6 +102,22 @@ try {
         },
       ],
     };
+    // Regulation and final scores alone cannot rule out a scoreless extra
+    // period. Its cards can arrive before the published list of events.
+    if (card) {
+      live.revision++;
+      live.events.splice(2, 0, {
+        seq: 3,
+        revision: 3,
+        type: "yellow_card",
+        playerName: "Masson",
+        minute: 101,
+        teamId: away.id,
+        period: "extra_time",
+        cancelled: card === "cancelled",
+      });
+      live.events[3].seq = live.events[3].revision = 4;
+    }
     await page.route("**/api/matches/" + id + "/*", (route) =>
       new URL(route.request().url()).pathname.endsWith("/summary")
         ? reply(route, { data: { state: "ready", match: summary } })

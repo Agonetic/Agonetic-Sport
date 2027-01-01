@@ -412,6 +412,12 @@ export const privacy = {
                   "AWS",
                   "Jusqu'à la suppression du compte",
                 ],
+                [
+                  "Nombre de joueurs, clubs et matchs différents reçus par jour, compté sans noter lesquels",
+                  "Empêcher la copie automatique de nos données",
+                  "AWS",
+                  "Jusqu'à la première utilisation du mois suivant ou la suppression du compte",
+                ],
               ),
             ]}
           />
@@ -421,7 +427,8 @@ export const privacy = {
               autre application, c'est elle qui interroge le site, avec votre
               accord ou avec votre clé. Agonetic Sport reçoit ce qu'elle cherche
               (un joueur, un club, un match), jamais votre conversation, et n'en
-              garde que le nombre d'appels. Ce que vous écrivez à cette
+              garde que le nombre d'appels et le nombre de joueurs, de clubs et
+              de matchs différents reçus. Ce que vous écrivez à cette
               application relève de ses propres règles.
             </p>
           )}

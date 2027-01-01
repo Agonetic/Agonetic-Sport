@@ -1,0 +1,274 @@
+// PLAYWRIGHT_CORE=… node tests/e2e/match-board-team-xg.e2e.mjs ORIGIN OUTPUT
+// Follow the real replay through added time. Its team total is independent
+// of the shots. No own goal or deciding kick contributes to their sum.
+import assert from "node:assert/strict";
+import { onScreens } from "./support/analysis-page.mjs";
+
+const [, , root, out] = process.argv;
+const headers = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-headers": "*",
+};
+const home = { id: "t_41iFW3", name: "Domicile", score: 2, xg: 0.5 };
+const away = { id: "t_0tnX1I", name: "Extérieur", score: 2, xg: 0.31 };
+const periods = [
+  ["FirstHalf", 15, home, "Perrin", 0.18, 0.11],
+  ["SecondHalf", 46, home, "Robert", null, null],
+  ["SecondHalf", 59, away, "Boyer", 0.35, 0.45],
+  ["ExtraTime", 120, home, "Dupont", 0.44, 0.23],
+  ["Penalties", 120, home, "Lacroix", 0.79, 0.79],
+].map(([period, minute, team, name, xg, vega], i) => ({
+  period,
+  shots: [
+    {
+      id: i + 1,
+      team_id: team.id,
+      player: { id: "p_" + name, name },
+      minute,
+      minute_added: i === 3 ? 2 : null,
+      is_goal: true,
+      event_type: i === 1 ? "OwnGoal" : "Goal",
+      is_own_goal: i === 1,
+      expected_goals: xg,
+      expected_goals_vega: vega,
+    },
+  ],
+}));
+const team = ["0,50", "0,31"];
+const raw = ["0,62", "0,35"];
+const alternate = ["0,34", "0,45"];
+const missing = ["–", "–"];
+const cases = [
+  ["team", team, raw],
+  ["threshold", ["0,60", "0,37"], raw],
+  ["unreliable", raw, raw],
+  ["fallback", team, alternate],
+  ["oneTeam", alternate, alternate],
+  ["unmeasured", team, missing],
+  ["countMismatch", team, missing],
+  ["noNumbers", missing, missing],
+];
+// A chance replay requires all attempts and excludes matches with own goals.
+// This variant of the same feed also supplies the actions used by the threat view.
+async function analysis(page, open, scenario, parts, topic) {
+  const match = parts.summary.match;
+  const id = match.id;
+  match.away.score = 1;
+  const shots = parts.shots.periods.filter(
+    (p) => p.period !== "Penalties" && !p.shots[0].is_own_goal,
+  );
+  shots[2].period = "ExtraSecondHalf";
+  parts.shots.periods = shots;
+  parts.stats = {
+    periods: [
+      {
+        period: "All",
+        groups: [{ items: [{ key: "total_shots", home: "2", away: "1" }] }],
+      },
+    ],
+  };
+  parts["advanced/actions"] = {
+    actions: shots.map(({ shots: [shot] }, i) => ({
+      id: String(shot.id),
+      kind: "shot",
+      side: i === 1 ? "away" : "home",
+      seq: i,
+      chain: i,
+      period: [1, 2, 4][i],
+      at: (shot.minute + (shot.minute_added || 0)) * 60,
+      player: shot.player.id,
+      name: shot.player.name,
+      goal: true,
+      x: 90,
+      y: 50,
+    })),
+    markers: [],
+    surface: Array.from({ length: 96 }, (_, i) => (i % 12) / 100),
+  };
+  if (
+    topic === "chances" &&
+    ["team", "threshold", "fallback"].includes(scenario)
+  ) {
+    await open("/matchs/#chances", { id, view: "analyses", layer: "raw" });
+    const profile = page.locator(".ma-profile");
+    await profile.waitFor({ timeout: 4500 });
+    const sums = profile.locator('[data-stat="sum"]');
+    assert.deepEqual(
+      await profile.locator('[data-stat="xg"] b').allTextContents(),
+      scenario === "threshold" ? ["0,60", "0,37"] : team,
+    );
+    assert.equal(await sums.count(), scenario === "threshold" ? 0 : 1);
+    if (scenario === "fallback")
+      assert.match(await sums.innerText(), /xG Agonetic/);
+  }
+  if (
+    topic === "threat" &&
+    ["team", "oneTeam", "unmeasured", "fallback", "noNumbers"].includes(
+      scenario,
+    )
+  ) {
+    const first = scenario === "fallback";
+    await open("/matchs/#threat", {
+      id,
+      view: "analyses",
+      ...(first ? { period: "first" } : {}),
+    });
+    const block = page.locator("#threat-goal");
+    await block.waitFor({ timeout: 4500 });
+    const row = block
+      .locator(".an-ratio")
+      .filter({ has: page.locator("em", { hasText: /^xG/ }) });
+    if (scenario === "noNumbers") {
+      assert.equal(await row.count(), 0);
+      return;
+    }
+    const model = first || scenario === "oneTeam";
+    assert.equal(await row.count(), 1, await block.innerText());
+    assert.equal(
+      await row.locator("em").innerText(),
+      model ? "xG Agonetic" : "xG",
+    );
+    assert.deepEqual(
+      await row.locator("b").allTextContents(),
+      first ? ["0,11", "0,00"] : model ? alternate : team,
+    );
+  }
+}
+
+const failures = [];
+await onScreens(root, out, async ({ page, open, name }) => {
+  const unavailable = (r) => r.fulfill({ status: 404, headers, json: {} });
+  await page.route("**/api/rankings/match*", unavailable);
+  await page.route("**/api/forecasts/live*", unavailable);
+  for (const [i, [scenario, final, sum]] of cases.entries()) {
+    const id = "m_v" + (9201600 + i);
+    const model = sum === alternate ? "xG Agonetic" : "xG";
+    const clock = new Date(Date.now() - 3 * 3600000);
+    const match = {
+      id,
+      status: "finished",
+      timeUtc: clock.toISOString(),
+      date: clock.toISOString().slice(0, 10),
+      season: String(clock.getUTCFullYear()),
+      leagueId: "l_4fFAUG",
+      league: "Coupe",
+      summaryVersion: 1,
+      home: { ...home },
+      away: { ...away },
+      coverage: { shots: true, teamStatsReliable: scenario !== "unreliable" },
+      shots: [],
+      stats: [],
+    };
+    const source = structuredClone(periods);
+    if (scenario === "countMismatch") match.home.shots = 3;
+    else {
+      if (sum !== raw) source[0].shots[0].expected_goals = null;
+      if (sum === missing) source[2].shots[0].expected_goals_vega = null;
+    }
+    if (scenario === "oneTeam" || scenario === "noNumbers")
+      match.away.xg = null;
+    if (scenario === "threshold") {
+      match.home.xg = 0.6;
+      match.away.xg = 0.37;
+    }
+    const parts = {
+      summary: { state: "ready", match },
+      shots: { match_id: id, periods: source },
+    };
+    const prefix = "/api/matches/" + id + "/";
+    await page.route("**" + prefix + "**", (r) => {
+      const path = new URL(r.request().url()).pathname;
+      const data = path.startsWith(prefix) && parts[path.slice(prefix.length)];
+      return r.fulfill({
+        status: data ? 200 : 404,
+        headers,
+        json: data ? { data } : {},
+      });
+    });
+    try {
+      await open("/matchs/", { id, view: "board" });
+      const slider = page.getByRole("slider", { name: "Minute" });
+      await slider.waitFor({ timeout: 8000 });
+      const tile = page
+        .locator("section")
+        .filter({ has: page.getByRole("heading", { name: /^xG/ }) })
+        .last();
+      const row = page
+        .locator("li")
+        .filter({ has: page.locator("span").filter({ hasText: /^xG/ }) })
+        .last();
+      const check = async (expected, label) => {
+        assert.deepEqual(
+          await tile.locator("span[data-side] b").allTextContents(),
+          expected,
+        );
+        assert.deepEqual(await row.locator("b").allTextContents(), expected);
+        assert.equal(
+          await tile.locator("h3").textContent({ timeout: 2000 }),
+          label,
+        );
+        assert.equal(
+          await row.locator("span").textContent({ timeout: 2000 }),
+          label,
+        );
+      };
+      assert.ok(Number(await slider.getAttribute("max")) > 120);
+      const fullLabel = final === sum ? model : "xG";
+      await check(final, fullLabel);
+      const apart = scenario === "team" || scenario === "fallback";
+      const text = await tile.innerText();
+      assert.equal(text.includes("Somme des tirs"), apart);
+      if (apart) for (const n of sum) assert.ok(text.includes(n), text);
+      if (model !== "xG") {
+        assert.ok(text.includes(model), text);
+        assert.equal(
+          await page
+            .locator("dt")
+            .filter({ hasText: /^xG Agonetic$/ })
+            .count(),
+          1,
+        );
+      }
+      assert.equal(await tile.locator("svg").count(), sum === missing ? 0 : 1);
+      if (scenario === "fallback")
+        await tile.screenshot({
+          path: out + "/" + name + "-end.png",
+          animations: "disabled",
+        });
+      // Selecting the last shot is still a point in the match.
+      await page
+        .locator("li button")
+        .filter({ hasText: "Dupont" })
+        .last()
+        .click({ timeout: 3000 });
+      assert.ok(
+        Number(await slider.inputValue()) <
+          Number(await slider.getAttribute("max")),
+      );
+      await check(sum, model);
+      assert.doesNotMatch(await tile.innerText(), /Somme des tirs/);
+      await page
+        .locator("li button")
+        .filter({ hasText: "Perrin" })
+        .last()
+        .click({ timeout: 3000 });
+      await check(
+        sum === missing ? missing : [sum === raw ? "0,18" : "0,11", "0,00"],
+        model,
+      );
+      await slider.press("Home");
+      await check(sum === missing ? missing : ["0,00", "0,00"], model);
+      await slider.press("End");
+      await check(final, fullLabel);
+    } catch (error) {
+      failures.push([name, scenario, error.message.slice(0, 320)]);
+    }
+    for (const topic of ["chances", "threat"])
+      try {
+        await analysis(page, open, scenario, parts, topic);
+      } catch (error) {
+        failures.push([name, scenario, topic, error.message.slice(0, 320)]);
+      }
+  }
+});
+assert.deepEqual(failures, []);

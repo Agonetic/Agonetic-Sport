@@ -252,12 +252,18 @@ function Pairs({ rows, refName, candName }) {
 function ComponentDetail({ part, reference, candidate }) {
   const { t, td, locale } = useI18n();
   const fmt = (value, digits = 0, unit = "") =>
-    value == null
-      ? "—"
-      : formatLocalizedNumber(value, digits, locale, { unit: unit.trim() });
+    formatLocalizedNumber(value, digits, locale, { unit });
   const r = reference.context || {},
     c = candidate.context || {};
-  const names = [reference.name, candidate.name];
+  const score = (label, key) => [label, r[key], c[key], fmt];
+  const per90 = (label, key, digits = 1, unit = "", floor = 1) => [
+    label,
+    r[key],
+    c[key],
+    (v) => fmt(v, digits, unit),
+    Math.max(floor, r[key] ?? 0, c[key] ?? 0) * 1.15,
+  ];
+  let rows;
   if (part === "role") {
     const max =
       Math.max(
@@ -267,127 +273,59 @@ function ComponentDetail({ part, reference, candidate }) {
           c.shares?.[k] ?? 0,
         ]),
       ) * 1.15;
-    return (
-      <Pairs
-        refName={names[0]}
-        candName={names[1]}
-        rows={SHARE_SPECS.map(([k, ns, msgKey]) => [
-          ns === "t" ? t(msgKey) : td(msgKey),
-          r.shares?.[k],
-          c.shares?.[k],
-          (v) => fmt(v == null ? null : v * 100, 1, "%"),
-          max,
-        ])}
-      />
-    );
+    rows = SHARE_SPECS.map(([k, ns, msgKey]) => [
+      ns === "t" ? t(msgKey) : td(msgKey),
+      r.shares?.[k],
+      c.shares?.[k],
+      (v) => fmt(v == null ? null : v * 100, 1, "%"),
+      max,
+    ]);
+  } else if (part === "style") {
+    rows = STYLE_KEYS.map(([k, fallback]) => [
+      k === "possession"
+        ? t("home.statPossession")
+        : localizeClubMetricShortLabel(k, td, fallback),
+      r.style?.[k],
+      c.style?.[k],
+      fmt,
+    ]);
+  } else if (part === "defense") {
+    rows = [
+      per90(td("player.repl.defActions90"), "defensiveP90"),
+      score(td("player.stats.colPosPct"), "defensive"),
+    ];
+  } else if (part === "effort") {
+    rows = [
+      [
+        td("player.chart.distPer90"),
+        r.distanceP90,
+        c.distanceP90,
+        (v) => fmt(v == null ? null : v / 1000, 1, "km"),
+        13000,
+      ],
+      per90(td("player.repl.fastRun90"), "runningP90", 0, "m"),
+      per90(td("player.repl.sprints90"), "sprintsP90"),
+      score(td("player.stats.colPosPct"), "effort"),
+    ];
+  } else if (part === "discipline") {
+    rows = [
+      per90(td("player.repl.fouls90"), "foulsP90"),
+      per90(td("player.repl.cards90"), "cardPointsP90", 2, "", 0.1),
+      score(td("player.repl.disciplineScore"), "discipline"),
+    ];
+  } else {
+    rows = AXES.map(([k]) => [
+      td(`player.repl.axis.${k}`),
+      reference.axes?.[k],
+      candidate.axes?.[k],
+      fmt,
+    ]);
   }
-  if (part === "style")
-    return (
-      <Pairs
-        refName={r.team?.name || names[0]}
-        candName={c.team?.name || names[1]}
-        rows={STYLE_KEYS.map(([k, fallback]) => [
-          k === "possession"
-            ? t("home.statPossession")
-            : localizeClubMetricShortLabel(k, td, fallback),
-          r.style?.[k],
-          c.style?.[k],
-          (v) => fmt(v),
-        ])}
-      />
-    );
-  if (part === "defense")
-    return (
-      <Pairs
-        refName={names[0]}
-        candName={names[1]}
-        rows={[
-          [
-            td("player.repl.defActions90"),
-            r.defensiveP90,
-            c.defensiveP90,
-            (v) => fmt(v, 1),
-            Math.max(1, r.defensiveP90 ?? 0, c.defensiveP90 ?? 0) * 1.15,
-          ],
-          [
-            td("player.stats.colPosPct"),
-            r.defensive,
-            c.defensive,
-            (v) => fmt(v),
-          ],
-        ]}
-      />
-    );
-  if (part === "effort")
-    return (
-      <Pairs
-        refName={names[0]}
-        candName={names[1]}
-        rows={[
-          [
-            td("player.chart.distPer90"),
-            r.distanceP90,
-            c.distanceP90,
-            (v) => fmt(v == null ? null : v / 1000, 1, "km"),
-            13000,
-          ],
-          [
-            td("player.repl.fastRun90"),
-            r.runningP90,
-            c.runningP90,
-            (v) => fmt(v, 0, "m"),
-            Math.max(1, r.runningP90 ?? 0, c.runningP90 ?? 0) * 1.15,
-          ],
-          [
-            td("player.repl.sprints90"),
-            r.sprintsP90,
-            c.sprintsP90,
-            (v) => fmt(v, 1),
-            Math.max(1, r.sprintsP90 ?? 0, c.sprintsP90 ?? 0) * 1.15,
-          ],
-          [td("player.stats.colPosPct"), r.effort, c.effort, (v) => fmt(v)],
-        ]}
-      />
-    );
-  if (part === "discipline")
-    return (
-      <Pairs
-        refName={names[0]}
-        candName={names[1]}
-        rows={[
-          [
-            td("player.repl.fouls90"),
-            r.foulsP90,
-            c.foulsP90,
-            (v) => fmt(v, 1),
-            Math.max(1, r.foulsP90 ?? 0, c.foulsP90 ?? 0) * 1.15,
-          ],
-          [
-            td("player.repl.cards90"),
-            r.cardPointsP90,
-            c.cardPointsP90,
-            (v) => fmt(v, 2),
-            Math.max(0.1, r.cardPointsP90 ?? 0, c.cardPointsP90 ?? 0) * 1.15,
-          ],
-          [
-            td("player.repl.disciplineScore"),
-            r.discipline,
-            c.discipline,
-            (v) => fmt(v),
-          ],
-        ]}
-      />
-    );
   return (
     <Pairs
-      refName={names[0]}
-      candName={names[1]}
-      rows={AXES.map(([k]) => [
-        td(`player.repl.axis.${k}`),
-        reference.axes?.[k],
-        candidate.axes?.[k],
-        (v) => fmt(v),
-      ])}
+      refName={(part === "style" && r.team?.name) || reference.name}
+      candName={(part === "style" && c.team?.name) || candidate.name}
+      rows={rows}
     />
   );
 }
@@ -845,7 +783,7 @@ export default function PlayerReplacements({ fallback }) {
           onChange={(order) => remember({ order })}
         />
       </div>
-      {!referenceId || !read.enabled ? (
+      {!read.enabled ? (
         <Empty>{td("player.repl.choosePlayer")}</Empty>
       ) : read.error ? (
         <div role="alert" className="notice notice-warning">

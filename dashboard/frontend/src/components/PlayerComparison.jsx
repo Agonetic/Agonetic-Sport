@@ -133,6 +133,7 @@ export async function comparisonSamples(
           available,
         };
       if (!selectedIds.length) return empty;
+      const himself = (profile) => profile.id === entry.id;
       // The inline directory table only needs the selected players. Retain the
       // full cohort for medians and percentiles in the comparison dialog.
       if (
@@ -177,8 +178,7 @@ export async function comparisonSamples(
             );
           return cohorts.get(key);
         };
-        const himself = (profile) => profile.id === entry.id,
-          need = needs[index];
+        const need = needs[index];
         let profiles = await read(need),
           profile = profiles.find(himself);
         // His peers are those of the role the API gives him: found under another, or not at all, everyone is read.
@@ -245,8 +245,7 @@ export async function comparisonSamples(
         profiles = aggregateSeasonPlayers(rows);
       return {
         ...entry,
-        profile:
-          profiles.find((profile) => profile.id === entry.id) || empty.profile,
+        profile: profiles.find(himself) || empty.profile,
         profiles,
         available,
         cohortScope,
@@ -268,7 +267,6 @@ const BASE_KEYS = [
   ["centiles", "player.cmp.basis.centiles"],
 ];
 
-/** A player's card: who, which season and competitions, his matches, minutes and note. */
 function PlayerCard({
   entry,
   replaces,
@@ -283,10 +281,9 @@ function PlayerCard({
   const { t, td, locale } = useI18n();
   const profile = sample?.profile;
   const power = usePlayerPower(entry.season, entry.id);
-  const vegaScore =
-    power?.score != null && Number.isFinite(power.score)
-      ? Math.round(power.score)
-      : null;
+  const vegaScore = Number.isFinite(power?.score)
+    ? Math.round(power.score)
+    : null;
   return (
     <article
       className={c.card}
@@ -374,38 +371,16 @@ function PlayerCard({
         />
       </div>
       <dl className={c.facts}>
-        <div>
-          <dt>{td("player.tab.games")}</dt>
-          <dd>
-            {profile
-              ? formatLocalizedNumber(
-                  profileValue(profile, "matches"),
-                  0,
-                  locale,
-                )
-              : "—"}
-          </dd>
-        </div>
-        <div>
-          <dt>{t("report.minutes")}</dt>
-          <dd>
-            {profile
-              ? formatLocalizedNumber(
-                  profileValue(profile, "minutes"),
-                  0,
-                  locale,
-                )
-              : "—"}
-          </dd>
-        </div>
-        <div>
-          <dt>{t("players.colVegaScore")}</dt>
-          <dd>
-            {vegaScore != null
-              ? formatLocalizedNumber(vegaScore, 0, locale)
-              : "—"}
-          </dd>
-        </div>
+        {[
+          [td("player.tab.games"), profile?.matches],
+          [t("report.minutes"), profile?.minutes],
+          [t("players.colVegaScore"), vegaScore],
+        ].map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{formatLocalizedNumber(value, 0, locale)}</dd>
+          </div>
+        ))}
       </dl>
     </article>
   );

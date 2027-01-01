@@ -70,23 +70,55 @@ test("missing player percentiles leave gaps while a measured zero stays on the c
   assert.match(html, /cx="230" cy="185"/);
 });
 
-test("replacement search selects only visible results from the current query and season", async (t) => {
-  t.mock.timers.enable({ apis:["setTimeout"] });
-  const root = openPage(t);
-  const picked = [], calls = [];
+async function replacements(root, { value, searchIdentities } = {}) {
   const stubs = {
-    "../hooks/FootballContext.jsx": { useFootballData: () => ({season:"2030"}) },
+    "../hooks/FootballContext.jsx": { useFootballData: () => ({season:"2030", href: String}) },
     "next/navigation": { useSearchParams: () => new URLSearchParams() },
-    "../services/player-replacements.js": { ...services["../services/player-replacements.js"], usePlayerReplacements:()=>({}) },
-    "../services/global-search-client.js": {
-      searchIdentities: (query, season, {signal}) => new Promise((resolve,reject) => calls.push({query,season,signal,resolve,reject})),
-    },
+    "../services/player-replacements.js": { ...services["../services/player-replacements.js"], usePlayerReplacements:()=>({enabled: Boolean(value), value}) },
+    "../services/global-search-client.js": { searchIdentities },
   };
   const { default: Replacements } = await compile("components/PlayerReplacements.jsx", new Proxy(stubs, {
     has: (own,name) => name in own || (name !== "react" && !name.startsWith("../i18n/")),
     get: (own,name) => own[name] ?? nothing,
   }));
-  const parent = await root.mount(Replacements);
+  return root.mount(Replacements, {fallback: value?.reference});
+}
+
+test("the two replacement bars share a scale and retain measurement precision and units", async t => {
+  const root = openPage(t);
+  const reference = {id:"ref", name:"A", context:{defensiveP90: 4, distanceP90: 12500, runningP90:0, cardPointsP90:0.03}};
+  const candidate = {id:"cand", name:"B", context:{defensiveP90: 8, defensive:90, runningP90:400, sprintsP90:5, cardPointsP90:0.04, foulsP90:2}};
+  const parent = await replacements(root, {value: {reference, similar:[candidate]}});
+  const tab = parent.find(({type})=>type.name === "Comparison");
+  const card = await root.mount(tab.type, tab.props);
+  const detail = async part => {
+    await card.fire(({props})=>props["data-fit-component"] === part);
+    const pane = card.find(({type})=>type.name === "ComponentDetail");
+    const contents = await root.mount(pane.type, pane.props);
+    return contents.find(({props})=>props.rows).props.rows;
+  };
+  const [actions, position] = await detail("defense");
+  assert.equal(actions[4],8 * 1.15);
+  assert.equal(actions[3](actions[1]),"4,0");
+  assert.equal(position[3](position[1]),"—");
+  const [distance, running, sprints] = await detail("effort");
+  assert.equal(distance[4],13000);
+  assert.equal(distance[3](distance[1]),"12,5 km");
+  assert.equal(running[3](running[1]),"0 m");
+  assert.equal(sprints[4],5 * 1.15);
+  const [fouls, cards] = await detail("discipline");
+  assert.equal(fouls[4],2 * 1.15);
+  assert.equal(cards[4],0.1 * 1.15);
+  assert.equal(cards[3](cards[2]),"0,04");
+});
+
+test("replacement search selects only visible results from the current query and season", async (t) => {
+  t.mock.timers.enable({ apis:["setTimeout"] });
+  const root = openPage(t);
+  const picked = [], calls = [];
+  const parent = await replacements(root, {
+    searchIdentities: (query, season, {signal}) => new Promise((resolve,reject) => calls.push({query,season,signal,resolve,reject})),
+  });
   const entry = parent.find(({type})=>type.name === "ReferenceSearch");
   const props = {season:entry.props.season, onPick:id=>picked.push(id)};
   const page = await root.mount(entry.type, props);

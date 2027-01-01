@@ -56,7 +56,7 @@ def apply(conn, edition, season_id, rows, expected_keys, amendments):
     return len(changes)
 
 
-# Reviewed historical correction. The old reader used the aet total for both scores
+# Reviewed historical correction. Reader 2 (85567cb42) used the aet total for both scores
 # and discarded the bracketed scores. Bind both projections, including every other match.
 # https://github.com/openfootball/club-worldcup/blob/6945803d422f08f45fc8f517198297bc71393f92/2021/clubworldcup.txt
 # https://www.chelseafc.com/en/news/article/match-report--chelsea-vs-palmeiras
@@ -84,4 +84,8 @@ def repair_legacy(conn, stored, season_id, body, rows, digest):
     require(digest == _CORRECTED and stored[2] == body["name"] and body.get("season") == "2021"
             and (body.get("source") or {}).get("url") == "https://github.com/openfootball/club-worldcup"
             and len(rows) == len(body["matches"]), _FINAL)
+    # snapshot.stored only sees active keys. An additional unbound parent also invalidates the review.
+    parents = conn.execute("""SELECT id FROM core.matches WHERE competition_season_id=%s
+                              ORDER BY id LIMIT %s FOR UPDATE""", (stored[0], len(rows) + 1)).fetchall()
+    require(len(parents) == len(rows), _FINAL)
     return apply(conn, stored[0], season_id, rows, dict(rows).keys(), _legacy_periods)

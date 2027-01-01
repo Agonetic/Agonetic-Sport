@@ -7,6 +7,7 @@ import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
 import { orderCopy, withdrawalCopy } from "../dashboard/frontend/src/i18n/subscription-server.js";
 import { __resetWithdrawalsForTests, handleWithdrawal } from "../dashboard/frontend/src/server/withdrawal.js";
 import { React, compile, renderToStaticMarkup } from "./support/render-component.mjs";
+import { lateReads, openPage } from "./support/drive-component.mjs";
 
 const ENV = { RESEND_API_KEY: "re_x", FEEDBACK_TO_EMAILS: "team@site.example", FEEDBACK_FROM_EMAIL: "Agonetic Sport <hello@site.example>" };
 const STATEMENT = { name: "Jeanne d’Arc-Dupont", account: "jeanne@mail.example", receipt: "jeanne@mail.example", own: true, lang: "fr" };
@@ -181,6 +182,70 @@ test("An unresolved refund prompts the team to check the payment before confirmi
   const { body, mails } = await send(STATEMENT, { api: { body: { outcome: "none", unresolved: true } } });
   assert.equal(body.next, withdrawalCopy("fr").byHand);
   assert.match(mails[0].text, /regarder d'abord dans Stripe/);
+});
+
+async function withdrawalForm(t, account, receipt = "") {
+  const session = lateReads(), billing = lateReads();
+  const { default: Form } = await compile("components/WithdrawalForm.jsx", {
+    "next/link": { __esModule: true, default: "a" },
+    "../services/account-state.js": { refreshSession: session.read, fetchAccountBilling: billing.read },
+  });
+  const copy = withdrawalCopy("fr");
+  const view = await openPage(t).mount(Form, { copy });
+  const form = (e) => e.type === "form";
+  const field = (name, value) => ({ name, value, checkValidity() { return !!this.value; }, focus() {} });
+  const elements = { name: field("name", ""), account: field("account", account), receipt: field("receipt", receipt) };
+  view.find(form).props.ref.current = { elements };
+  return { view, copy, session, billing, elements,
+    submit: () => view.fire(form, "onSubmit"),
+    edit: (target, value) => { target.value = value; return view.fire(form, "onInput", { target }); },
+  };
+}
+
+for (const email of ["active@example.org", "active$&alias@example.org"])
+  test("a delayed active session replaces the sign-in link on a prefilled withdrawal for " + email, async (t) => {
+    const { view, copy, session, billing, elements } = await withdrawalForm(t, "different@example.org");
+    const link = (e) => e.props.href === "/connexion?next=/retractation";
+    assert.ok(view.has(link));
+    await session.answer(0, { status: "signed-in", user: { email } });
+    await billing.answer(0, { hasActiveSubscription: true });
+    assert.equal(view.has(link), false);
+    assert.equal(elements.account.value, "different@example.org");
+    assert.equal(view.find((e) => e.props.role === "status").props.children[0], copy.other.split("{email}").join(email));
+  });
+
+test("the address actually submitted decides whether this is the signed-in account", async (t) => {
+  const { session, billing, elements, submit } = await withdrawalForm(t, "");
+  await session.answer(0, { status: "signed-in", user: { email: "active@example.org", name: "Jean" } });
+  await billing.answer(0, { hasActiveSubscription: true });
+  t.mock.method(globalThis, "FormData", function (form) {
+    return Object.entries(form.elements).map(([name, field]) => [name, field.value]);
+  });
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    sent.push(JSON.parse(init.body));
+    return { json: async () => ({ ok: false }) };
+  });
+  // Browser autofill can replace a field without notifying React.
+  for (const address of ["other@example.org", "ACTIVE@example.org"]) {
+    elements.account.value = address;
+    await submit();
+  }
+  assert.deepEqual(sent.map(({ account, own }) => [account, own]), [["other@example.org", false], ["ACTIVE@example.org", true]]);
+});
+
+test("after a refused withdrawal, only a suggested receipt follows the corrected account", async (t) => {
+  const { view, session, elements, submit, edit } = await withdrawalForm(t, "first@example.org", "custom@example.org");
+  await session.answer(0, { status: "signed-out" });
+  await submit();
+  assert.equal(view.find((e) => e.props.name === "name").props["aria-invalid"], true);
+  await edit(elements.account, "next@example.org");
+  assert.equal(elements.receipt.value, "custom@example.org");
+  await edit(elements.receipt, "");
+  await submit();
+  assert.equal(elements.receipt.value, "next@example.org");
+  await edit(elements.account, "corrected@example.org");
+  assert.equal(elements.receipt.value, "corrected@example.org");
 });
 
 test("The address chosen for the receipt survives startup and later changes of the account address", async (t) => {

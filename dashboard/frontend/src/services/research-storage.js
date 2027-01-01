@@ -2,6 +2,7 @@ import { SCOUT_METRICS, DEFAULT_INDEX, METRIC_PRESETS } from "./scouting.js";
 import { playerLeagueIds } from "./player-leaderboard.js";
 export const RESEARCH_KEY = "statarena.research.v1";
 export const FAVORITE_LIMITS = Object.freeze({ lists: 100, entries: 5000 });
+export const VIEW_LIMIT = 50;
 
 // The account adapter runs outside React. A merge can reject an addition
 // after its star was already shown. Alert the mounted provider on this page.
@@ -228,7 +229,7 @@ export function cleanResearch(value) {
     }
   }
   const views = (Array.isArray(value.views) ? value.views : [])
-    .slice(0, 50)
+    .slice(0, VIEW_LIMIT)
     .flatMap((view) => {
       if (!view || typeof view.id !== "string") return [];
       const query = new URLSearchParams();
@@ -254,14 +255,22 @@ export function cleanResearch(value) {
         "stats",
         "playersView",
       ]);
-      for (const [key, raw] of new URLSearchParams(text(view.query, 4000)))
-        if (allowed.has(key))
-          query.set(
-            key,
-            key === "leagues"
-              ? playerLeagueIds(raw).join(",")
-              : raw.slice(0, 400),
-          );
+      // Count decoded fields. Encoding commas and non-Latin text can expand
+      // each UTF-16 unit to as many as nine characters on the next read.
+      const limit = 4000;
+      let remaining = limit;
+      for (const [key, raw] of new URLSearchParams(
+        text(view.query, limit * 9),
+      )) {
+        if (!allowed.has(key)) continue;
+        const value =
+          key === "leagues"
+            ? playerLeagueIds(raw).join(",")
+            : raw.slice(0, 400);
+        remaining -= key.length + value.length + (query.size ? 2 : 1);
+        if (remaining < 0) break;
+        query.set(key, value);
+      }
       return [
         {
           id: text(view.id, 80),

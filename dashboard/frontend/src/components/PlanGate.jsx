@@ -77,8 +77,10 @@ export function PlanCount({ features }) {
   const match = useContext(MatchOfPage);
   const weekly = useWeekly()?.match;
   const paid = features.filter(Boolean);
-  if (paid.every((f) => accessTo(f, level, { match, weekly }) !== "locked"))
-    return null;
+  const locked = paid.filter(
+    (f) => accessTo(f, level, { match, weekly }) === "locked",
+  );
+  if (!locked.length) return null;
   const plans = ["plus", "pro"]
     .map((plan) => [plan, paid.filter((f) => planOf(f) === plan).length])
     .filter(([, count]) => count);
@@ -94,7 +96,11 @@ export function PlanCount({ features }) {
           .filter(Boolean)
           .join(" · ")}
       </span>
-      <PlansLink plan={plans[0][0]}>{t("account.plan.see")}</PlansLink>
+      <PlansLink
+        plan={locked.some((f) => planOf(f) === "plus") ? "plus" : "pro"}
+      >
+        {t("account.plan.see")}
+      </PlansLink>
     </p>
   );
 }

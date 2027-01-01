@@ -128,7 +128,7 @@ export default function ShotZones({
   open,
 }) {
   const { t, td, locale } = useI18n();
-  const measure = xgName(review, td);
+  const measure = xgName(view?.xgModel ? view : review, td);
   const [copied, copy] = useState(false);
   const team = sides.includes(query.club) ? query.club : "all";
   const filter = keys.includes(query.outcome) ? query.outcome : "all";
@@ -235,6 +235,7 @@ export default function ShotZones({
             question={() => ({
               comma: (0.5).toLocaleString(locale).includes(","),
               words: {
+                xg: measure,
                 team: t("report.teamCol"),
                 home: match.home.name,
                 away: match.away.name,

@@ -107,18 +107,18 @@ export function MatchReading({ review, chart, onNetwork, onStats, active }) {
     () => teamStatsByPeriod(stats.data).All?.total_shots,
     [stats.data],
   );
+  const measured = useMemo(() => shotTotals(review, counts), [review, counts]);
   const replay = useMemo(
-    () => (teamStatsFlagged(match) ? null : replayShots(review, counts)),
-    [review, counts, match],
+    () =>
+      measured && !teamStatsFlagged(match) ? replayShots(review, counts) : null,
+    [measured, review, counts, match],
   );
   const without = useMemo(
     () => replay && replayWithoutMinute(review, counts, active),
     [replay, review, counts, active],
   );
   // The team figure needs no complete list of shots, as the replay does.
-  const fromShots = teamXg(match)
-    ? null
-    : (replay ?? shotTotals(review, counts));
+  const fromShots = teamXg(match) ? null : measured;
   const total = matchXg(review, fromShots);
   const comparison = creationComparison(replay, total);
   const data = Object.fromEntries(
@@ -177,11 +177,15 @@ export function MatchReading({ review, chart, onNetwork, onStats, active }) {
   const analyse = review.bare && !fields.length && !cells ? null : onNetwork;
   if (!fields.length && !showOdds && !analyse) return null;
   const headline = comparison
-    ? td("match.review.efficiency", {
-        team: clubLabel(match[comparison.side].name),
-        gap: show(comparison.gap, 2),
-        fewer: shotCount(comparison.fewer, t),
-      })
+    ? xgName(
+        fromShots && review,
+        td,
+        td("match.review.efficiency", {
+          team: clubLabel(match[comparison.side].name),
+          gap: show(comparison.gap, 2),
+          fewer: shotCount(comparison.fewer, t),
+        }),
+      )
     : td("match.review.profile");
   return (
     <div className="ms-reading">

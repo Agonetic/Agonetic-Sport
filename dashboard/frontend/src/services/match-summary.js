@@ -205,20 +205,31 @@ export function shotSumName(review, td) {
 // An own goal prevents a probability replay, but it does not make the shot
 // record incomplete. Check the original match before filtering its windows.
 export function shotTotals(review, counts) {
-  if (!review?.xgModel || review.loadingShots) return null;
+  if (!review?.xgModel || review.loadingShots || !review.rows[0]?.score)
+    return null;
   const { match, rows } = review;
   const total = { home: 0, away: 0 };
   const attempts = { home: 0, away: 0 };
+  const attributed = { home: 0, away: 0 };
   for (const row of rows) {
     if (row.ownGoal) continue;
     total[row.side] += row.shotXg;
     attempts[row.side]++;
+    if (row.playerId) attributed[row.side]++;
   }
   if (match.coverage?.teamStatsReliable !== false) {
     for (const side of ["home", "away"]) {
-      for (const n of [match[side].shots, counts?.[side]]) {
-        if (Number.isFinite(n) && n !== attempts[side]) return null;
-      }
+      // Like boardTotals, the summary counts player attempts. The separate
+      // team breakdown can also include the chances without a named player.
+      const summary = match[side].shots;
+      const reported = counts?.[side];
+      if (Number.isFinite(summary) && summary !== attributed[side]) return null;
+      if (
+        Number.isFinite(reported) &&
+        reported !== attempts[side] &&
+        reported !== attributed[side]
+      )
+        return null;
     }
   }
   return { total, counts: attempts };

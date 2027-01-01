@@ -3,7 +3,11 @@ import { passAnalysis } from "../services/match-lens.js";
 import { useAccess } from "./useAccess.js";
 import useMatchSection from "./useMatchSection.js";
 import useMatchTeams from "./useMatchTeams.js";
-import { replayShots, sharedActivity } from "../services/match-summary.js";
+import {
+  replayShots,
+  sharedActivity,
+  shotTotals,
+} from "../services/match-summary.js";
 import { paywallMode } from "../services/plan-access.js";
 import {
   figuresAwaited,
@@ -93,9 +97,16 @@ export default function useMatchAnalysis(match, review) {
     () => teamStatsByPeriod(stats.data).All?.total_shots,
     [stats.data],
   );
+  const completeXg = useMemo(
+    () => Boolean(shotTotals(review, counts)),
+    [review, counts],
+  );
   const replay = useMemo(
-    () => (teamStatsFlagged(match) ? null : replayShots(review, counts)),
-    [match, review, counts],
+    () =>
+      completeXg && !teamStatsFlagged(match)
+        ? replayShots(review, counts)
+        : null,
+    [completeXg, match, review, counts],
   );
   const teams = advanced.data?.teams;
   const groups = useMemo(() => styleGroups(teams, match), [teams, match]);
@@ -208,7 +219,7 @@ export default function useMatchAnalysis(match, review) {
       sequences: [advanced.read],
     },
     replay,
-    counts,
+    completeXg,
     teams,
     top,
     contributors: values.data?.players,

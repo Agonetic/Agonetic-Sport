@@ -50,7 +50,7 @@ import ShotZones from "./ShotZones.jsx";
 export { default as MatchRewind } from "./MatchRewind.jsx";
 import { lensStyles } from "./match-lens-styles.js";
 import { eventLens, windowOf, passing } from "../services/match-lens.js";
-import { replayShots, shotTotals } from "../services/match-summary.js";
+import { replayShots } from "../services/match-summary.js";
 import { matchTurns } from "../services/match-turns.js";
 import { useResource } from "../services/resources.js";
 import { studioStyles } from "./match-studio-styles.js";
@@ -528,7 +528,7 @@ export default function MatchAnalyses({
     measured,
     heat,
     replay,
-    counts,
+    completeXg,
     available,
     pending,
     contributors,
@@ -644,10 +644,6 @@ export default function MatchAnalyses({
   const range = { mode, lo, hi };
   const partial = mode !== "all",
     scopeKey = `${mode}-${lo}-${hi}`;
-  const completeXg = useMemo(
-    () => Boolean(shotTotals(review, counts)),
-    [review, counts],
-  );
   const view = useMemo(
     () =>
       lens

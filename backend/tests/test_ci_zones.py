@@ -35,6 +35,11 @@ import sys
 import tempfile
 import unittest
 
+if __package__:
+    from .ci_fixtures import REPO, REPO_ID, fake_checkout, page, workflow_run
+else:
+    from ci_fixtures import REPO, REPO_ID, fake_checkout, page, workflow_run
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend/ci"))
 import changed_suites  # noqa: E402
@@ -43,36 +48,10 @@ import lanes  # noqa: E402
 import python_suites  # noqa: E402
 
 CI = (ROOT / ".github/workflows/ci.yml").read_text()
-REPO, REPO_ID = "Agonetic/Vega-Sport", 1441213700
-
-FAKE_GH = """
-import json, os, sys
-name = os.path.basename(sys.argv[0])
-with open(os.environ["FAKE_LOG"], "a") as log:
-    log.write(json.dumps([name, *sys.argv[1:]]) + "\\n")
-if name != "gh":
-    sys.exit(1)
-with open(os.environ["FAKE_GH_ANSWER"]) as fp:
-    answer = json.load(fp)
-if isinstance(answer, list):
-    idx_file = os.environ["FAKE_GH_ANSWER"] + ".idx"
-    idx = int(open(idx_file).read()) if os.path.exists(idx_file) else 0
-    item = answer[min(idx, len(answer) - 1)]
-    with open(idx_file, "w") as fp:
-        fp.write(str(idx + 1))
-    answer = item
-sys.stdout.write(answer["stdout"])
-sys.stderr.write(answer["stderr"])
-sys.exit(answer["code"])
-"""
 
 
 def needed(*paths, full=False):
     return changed_suites.zones(paths, full)
-
-
-def page(*runs):
-    return {"total_count": len(runs), "workflow_runs": list(runs)}
 
 
 class ZonesTest(unittest.TestCase):
@@ -546,35 +525,11 @@ class MainBaseTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.work = tempfile.TemporaryDirectory()
-        cls.checkout, cls.bin = Path(cls.work.name, "checkout"), Path(cls.work.name, "bin")
-        cls.checkout.mkdir()
-        cls.bin.mkdir()
-        git = ["git", "-c", "init.defaultBranch=main", "-c", "user.name=CI test", "-c", "user.email=ci@example.invalid",
-               "-c", "commit.gpgsign=false"]
-        subprocess.run([*git, "init", "-q"], cwd=cls.checkout, check=True)
-        cls.shas = []
-        for msg in ("commit A (oldest green)", "commit B (intermediate)", "commit C (HEAD)"):
-            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", msg], cwd=cls.checkout, check=True)
-            cls.shas.append(
-                subprocess.run(["git", "rev-parse", "HEAD"], cwd=cls.checkout, check=True, capture_output=True, text=True).stdout.strip()
-            )
-        cls.sha_a, cls.sha_b, cls.sha_head = cls.shas
-        fake = cls.bin / "gh"
-        # A shebang cannot safely embed a virtual environment path with spaces.
-        fake.write_text(f"#!/usr/bin/env python3\n{FAKE_GH}")
-        fake.chmod(0o755)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.work.cleanup()
+        messages = ("commit A (oldest green)", "commit B (intermediate)", "commit C (HEAD)")
+        _, (cls.sha_a, cls.sha_b, cls.sha_head) = fake_checkout(cls, messages, author="CI", tools=("gh",))
 
     def ci_run(self, number, sha, **changes):
-        base = {"id": 48000000000 + number, "run_number": number, "run_attempt": 1, "event": "push",
-                "status": "completed", "conclusion": "success", "head_sha": sha, "head_branch": "main",
-                "path": ".github/workflows/ci.yml", "repository": {"id": REPO_ID, "full_name": REPO},
-                "head_repository": {"id": REPO_ID, "full_name": REPO}}
-        return {**base, **changes}
+        return workflow_run(48000000000, number, sha, **changes)
 
     def run_helper(self, answers, **env):
         script = ROOT / "backend/ci/main_base.py"

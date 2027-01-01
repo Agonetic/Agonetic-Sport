@@ -13,7 +13,7 @@ import {
   shotSituation,
   SHOOTOUT,
 } from "./match-shots.js";
-import { teamXg } from "./match-xg.js";
+import { teamXg, xgName } from "./match-xg.js";
 export { matchXg, teamXg, xgName } from "./match-xg.js";
 
 const probability = (value) =>
@@ -187,6 +187,21 @@ export function shotWindow(review, period, model = "xg") {
   return { rows, timeline, start, end, finish, vega };
 }
 
+// Compare at the precision of the shots. For example, 0.62 - 0.60 is
+// slightly greater than 0.02 in floating point.
+export function shotTotalsDiffer(team, shots) {
+  return ["home", "away"].some(
+    (side) => Math.round(Math.abs(shots[side] - team[side]) * 1000) > 20,
+  );
+}
+
+export function shotSumName(review, td) {
+  const label = td("match.review.shotSum");
+  return review?.xgModel === "vega"
+    ? label + " · " + xgName(review, td)
+    : label;
+}
+
 /**
  * The team xG the other pages print, when the curve's shots do not add up to it. The source
  * publishes both, measured apart: over 0.02 the reader needs to see the two (02-fiche-match.md).
@@ -195,9 +210,7 @@ export function shotWindow(review, period, model = "xg") {
 export function teamXgBeside(match, { timeline }, period) {
   const team = teamXg(match);
   if (period !== "all" || !timeline.events.length || !team) return null;
-  const apart = (side) =>
-    Math.round(Math.abs(timeline.total[side] - team[side]) * 1000) > 20;
-  return apart("home") || apart("away") ? team : null;
+  return shotTotalsDiffer(team, timeline.total) ? team : null;
 }
 
 // A probability observation is per minute. Attribute the change only when the

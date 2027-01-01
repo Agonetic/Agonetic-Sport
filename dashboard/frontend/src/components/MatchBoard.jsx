@@ -21,7 +21,13 @@ import { matchGradeForDisplay } from "../services/grades.js";
 import { lineupView, playerRows } from "../services/match-tabs.js";
 import { minuteOf } from "../services/match-clock.js";
 import { probabilityLines } from "../services/forecasts.js";
-import { goalChanges } from "../services/match-summary.js";
+import {
+  goalChanges,
+  shotSumName,
+  shotTotalsDiffer,
+  teamXg,
+  xgName,
+} from "../services/match-summary.js";
 import { settledEvents } from "../services/match-gaps.js";
 import {
   boardExtraTime,
@@ -537,8 +543,8 @@ function Chances({ match, points, now, end }) {
   );
 }
 
-function Xg({ match, moments, now, end, coverage }) {
-  const { w, number } = useWords();
+function Xg({ match, moments, now, end, coverage, totals, label, aside }) {
+  const { number } = useWords();
   const lines = useMemo(() => {
     const sides = { home: [[0, 0]], away: [[0, 0]] };
     for (const m of moments) {
@@ -551,13 +557,12 @@ function Xg({ match, moments, now, end, coverage }) {
     return sides;
   }, [moments, end]);
   const top = Math.max(1, lines.home.at(-1)[1], lines.away.at(-1)[1]) * 1.06;
-  const totals = boardTotals(moments, now, coverage);
   const path = (line) =>
     `M${line
       .map(([at, v]) => `${(100 * at) / end} ${100 - (100 * v) / top}`)
       .join("L")}`;
   return (
-    <Tile title={w("xg")} className={s.xg}>
+    <Tile title={label} aside={aside} className={s.xg}>
       <div className={s.trio}>
         {SIDES.map((side) => (
           <span key={side} data-side={side}>
@@ -594,7 +599,7 @@ function Xg({ match, moments, now, end, coverage }) {
 }
 
 /* --------------------------------------------------------- the last event */
-function Moment({ match, moment, changes, photo, onPlayer }) {
+function Moment({ match, moment, changes, photo, onPlayer, shotLabel }) {
   const { w, number, td } = useWords();
   if (!moment)
     return (
@@ -664,7 +669,7 @@ function Moment({ match, moment, changes, photo, onPlayer }) {
         )}
         {moment.xg != null && (
           <div>
-            <dt>xG</dt>
+            <dt>{shotLabel}</dt>
             <dd>{number(moment.xg, 2)}</dd>
           </div>
         )}
@@ -679,7 +684,7 @@ function Moment({ match, moment, changes, photo, onPlayer }) {
   );
 }
 
-function SoFar({ totals }) {
+function SoFar({ totals, label }) {
   const { w, number } = useWords();
   return (
     <Tile title={w("soFar")} className={s.soFar}>
@@ -691,7 +696,7 @@ function SoFar({ totals }) {
           return (
             <li key={key}>
               <b>{number(home, key === "xg" ? 2 : 0)}</b>
-              <span>{w(key)}</span>
+              <span>{key === "xg" ? label : w(key)}</span>
               <b>{number(away, key === "xg" ? 2 : 0)}</b>
               <div>
                 <i
@@ -1158,6 +1163,24 @@ export default function MatchBoard({ match, review, past, leaderPool }) {
   if (!texts.ready || lineups.loading || events.loading || review?.loadingShots)
     return <Skeleton data-page-loading="" label={w("pitch")} lines={6} />;
   const goal = past_.findLast((m) => m.kind === "goal");
+  // Both panels follow the playhead. Only the final whistle can replace
+  // the running sum with the team's figure, even if some shots are missing.
+  const totals = boardTotals(past_, Infinity, coverage);
+  const team = now >= end && teamXg(match);
+  const shotLabel = xgName(review, texts.td);
+  const label = team ? "xG" : shotLabel;
+  let aside;
+  if (team) {
+    const sum = { home: totals.home.xg, away: totals.away.xg };
+    if (coverage.xg && shotTotalsDiffer(team, sum))
+      aside = (
+        <small>
+          {shotSumName(review, texts.td)} {number(sum.home, 2)} –{" "}
+          {number(sum.away, 2)}
+        </small>
+      );
+    for (const side of SIDES) totals[side].xg = team[side];
+  }
   const last = past_.at(-1);
   const flying = past_.findLast((m) => m.kind === "shot" || m.kind === "goal");
   const final = [match.home.score, match.away.score];
@@ -1174,7 +1197,7 @@ export default function MatchBoard({ match, review, past, leaderPool }) {
       <Controls {...{ match, points, moments, end, head, score }} />
       <div className={s.side}>
         <Chances match={match} points={chances} {...{ now, end }} />
-        <Xg {...{ match, moments, now, end, coverage }} />
+        <Xg {...{ match, moments, now, end, coverage, totals, label, aside }} />
       </div>
       <section
         ref={field}
@@ -1245,11 +1268,12 @@ export default function MatchBoard({ match, review, past, leaderPool }) {
         <Moment
           match={match}
           moment={now >= end ? goal || last : last}
+          shotLabel={shotLabel}
           changes={changes}
           photo={photo}
           onPlayer={open}
         />
-        <SoFar totals={boardTotals(past_, Infinity, coverage)} />
+        <SoFar {...{ totals, label }} />
       </div>
       {moves.length > 0 && (
         <Tile title={w("moves")} className={s.movesTile}>

@@ -3,7 +3,13 @@ import React, { useState } from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { number } from "../services/format.js";
 import { shareTriplet } from "../services/forecasts.js";
-import { matchXg, replayShots, xgName } from "../services/match-summary.js";
+import {
+  matchXg,
+  replayShots,
+  shotSumName,
+  shotTotalsDiffer,
+  xgName,
+} from "../services/match-summary.js";
 import { useHoverBubble } from "./HoverCard.jsx";
 import SettingsPicker from "./SettingsPicker.jsx";
 import { minute, shotCount } from "./MatchSummaryShots.jsx";
@@ -284,7 +290,9 @@ function Situations({ match, groups, replay }) {
               })}
             </small>
           </div>
-          <b>{number(peak.value, 2)} xG</b>
+          <b>
+            {number(peak.value, 2)} {xgName(peak.shots[0], td)}
+          </b>
         </div>
       )}
     </div>
@@ -308,7 +316,7 @@ function Profile({
   );
   // The team figure for the whole match; its shots add up to something else (XG-1).
   const total = filtered || partial ? replay.total : matchXg(review, replay),
-    apart = sides.some((s) => Math.abs(total[s] - replay.total[s]) > 0.02);
+    apart = shotTotalsDiffer(total, replay.total);
   const averages = sides.map((side) =>
     counts[side] ? total[side] / counts[side] : null,
   );
@@ -326,7 +334,7 @@ function Profile({
       ? [
           [
             "sum",
-            td("match.review.shotSum"),
+            shotSumName(review, td),
             replay.total.home,
             replay.total.away,
             2,

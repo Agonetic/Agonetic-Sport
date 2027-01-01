@@ -26,4 +26,4 @@ export * as seasonRead from "./services/season-read.js";
 export * as toolLink from "./components/ToolLink.jsx";
 export { default as hoverCard } from "./components/HoverCard.module.css";
 export * as freshness from "./components/IfOld.jsx";
-export { default as AskLink } from "./components/AskLink.jsx";
+export { pool } from "./services/request-pool.js";

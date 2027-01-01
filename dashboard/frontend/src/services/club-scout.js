@@ -2,7 +2,7 @@
  * Club summary and detail share the league read for each publication. Older
  * APIs read the league club by club. Detail may split shots and appearances.
  */
-import { pool } from "./pool.js";
+import { pool } from "./request-pool.js";
 import { clubGround } from "./club-season.js";
 import { shotOnTarget, shotsOf } from "./match-shots.js";
 import { matchChances } from "../../../shared/match-outcome.js";

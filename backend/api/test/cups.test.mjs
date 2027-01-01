@@ -72,6 +72,81 @@ test("cup editions round-trip main's source projections", { skip }, async () => 
     assert.equal((await get(legacy)).response.status, 404);
 });
 
+// Read the edited edition through both real HTTP entry points, in one isolated transaction.
+async function withInternationalEdition(key, season, inspect) {
+  const competition = await cupId(key, "results-v1");
+  const query = new URLSearchParams({ competition, season });
+  const client = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await client.connect();
+  try {
+    await client.query("BEGIN");
+    const read = async (sql, values = []) => (await client.query(sql, values)).rows;
+    const [edition] = await read("SELECT id FROM core.competition_seasons WHERE cup_key=$1", [`nations-results:${key}:${season}`]);
+    const fetch = async () => {
+      const handle = createHandler({ read, clock: () => context.now });
+      const load = async (path) => {
+        const reply = await handle(new Request("https://api.test/api/" + path));
+        assert.equal(reply.status, 200);
+        return (await reply.json()).matches;
+      };
+      const matches = await load("cups/edition?" + query);
+      assert.deepEqual(await load("cup-snapshot?kind=edition&" + query), matches);
+      return matches;
+    };
+    await inspect(edition.id, read, fetch);
+  } finally {
+    await client.query("ROLLBACK");
+    await client.end();
+  }
+}
+
+test("international editions keep 90, extra time and kicks separate, even when the score did not change", { skip }, async () => {
+  await withInternationalEdition("afcon", "2023", async (edition, read, fetch) => {
+    const [ordinary, draw] = await fetch();
+    await read(`UPDATE core.matches SET home_score_90=0, away_score_90=0, home_score_et=1, away_score_et=1,
+      home_penalty_score=6, away_penalty_score=5 WHERE competition_season_id=$1 AND home_score=1`, [edition]);
+    assert.deepEqual(await fetch(), [ordinary, { ...draw, penalties: [6, 5], periods: { ft: [0, 0], et: [1, 1], p: [6, 5] } }]);
+    await read("UPDATE core.matches SET home_score_et=NULL, away_score_et=NULL WHERE competition_season_id=$1", [edition]);
+    assert.deepEqual(await fetch(), [ordinary, { ...draw, penalties: [6, 5], periods: { ft: [0, 0], et: [1, 1], p: [6, 5] } }],
+      "known goals after 90 minutes remain separate even without an explicit extra-time pair");
+    await read("UPDATE core.matches SET home_score_et=1, away_score_et=1 WHERE competition_season_id=$1 AND home_score=1", [edition]);
+    await read(`UPDATE core.matches SET home_score_90=NULL, away_score_90=NULL, home_penalty_score=NULL, away_penalty_score=NULL
+      WHERE competition_season_id=$1`, [edition]);
+    assert.deepEqual(await fetch(), [ordinary, { ...draw, periods: { et: [1, 1] } }]);
+    await read("UPDATE core.matches SET home_score_et=0, away_score_et=0 WHERE competition_season_id=$1", [edition]);
+    assert.deepEqual(await fetch(), [ordinary, draw], "a stale extra-time score must not replace the result");
+  });
+});
+
+test("international shoot-outs do not imply extra time or invent a winner in an unfinished series", { skip }, async () => {
+  await withInternationalEdition("nations-league", "2026/2027", async (edition, read, fetch) => {
+    const [draw] = await fetch();
+    await read("UPDATE core.matches SET home_penalty_score=0, away_penalty_score=3 WHERE competition_season_id=$1", [edition]);
+    const shootout = { ...draw, periods: { ft: [1, 1], p: [0, 3] }, penalties: [0, 3] };
+    assert.deepEqual(await fetch(), [{ ...shootout, notes: ["tirs au but 0 – 3"] }]);
+    await read("UPDATE core.matches SET home_score_et=1, away_score_et=1 WHERE competition_season_id=$1", [edition]);
+    assert.deepEqual(await fetch(), [{ ...shootout, periods: { et: [1, 1], p: [0, 3] },
+      notes: ["après prolongation", "tirs au but 0 – 3"] }]);
+    await read("UPDATE core.matches SET home_score_et=NULL, away_score_et=NULL WHERE competition_season_id=$1", [edition]);
+    await read("UPDATE core.matches SET away_penalty_score=0 WHERE competition_season_id=$1", [edition]);
+    assert.deepEqual(await fetch(), [draw]);
+  });
+});
+
+test("a second date key for one international game never adds a second result or hides a different fixture", { skip }, async () => {
+  await withInternationalEdition("afcon", "2023", async (edition, read, fetch) => {
+    const before = await fetch();
+    assert.equal(before.length, 2);
+    await read(`INSERT INTO core.provider_ids(entity_type,entity_id,provider,provider_key,is_current)
+       SELECT 'match',m.id,m.source,'2024-01-12|Ivory Coast|Guinea-Bissau',false FROM core.matches m
+       WHERE m.competition_season_id=$1 AND m.home_score=2`, [edition]);
+    assert.deepEqual(await fetch(), before);
+    const [plan] = await read("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT * FROM api.cup_matches WHERE competition_season_id=$1", [edition]);
+    assert.equal(plan["QUERY PLAN"][0].Plan["Temp Written Blocks"], 0);
+    assert.equal(plan["QUERY PLAN"][0].Plan["Actual Rows"], 2);
+  });
+});
+
 test("cup snapshots: editions with their worker times, native cups, standings", { skip }, async () => {
   const euro = await cupId("euro", "matches-v1");
   const snapshot = (await get(`/api/cup-snapshot?kind=edition&competition=${euro}&season=2024`)).body;

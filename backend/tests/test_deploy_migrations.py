@@ -348,6 +348,7 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "359_match_period_scores.sql", "360_cup_current_match_key.sql",
          "361_preview_coverage_and_groups.sql",
          "362_market_price_receipt.sql",
+         "363_player_profile_coverage.sql",
          "364_untimed_chances.sql",
          "365_rankings_evidence.sql",
          "366_match_forecast_season.sql",

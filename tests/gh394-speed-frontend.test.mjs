@@ -106,8 +106,8 @@ test("SP-6: summarizeEuropeMatches + buildEuropePoolFromSummary produce consiste
   const matches = [
     {
       id: "m_1", leagueId: "l_3FJFUl", date: "2026-09-01", timeUtc: "2026-09-01T19:00:00Z", status: "finished",
-      home: { id: "t_1", name: "Alpha", imageUrl: null, score: 2, ownGoalsFor: 0, penaltyAttempts: 0 },
-      away: { id: "t_2", name: "Beta", imageUrl: null, score: 1, ownGoalsFor: 0, penaltyAttempts: 0 },
+      home: { id: "t_1", name: "Alpha", imageUrl: null, score: 2, ownGoalsFor: 0, penaltyAttempts: 0, penaltyXgot: 0 },
+      away: { id: "t_2", name: "Beta", imageUrl: null, score: 1, ownGoalsFor: 0, penaltyAttempts: 0, penaltyXgot: 0 },
       coverage: { teamStatsReliable: true },
       stats: [
         { key: "expected_goals", home: 1.8, away: 0.9 },

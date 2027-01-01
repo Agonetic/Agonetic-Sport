@@ -45,8 +45,9 @@ const LEAGUE_IDS = POOL_LEAGUES.map((c) => c.id);
 // The form of a competition's pool matches (scopeVersion): to change with it.
 // 3: team physical tracking stats (distance_m, running_m, sprinting_m, walking_m, sprints).
 // 4: each match's expected result (match-record.mjs, outcomeColumn).
-const MATCHES_SHAPE = "europe-matches-4";
-const SUMMARY_SHAPE = "europe-summary-4";
+// 5: what a side's penalties were worth once hit (`penaltyXgot`).
+const MATCHES_SHAPE = "europe-matches-5";
+const SUMMARY_SHAPE = "europe-summary-5";
 const SUMMARY_STALE = { revalidate: 3600, error: 86400 };
 
 const KEPT = new Set(Object.values(CLUB_STATS));
@@ -69,7 +70,8 @@ function byMatch(rows) {
  * Each side's own goals and penalty attempts in one match, by the rule of api.match_scoring (132_match_scoring.sql, which
  * says why): that view looks a match up in five tables, and the summary asks for a whole season's. `goals`: a team's
  * goals, those own, those without the flag; `shots`: a team's shots, those own, its goals, those own, its penalties and
- * the shots without a situation, both among the others. A team the source does not name is no side of the match.
+ * the shots without a situation, both among the others, then what penaltyXgotOf and outcomeOf read. A team the source does
+ * not name is no side of the match.
  */
 function scoringOf({ home, away, homeScore, awayScore, eventsOk, shotsOk }, goals, shots, sides) {
   const other = (rows) => rows.some(([team]) => team !== home && team !== away);
@@ -86,6 +88,19 @@ function scoringOf({ home, away, homeScore, awayScore, eventsOk, shotsOk }, goal
     homeScored - homeOwnScored + awayOwnScored === homeScore && awayScored - awayOwnScored + homeOwnScored === awayScore &&
     awayOwnShots === homeOwn && homeOwnShots === awayOwn;
   return [homeOwn, reconciled && !homeUnknown ? homePenalties : null, awayOwn, reconciled && !awayUnknown ? awayPenalties : null];
+}
+
+/**
+ * What each side's penalties were worth once hit, by the same view's rule (363_penalty_xgot.sql): a side's own xGOT leaves
+ * them out. Null without a score, when the shots were not read, one of its shots has no situation or a penalty on target
+ * has no xGOT.
+ */
+function penaltyXgotOf({ home, away, homeScore, awayScore, shotsOk }, shots) {
+  if (!shotsOk || homeScore === null || awayScore === null || shots.some(([team]) => team !== home && team !== away)) return [null, null];
+  return [home, away].map((team) => {
+    const [, , , , , , unknown = 0, xgot = 0, unmeasured = 0] = (team !== null && shots.find((row) => row[0] === team)) || [];
+    return unknown || unmeasured ? null : xgot;
+  });
 }
 
 // What each number of goals is worth when a side has these chances, each with its probability.
@@ -254,17 +269,19 @@ export async function composeSummary(read, params, label, now = Date.now()) {
          FROM (SELECT match_id,team_id,is_own_goal FROM api.match_goals g
                WHERE g.season_id=${seasonId} AND g.match_id=${MATCH_IDS} OFFSET 0) g GROUP BY g.match_id,g.team_id) g) goals,
        -- By minute first: the shots of one minute are one chance (outcomeOf). One reading of the shots for both.
-       (SELECT json_agg(json_build_array(x.match_id,x.team_id,x.shots,x.own,x.goals,x.own_goals,x.penalties,x.unclassified,x.chances)) FROM (
+       (SELECT json_agg(json_build_array(x.match_id,x.team_id,x.shots,x.own,x.goals,x.own_goals,x.penalties,x.unclassified,x.penalty_xgot,x.unmeasured,x.chances)) FROM (
          SELECT m.match_id,m.team_id,sum(m.shots) shots,sum(m.own) own,sum(m.goals) goals,sum(m.own_goals) own_goals,
-           sum(m.penalties) penalties,sum(m.unclassified) unclassified,
+           sum(m.penalties) penalties,sum(m.unclassified) unclassified,sum(m.penalty_xgot) penalty_xgot,sum(m.unmeasured) unmeasured,
            coalesce(json_agg(m.chance::real) FILTER (WHERE m.chance IS NOT NULL),'[]'::json) chances
          FROM (
            SELECT x.match_id,x.team_id,count(*) shots,count(*) FILTER (WHERE x.is_own_goal) own,
              count(*) FILTER (WHERE x.is_goal) goals,count(*) FILTER (WHERE x.is_goal AND x.is_own_goal) own_goals,
              count(*) FILTER (WHERE x.situation='penalty' AND x.is_own_goal IS NOT TRUE) penalties,
              count(*) FILTER (WHERE x.situation IS NULL AND x.is_own_goal IS NOT TRUE) unclassified,
+             coalesce(sum(x.xgot) FILTER (WHERE x.situation='penalty' AND x.is_own_goal IS NOT TRUE),0) penalty_xgot,
+             count(*) FILTER (WHERE x.situation='penalty' AND x.is_own_goal IS NOT TRUE AND (x.is_goal OR x.is_on_target) AND x.xgot IS NULL) unmeasured,
              1-exp(sum(ln(greatest(1e-9,1-least(1,greatest(0,x.xg))))) FILTER (WHERE x.is_own_goal IS NOT TRUE AND x.xg IS NOT NULL)) chance
-           FROM (SELECT match_id,team_id,xg,minute,minute_added,period,is_own_goal,is_goal,situation FROM api.match_shots x
+           FROM (SELECT match_id,team_id,xg,xgot,minute,minute_added,period,is_own_goal,is_goal,is_on_target,situation FROM api.match_shots x
                  WHERE x.season_id=${seasonId} AND x.match_id=${MATCH_IDS} AND x.period IS DISTINCT FROM 'penalties' OFFSET 0) x
            GROUP BY x.match_id,x.team_id,x.period,x.minute,coalesce(x.minute_added,0)
            ORDER BY x.match_id,x.team_id) m
@@ -287,10 +304,11 @@ export async function composeSummary(read, params, label, now = Date.now()) {
       other = statsOf(away);
     const [ownGoalsForHome, penaltiesHome, ownGoalsForAway, penaltiesAway] =
       scoringOf({ home, away, homeScore, awayScore, eventsOk, shotsOk }, goalsOf(key), shotsOf(key), sides);
+    const [penaltyXgotHome, penaltyXgotAway] = penaltyXgotOf({ home, away, homeScore, awayScore, shotsOk }, shotsOf(key));
     return {
       id, leagueId, date, timeUtc, status,
-      home: { id: teams[home] ?? null, score: homeScore, ownGoalsFor: ownGoalsForHome, penaltyAttempts: penaltiesHome },
-      away: { id: teams[away] ?? null, score: awayScore, ownGoalsFor: ownGoalsForAway, penaltyAttempts: penaltiesAway },
+      home: { id: teams[home] ?? null, score: homeScore, ownGoalsFor: ownGoalsForHome, penaltyAttempts: penaltiesHome, penaltyXgot: penaltyXgotHome },
+      away: { id: teams[away] ?? null, score: awayScore, ownGoalsFor: ownGoalsForAway, penaltyAttempts: penaltiesAway, penaltyXgot: penaltyXgotAway },
       outcome: outcomeOf(home, away, own?.[XG], other?.[XG], shotsOf(key)),
       coverage: { teamStatsReliable: Boolean(reliable) },
       stats: POOL_STAT_KEYS.flatMap(([key], i) => own?.[i] != null || other?.[i] != null ? [{ key, home: own?.[i] ?? null, away: other?.[i] ?? null }] : []),

@@ -93,14 +93,15 @@ const side = (values) => Object.fromEntries(NAMES.map((name) => [name, values[na
  * A row as teamRows gives it, the match carrying its real sides (the club at home, or away with
  * `away`); `shots` the match's shot list (own goals: the scorer's own team). `scoring`, the match's
  * scoring as every match record carries it since stage 8 (api.match_scoring, FAILURE_MODES §17):
- * { ownFor, ownAgainst, penalties, oppPenalties } on the club's and the opponent's sides (`ownGoalsFor`,
- * `penaltyAttempts`); a missing value is unknown, as the API's null. No `scoring`: neither field.
+ * { ownFor, ownAgainst, penalties, oppPenalties, penXgot, oppPenXgot } on the club's and the opponent's sides
+ * (`ownGoalsFor`, `penaltyAttempts`, `penaltyXgot`); a missing value is unknown, as the API's null. No `scoring`: no field.
  */
 function row({ gf = 2, ga = 1, own = {}, opp = {}, shots = [], away = false, scoring = undefined } = {}) {
   const o = side(own), p = side(opp);
-  const fields = (ownGoalsFor, penaltyAttempts) => (scoring ? { ownGoalsFor: ownGoalsFor ?? null, penaltyAttempts: penaltyAttempts ?? null } : {});
-  const us = { id: CLUB, name: "Club", ...fields(scoring?.ownFor, scoring?.penalties) },
-    them = { id: OPP, name: "Opp", ...fields(scoring?.ownAgainst, scoring?.oppPenalties) };
+  const fields = (ownGoalsFor, penaltyAttempts, penaltyXgot) =>
+    (scoring ? { ownGoalsFor: ownGoalsFor ?? null, penaltyAttempts: penaltyAttempts ?? null, penaltyXgot: penaltyXgot ?? null } : {});
+  const us = { id: CLUB, name: "Club", ...fields(scoring?.ownFor, scoring?.penalties, scoring?.penXgot) },
+    them = { id: OPP, name: "Opp", ...fields(scoring?.ownAgainst, scoring?.oppPenalties, scoring?.oppPenXgot) };
   return {
     match: { id: "m", home: away ? them : us, away: away ? us : them, shots }, side: away ? "away" : "home", opponent: them, gf, ga,
     result: gf > ga ? "V" : gf === ga ? "N" : "D", points: gf > ga ? 3 : gf === ga ? 1 : 0, own: o, opp: p,
@@ -125,14 +126,14 @@ const OPP_SIDE = { xg: 0.9, npxg: 0.9, xgOpen: 0.7, xgSet: 0.2, xgot: 1.2, shots
 // opponent's (its goal); none is a penalty.
 const SHOTS = [goal(CLUB), goal(CLUB), ...Array.from({ length: 10 }, () => miss(CLUB)), goal(OPP), ...Array.from({ length: 8 }, () => miss(OPP))];
 // The match's scoring as the server establishes it: no own goal either way, no penalty attempt.
-const SCORED = { ownFor: 0, ownAgainst: 0, penalties: 0, oppPenalties: 0 };
+const SCORED = { ownFor: 0, ownAgainst: 0, penalties: 0, oppPenalties: 0, penXgot: 0, oppPenXgot: 0 };
 const complete = (change = {}) => row({ own: { ...OWN, ...change.own }, opp: { ...OPP_SIDE, ...change.opp }, shots: change.shots ?? SHOTS,
   scoring: "scoring" in change ? change.scoring : SCORED });
 
 // metric: [value on the complete row, inputs ("own.x", "opp.x", "scoring": the match's own goals,
-// "penalties": the club's penalty attempts)]
+// "penalties": the club's penalty attempts, "penXgot" and "oppPenXgot": what each side's were worth once hit)]
 const MATRIX = {
-  keeper: [1.2 - 1, ["opp.xgot", "scoring"]],
+  keeper: [1.2 - 1, ["opp.xgot", "scoring", "oppPenXgot"]],
   fieldTilt: [(100 * 250) / 400, ["own.oppHalfPasses", "opp.oppHalfPasses"]],
   boxShare: [(100 * 25) / 40, ["own.touchesBox", "opp.touchesBox"]],
   duels: [(100 * 50) / 95, ["own.duels", "opp.duels"]],
@@ -143,7 +144,7 @@ const MATRIX = {
   directness: [(100 * 40) / 430, ["own.longBalls", "own.passesAccurate"]],
   boxShots: [(100 * 8) / 12, ["own.shotsIn", "own.shots"]],
   setShare: [(100 * 0.4) / 1.4, ["own.xgSet", "own.xg"]],
-  placement: [1.6 - 1.4, ["own.xgot", "own.xg"]],
+  placement: [1.6 - 1.4, ["own.xgot", "own.xg", "penXgot"]],
   // Penalty attempts as the server counts them on the complete shot set (no xG = npxG shortcut).
   xgPerShot: [1.4 / 12, ["own.npxg", "own.shots", "penalties"]],
   finishing: [2 - 1.4, ["own.xg", "scoring"]],
@@ -161,7 +162,7 @@ test("each input removed alone makes its indicator unknown (failure matrix)", ()
     for (const input of inputs) {
       const [where, name] = input.split(".");
       const change = input === "scoring" ? { scoring: { ...SCORED, ownFor: null } }
-        : input === "penalties" ? { scoring: { ...SCORED, penalties: null } } : { [where]: { [name]: null } };
+        : input in SCORED ? { scoring: { ...SCORED, [input]: null } } : { [where]: { [name]: null } };
       const value = METRICS[key].get([complete(change)]);
       if (value !== null) wrong.push(`${key} without ${input}: ${value}`);
     }
@@ -243,6 +244,27 @@ test("an own goal is neither the scorer's finishing nor the keeper's fault (15f)
     close(METRICS.finishing.get([forUs(away)]), 0, 1e-12, "finishing" + where);
     close(METRICS.conversion.get([forUs(away)]), 10, 1e-12, "conversion" + where);
     close(METRICS.keeper.get([againstUs(away)]), 0.5, 1e-12, "keeper" + where);
+  }
+});
+
+test("a penalty is weighed on both sides of the keeper's figure, and of the quality of the shots", () => {
+  // A side's own xGOT leaves its penalties out; the goals against and its xG count them (363_penalty_xgot.sql).
+  for (const away of [false, true]) {
+    const where = away ? ", away" : "";
+    // Two let in, one of them a penalty worth 0.8 once hit, for 1.1 of xGOT besides.
+    const against = (oppPenXgot) => row({ gf: 0, ga: 2, own: { xg: 0.3 }, opp: { xg: 1.9, xgot: 1.1 }, scoring: { ...SCORED, oppPenalties: 1, oppPenXgot }, away });
+    close(METRICS.keeper.get([against(0.8)]), 1.1 + 0.8 - 2, 1e-12, "keeper" + where);
+    assert.equal(METRICS.keeper.get([against(null)]), null, "keeper, the penalty's xGOT unknown" + where);
+    // 0.79 of the club's 1.29 xG is a penalty, hit for 0.9.
+    const ours = row({ gf: 1, ga: 0, own: { xg: 1.29, xgot: 0.6 }, opp: { xg: 0.2, xgot: 0 }, scoring: { ...SCORED, penalties: 1, penXgot: 0.9 }, away });
+    close(METRICS.placement.get([ours]), 0.6 + 0.9 - 1.29, 1e-12, "placement" + where);
+    // The opponent's penalty is none of the club's shots, nor the club's one of the keeper's.
+    close(METRICS.placement.get([against(0.8)].map((r) => ({ ...r, own: { ...r.own, xgot: 0.3 } }))), 0, 1e-12, "placement, their penalty" + where);
+    close(METRICS.keeper.get([ours]), 0, 1e-12, "keeper, our penalty" + where);
+    // A record from before the field: the figure it had, not an empty one.
+    const before = against(0.8);
+    delete before.opponent.penaltyXgot;
+    close(METRICS.keeper.get([before]), 1.1 - 2, 1e-12, "keeper, a record without the field" + where);
   }
 });
 

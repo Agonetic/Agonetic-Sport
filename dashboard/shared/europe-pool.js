@@ -94,6 +94,18 @@ function penaltiesOf(row) {
   return count(row.match?.[row.side]?.penaltyAttempts);
 }
 
+/**
+ * What a side's shots were worth once hit, penalties included: its own statistic leaves them out (`penaltyXgot`,
+ * 363_penalty_xgot.sql), and the goals count them. Null when either is unknown. A record read before the API gave the field
+ * (kept in a cache, or the site ahead of its API) keeps the figure it had: it names no penalty.
+ */
+const xgotWith = (stats, team) => {
+  const penalties = team?.penaltyXgot === undefined ? 0 : team.penaltyXgot;
+  return known(stats?.xgot, penalties) ? stats.xgot + penalties : null;
+};
+export const xgotAgainst = (row) => xgotWith(row.opp, row.opponent);
+export const xgotFor = (row) => xgotWith(row.own, row.match?.[row.side]);
+
 const meanOf = (value) => ({
   get: (rows) => {
     let total = 0;
@@ -189,8 +201,9 @@ export const POOL_METRICS = {
     better: 1,
     ...meanOf((x) => {
       const scoring = scoringOf(x);
-      return scoring && finite(x.opp?.xgot)
-        ? x.opp.xgot - (x.ga - scoring.ownGoalsAgainst)
+      const faced = xgotAgainst(x);
+      return scoring && faced !== null
+        ? faced - (x.ga - scoring.ownGoalsAgainst)
         : null;
     }),
   },
@@ -212,9 +225,10 @@ export const POOL_METRICS = {
   xgot: { better: 1, ...meanOf(own("xgot")) },
   placement: {
     better: 1,
-    ...meanOf((x) =>
-      known(x.own?.xgot, x.own?.xg) ? x.own.xgot - x.own.xg : null,
-    ),
+    ...meanOf((x) => {
+      const hit = xgotFor(x);
+      return known(hit, x.own?.xg) ? hit - x.own.xg : null;
+    }),
   },
   cleanSheets: {
     better: 1,

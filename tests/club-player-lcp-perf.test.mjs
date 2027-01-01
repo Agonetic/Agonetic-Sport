@@ -177,6 +177,7 @@ function buildClubResponse(clubId, fixtures, { detail = "full", includes = new S
       lineupConfirmed: true,
       ownGoalsFor: 0,
       penaltyAttempts: 0,
+      penaltyXgot: 0,
     });
     return {
       id: f.id,

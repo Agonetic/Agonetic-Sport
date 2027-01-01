@@ -247,16 +247,18 @@ class InternationalDecisions(unittest.TestCase):
         before = self.snapshot()
         self.apply(original, "changed")
         self.assertEqual(self.snapshot(), before)
-        with self.db.transaction(force_rollback=True):
-            self.x("""UPDATE core.provider_ids SET provider_key='other'
-                      WHERE provider='fbref' AND provider_key='823638f1'""")
-            self.assertEqual(self.command("--dry-run")["held"], {FINAL: "fixture", EXTRA: "fixture"})
-        with self.db.transaction(force_rollback=True):
-            self.x("UPDATE core.provider_ids SET is_current=false WHERE provider='fbref' AND provider_key='823638f1'")
-            self.apply(current, "changed")
-        with self.db.transaction(force_rollback=True):
-            self.x("UPDATE core.provider_ids SET is_current=is_current WHERE provider='fbref' AND provider_key='823638f1'")
-            self.apply(current, "changed")
+        # Each CLI call runs in a different process and must see committed claims.
+        self.x("""UPDATE core.provider_ids SET provider_key='other'
+                  WHERE provider='fbref' AND provider_key='823638f1'""")
+        self.assertEqual(self.command("--dry-run")["held"], {FINAL: "fixture", EXTRA: "fixture"})
+        self.x("UPDATE core.provider_ids SET provider_key='823638f1',is_current=false WHERE provider='fbref' AND provider_key='other'")
+        self.apply(current, "changed")
+        self.x("UPDATE core.provider_ids SET is_current=true WHERE provider='fbref' AND provider_key='823638f1'")
+        current = self.command("--dry-run")
+        self.x("UPDATE core.provider_ids SET is_current=is_current WHERE provider='fbref' AND provider_key='823638f1'")
+        self.apply(current, "changed")
+        current = self.command("--dry-run")
+        before = self.snapshot()
         self.assertEqual(self.apply(current)["updated"], 2)
         self.assertEqual(self.snapshot()[2:5], before[2:5])
         self.assertEqual(self.save(GENERIC, self.body, "Replayed"), 0)

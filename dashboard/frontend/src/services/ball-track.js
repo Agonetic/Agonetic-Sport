@@ -66,11 +66,11 @@ export function ballTrack(actions, moments, end) {
   const times = timesOf(actions, minutes, end);
   const legs = [],
     starts = [];
-  const flightOf = (step) => {
+  const flightOf = (step, previousEnd) => {
     const shot = step.kind === "shot" && shots.get(String(step.id));
     if (shot?.ownGoal) {
       const line = { x: step.side === "home" ? 0 : 105, y: 34 };
-      return { from: legs.at(-1)?.to || line, to: line };
+      return { from: previousEnd ?? line, to: line };
     }
     const from = spotOf(step.x, step.y, step.side);
     if (shot?.to) return { from, to: onBoard(shot.to, step.side) };
@@ -80,7 +80,7 @@ export function ballTrack(actions, moments, end) {
     };
   };
   actions.forEach((step, i) => {
-    const { from, to } = flightOf(step);
+    const { from, to } = flightOf(step, legs.at(-1)?.to);
     const next = actions[i + 1];
     const until = next ? times[i + 1] : Math.max(end, times[i] + 1e-5);
     const length = metres(from, to);
@@ -98,7 +98,7 @@ export function ballTrack(actions, moments, end) {
     let run = 0,
       goal = null;
     if (next) {
-      goal = flightOf(next).from;
+      goal = flightOf(next, to).from;
       run = Math.min(480, 16 * metres(to, goal));
     }
     const turn = times[i] + ((until - times[i]) * flight) / (flight + run);

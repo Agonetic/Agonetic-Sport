@@ -138,6 +138,23 @@ class StoreTest(unittest.TestCase):
         return {"id": key, "home_team": self.b, "away_team": self.a, "date": day, "status": "finished",
                 "score_home": score[0], "score_away": score[1], **fields}
 
+    def test_an_own_goal_with_a_null_flag_never_receives_expected_goals(self):
+        from vega import xg
+
+        self._opta_calendar()
+        match = self._away_first("m_001039", "2026-03-19", (1, 0))
+        mid, = self.store.save_matches(self.normalize("summary", match), self.edition)
+        own = dict(id="s_222222", team_id=self.a["id"], minute=11, event_type="OwnGoal", is_own_goal=None, x=99, y=34)
+        miss = dict(id="s_333333", team_id=self.b["id"], minute=19, event_type="Miss", x=75, y=30)
+        batch = self.normalize("shots", {"periods": [{"period": "FirstHalf", "shots": [own, miss]}]})
+        self.assertTrue(self.store.save_family(mid, "shots", batch))
+        self.db.execute(f"""INSERT INTO agg.xg_models(version, shots, goals, {', '.join(xg.TERMS)})
+                            VALUES (%s, 100, 10, {', '.join('0' for _ in xg.TERMS)})""", (xg.MODEL_VERSION,))
+        self.assertEqual(xg.refresh(self.db, 2025), 1)
+        self.assertEqual(self.db.execute("""SELECT id,is_own_goal,vega_xg FROM api.match_shot_rows
+                         WHERE season_id=2025 AND match_id=%s ORDER BY shot_no""", (mid,)).fetchall(),
+                         [("s_222222", True, None), ("s_333333", None, 0.5)])
+
     def test_a_shootout_does_not_make_an_existing_extra_time_score_a_regulation_result(self):
         fixture = self._opta_calendar()
         x = self.db.execute

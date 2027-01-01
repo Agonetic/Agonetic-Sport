@@ -167,6 +167,7 @@ export default function CompetitionEdition({
     if (equivalent) setSeason(equivalent);
   }, [competition?.seasons, season]);
   const [status, setStatus] = useState("finished");
+  const [scheduleVisit, setScheduleVisit] = useState(0);
   // The analytical table uses each match's xG. Cups and embedded tables
   // can keep the smaller preview until a full schedule is needed.
   const detailed = leaguePage && view === "standings";
@@ -557,7 +558,7 @@ export default function CompetitionEdition({
                 ) : (
                   <MatchdaySchedule
                     leagueLayout={leaguePage}
-                    key={competition.id + ":" + season}
+                    key={fixtureScope + ":" + scheduleVisit}
                     competition={competition}
                     season={season}
                     initialStatus={status}
@@ -585,6 +586,7 @@ export default function CompetitionEdition({
               season={season}
               onShowMatches={(next) => {
                 setStatus(next);
+                setScheduleVisit((visit) => visit + 1);
                 setView("matches");
               }}
             />

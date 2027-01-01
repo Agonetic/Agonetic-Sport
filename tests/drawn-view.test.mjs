@@ -4,7 +4,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { requireLocal } from "./support/compile.mjs";
-import { compile, React, src } from "./support/render-component.mjs";
+import { compile, defaultI18nStub, React, src } from "./support/render-component.mjs";
+import { tree } from "./support/render-tree.mjs";
 
 process.env.NODE_ENV = "development";
 const { createRoot } = requireLocal("react-dom/client");
@@ -193,7 +194,7 @@ test("a click on a club's tab moves the bar first; the last of two clicks wins",
   );
 });
 
-async function competition(seen, { initialView, initialSeason, race, fixtures, embedded = false }) {
+async function competition(seen, { initialView, initialSeason, race, fixtures, schedule, embedded = false }) {
   const league = {
     id: "l_1",
     name: "Ligue",
@@ -239,7 +240,12 @@ async function competition(seen, { initialView, initialSeason, race, fixtures, e
       "./UI.jsx": {
         Card: ({ children }) => children,
         Segments: bar(seen),
-        AsyncState: says(seen, "matches"),
+        AsyncState: schedule ? ({ resource, children }) => children(resource.value) : says(seen, "matches"),
+      },
+      "./MatchdaySchedule.jsx": schedule,
+      "./CompetitionHighlights.jsx": ({ onShowMatches }) => {
+        React.useLayoutEffect(() => void (seen.show = onShowMatches));
+        return null;
       },
       "./CompetitionStandings.jsx": says(seen, "standings"),
       "./CompetitionSkeleton.jsx": {
@@ -253,6 +259,37 @@ async function competition(seen, { initialView, initialSeason, race, fixtures, e
   );
   return h(CompetitionEdition, { competition: league, initialView, initialSeason, embedded });
 }
+
+test("a schedule shortcut reopens its round even after the same shortcut was used", async () => {
+  const seen = {};
+  const picker = {};
+  const schedule = tree({
+    "next/link": { __esModule: true, default: nothing },
+    "i18n/I18nProvider.jsx": defaultI18nStub,
+    "hooks/FootballContext.jsx": { useFootballData: () => ({ client: { configured: true } }) },
+    "hooks/useLiveScores.js": { __esModule: true, default: () => ({}) },
+    "services/resources.js": { useResource: () => ({ loading: false }) },
+    "components/MatchLink.jsx": { MatchLink: nothing },
+    "components/Icon.jsx": { __esModule: true, default: nothing },
+    "components/SelectPill.jsx": { __esModule: true, default: bar(picker) },
+  })("components/MatchdaySchedule.jsx");
+  const matches = ["2025-11-08", "2025-11-15", "2125-11-22"].map((date, i) => ({
+    id: "m_" + i, round_name: String(i + 1), date,
+    status: i < 2 ? "finished" : "not_started",
+    home_team: { id: "a", name: "Lens" },
+    away_team: { id: "b", name: "Lille" },
+  }));
+  const page = await competition(seen, { initialView: "matches", fixtures: { value: { matches } }, schedule });
+  await drawn("/competitions?id=l_1&view=matches", page, seen, async ({ act }) => {
+    assert.equal(picker.bar, "regular:2");
+    for (const status of ["not_started", "not_started", "finished"]) {
+      await act(() => picker.click("regular:1"));
+      assert.equal(picker.bar, "regular:1");
+      await act(() => seen.show(status));
+      assert.equal(picker.bar, status === "finished" ? "regular:2" : "regular:3");
+    }
+  });
+});
 
 test("the past league page never opens a race whose tab is absent", async () => {
   const seen = {};

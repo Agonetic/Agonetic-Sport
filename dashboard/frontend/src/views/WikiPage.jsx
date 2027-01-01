@@ -6,17 +6,12 @@ import LegalShell from "../components/LegalShell.jsx";
 import WikiExplorer from "../components/WikiExplorer.jsx";
 import {
   DEFAULT_LANGUAGE,
-  LANGUAGE_META,
   localeOf,
   normalizeLanguage,
 } from "../i18n/config.js";
 import { buildWikiData, wikiCopy } from "../i18n/wiki-server.js";
-import {
-  BRAND_NAME,
-  BRAND_SHARE_IMAGE,
-  ORGANIZATION_NAME,
-  SITE_URL,
-} from "../brand-config.js";
+import { BRAND_NAME, SITE_URL } from "../brand-config.js";
+import { shareMetadata } from "../server/share-metadata.js";
 import { safeJsonLd } from "../server/seo.js";
 
 function interpolate(template, vars = {}) {
@@ -29,35 +24,14 @@ function interpolate(template, vars = {}) {
 export function wikiMetadata(lang = DEFAULT_LANGUAGE) {
   const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
   const copy = wikiCopy(code);
-  const ogLocale = LANGUAGE_META[code]?.ogLocale || "fr_FR";
-  const fullTitle = `${copy.metaTitle} · ${BRAND_NAME}`;
-  return {
+  return shareMetadata({
     title: copy.metaTitle,
     description: copy.metaDescription,
-    alternates: { canonical: "/wiki" },
-    openGraph: {
-      type: "website",
-      locale: ogLocale,
-      siteName: BRAND_NAME,
-      title: fullTitle,
-      description: copy.metaDescription,
-      url: `${SITE_URL}/wiki`,
-      images: [
-        {
-          url: BRAND_SHARE_IMAGE,
-          width: 1200,
-          height: 630,
-          alt: ORGANIZATION_NAME,
-        },
-      ],
-    },
-    twitter: {
-      card: "summary_large_image",
-      title: fullTitle,
-      description: copy.metaDescription,
-      images: [BRAND_SHARE_IMAGE],
-    },
-  };
+    canonical: "/wiki",
+    url: `${SITE_URL}/wiki`,
+    code,
+    separator: " · ",
+  });
 }
 
 export default function WikiPage({ lang = DEFAULT_LANGUAGE }) {

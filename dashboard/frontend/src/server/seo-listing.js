@@ -1,13 +1,5 @@
-import {
-  DEFAULT_LANGUAGE,
-  LANGUAGE_META,
-  normalizeLanguage,
-} from "../i18n/config.js";
-import {
-  BRAND_NAME,
-  BRAND_SHARE_IMAGE,
-  ORGANIZATION_NAME,
-} from "../brand-config.js";
+import { DEFAULT_LANGUAGE, normalizeLanguage } from "../i18n/config.js";
+import { shareMetadata } from "./share-metadata.js";
 import {
   localizeCompetitionCountry,
   localizeCountry,
@@ -25,7 +17,6 @@ import { SPORTSCORE_LEAGUES } from "../services/sportscore-standings.js";
 /* A competition's and a nation's own page (/competitions?id=, /nations?id=): until 10 December 2026 they were
  * served the directory's title and canonical, so an engine kept none of them (tests/seo-listing-pages.test.mjs).
  * A module of its own: only the server's routes and the sitemap read it (seo.js also serves pages' own code). */
-const SHARE_IMAGE = BRAND_SHARE_IMAGE;
 
 // `table`: where the page asks for a standings table; `plain`: every other competition (a cup, a super cup,
 // friendlies, a national teams' tournament): no table and no clubs are promised.
@@ -263,27 +254,5 @@ export function listingMetadata(
   const title = copy[`${variant}Title`](shown);
   const description = copy[`${variant}Desc`](shown);
   const canonical = `${path}?id=${encodeURIComponent(id)}`;
-  const fullTitle = `${title} — ${BRAND_NAME}`;
-  return {
-    title,
-    description,
-    alternates: { canonical },
-    openGraph: {
-      type: "website",
-      locale: LANGUAGE_META[code]?.ogLocale || "fr_FR",
-      siteName: BRAND_NAME,
-      title: fullTitle,
-      description,
-      url: canonical,
-      images: [
-        { url: SHARE_IMAGE, width: 1200, height: 630, alt: ORGANIZATION_NAME },
-      ],
-    },
-    twitter: {
-      card: "summary_large_image",
-      title: fullTitle,
-      description,
-      images: [SHARE_IMAGE],
-    },
-  };
+  return shareMetadata({ title, description, canonical, code });
 }

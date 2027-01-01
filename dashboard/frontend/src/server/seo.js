@@ -1,22 +1,16 @@
 import { pages } from "../../../shared/pages.js";
 import {
   DEFAULT_LANGUAGE,
-  LANGUAGE_META,
   localeOf,
   normalizeLanguage,
 } from "../i18n/config.js";
-import {
-  BRAND_NAME,
-  BRAND_SHARE_IMAGE,
-  ORGANIZATION_NAME,
-  SITE_URL,
-} from "../brand-config.js";
+import { BRAND_NAME, ORGANIZATION_NAME, SITE_URL } from "../brand-config.js";
 import { PLANS_PATH, paywallMode } from "../services/plan-access.js";
 import { cardPosition } from "../i18n/position-names.js";
+import { shareMetadata } from "./share-metadata.js";
 import { shareImageUrl } from "./share-image-address.js";
 
 export { SITE_URL };
-const SHARE_IMAGE = BRAND_SHARE_IMAGE;
 
 const counted = (one, other) => (n, rules) =>
   `${n} ${rules.select(n) === "one" ? one : other}`;
@@ -314,7 +308,6 @@ function matchDescription(seo, copy) {
 export function entityMetadata(kind, id, entityReady, lang = DEFAULT_LANGUAGE) {
   const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
   const copy = SEO_COPY[code] || SEO_COPY.fr;
-  const ogLocale = LANGUAGE_META[code]?.ogLocale || "fr_FR";
   const section = SECTIONS[kind];
   const localizedTitle = section.titles[code] || section.titles.fr;
   const sectionDesc = copy[section.descKey];
@@ -322,31 +315,13 @@ export function entityMetadata(kind, id, entityReady, lang = DEFAULT_LANGUAGE) {
     const canonical = id
       ? `${section.path}?id=${encodeURIComponent(id)}`
       : section.path;
-    return {
+    return shareMetadata({
       title: localizedTitle,
       description: sectionDesc,
-      alternates: { canonical },
-      openGraph: {
-        title: `${localizedTitle} — ${BRAND_NAME}`,
-        description: sectionDesc,
-        locale: ogLocale,
-        url: canonical,
-        images: [
-          {
-            url: SHARE_IMAGE,
-            width: 1200,
-            height: 630,
-            alt: ORGANIZATION_NAME,
-          },
-        ],
-      },
-      twitter: {
-        card: "summary_large_image",
-        title: `${localizedTitle} — ${BRAND_NAME}`,
-        description: sectionDesc,
-        images: [SHARE_IMAGE],
-      },
-    };
+      canonical,
+      code,
+      directory: true,
+    });
   }
 
   const { seo, season } = entityReady;
@@ -371,27 +346,14 @@ export function entityMetadata(kind, id, entityReady, lang = DEFAULT_LANGUAGE) {
     description = matchDescription(seo, copy);
   }
 
-  const fullTitle = `${title} — ${BRAND_NAME}`;
-  return {
+  return shareMetadata({
     title,
     description,
-    alternates: { canonical },
-    openGraph: {
-      type: "website",
-      locale: ogLocale,
-      siteName: BRAND_NAME,
-      title: fullTitle,
-      description,
-      url: canonical,
-      images: [{ url: image, width: 1200, height: 630, alt: title }],
-    },
-    twitter: {
-      card: "summary_large_image",
-      title: fullTitle,
-      description,
-      images: [image],
-    },
-  };
+    canonical,
+    code,
+    image,
+    alt: title,
+  });
 }
 
 export function entityJsonLd(kind, id, entityReady, lang = DEFAULT_LANGUAGE) {

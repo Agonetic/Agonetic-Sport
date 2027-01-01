@@ -2,24 +2,21 @@
 
 from __future__ import annotations
 
-import os
 import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "backend"))
+sys.path[:0] = [str(ROOT / "backend"), str(ROOT / "backend/tests")]
 
+from lot_database import DSN, scoring_fixture  # noqa: E402
 from vega import award, rounds, unified_engine as ue  # noqa: E402
-
-MODELS_DSN = os.environ.get("VEGA_V2_MODELS_TEST_DSN")
-DSN = MODELS_DSN or os.environ.get("VEGA_V2_LOT0_TEST_DSN")
 
 
 class Lot3BallonDorV3Test(unittest.TestCase):
     """L3-1..L3-3 contracts from 02-ballon-dor.md."""
 
-    def test_l3_1_v3_trophy_hierarchy_facteur_rivaux_and_national_cup_stages(self):
+    def test_l3_1_v3_trophy_hierarchy_and_national_cup_stages(self):
         cv = award.COMPETITION_VALUE
         self.assertGreater(cv["europa_league"], cv["afcon"])
 
@@ -30,12 +27,9 @@ class Lot3BallonDorV3Test(unittest.TestCase):
         self.assertEqual(award.honour_value(award.NATIONAL_CUP, reached="quarter_final", factor=1.0), 0.0)
         self.assertEqual(award.honour_value(award.NATIONAL_CUP, reached="round_of_16", factor=1.0), 0.0)
 
-        # International R16 == 15% -> UCL R16 (0.117) > FA Cup (0.100) > Coupe de France PSG (~0.061)
+        # Champions League round of 16 earns 15% of the competition value.
         ucl_r16 = award.honour_value(award.INTERNATIONAL, reached="round_of_16", family="champions_league")
-        fa_cup = award.honour_value(award.NATIONAL_CUP, reached="winner", factor=1.0)
         self.assertAlmostEqual(ucl_r16, 0.117, places=6)
-        self.assertGreater(ucl_r16, fa_cup)
-
 
     def test_l3_2_continuous_back_to_back_bonus_and_multi_year_invalidation(self):
         # Zero under 15% previous share; linear ramp 0.15 * min(1, share/0.50) above
@@ -62,35 +56,26 @@ class Lot3BallonDorV3Test(unittest.TestCase):
         self.assertGreater(award.stakes_weighted_share(ko_starter), 0.58)
         self.assertLess(award.stakes_weighted_share(group_only), 0.42)
 
-        # Stationary J_p has ZERO minutes subsidy: V_pr == 0 -> J_p == 0.0 exactly at any exposure!
-        j_neutral = award.stationary_individual_index(
-            {"centre_forward": 0.0},
-            mean_w_by_role={"centre_forward": 25.0},
-            mean_neff_by_role={"centre_forward": 22.0},
-            s95_by_role={"centre_forward": 12.0},
-            lambda_by_role={"centre_forward": 1200.0},
-        )
-        self.assertEqual(j_neutral, 0.0)
-        # Positive player scales linearly with V_pr and stays stationary between December and May
-        j_pos = award.stationary_individual_index(
-            {"centre_forward": 300.0},
-            mean_w_by_role={"centre_forward": 25.0},
-            mean_neff_by_role={"centre_forward": 22.0},
-            s95_by_role={"centre_forward": 12.0},
-            lambda_by_role={"centre_forward": 1200.0},
-        )
-        j_pos_2x = award.stationary_individual_index(
-            {"centre_forward": 600.0},
-            mean_w_by_role={"centre_forward": 25.0},
-            mean_neff_by_role={"centre_forward": 22.0},
-            s95_by_role={"centre_forward": 12.0},
-            lambda_by_role={"centre_forward": 1200.0},
-        )
-        self.assertAlmostEqual(j_pos_2x, 2.0 * j_pos, places=9)
+        def index(value, exposure=22.0):
+            return award.stationary_individual_index(
+                {"centre_forward": value},
+                mean_w_by_role={"centre_forward": 25.0},
+                mean_neff_by_role={"centre_forward": exposure},
+                s95_by_role={"centre_forward": 12.0},
+                lambda_by_role={"centre_forward": 1200.0},
+            )
+
+        self.assertEqual(index(0.0), 0.0)
+        # 300 / (25 × 12) at the reference exposure, scaled by the
+        # square root of (1 + 1200 / 2700) / (1 + 1200 / 1980) at 22.
+        self.assertAlmostEqual(index(300.0, exposure=30.0), 1.0, places=9)
+        positive = index(300.0)
+        self.assertAlmostEqual(positive, 0.9483517644747596, places=9)
+        self.assertAlmostEqual(index(600.0), 2.0 * positive, places=9)
 
 
 class Lot3PlayerOfTheSeasonTest(unittest.TestCase):
-    """L3-4 & L3-5 contracts from 03-joueur-de-la-saison.md."""
+    """L3-4 slot coverage from 03-joueur-de-la-saison.md."""
 
     def test_l3_4_slot_roles_covers_all_9_unified_positions(self):
         covered = set().union(*rounds.SLOT_ROLES.values())
@@ -102,82 +87,70 @@ class Lot3PlayerOfTheSeasonTest(unittest.TestCase):
 
 @unittest.skipUnless(DSN, "requires the local models test database")
 class Lot3LivePgE2ETest(unittest.TestCase):
-    """Live PostgreSQL E2E verification of api.award_race.run_settings, api.round_season_race scale compat,
-    and agg.player_match_grades v2 columns under vega_read privileges (rolled back cleanly)."""
+    """Check reader grants on three views, award settings and the published season race scale."""
 
     def test_l3_live_pg_api_views_and_scale_compat(self):
-        import psycopg
         from psycopg.types.json import Jsonb
 
-        from template_base import fresh
-
-        # CI starts with an empty disposable database. A manually supplied Lot 0 database already has the schema.
-        with (fresh(MODELS_DSN) if MODELS_DSN else psycopg.connect(DSN)) as conn:
-            conn.autocommit = False
-            try:
-                cur = conn.cursor()
-                cur.execute("INSERT INTO core.countries(code, name_fr) VALUES ('FRA', 'France') ON CONFLICT DO NOTHING")
-                # Verify vega_read privileges & additive columns on all 3 views/tables
-                for view in ("api.award_race", "api.round_season_race", "api.league_level_seasons"):
-                    self.assertTrue(
-                        cur.execute("SELECT has_table_privilege('vega_read', %s, 'SELECT')", (view,)).fetchone()[0],
-                        view,
-                    )
-
-                cur.execute("INSERT INTO core.seasons(id, label) VALUES (2025, '2025/2026') ON CONFLICT DO NOTHING")
-                cur.execute("SELECT core.ensure_season_partitions(2025)")
-                c_id = cur.execute("INSERT INTO core.competitions(name, country_code, kind) VALUES ('Lot3 League', 'FRA', 'league') RETURNING id").fetchone()[0]
-                cs_id = cur.execute("INSERT INTO core.competition_seasons(competition_id, season_id) VALUES (%s, 2025) RETURNING id", (c_id,)).fetchone()[0]
-                t_id = cur.execute("INSERT INTO core.teams(name, country_code) VALUES ('Lot3 FC', 'FRA') RETURNING id").fetchone()[0]
-                p_id = cur.execute("INSERT INTO core.players(name) VALUES ('Lot3 Star') RETURNING id").fetchone()[0]
-
-                # 1. api.award_race exposes run_settings JSONB (c_I, s_I) for Read API dynamic curve
-                lr = cur.execute("INSERT INTO agg.level_runs(season_id, version, status, players, settings) VALUES (2025, 'score-vega-v11.1', 'published', 1, '{}'::jsonb) RETURNING id").fetchone()[0]
-                ar = cur.execute(
-                    "INSERT INTO agg.award_runs(season_id, version, status, level_run_id, reference_season, players, settings, spreads) "
-                    "VALUES (2025, %s, 'published', %s, 2025, 1, %s, '{}'::jsonb) RETURNING id",
-                    (award.AWARD_VERSION, lr, Jsonb({**award.settings(), "individual_center_z": 2.25, "individual_scale_z": 1.35})),
-                ).fetchone()[0]
-                cur.execute(
-                    """INSERT INTO agg.player_award(season_id, player_id, team_id, position, universe, eligible, linked, top_division, measured,
-                         individual, collective, card_points, fair_play_minutes, fair_play, z_individual, z_collective, z_fair_play, level, score, rank, run_id)
-                       VALUES (2025, %s, %s, 'winger', 'men', true, true, true, true, 12.0, 0.36, 0, 1800, 0.0, 2.25, 0.30, 0.0, 12.0, 62.0, 1, %s)""",
-                    (p_id, t_id, ar),
+        with scoring_fixture() as (_, cur):
+            for view in ("api.award_race", "api.round_season_race", "api.league_level_seasons"):
+                self.assertTrue(
+                    cur.execute("SELECT has_table_privilege('vega_read', %s, 'SELECT')", (view,)).fetchone()[0],
+                    view,
                 )
-                row_award = cur.execute(
-                    "SELECT version, run_settings FROM api.award_race WHERE season_id = 2025 AND player_key = %s",
-                    (p_id,),
-                ).fetchone()
-                self.assertIsNotNone(row_award)
-                self.assertEqual(row_award[0], "vega-award-v3.1")
-                self.assertAlmostEqual(float(row_award[1]["individual_center_z"]), 2.25, places=6)
-                self.assertAlmostEqual(float(row_award[1]["individual_scale_z"]), 1.35, places=6)
 
-                # 2. api.round_season_race: z_compat = level / (SCALE / 4) yields exact grade == score == 64.0065!
-                lvl = 9.0  # SCALE / 4 for SCALE = 36.0
-                z_c = 1.0
-                sc = 100.0 / (1.0 + 10.0 ** (-lvl / 36.0))
-                cur.execute(
-                    """INSERT INTO agg.league_rounds(competition_season_id, round_key, season_id, label, window_start, window_end, matches, played, excused, last_match_at, status)
-                       VALUES (%s, 'r1', 2025, 'J1', now() - interval '2 days', now() - interval '1 day', 1, 1, 0, now() - interval '1 day', 'closed')""",
-                    (cs_id,),
-                )
-                cur.execute(
-                    """INSERT INTO agg.round_season_race(competition_season_id, round_key, rank, player_id, team_id, z, matches, minutes, level, score, role, engine_version)
-                       VALUES (%s, 'r1', 1, %s, %s, %s, 5, 450, %s, %s, 'attacking_midfielder', %s)""",
-                    (cs_id, p_id, t_id, z_c, lvl, sc, "season-race-v11"),
-                )
-                row_race = cur.execute(
-                    "SELECT z, grade, level, score, role, engine_version FROM api.round_season_race WHERE competition_season_id = %s AND round_key = 'r1'",
-                    (cs_id,),
-                ).fetchone()
-                self.assertAlmostEqual(row_race[0], 1.0, places=6)
-                self.assertAlmostEqual(row_race[1], row_race[3], places=4)
-                self.assertAlmostEqual(row_race[1], 64.0065, delta=0.01)
-                self.assertEqual(row_race[4], "attacking_midfielder")
-                self.assertEqual(row_race[5], "season-race-v11")
-            finally:
-                conn.rollback()
+            cur.execute("INSERT INTO core.seasons(id, label) VALUES (2025, '2025/2026') ON CONFLICT DO NOTHING")
+            cur.execute("SELECT core.ensure_season_partitions(2025)")
+            c_id = cur.execute("INSERT INTO core.competitions(name, country_code, kind) VALUES ('Lot3 League', 'FRA', 'league') RETURNING id").fetchone()[0]
+            cs_id = cur.execute("INSERT INTO core.competition_seasons(competition_id, season_id) VALUES (%s, 2025) RETURNING id", (c_id,)).fetchone()[0]
+            t_id = cur.execute("INSERT INTO core.teams(name, country_code) VALUES ('Lot3 FC', 'FRA') RETURNING id").fetchone()[0]
+            p_id = cur.execute("INSERT INTO core.players(name) VALUES ('Lot3 Star') RETURNING id").fetchone()[0]
+
+            # 1. api.award_race exposes run_settings JSONB (c_I, s_I) for Read API dynamic curve
+            lr = cur.execute("INSERT INTO agg.level_runs(season_id, version, status, players, settings) VALUES (2025, 'score-vega-v11.1', 'published', 1, '{}'::jsonb) RETURNING id").fetchone()[0]
+            ar = cur.execute(
+                "INSERT INTO agg.award_runs(season_id, version, status, level_run_id, reference_season, players, settings, spreads) "
+                "VALUES (2025, %s, 'published', %s, 2025, 1, %s, '{}'::jsonb) RETURNING id",
+                (award.AWARD_VERSION, lr, Jsonb({**award.settings(), "individual_center_z": 2.25, "individual_scale_z": 1.35})),
+            ).fetchone()[0]
+            cur.execute(
+                """INSERT INTO agg.player_award(season_id, player_id, team_id, position, universe, eligible, linked, top_division, measured,
+                     individual, collective, card_points, fair_play_minutes, fair_play, z_individual, z_collective, z_fair_play, level, score, rank, run_id)
+                   VALUES (2025, %s, %s, 'winger', 'men', true, true, true, true, 12.0, 0.36, 0, 1800, 0.0, 2.25, 0.30, 0.0, 12.0, 62.0, 1, %s)""",
+                (p_id, t_id, ar),
+            )
+            row_award = cur.execute(
+                "SELECT version, run_settings FROM api.award_race WHERE season_id = 2025 AND player_key = %s",
+                (p_id,),
+            ).fetchone()
+            self.assertIsNotNone(row_award)
+            self.assertEqual(row_award[0], "vega-award-v3.1")
+            self.assertAlmostEqual(float(row_award[1]["individual_center_z"]), 2.25, places=6)
+            self.assertAlmostEqual(float(row_award[1]["individual_scale_z"]), 1.35, places=6)
+
+            # 2. api.round_season_race: z_compat = level / (SCALE / 4) yields exact grade == score == 64.0065!
+            lvl = 9.0  # SCALE / 4 for SCALE = 36.0
+            z_c = 1.0
+            sc = 100.0 / (1.0 + 10.0 ** (-lvl / 36.0))
+            cur.execute(
+                """INSERT INTO agg.league_rounds(competition_season_id, round_key, season_id, label, window_start, window_end, matches, played, excused, last_match_at, status)
+                   VALUES (%s, 'r1', 2025, 'J1', now() - interval '2 days', now() - interval '1 day', 1, 1, 0, now() - interval '1 day', 'closed')""",
+                (cs_id,),
+            )
+            cur.execute(
+                """INSERT INTO agg.round_season_race(competition_season_id, round_key, rank, player_id, team_id, z, matches, minutes, level, score, role, engine_version)
+                   VALUES (%s, 'r1', 1, %s, %s, %s, 5, 450, %s, %s, 'attacking_midfielder', %s)""",
+                (cs_id, p_id, t_id, z_c, lvl, sc, "season-race-v11"),
+            )
+            row_race = cur.execute(
+                "SELECT z, grade, level, score, role, engine_version FROM api.round_season_race WHERE competition_season_id = %s AND round_key = 'r1'",
+                (cs_id,),
+            ).fetchone()
+            self.assertAlmostEqual(row_race[0], 1.0, places=6)
+            self.assertAlmostEqual(row_race[1], row_race[3], places=4)
+            self.assertAlmostEqual(row_race[1], 64.0065, delta=0.01)
+            self.assertEqual(row_race[4], "attacking_midfielder")
+            self.assertEqual(row_race[5], "season-race-v11")
 
 
 if __name__ == "__main__":

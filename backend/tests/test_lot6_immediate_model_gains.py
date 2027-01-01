@@ -1,8 +1,5 @@
-"""Red-first tests for Lot 6: Live Production Wiring of Immediate Proven Model Gains.
-
-1. Live inter-block covariance normalization sqrt(w^T R_r w) in level.py using unified_engine.covariance_normalized_blend.
-2. Default live activation of Award v3 bricks: stationary_v3 individual index (with men-only reference isolation & level key)
-   and asymmetric_fair_play_score in combine().
+"""Lot 6 checks covariance normalization, the stationary award index,
+men-only reference isolation, default symmetric fair play and opt-in asymmetry.
 """
 from __future__ import annotations
 
@@ -90,7 +87,7 @@ class Lot6ImmediateModelGainsTest(unittest.TestCase):
         p_norm = math.sqrt(sum(w * w for w in prices[level.WIDE_MIDFIELDER]))
         self.assertAlmostEqual(sd_norm, p_norm, delta=1.5)
 
-    def test_L6_3_award_v3_defaults_stationary_asymmetric_fp_and_probabilistic_title(self):
+    def test_L6_3_stationary_index_and_opt_in_asymmetric_fair_play(self):
         # 1) award.individual is the stationary index,
         # returns BOTH "level" and "individual", enforces 0-minutes-subsidy, and isolates men from women!
         refs = {

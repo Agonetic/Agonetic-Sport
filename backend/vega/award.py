@@ -186,6 +186,7 @@ _INDIVIDUAL_SETTINGS_KEYS = (
     "national_matches",
     "level_version",
 )
+_REFERENCE_SETTINGS_KEYS = _INDIVIDUAL_SETTINGS_KEYS + ("card_prior_minutes",)
 
 _CONTINENTAL_CODES = frozenset({"INT", "EUR", "SAM", "NAM", "AFR", "ASI", "OCE"})
 
@@ -1101,7 +1102,8 @@ SELECT g.edition, g.team, s.player_id, sum(s.minutes_played)::float8, n.games
 FROM g JOIN n USING (edition, team)
 JOIN core.player_match_stats s ON s.season_id = g.season_id AND s.match_id = g.id AND s.team_id = g.team AND s.minutes_played > 0
 GROUP BY 1, 2, 3, 5"""
-# The cards of the covered player-matches of the year, and each player's covered minutes.
+# A bench listing excludes a card only when there is no evidence the player came on.
+# An absent or incomplete lineup does not disqualify an identified player.
 CARDS = """
 SELECT e.player_id, bool_or(e.event_type::text = 'yellow_card'), bool_or(e.event_type::text = 'second_yellow'), bool_or(e.event_type::text = 'red_card')
 FROM core.match_events e
@@ -1109,6 +1111,16 @@ JOIN core.match_coverage mc ON mc.season_id = e.season_id AND mc.match_id = e.ma
 JOIN core.matches m ON m.id = e.match_id AND m.season_id = e.season_id AND m.status = 'finished' AND m.match_date >= %(start)s AND m.match_date < %(end)s
 JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.competition_id <> ALL(%(friendlies)s)
 WHERE e.season_id = ANY(%(seasons)s) AND e.player_id IS NOT NULL AND e.event_type::text IN ('yellow_card', 'second_yellow', 'red_card')
+  AND NOT EXISTS (
+    SELECT 1 FROM core.lineup_players b
+    WHERE b.season_id = ANY(%(seasons)s) AND b.season_id = e.season_id AND b.match_id = e.match_id AND b.player_id = e.player_id
+      AND b.is_starter IS FALSE
+      AND NOT EXISTS (SELECT 1 FROM core.player_match_stats s
+                      WHERE s.season_id = ANY(%(seasons)s) AND s.season_id = b.season_id AND s.match_id = b.match_id
+                        AND s.player_id = b.player_id AND s.minutes_played > 0)
+      AND NOT EXISTS (SELECT 1 FROM core.match_events sub
+                      WHERE sub.season_id = ANY(%(seasons)s) AND sub.season_id = b.season_id AND sub.match_id = b.match_id
+                        AND sub.event_type = 'substitution' AND b.player_id IN (sub.player_id, sub.related_player_id)))
 GROUP BY e.player_id, e.match_id"""
 COVERED = """
 SELECT s.player_id, sum(s.minutes_played)::float8
@@ -1806,7 +1818,7 @@ def _compatible_individual_settings(old_settings, current=None, *, include_fair_
     if not isinstance(old_settings, dict):
         return False
     cur = settings() if current is None else current
-    keys = _INDIVIDUAL_SETTINGS_KEYS + (("card_prior_minutes",) if include_fair_play else ())
+    keys = _REFERENCE_SETTINGS_KEYS if include_fair_play else _INDIVIDUAL_SETTINGS_KEYS
     return all(old_settings.get(k) == cur[k] for k in keys)
 
 
@@ -1937,6 +1949,17 @@ def reread(conn, season):
     return len(rows)
 
 
+# Match reference_spreads before scheduling another run solely for a missing
+# reference. Compare the selected JSON values exactly, including array order.
+_USABLE_REFERENCE = """
+EXISTS (SELECT 1 FROM agg.award_runs r
+        WHERE r.season_id = a.reference_season AND r.status = 'published'
+          AND r.version = %(version)s AND r.reference_season = r.season_id AND r.players > 0
+          AND jsonb_typeof(r.spreads) = 'object' AND r.spreads <> '{}'::jsonb
+          AND NOT EXISTS (SELECT 1 FROM unnest(%(reference_keys)s::text[]) k(field)
+                          WHERE r.settings -> k.field IS DISTINCT FROM %(settings)s -> k.field))"""
+
+
 def upgradeable(conn):
     """Years whose published level is current (version AND settings) and whose published award run
     has identical individual-VOR settings on a compatible version: can be upgraded in seconds via
@@ -1945,7 +1968,7 @@ def upgradeable(conn):
 
     cur = settings()
     rows = conn.execute(
-        """SELECT l.season_id, a.settings FROM agg.level_runs l
+        f"""SELECT l.season_id, a.settings FROM agg.level_runs l
            JOIN agg.power_runs p ON p.season_id = l.season_id AND p.kind = 'players' AND p.status = 'published' AND p.players > 0
            JOIN agg.award_runs a ON a.season_id = l.season_id AND a.status = 'published' AND a.players > 0
            LEFT JOIN LATERAL (SELECT f.status, f.version, f.settings, f.started_at FROM agg.award_runs f
@@ -1956,8 +1979,7 @@ def upgradeable(conn):
              AND (a.version <> %(version)s OR a.settings IS DISTINCT FROM %(settings)s
                   OR (a.reference_season <> a.season_id
                       AND coalesce((a.spreads ->> 'reference_used')::boolean, true) = false
-                      AND EXISTS (SELECT 1 FROM agg.award_runs r WHERE r.season_id = a.reference_season AND r.status = 'published'
-                                    AND r.version = %(version)s AND r.reference_season = r.season_id AND r.players > 0)))
+                      AND {_USABLE_REFERENCE}))
              AND NOT coalesce(last.status = 'failed' AND last.version = %(version)s AND last.settings = %(settings)s
                               AND last.started_at >= l.started_at, false)
            ORDER BY 1""",
@@ -1967,6 +1989,7 @@ def upgradeable(conn):
             "compat": sorted(COMPATIBLE_INDIVIDUAL_VERSIONS),
             "version": AWARD_VERSION,
             "settings": Jsonb(cur),
+            "reference_keys": list(_REFERENCE_SETTINGS_KEYS),
         },
     ).fetchall()
     return [season_id for season_id, old_settings in rows if _compatible_individual_settings(old_settings, cur)]
@@ -2014,11 +2037,11 @@ def stale(conn):
     a year whose last run failed with this version and these settings at or after that level's start
     (§60, 60z): the next level run, another version or other settings list it again. Also a year placed on another
     year whose reference spreads it did not obtain (reference_used = false or legacy collective_scale.source not
-    in reference/fixed) once that year has a published race of this version with players."""
+    in reference/fixed) once that year publishes compatible spreads with players."""
     from psycopg.types.json import Jsonb
 
     return [s for (s,) in conn.execute(
-        """SELECT l.season_id FROM agg.level_runs l
+        f"""SELECT l.season_id FROM agg.level_runs l
            JOIN agg.power_runs p ON p.season_id = l.season_id AND p.kind = 'players' AND p.status = 'published' AND p.players > 0
            LEFT JOIN agg.award_runs a ON a.season_id = l.season_id AND a.status = 'published'
            LEFT JOIN LATERAL (SELECT f.status, f.version, f.settings, f.started_at FROM agg.award_runs f
@@ -2027,12 +2050,14 @@ def stale(conn):
              AND (a.id IS NULL OR a.version <> %(version)s OR a.settings IS DISTINCT FROM %(settings)s OR a.started_at < l.started_at
                   OR (a.reference_season <> a.season_id
                       AND (coalesce((a.spreads ->> 'reference_used')::boolean, true) = false
-                           OR coalesce(a.spreads #>> '{collective_scale,source}', '') NOT IN ('reference', 'fixed'))
-                      AND EXISTS (SELECT 1 FROM agg.award_runs r WHERE r.season_id = a.reference_season AND r.status = 'published'
-                                    AND r.version = %(version)s AND r.reference_season = r.season_id AND r.players > 0)))
+                           OR coalesce(a.spreads #>> '{{collective_scale,source}}', '') NOT IN ('reference', 'fixed'))
+                      AND {_USABLE_REFERENCE}))
              AND NOT coalesce(last.status = 'failed' AND last.version = %(version)s AND last.settings = %(settings)s
                               AND last.started_at >= l.started_at, false)
-           ORDER BY 1""", {"level": level.LEVEL_VERSION, "version": AWARD_VERSION, "settings": Jsonb(settings())}).fetchall()]
+           ORDER BY 1""",
+        {"level": level.LEVEL_VERSION, "version": AWARD_VERSION,
+         "settings": Jsonb(settings()), "reference_keys": list(_REFERENCE_SETTINGS_KEYS)},
+    ).fetchall()]
 
 
 def write_failed(conn, season, started, level_run):

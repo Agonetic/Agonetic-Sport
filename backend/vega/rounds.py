@@ -547,10 +547,11 @@ GROUP BY r.competition_season_id, r.round_key, d.withdrawn_at
 ORDER BY 1, 2"""
 
 
-def refresh(conn, season, now=None, *, editions=None):
+def refresh(conn, season, now=None, *, editions=None, repair_only=False):
     """Close the league rounds of an edition season that are over, publishing their Team of
     the Round and Player of the Season race; mark amended a closed round whose late match
     was played. When `editions` is given, only those competition_season_ids are touched.
+    Outside the live season, repair_only leaves ordinary round closure and fixture links alone.
     Returns the editions whose projection needs refreshing after a closure, amendment
     or removal of an obsolete hold."""
     edition_set = None if editions is None else frozenset(editions)
@@ -566,20 +567,20 @@ def refresh(conn, season, now=None, *, editions=None):
               AND r.season_id = %s AND (%s::int[] IS NULL OR r.competition_season_id = ANY(%s)))
           AND NOT EXISTS (SELECT 1 FROM core.matches c WHERE c.id = listed.match_id)"""
     # Keep unchanged passes read-only and recheck withdrawal at deletion time.
-    if conn.execute("SELECT 1 " + withdrawn + " LIMIT 1", scope).fetchall():
+    if not repair_only and conn.execute("SELECT 1 " + withdrawn + " LIMIT 1", scope).fetchall():
         conn.execute("DELETE " + withdrawn, scope)
     now = now or datetime.now(timezone.utc)
-    raw_rows = match_rows(conn, season, edition_set)
+    raw_rows = [] if repair_only else match_rows(conn, season, edition_set)
     rounds = season_rounds(raw_rows)
     if edition_set is not None:
         rounds = {e: by_key for e, by_key in rounds.items() if e in edition_set}
-        if not rounds:
-            return set()
-    rankings = match_rankings(conn, season, raw_rows)
-    known = known_rounds(conn, season, edition_set)
+    # A withdrawn team's race can still be published after the league lost its level.
+    # An empty schedule must still reach withdraw_unfounded below.
+    rankings = match_rankings(conn, season, raw_rows) if rounds else {}
+    known = known_rounds(conn, season, edition_set) if rounds else {}
     closed_keys = {ek for ek, row in known.items() if row[0] != "open"}
     pending_by_round = pending_round_matches(raw_rows, rounds, closed_keys=closed_keys)
-    known_matches = open_memberships(conn, season)
+    known_matches = open_memberships(conn, season) if rounds else {}
     closed_now = set()
     left_open = vacated_open_rounds(known, rounds)
     if left_open:

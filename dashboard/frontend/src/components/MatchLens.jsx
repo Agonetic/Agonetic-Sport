@@ -3,7 +3,7 @@ import React, { useMemo, useState } from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { Hint } from "./Hint.jsx";
 import { clubLabel } from "./HomeCommon.jsx";
-import { number } from "../services/format.js";
+import { number as fmt } from "../services/format.js";
 import {
   sides,
   clock,
@@ -18,7 +18,6 @@ import {
 import { Markings, TeamKey } from "./MatchStudio.jsx";
 import { Teams, Route } from "./MatchPhases.jsx";
 
-const fmt = (n, d = 0) => (Number.isFinite(n) ? number(n, d) : "—");
 const vk = (k) => "match.vx." + k;
 export function periodLabel(td, match, mode) {
   const team = sides.includes(mode) ? clubLabel(match[mode].name) : null;
@@ -211,6 +210,7 @@ export function ThreatField({ view, match, danger }) {
     max = Math.max(...cells.map(gap));
   const index = picked ?? cells.findIndex((c) => gap(c) === max);
   const values = sides.map((side) => windowStats(bySide(view.actions, side)));
+  const measured = view.surface !== null;
   const digits = danger ? 3 : 0;
   return (
     <div className="mx-studio">
@@ -218,7 +218,7 @@ export function ThreatField({ view, match, danger }) {
         <header>
           <h2>
             {td(vk(danger ? "danger" : "events"))}{" "}
-            <Hint label="xT" text={td(vk("xtHelp"))} />
+            {measured && <Hint label="xT" text={td(vk("xtHelp"))} />}
           </h2>
           <TeamKey match={match} />
         </header>
@@ -254,15 +254,17 @@ export function ThreatField({ view, match, danger }) {
               cells[index].away,
               digits,
             ],
-            ...["xt", "entries", "passes", "tilt", "count", "xg"].map((k) => [
-              k,
-              ...values.map((v) =>
-                k === "xg" && !view.completeXg
-                  ? null
-                  : v[k === "count" ? "shots" : k],
-              ),
-              ["xt", "xg"].includes(k) ? 2 : 0,
-            ]),
+            ...["xt", "entries", "passes", "tilt", "count", "xg"]
+              .filter((k) => measured || k !== "xt")
+              .map((k) => [
+                k,
+                ...values.map((v) =>
+                  k === "xg" && !view.completeXg
+                    ? null
+                    : v[k === "count" ? "shots" : k],
+                ),
+                ["xt", "xg"].includes(k) ? 2 : 0,
+              ]),
           ]}
         />
       </aside>
@@ -446,7 +448,8 @@ export function NoShot({ view, match }) {
             onClick={() => select(a.start.seq)}
           >
             <i />
-            {clock(a.start)} · +{fmt(a.xt, 2)} xT
+            {clock(a.start)}
+            {a.xt != null && " · +" + fmt(a.xt, 2) + " xT"}
           </button>
         ))}
       </div>
@@ -514,13 +517,20 @@ function momentumCurve(view, lo, stop, span, metric) {
 
 export function Momentum({ match, view, maxTime, compact = false }) {
   const { td } = useI18n();
-  const [metric, setMetric] = useState("xt"),
+  const [selected, setMetric] = useState("xt"),
     [span, setSpan] = useState(10),
     [at, setAt] = useState(null);
   const stop = Math.max(1, maxTime ?? view.hi ?? view.length);
   const lo = maxTime ? 0 : (view.lo ?? 0);
   const length = stop - lo;
-  const metrics = ["xt", "tilt", "entries", ...(view.completeXg ? ["xg"] : [])];
+  const measured = view.surface !== null;
+  const metrics = [
+    ...(measured ? ["xt"] : []),
+    "tilt",
+    "entries",
+    ...(view.completeXg ? ["xg"] : []),
+  ];
+  const metric = metrics.includes(selected) ? selected : "entries";
   const { values, areas, markers } = useMemo(
     () => momentumCurve(view, lo, stop, span, metric),
     [view, lo, stop, span, metric],
@@ -663,13 +673,16 @@ export function Momentum({ match, view, maxTime, compact = false }) {
           <b>
             {active.start}′ – {minuteMark(view, active.end)}′
           </b>
-          <Hint label="xT" text={td(vk("xtHelp"))} />
+          {measured && <Hint label="xT" text={td(vk("xtHelp"))} />}
         </div>
         <Pairs
           match={match}
           title="window"
           figures={["shots", "xg", "entries", "xt", "tilt", "wins"]
-            .filter((k) => k !== "xg" || view.completeXg)
+            .filter(
+              (k) =>
+                (k !== "xg" || view.completeXg) && (k !== "xt" || measured),
+            )
             .map((k) => [
               k === "shots" ? "count" : k,
               ...active.pair.map((p) => p[k]),

@@ -2,7 +2,7 @@
 import React, { useEffect, useMemo, useRef, useState, useId } from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { xgName } from "../services/match-xg.js";
-import { number } from "../services/format.js";
+import { number as num } from "../services/format.js";
 import { useAccess } from "../hooks/useAccess.js";
 import useMatchSection from "../hooks/useMatchSection.js";
 import { minuteOf } from "../services/match-clock.js";
@@ -33,7 +33,6 @@ const stepMinute = (step) =>
 const eventMinute = (step) => `${stepMinute(step)}′`;
 const clock = (step) =>
   `${stepMinute(step)}:${String(step.at % 60).padStart(2, "0")}`;
-const num = (v, d = 0) => (Number.isFinite(v) ? number(v, d) : "—");
 const position = (step, side, end = false) => {
   const x = end ? step.ex : step.x,
     y = end ? step.ey : step.y;
@@ -164,18 +163,14 @@ const attacks = [
   ["match.review.box", "territory", "box_entries"],
 ];
 
-function PressChart({ match, events, kind, pickKind }) {
+function PressChart({ match, plots, kind, pickKind }) {
   const { td } = useI18n();
   const [team, setTeam] = useState("home");
   const [which, pick] = useState(null);
-  const list = events.filter((e) => e.side === team);
-  const markers = list.filter((e) => kind === "all" || e.kind === kind);
+  const { list, markers, avg, height } = plots[team];
   const current = markers.includes(which)
     ? which
     : markers.reduce((a, b) => (a && a.x >= b.x ? a : b), null);
-  const avg = markers.length
-    ? markers.reduce((sum, e) => sum + e.x, 0) / markers.length
-    : 0;
   const title = (e) => `${clock(e)} · ${e.name} · ${td(actionKey(e.kind))}`;
   return (
     <section data-club={team}>
@@ -229,8 +224,7 @@ function PressChart({ match, events, kind, pickKind }) {
       </div>
       <div className="mx-caption">
         <span>
-          {td("match.mx.height")}{" "}
-          <b>{current ? num(avg * 1.05, 1) + " m" : "—"}</b>
+          {td("match.mx.height")} <b>{height}</b>
         </span>
         <span>{clubLabel(match[team].name)} →</span>
       </div>
@@ -271,10 +265,23 @@ function Pressing({ data, match, teams, supplement }) {
         {supplement}
       </div>
     );
+  const plots = Object.fromEntries(
+    sides.map((side) => {
+      const list = events.filter((e) => e.side === side);
+      const markers =
+        kind === "all" ? list : list.filter((e) => e.kind === kind);
+      const total = markers.reduce((sum, e) => sum + e.x, 0);
+      const avg = markers.length ? total / markers.length : 0;
+      const height = markers.length
+        ? num((total * 1.05) / markers.length, 1) + " m"
+        : "—";
+      return [side, { list, markers, avg, height }];
+    }),
+  );
   return (
     <div className="mx-studio mx-press">
       <div>
-        <PressChart {...{ match, events, kind, pickKind }} />
+        <PressChart {...{ match, plots, kind, pickKind }} />
         <section className="mx-heights">
           <h3>{td(actionKey(kind === "all" ? "interventions" : kind))}</h3>
           <table>
@@ -287,22 +294,12 @@ function Pressing({ data, match, teams, supplement }) {
             </thead>
             <tbody>
               {sides.map((side) => {
-                const set = events.filter(
-                  (e) => e.side === side && (kind === "all" || e.kind === kind),
-                );
+                const { markers: set, height } = plots[side];
                 const high = set.filter((e) => e.x > 50).length;
                 return (
                   <tr key={side} data-club={side}>
                     <th>{clubLabel(match[side].name)}</th>
-                    <td>
-                      {set.length
-                        ? num(
-                            (set.reduce((sum, e) => sum + e.x, 0) * 1.05) /
-                              set.length,
-                            1,
-                          ) + " m"
-                        : "—"}
-                    </td>
+                    <td>{height}</td>
                     <td>{set.length ? high + " / " + set.length : "—"}</td>
                   </tr>
                 );
@@ -534,9 +531,11 @@ export function Route({ entry, match }) {
             {td("match.actionsLabel")} · {index + 1} / {steps.length}
           </h2>
           <b>
-            {row.xt == null
+            {row.xt === undefined
               ? num(row.shotXg, 2) + " " + xgName(row, td)
-              : "+" + num(row.xt, 2) + " xT"}
+              : row.xt == null
+                ? "—"
+                : "+" + num(row.xt, 2) + " xT"}
           </b>
         </header>
         <div className="mx-steps" ref={scroller}>

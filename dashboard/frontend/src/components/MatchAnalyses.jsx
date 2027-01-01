@@ -539,6 +539,9 @@ function useTopic(enabled, available, pending) {
   };
 }
 
+const rangeKey = (params) =>
+  ["id", "view", "period", "lo", "hi"].map((k) => params.get(k)).join("|");
+
 export default function MatchAnalyses({
   match,
   review,
@@ -569,7 +572,11 @@ export default function MatchAnalyses({
   const params = useSearchParams();
   // The part of the match being asked for. The address follows once the hand has stopped: Safari throws past 100
   // changes in 10 seconds, and the page went down with it (FAILURE_MODES_TOOLS.md, LK-4).
-  const [asked, setAsked] = useState(null);
+  const [delay, setDelay] = useState(null);
+  const source = rangeKey(params);
+  const asked =
+    delay?.source === source && delay.match === match.id ? delay.values : null;
+  const setAsked = (values) => setDelay({ match: match.id, source, values });
   const query = { ...Object.fromEntries(params.entries()), ...asked };
   function change(values) {
     const url = new URL(window.location.href);
@@ -580,9 +587,26 @@ export default function MatchAnalyses({
     window.history.replaceState(null, "", url);
   }
   useEffect(() => {
-    const timer = asked && setTimeout(() => change(asked), 400);
-    return () => clearTimeout(timer);
-  }, [asked]);
+    if (!delay) return;
+    if (!asked) {
+      setDelay(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (source === rangeKey(new URL(window.location.href).searchParams))
+        change(asked);
+      setDelay(null);
+    }, 400);
+    const cancel = () => {
+      clearTimeout(timer);
+      setDelay(null);
+    };
+    window.addEventListener("popstate", cancel);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("popstate", cancel);
+    };
+  }, [asked, delay, source]);
   // The first view's code comes along with the match's data, not after it.
   useEffect(() => {
     loadViews().catch(() => {});

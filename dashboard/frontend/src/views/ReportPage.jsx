@@ -11,6 +11,7 @@ import { useResource } from "../services/resources.js";
 import {
   reportImageUrl,
   reportDay,
+  reportStatus,
   reportRound,
   reportSlug,
   reportUrl,
@@ -282,7 +283,8 @@ function PlayerTechnical({ r }) {
             [tr("report.contract"), p.contractUntil || "—"],
             [
               tr("report.vegaScore"),
-              r.power?.score == null || !(r.power.rank > 0 && r.power.roleRank > 0)
+              r.power?.score == null ||
+              !(r.power.rank > 0 && r.power.roleRank > 0)
                 ? "—"
                 : tr("report.vegaScoreLine", {
                     score: fmt(r.power.score),
@@ -564,6 +566,7 @@ function MatchTechnical({ r }) {
   const { lang, locale, t, td } = useI18n();
   const m = r.match;
   const day = reportDay(m);
+  const statusKey = reportStatus(m.status);
   const labels = r.labels || r.before;
   const minutes = r.timeline.filter((p) => p.minute % 15 === 0);
   return (
@@ -577,7 +580,9 @@ function MatchTechnical({ r }) {
               t("ui.competition"),
               [
                 m.league,
-                reportRound(m.round, round=>t("report.roundWord", { round })),
+                reportRound(m.round, (round) =>
+                  t("report.roundWord", { round }),
+                ),
               ]
                 .filter(Boolean)
                 .join(" · ") || "—",
@@ -593,15 +598,18 @@ function MatchTechnical({ r }) {
             [
               t("report.scoreCol"),
               m.home.score == null
-                ? t("report.toBePlayed")
+                ? statusKey
+                  ? t(statusKey)
+                  : m.status === "not_started"
+                    ? t("report.toBePlayed")
+                    : "—"
                 : `${m.home.name} ${m.home.score} – ${m.away.score} ${m.away.name}`,
             ],
             [t("report.stadium"), m.stadium || "—"],
             [t("report.referee"), m.referee || "—"],
             [
               t("report.kickoffForecast"),
-              labels ? t("report.forecastLine", labels)
-                : "—",
+              labels ? t("report.forecastLine", labels) : "—",
             ],
           ]}
         />

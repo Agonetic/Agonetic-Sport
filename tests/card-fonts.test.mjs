@@ -80,6 +80,7 @@ const image = await compile("../app/api/rapport/image/route.jsx", {
   "../../../../src/server/report-data.js": { ...reportData, sharedReport: async () => match },
   "../../../../src/server/report-cards.jsx": reportCards,
   "../../../../src/i18n/cards-server.js": cardsServer,
+    "../../../../src/i18n/server-messages.js": await import("../dashboard/frontend/src/i18n/server-messages.js"),
   "../../../../src/server/safe-card-image.js": noPicture,
   "../../../../src/services/reports.js": reports,
 });

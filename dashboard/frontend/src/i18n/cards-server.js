@@ -9,7 +9,7 @@ import {
   normalizeLanguage,
 } from "./config.js";
 import { formatOrdinal } from "./engine.js";
-import {reportDay, reportRound} from "../services/reports.js";
+import { reportDay, reportRound, reportKickoff } from "../services/reports.js";
 
 const CARDS = Object.freeze({
   fr: {
@@ -714,6 +714,26 @@ const EXTRA_COPY = Object.freeze({
     "{count} assist.",
     "{count} пас.",
   ],
+  oneShot: [
+    "1 tir",
+    "1 shot",
+    "1 tiro",
+    "1 Schuss",
+    "1 tiro",
+    "1 schot",
+    "1 fin.",
+    "1 уд.",
+  ],
+  oneMatch: [
+    "1 match",
+    "1 match",
+    "1 partido",
+    "1 Spiel",
+    "1 partita",
+    "1 wedstrijd",
+    "1 jogo",
+    "1 матч",
+  ],
   shotsShort: [
     "{count} tirs",
     "{count} shots",
@@ -786,16 +806,6 @@ const EXTRA_COPY = Object.freeze({
     "{rank} no {ranking} · Elo {elo} ({delta})",
     "{rank} в «{ranking}» · Elo {elo} ({delta})",
   ],
-  clubOutsideTop200: [
-    "Hors des 200 premiers clubs",
-    "Outside top 200 clubs",
-    "Fuera de los 200 mejores clubes",
-    "Außerhalb der Top 200 Klubs",
-    "Fuori dai primi 200 club",
-    "Buiten de top 200 clubs",
-    "Fora dos 200 melhores clubes",
-    "Вне топ-200 клубов",
-  ],
   xgFor: [
     "xG pour",
     "xG for",
@@ -837,14 +847,14 @@ const EXTRA_COPY = Object.freeze({
     "Нет прогноза для этого турнира.",
   ],
   simsSub: [
-    "{league} · {replays} fins de saison simulées après {played} journées",
-    "{league} · {replays} simulated season endings after {played} matchdays",
-    "{league} · {replays} finales de temporada simulados tras {played} jornadas",
-    "{league} · {replays} simulierte Saisonenden nach {played} Spieltagen",
-    "{league} · {replays} finali di stagione simulati dopo {played} giornate",
-    "{league} · {replays} gesimuleerde seizoenseinden na {played} speelronden",
-    "{league} · {replays} finais de temporada simulados após {played} rodadas",
-    "{league} · {replays} симуляций концовки после {played} туров",
+    "{league} · {replays} fins de saison simulées · Matchs joués {played}",
+    "{league} · {replays} simulated season endings · Matches played {played}",
+    "{league} · {replays} finales de temporada simulados · Partidos jugados {played}",
+    "{league} · {replays} simulierte Saisonenden · Spiele {played}",
+    "{league} · {replays} finali di stagione simulati · Partite giocate {played}",
+    "{league} · {replays} gesimuleerde seizoenseinden · Wedstrijden gespeeld {played}",
+    "{league} · {replays} finais de temporada simulados · Jogos disputados {played}",
+    "{league} · Симуляций концовки {replays} · Сыграно матчей {played}",
   ],
   projectedPoints: [
     "Points projetés",
@@ -1556,14 +1566,13 @@ const MERGED_CARDS = Object.freeze(
 );
 
 function langIndex(lang = DEFAULT_LANGUAGE) {
-  const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
-  const idx = SUPPORTED_LANGUAGES.indexOf(code);
-  return idx >= 0 ? idx : 0;
+  return SUPPORTED_LANGUAGES.indexOf(
+    normalizeLanguage(lang) || DEFAULT_LANGUAGE,
+  );
 }
 
 export function cardCopy(lang = DEFAULT_LANGUAGE) {
-  const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
-  return MERGED_CARDS[code] || MERGED_CARDS.fr;
+  return MERGED_CARDS[normalizeLanguage(lang) || DEFAULT_LANGUAGE];
 }
 
 export function cardOrdinal(value, lang = DEFAULT_LANGUAGE) {
@@ -1607,7 +1616,9 @@ export function cardNumber(value, digits = 0, lang = DEFAULT_LANGUAGE) {
 }
 
 export function cardRound(round, copy) {
-  return reportRound(round, value => cardFormat(copy.round, {round:value}));
+  return reportRound(round, (value) =>
+    cardFormat(copy.round, { round: value }),
+  );
 }
 
 export function cardMatchDate(match, lang) {
@@ -1633,9 +1644,8 @@ export function cardDate(iso, lang = DEFAULT_LANGUAGE) {
  * day alone when the hour is not set (midnight UTC, services/match-nav.js).
  */
 export function cardKickoff({ date, time }, lang = DEFAULT_LANGUAGE) {
-  const at = new Date(time || NaN);
-  if (Number.isNaN(at.getTime()) || /T00:00/.test(time))
-    return cardDate(date, lang);
+  const at = reportKickoff(time);
+  if (at == null) return cardDate(date, lang);
   const hour = new Intl.DateTimeFormat(localeOf(lang), {
     hour: "numeric",
     minute: "2-digit",

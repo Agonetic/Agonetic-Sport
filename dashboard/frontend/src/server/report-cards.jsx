@@ -215,13 +215,13 @@ function Frame({ report, n, children, subtitle, lang = "fr" }) {
   );
 }
 
-function Tile({ label, value, sub, color = INK, width = 296 }) {
+function Tile({ label, value, sub, color = INK }) {
   return (
     <div
       style={{
         display: "flex",
         flexDirection: "column",
-        width,
+        width: 452,
         padding: "26px 28px",
         background: PANEL,
         borderRadius: 24,
@@ -251,7 +251,7 @@ function Tile({ label, value, sub, color = INK, width = 296 }) {
   );
 }
 
-function Tiles({ items, width }) {
+function Tiles({ items }) {
   return (
     <div
       style={{
@@ -261,7 +261,7 @@ function Tiles({ items, width }) {
       }}
     >
       {items.map((item) => (
-        <Tile key={item.label} width={width} {...item} />
+        <Tile key={item.label} {...item} />
       ))}
     </div>
   );
@@ -546,28 +546,17 @@ function playerCard(r, n, images, lang = "fr") {
         subtitle={`${r.season} · ${copy.allComps} · ${num(s.minutes)} ${copy.minUnit}`}
       >
         <Tiles
-          width={452}
           items={[
-            {
-              label: copy.goals,
-              value: num(s.totals.goals),
-              sub: `${num(s.per90.goals, 2)} ${copy.per90Min}`,
-            },
-            {
-              label: copy.assists,
-              value: num(s.totals.assists),
-              sub: `${num(s.per90.assists, 2)} ${copy.per90Min}`,
-            },
-            {
-              label: "xG",
-              value: num(s.totals.xg, 1),
-              sub: `${num(s.per90.xg, 2)} ${copy.per90Min}`,
-            },
-            {
-              label: "xA",
-              value: num(s.totals.xa, 1),
-              sub: `${num(s.per90.xa, 2)} ${copy.per90Min}`,
-            },
+            ...[
+              [copy.goals, "goals", 0],
+              [copy.assists, "assists", 0],
+              ["xG", "xg", 1],
+              ["xA", "xa", 1],
+            ].map(([label, key, digits]) => ({
+              label,
+              value: num(s.totals[key], digits),
+              sub: `${num(s.per90[key], 2)} ${copy.per90Min}`,
+            })),
             {
               label: copy.shotsOnTargetPair,
               value: `${num(s.totals.shots)} (${num(s.totals.shotsOnTarget)})`,
@@ -708,7 +697,7 @@ function playerCard(r, n, images, lang = "fr") {
     const w = 936,
       plot = 560,
       times = history.map((v) => Date.parse(v.date)),
-      max = Math.max(1,...history.map((v) => v.valueEur));
+      max = Math.max(1, ...history.map((v) => v.valueEur));
     const t0 = Math.min(...times),
       last = Math.max(...times),
       t1 = Math.max(last, ...clubs.map((c) => Date.parse(c.at)));
@@ -920,7 +909,7 @@ function playerCard(r, n, images, lang = "fr") {
                   marginTop: 10,
                 }}
               >
-                {`${cardFormat(copy.goalsShort, { count: a.goals })} · ${cardFormat(copy.assistsShort, { count: a.assists })} · ${num(a.xg, 2)} xG · ${cardFormat(copy.shotsShort, { count: a.shots })} · ${a.minutes} ${copy.minUnit}`}
+                {`${cardFormat(copy.goalsShort, { count: a.goals })} · ${cardFormat(copy.assistsShort, { count: a.assists })} · ${num(a.xg, 2)} xG · ${a.shots === 1 ? copy.oneShot : cardFormat(copy.shotsShort, { count: a.shots })} · ${a.minutes} ${copy.minUnit}`}
               </div>
             </div>
             <Pill value={matchGradeForDisplay(a)} size={44} lang={lang} />
@@ -1250,7 +1239,7 @@ function clubCard(r, n, images, lang = "fr") {
                     color: MUTED,
                     marginTop: 4,
                   }}
-                >{`${cardFormat(copy.matchesLong, { count: p.matches })} · ${num(p.minutes)} ${copy.minUnit} · ${cardFormat(copy.goalsShort, { count: p.goals })} · ${cardFormat(copy.assistsShort, { count: p.assists })}`}</div>
+                >{`${p.matches === 1 ? copy.oneMatch : cardFormat(copy.matchesLong, { count: p.matches })} · ${num(p.minutes)} ${copy.minUnit} · ${cardFormat(copy.goalsShort, { count: p.goals })} · ${cardFormat(copy.assistsShort, { count: p.assists })}`}</div>
               </div>
               <Pill value={p.grade} lang={lang} />
             </div>
@@ -1274,21 +1263,22 @@ function clubCard(r, n, images, lang = "fr") {
         n={n}
         lang={lang}
         subtitle={cardFormat(copy.simsSub, {
-          league: c.league,
+          league: c.league || copy.clubDefaultLeague,
           played: o.played,
           replays: num(o.replays),
         })}
       >
         <Tiles
-          width={452}
           items={[
             {
               label: copy.projectedPoints,
               value: num(o.projectedPoints, 0),
-              sub: o.position ? cardFormat(copy.ptsRankSub, {
-                points: o.points,
-                position: o.position,
-              }) : null,
+              sub: o.position
+                ? cardFormat(copy.ptsRankSub, {
+                    points: o.points,
+                    position: o.position,
+                  })
+                : null,
             },
             ...(o.place
               ? [
@@ -1396,8 +1386,15 @@ function clubCard(r, n, images, lang = "fr") {
 
 // Match ------------------------------------------------------------------------
 
-function matchCard(r, n, images, lang = "fr") {
+function matchCard(r, n, images, lang = "fr", statusText) {
   const m = r.match;
+  const scheduled = m.status === "not_started" || !m.status;
+  const resultLabel =
+    m.home.score != null && m.away.score != null
+      ? `${m.home.score} – ${m.away.score}`
+      : scheduled
+        ? null
+        : statusText || "—";
   const labels = r.labels || r.before;
   const copy = cardCopy(lang);
   const num = (v, d = 0) => fr(v, d, lang);
@@ -1410,44 +1407,28 @@ function matchCard(r, n, images, lang = "fr") {
         marginBottom: 34,
       }}
     >
-      <div style={{ display: "flex", alignItems: "center" }}>
-        <Img
-          src={m.home.imageUrl}
-          images={images}
-          size={64}
-          round={false}
-          name={m.home.name}
-        />
+      {[m.home, m.away].map((team, i) => (
         <div
+          key={i}
           style={{
             display: "flex",
-            fontSize: 30,
-            fontWeight: 700,
-            marginLeft: 16,
+            alignItems: "center",
+            flexDirection: i ? "row-reverse" : "row",
+            gap: 16,
           }}
         >
-          {m.home.name}
+          <Img
+            src={team.imageUrl}
+            images={images}
+            size={64}
+            round={false}
+            name={team.name}
+          />
+          <div style={{ display: "flex", fontSize: 30, fontWeight: 700 }}>
+            {team.name}
+          </div>
         </div>
-      </div>
-      <div style={{ display: "flex", alignItems: "center" }}>
-        <div
-          style={{
-            display: "flex",
-            fontSize: 30,
-            fontWeight: 700,
-            marginRight: 16,
-          }}
-        >
-          {m.away.name}
-        </div>
-        <Img
-          src={m.away.imageUrl}
-          images={images}
-          size={64}
-          round={false}
-          name={m.away.name}
-        />
-      </div>
+      ))}
     </div>
   );
   if (n === 1)
@@ -1456,11 +1437,7 @@ function matchCard(r, n, images, lang = "fr") {
         report={r}
         n={n}
         lang={lang}
-        subtitle={[
-          m.league,
-          cardRound(m.round, copy),
-          cardMatchDate(m, lang),
-        ]
+        subtitle={[m.league, cardRound(m.round, copy), cardMatchDate(m, lang)]
           .filter(Boolean)
           .join(" · ")}
       >
@@ -1512,9 +1489,7 @@ function matchCard(r, n, images, lang = "fr") {
             marginTop: 30,
           }}
         >
-          {m.home.score == null
-            ? cardKickoff(m, lang)
-            : `${m.home.score} – ${m.away.score}`}
+          {resultLabel ?? cardKickoff(m, lang)}
         </div>
         <div
           style={{
@@ -1667,16 +1642,19 @@ function matchCard(r, n, images, lang = "fr") {
             {r.events
               .filter((e) => e.kind === "goal" && Number.isFinite(e.minute))
               .map((e, i) => {
-                const at=x(Math.min(e.plotMinute ?? e.minute,last)).toFixed(1);
+                const at = x(Math.min(e.plotMinute ?? e.minute, last)).toFixed(
+                  1,
+                );
                 return (
-                <path
-                  key={i}
-                  d={`M ${at} 0 L ${at} ${h}`}
-                  stroke={INK}
-                  strokeWidth="3"
-                  strokeDasharray="10 8"
-                />
-              );})}
+                  <path
+                    key={i}
+                    d={`M ${at} 0 L ${at} ${h}`}
+                    stroke={INK}
+                    strokeWidth="3"
+                    strokeDasharray="10 8"
+                  />
+                );
+              })}
           </svg>
         </div>
         <div
@@ -1836,9 +1814,7 @@ function matchCard(r, n, images, lang = "fr") {
               marginTop: 6,
             }}
           >
-            {m.home.score == null
-              ? copy.upcoming
-              : `${m.home.score} – ${m.away.score}`}
+            {resultLabel ?? copy.upcoming}
           </div>
           {r.xg ? (
             <div
@@ -1922,10 +1898,10 @@ function matchCard(r, n, images, lang = "fr") {
   );
 }
 
-export function card(report, n, images = {}, lang = "fr") {
+export function card(report, n, images = {}, lang = "fr", statusText) {
   if (report.kind === "player") return playerCard(report, n, images, lang);
   if (report.kind === "club") return clubCard(report, n, images, lang);
-  return matchCard(report, n, images, lang);
+  return matchCard(report, n, images, lang, statusText);
 }
 
 /** The image URLs a card draws (fetched beforehand by the route). */

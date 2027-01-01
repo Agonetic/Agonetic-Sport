@@ -278,7 +278,9 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
               seo.xg != null
                 ? `${num(seo.xg, 1)} xG · ${cardFormat(copy.matchesShort, { count: seo.matches ?? 0 })}`
                 : seo.matches != null
-                  ? cardFormat(copy.matchesLong, { count: seo.matches })
+                  ? seo.matches === 1
+                    ? copy.oneMatch
+                    : cardFormat(copy.matchesLong, { count: seo.matches })
                   : copy.season
             }
             color={INK}
@@ -396,7 +398,9 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
   const kicker =
     [
       seo.league?.toUpperCase(),
-      seo.status === "finished" ? copy.finished : cardMatchDate(seo, lang) || copy.upcoming,
+      seo.status === "finished"
+        ? copy.finished
+        : cardMatchDate(seo, lang) || copy.upcoming,
     ]
       .filter(Boolean)
       .join(" · ") || copy.matchKicker;

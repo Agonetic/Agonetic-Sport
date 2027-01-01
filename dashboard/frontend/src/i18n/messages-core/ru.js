@@ -888,7 +888,6 @@ export default {
   "report.leagueCol": "Лига",
   "report.clubPowerLine":
     "{score} / 100 · {rank} из {of} · Elo {elo} ({change})",
-  "report.outsideTop200": "Вне топ-200",
   "report.recordCol": "Баланс",
   "report.clubRecordLine":
     "Матчей: {matches} · {wins} В, {draws} Н, {losses} П",
@@ -901,7 +900,7 @@ export default {
   "report.seasonGradeCol": "Оценка сезона",
   "report.endOfSeasonProjection": "Прогноз на конец сезона",
   "report.projectionNote":
-    "Сыграно матчей: {played}. Набрано {points} очк., {position}. Прогноз очков: {projected}.",
+    "Сыграно матчей {played} · Очки {points} · Место {position} · Прогноз очков {projected}",
   "report.nextMatches": "Ближайшие матчи",
   "report.theMatch": "Матч",
   "report.roundWord": "{round}-й тур",

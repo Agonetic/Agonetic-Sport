@@ -27,6 +27,7 @@ export async function compileImageRoute() {
       WIDTH: 1080,
     },
     "../../../../src/i18n/cards-server.js": cardsServer,
+    "../../../../src/i18n/server-messages.js": await import("../../dashboard/frontend/src/i18n/server-messages.js"),
     "../../../../src/server/safe-card-image.js": { fetchCardImageDataUrl: async () => null },
     "../../../../src/services/reports.js": reports,
   });

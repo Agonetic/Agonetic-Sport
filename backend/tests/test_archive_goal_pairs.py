@@ -360,6 +360,14 @@ class FreshArchiveGroups(unittest.TestCase):
         self.load(2016, [match], "applied")
         self.assertEqual(self.x("SELECT count(*) FROM core.match_events").fetchone()[0], 1)
 
+    def test_detaching_a_cup_sheet_under_another_day_does_not_authorise_a_second_decision(self):
+        cup, = self.legs(2019)
+        moved = cup | dict(key="g:esp-copa-del-rey:2020-01-12:1777", date="2020-01-12",
+                           goals=[g | dict(date="2020-01-12", sourceRow=1777+i)
+                                  for i, g in enumerate(cup["goals"])])
+        self.load(2019, [cup, moved], "partial")
+        self.assertEqual(self.x("SELECT count(*) FROM core.matches").fetchone()[0], 0)
+
     def test_both_legs_are_required_and_a_printed_zero_is_not_the_shootout(self):
         second, first = self.legs(1971)
         for rows in ([second], [first], [second, first | dict(score=[3, 1])]):

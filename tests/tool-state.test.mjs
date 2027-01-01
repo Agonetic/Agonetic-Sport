@@ -37,3 +37,11 @@ test("LK-2 only what was chosen is written, the site's parameters stay", () => {
     ecart: -1,
   });
 });
+
+test("LK-3 a numeric setting can require a slider step without rounding a price", () => {
+  const shape = { prix: [-1, -1, 80], minute: [60, 0, 90, 1], ecart: [null, -3, 3, 1], risque: [50, 0, 150, 5] };
+  assert.deepEqual(readState(shape, new URLSearchParams("prix=0.25&minute=56.5&ecart=-0.5&risque=44")),
+    { prix: 0.25, minute: 60, ecart: null, risque: 50 });
+  assert.deepEqual(readState(shape, new URLSearchParams("minute=0&ecart=-3&risque=150")),
+    { prix: -1, minute: 0, ecart: -3, risque: 150 });
+});

@@ -1,6 +1,7 @@
 // Contract tests of /api/read/performance (relational-performance.js on main).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import pg from "pg";
 import { context, get, skip } from "./context.mjs";
 import { appearanceRecord, peerCountsSql, PEER_COUNTS, profileCounts } from "../src/routes/performance.mjs";
 import { metricValue, MIN_PEER_MINUTES, peerGroup, RANKED } from "../../../dashboard/shared/player-profile.js";
@@ -79,4 +80,26 @@ test("peer counts equal a direct count with the shared profile getters", { skip 
     assert.deepEqual(counts, expected, `${t.match_id}:${t.player_id}`);
   }
   assert.ok(ranked > 20); // the seed does rank values, not only empty metrics
+});
+
+test("the blank xG of a shot has no rank, unlike explicit zero and no-shot performances", { skip }, async (t) => {
+  const owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await owner.connect();
+  t.after(() => owner.end());
+  await owner.query(`INSERT INTO core.players(id,name) SELECT n,'Peer ' || n FROM generate_series(901,932) n;
+    INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,position_id,minutes_played,touches,total_shots,xg)
+      SELECT 2025,1,1,n,91,90,25,1,CASE WHEN n<=916 THEN 0 ELSE 0.5 END FROM generate_series(901,932) n;
+    SELECT agg.refresh_match_zeros(1)`);
+  const ranks = [];
+  for (const [shots, xg] of [[1, null], [1, 0], [0, null], [0, 0]]) {
+    await owner.query(`UPDATE core.player_match_stats SET touches=20,total_shots=$1,xg=$2
+                       WHERE season_id=2025 AND match_id=1 AND player_id=101`, [shots, xg]);
+    await owner.query("SELECT agg.refresh_performance_distribution(1)");
+    const { row, profile } = (await get(base)).body.data;
+    assert.deepEqual([row.shots, row.xg, profile.peers], [shots, 0, 37]);
+    ranks.push(profile.sections.flatMap((s) => s.metrics).find((m) => m.key === "xg").percentile);
+  }
+  // 16 new zeros plus the target, among 37 outfield attackers.
+  const tied = Math.round((17 / 2 / 37) * 100);
+  assert.deepEqual(ranks, [null, tied, tied, tied]);
 });

@@ -132,8 +132,10 @@ def displaced_keys(season, matches):
     These hints may hold a possible copy. Only a full input seal can
     authorize a first import, and only the original key can carry it.
     """
-    fixtures, goals = {}, {}
+    fixtures, goals, sequences = {}, {}, {}
     for key, sheet in _book().items():
+        signatures = tuple((time, actor, home, away) for _, time, actor, _, home, away in sheet["goals"])
+        sequences[sheet["file"], signatures] = key
         if sheet["season"] != season:
             continue
         home, away = sheet["clubs"]
@@ -144,10 +146,18 @@ def displaced_keys(season, matches):
         for line, clock, actor, *_ in sheet["goals"]:
             goals[sheet["file"], line, sheet["date"]] = (clock, actor, key)
     held = set()
-    if not fixtures:
-        return held
     days = {day for day, _, _ in fixtures}
+    files = {f for f, _ in sequences}
     for m in matches:
+        events = m.get("goals") or ()
+        if events and events[0].get("sourceFile") in files:
+            file = events[0]["sourceFile"]
+            signature = tuple((str(g.get("minute")), hashlib.sha256((g.get("player") or "").encode()).hexdigest(),
+                               *(g.get("score") or ())) for g in events if g.get("sourceFile") == file)
+            owner = sequences.get((file, signature))
+            if owner and owner != m["key"]:
+                held.add(m["key"])
+                continue
         if m.get("date") in days:
             pair = frozenset(sides.normalize(m.get(k) or "") for k in ("team1", "team2"))
             owner = fixtures.get((m["date"], m["competitionId"], pair))

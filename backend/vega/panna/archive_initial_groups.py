@@ -2,7 +2,7 @@
 from collections import Counter
 import hashlib
 
-from . import archive_cup_legs, archive_goal_pairs, archive_repeated_goals, archive_sides as sides
+from . import archive_cup_legs, archive_goal_pairs, archive_repeated_goals, archive_sides as sides, archive_stage_proof
 
 # Exact ordered [edition, source match] pairs, including goal source coordinates.
 # Index by the receiving result or return leg. Never authorize a member in isolation.
@@ -49,7 +49,6 @@ def _aliases(keys, pair):
 
 
 def _fixtures(keys, pair):
-    """Match dates and clubs even when the file renumbers rows or reverses the sides."""
     if pair:
         for name in ("origin", "target"):
             game = pair[name]
@@ -60,36 +59,77 @@ def _fixtures(keys, pair):
             yield leg.date, leg.country, leg.teams
 
 
-def _sources(keys, pair):
-    if pair:
-        lines = {n for line, copies, *_ in pair["goals"] for n in [line, *copies]}
-        yield pair["file"] + ".gz", pair["target"]["date"], hashlib.sha256(pair["label"].encode()).hexdigest(), lines
-    else:
-        for key in keys:
-            leg = archive_cup_legs.book()["sheets"][key]
-            yield leg.file, leg.date, leg.label_sha256, set(leg.lines)
+def _fixture_index(groups):
+    from itertools import product
+
+    index = {}
+    for keys, pair in groups:
+        aliases = _aliases(keys, pair)
+        for day, country, teams in _fixtures(keys, pair):
+            labels = [aliases[sides._alias(country, team)] for team in teams]
+            for names in product(*labels):
+                index[day, country, frozenset(map(sides.normalize, names))] = keys
+    return index
 
 
-def _other_keys(keys, pair, matches):
-    """Catch detached copies, including a de-duplicated goal under another physical line."""
-    fixtures = {(day, country, frozenset(map(sides.normalize, teams)))
-                for day, country, teams in _fixtures(keys, pair)}
-    sources = {(file, day): (label, lines) for file, day, label, lines in _sources(keys, pair)}
+def _displaced(groups, matches, goal_rows):
+    """A raw sheet can return under a changed date, row number or season.
+
+    A name or minute alone cannot identify a goal. In particular Mainz and
+    Bayern had the same final score and scorer in minute eight in different years.
+    Compare the running score too, or the complete signed cup chronology.
+    """
+    fixtures = _fixture_index(groups)
     days = {day for day, _, _ in fixtures}
+    pairs, legs, physical = {}, {}, {}
+    for pair in archive_goal_pairs._book()["pairs"]:
+        keys = pair["origin"]["key"], pair["target"]["key"]
+        for line, copies, clock, player, _, h, a, _ in pair["goals"]:
+            for row in (line, *copies):
+                physical[pair["file"] + ".gz", pair["target"]["date"], row] = keys
+            pairs[pair["file"] + ".gz", clock, h, a, player] = (pair["label"], {line, *copies}, keys)
+    for k, leg in archive_cup_legs.book()["sheets"].items():
+        keys = next(keys for keys, pair in _groups(leg.season) if not pair and k in keys)
+        for row in leg.lines:
+            physical[leg.file, leg.date, row] = keys
+        legs[leg.file, leg.label_sha256] = leg, keys
+    files = {f for f, *_ in (*pairs, *legs)}
+    held = set()
     for match in matches:
-        if match["key"] in keys:
-            continue
+        key = match["key"]
         if match.get("date") in days:
             clubs = frozenset(sides.normalize(match.get(k)) for k in ("team1", "team2"))
-            if (match["date"], match.get("country"), clubs) in fixtures:
-                yield match["key"]
-                continue
+            group = fixtures.get((match["date"], match.get("country"), clubs))
+            if group and key not in group:
+                held.update((*group, key))
         for goal in match.get("goals") or ():
-            proof = sources.get((goal.get("sourceFile"), goal.get("date")))
-            if proof and (goal.get("sourceRow") in proof[1]
-                          or hashlib.sha256((goal.get("match") or "").encode()).hexdigest() == proof[0]):
-                yield match["key"]
-                break
+            file = goal.get("sourceFile")
+            if file not in files:
+                continue
+            group = physical.get((file, goal.get("date"), goal.get("sourceRow")))
+            if group and key not in group:
+                held.update((*group, key))
+                continue
+            score = goal.get("score") or ()
+            label = goal.get("match") or ""
+            actor = hashlib.sha256((goal.get("player") or "").encode()).hexdigest()
+            proof = pairs.get((file, str(goal.get("minute")), *score, actor))
+            if proof:
+                name, lines, keys = proof
+                if key not in keys and (label == name or goal.get("sourceRow") in lines):
+                    held.update((*keys, key))
+                continue
+            cup = legs.get((file, hashlib.sha256(label.encode()).hexdigest()))
+            if cup and key not in cup[1]:
+                leg, keys = cup
+                raw = goal_rows(match, *leg.owners)
+                events = [(i, t, m, added, n, h, a, team, disputed, None)
+                          for team, i, m, added, n, h, a, t, disputed in raw]
+                if (goal.get("date") == leg.date or goal.get("sourceRow") in leg.lines
+                        or archive_stage_proof._goals(leg, events, leg.owners)):
+                    held.update((*keys, key))
+                    break
+    return held
 
 
 def _project(keys, pair, source):
@@ -104,20 +144,16 @@ def _project(keys, pair, source):
     return {k: (source[k][0], source[k][1] | dict(zip(_PHASES, sheets[k].phases, strict=True))) for k in keys}
 
 
-def prepare(loader, season, competitions, matches, rows, provider_of, empty, lock):
+def prepare(loader, season, competitions, matches, rows, provider_of, empty, lock, goal_rows):
     """Decide whole groups before any normal team or round creation, in preview and write."""
-    ready, held = {}, set()
+    ready = {}
     groups = list(_groups(season))
+    held = _displaced(groups, matches, goal_rows)
     if not groups:
         return ready, held
     counts = Counter(m["key"] for m in matches)
     editions = {c["id"]: c for c in competitions}
     source = {m["key"]: (m, r) for m, r in zip(matches, rows, strict=True)}
-    for keys, pair in groups:
-        others = set(_other_keys(keys, pair, matches))
-        if others:
-            held.update(others)
-            held.update(keys)
     for keys, pair in groups:
         if not empty or any(k in held or counts[k] != 1 for k in keys):
             continue

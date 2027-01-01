@@ -789,7 +789,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                     goals_stored[match_id].append(tuple(event[EVENT_COLUMNS.index(c)] for c in GOAL_COLUMNS))
             grouped, moved = archive_initial_groups.prepare(
                 loader, start, competitions, matches, rows, provider_of,
-                not stored and not stored_editions and not removed and not editions_out, write)
+                not stored and not stored_editions and not removed and not editions_out, write, goal_rows)
         known = stored.get(key)
         if key in grouped:
             match, row = grouped[key]

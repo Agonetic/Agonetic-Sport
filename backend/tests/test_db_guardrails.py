@@ -775,6 +775,23 @@ class LiveSchemaGuardrailsTest(unittest.TestCase):
                 bad.append((fn, cfg))
         self.assertEqual(bad, [], f"SECURITY DEFINER functions with missing or unsafe search_path: {bad}")
 
+    def _unreadable_views(self, views):
+        failures = []
+        with self.db.transaction():
+            self.db.execute("SET LOCAL ROLE vega_read")
+            for vname in views:
+                try:
+                    # A failed probe must roll back to its savepoint before the next view.
+                    with self.db.transaction():
+                        self.db.execute(f'SELECT * FROM api."{vname}" LIMIT 0').fetchall()
+                except psycopg.Error as exc:
+                    failures.append(f"api.{vname}: {exc}")
+        return failures
+
+    def test_a_missing_view_does_not_implicate_the_next_readable_view(self):
+        failures = self._unreadable_views(["fixtures", "missing_for_test", "match_shots"])
+        self.assertEqual([msg.partition(":")[0] for msg in failures], ["api.missing_for_test"])
+
     def test_2_every_api_view_and_fn_is_readable_by_vega_read_and_definer_safe(self):
         views = [
             r[0]
@@ -783,15 +800,7 @@ class LiveSchemaGuardrailsTest(unittest.TestCase):
             ).fetchall()
         ]
         self.assertGreater(len(views), 100, "expected migrated api.* views")
-
-        failures = []
-        with self.db.transaction():
-            self.db.execute("SET LOCAL ROLE vega_read")
-            for vname in views:
-                try:
-                    self.db.execute(f'SELECT * FROM api."{vname}" LIMIT 0').fetchall()
-                except Exception as exc:
-                    failures.append(f"api.{vname}: {exc}")
+        failures = self._unreadable_views(views)
         self.assertEqual(failures, [], "api.* views unreadable by vega_read:\n" + "\n".join(failures))
 
         view_funcs = self.db.execute(

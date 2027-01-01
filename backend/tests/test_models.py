@@ -85,6 +85,58 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual(self.one("SELECT count(*) FROM agg.round_season_race WHERE competition_season_id = 1")[0], len(race))
         self.assertEqual(rounds.open_league_matches(self.db, 2025), set())
 
+    def test_league_moves_follow_completed_rankings_and_selected_leagues(self):
+        from vega import power
+        from vega.store import Store
+
+        self.enterContext(self.db.transaction(force_rollback=True))
+        x = self.db.execute
+        x("""INSERT INTO core.competitions(id, name, kind) VALUES (9411, 'A', 'league'), (9412, 'B', 'league');
+             INSERT INTO core.teams(id, name) SELECT i, 'Team ' || i FROM generate_series(9411, 9414)i;
+             INSERT INTO core.players(id, name) SELECT i, 'Player ' || i FROM generate_series(9411, 9414)i""")
+        # Publish the older year last. Its ID stays the maximum across the August rollover.
+        for season in (2034, 2033):
+            Store(self.db).season(f"{season}/{season + 1}")
+            run = power._start(self.db, "players", season)
+            power._publish(self.db, run, "players", season, 20, 4)
+            x("""INSERT INTO core.competition_seasons(id, competition_id, season_id)
+                 SELECT %(offset)s+i, i, %(year)s FROM generate_series(9411,9412)i;
+            """, {"year": season, "offset": (season - 2033) * 2})
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, match_date, status,
+                                          home_team_id, away_team_id, home_score, away_score, source)
+                 SELECT cs.id*100+n, cs.id, cs.season_id, make_date(cs.season_id,10,n), 'finished',
+                        cs.competition_id, cs.competition_id+2, 3, 1, 'pitchapi'
+                 FROM core.competition_seasons cs CROSS JOIN generate_series(1,10)n
+                 WHERE cs.season_id=%s AND cs.competition_id IN (9411,9412)""", (season,))
+            # Two players stay and two transfer from A to B.
+            x("""INSERT INTO agg.player_power_matches(season_id,match_id,player_id,team_id,role,minutes,contribution,run_id)
+                 SELECT season_id,id,9410+p,home_team_id,'centre_back',90,p*(season_id-2032),%s
+                 FROM core.matches CROSS JOIN generate_series(1,4)p
+                 WHERE season_id=%s AND home_team_id=CASE WHEN p<=2 THEN 9410+p ELSE season_id-2033+9411 END""",
+              (run, season))
+        x("SET LOCAL ROLE vega_calc")
+        both, cutoff = {9411, 9412}, date(2035, 8, 1)
+        self.assertEqual(power.league_moves(self.db, cutoff - timedelta(days=1), both), ([], 0.0))
+
+        def stored():
+            return x("SELECT id, xmin FROM agg.league_move_sets ORDER BY id").fetchall()
+
+        previous = stored()
+        for cache in (False, True):
+            with self.subTest(cache=cache):
+                pairs, variance = power.league_moves(self.db, cutoff, both, cache=cache)
+                self.assertEqual([pair[:3] for pair in pairs], [(9411, 9412, 2)])
+                self.assertGreater(variance, 0)
+                if not cache:
+                    self.assertEqual(stored(), previous)
+        current = stored()
+        self.assertNotEqual(current, previous)
+        cached, spread = power.league_moves(self.db, cutoff, [9412, 9411])
+        self.assertEqual(stored(), current)
+        self.assertAlmostEqual(spread, variance, places=5)
+        self.assertAlmostEqual(cached[0][3], pairs[0][3], places=5)
+        self.assertEqual(power.league_moves(self.db, cutoff, {9411}), ([], 0.0))
+
     def test_power_rankings_of_clubs(self):
         rows = self.db.execute("SELECT team_id, elo, rank, matches, scope FROM agg.team_power WHERE season_id=2025 ORDER BY rank").fetchall()
         self.assertEqual(len(rows), 8)

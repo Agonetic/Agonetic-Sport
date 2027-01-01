@@ -10,11 +10,13 @@ from pathlib import Path
 import re
 import sys
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from vega.sources import SourceError, open_matchday
+from vega import sources
+from vega.sources import SourceError, open_matchday, wikidata
 from template_base import fresh
 
 try:
@@ -69,6 +71,11 @@ class PureTest(unittest.TestCase):
         with self.assertRaises(SourceError):
             open_matchday.season_label("26/27")
 
+    def test_an_impossible_fixture_day_is_skipped_like_an_undated_fixture(self):
+        games = [{"date": d, "home": "A", "away": "B"} for d in ("", "2027-02-29", "2028-02-29")]
+        rows = open_matchday.candidate("ENG_1_premier-league", "2027/2028", [], games, "fixture")
+        self.assertEqual([r["date"] for r in rows.values()], ["2028-02-29"])
+
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
 class OpenMatchdayTest(unittest.TestCase):
@@ -83,6 +90,33 @@ class OpenMatchdayTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
         cls.db.close()
+
+    def test_a_null_manifest_member_records_an_error_before_the_next_source_runs(self):
+        def malformed(url, **kwargs):
+            manifest = fake_get(url, **kwargs)
+            manifest["leagues"].insert(1, None)
+            return manifest
+
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("DELETE FROM ops.source_runs WHERE source IN ('wikidata', 'open_matchday')")
+            with patch.object(sources, "adapters", return_value={"open_matchday": open_matchday, "wikidata": wikidata}), \
+                    patch.object(wikidata, "scopes", return_value={"players": timedelta(hours=1)}):
+                result = sources.run_due(self.db, malformed, NOW)
+            self.assertEqual(result, {("open_matchday", "europe"): "INVALID_RESPONSE", ("wikidata", "players"): "ok"})
+            self.assertEqual(self.db.execute("SELECT status, error_code FROM ops.source_runs WHERE source='open_matchday'").fetchone(),
+                             ("error", "INVALID_RESPONSE"))
+
+    def test_an_impossible_result_day_refuses_only_its_competition(self):
+        def bad_day(url, **kwargs):
+            data = fake_get(url, **kwargs)
+            if "AUT_CUP_ofb-cup/results" in url:
+                return data.replace("2026-07-24", "2026-09-31", 1)
+            return data
+
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("DELETE FROM ops.source_runs WHERE source='open_matchday'")
+            self.assertEqual(sources.run_due(self.db, bad_day, NOW, names={"open_matchday"}), {("open_matchday", "europe"): "ok"})
+            self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches WHERE source='open_matchday'").fetchone(), (8,))
 
     def test_zz_a_club_the_source_writes_two_ways_is_one_club(self):
         # open-matchday writes some Scottish clubs one way in its results and another in its fixtures and cups
@@ -115,7 +149,8 @@ class OpenMatchdayTest(unittest.TestCase):
         editions = self.db.execute("SELECT split_part(cup_key, ':', 2), native_label, cup_name FROM core.competition_seasons ORDER BY 1").fetchall()
         self.assertEqual(editions, [("AUT_CUP_ofb-cup", "2026/2027", "OFB Cup"), ("ENG_1_premier-league", "2026/2027", "Premier League")])
         for folder in ("ENG_1_premier-league", "AUT_CUP_ofb-cup"):
-            source = list(csv.DictReader(open(FIXTURES / f"{folder}.results_2627.csv", newline="")))
+            with (FIXTURES / f"{folder}.results_2627.csv").open(newline="") as file:
+                source = list(csv.DictReader(file))
             rows = self.db.execute(
                 "SELECT * FROM api.cup_table_rows WHERE competition=%s AND status='finished' ORDER BY position", (folder,)
             ).fetchall()

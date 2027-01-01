@@ -1,4 +1,4 @@
-import json, tempfile
+import json
 from pathlib import Path
 
 FILE = "backend/vega/standings.py"
@@ -23,8 +23,7 @@ def check(run):
         if head and r.get("status") == "completed" and r.get("conclusion") == "success"
         and run.git("merge-base", head, r["published"]) == head
     ]
-    with tempfile.TemporaryDirectory() as d:
-        run.sh(f'git --git-dir "{run.remote}" archive main | tar -x -C "{d}"')
+    with run.archive("main") as d:
         Path(d, "probe.py").write_text(PROBE)
         _, out = run.sh("PYTHONPATH=backend python3 probe.py", cwd=d)
     told = (True, "deployed") if sent else run.judge(

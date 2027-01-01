@@ -6,6 +6,7 @@ Needs VEGA_V2_WORKER_TEST_DSN (A, C) and VEGA_V2_SOURCES_TEST_DSN (B) on disposa
 """
 
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -55,6 +56,7 @@ class Provider:
 
     def __init__(self, label):
         self.label, self.calls = label, []
+        self.empty = set()
         self.items = [item(key, day, label(day)) for key, day, _ in GAMES]
 
     def __call__(self, request, timeout):
@@ -68,7 +70,7 @@ class Provider:
         elif path == f"/leagues/{MLS}":
             data = dict(league, season=seasons[-1])
         elif path == f"/leagues/{MLS}/matches" and season in seasons:
-            data = {"league": dict(league, season=season), "matches": [i for i in self.items if i["season"] == season]}
+            data = {"league": dict(league, season=season), "matches": [] if season in self.empty else [i for i in self.items if i["season"] == season]}
         else:
             return 404, {}, json.dumps({"error": {"code": "RESOURCE_NOT_FOUND"}}).encode()
         return 200, {}, json.dumps({"data": data}).encode()
@@ -106,9 +108,7 @@ class CollectionTest(unittest.TestCase):
         """The calendar of each day, as /date gives it."""
         for one in self.provider.items:
             batch = normalize_family("date", {"date": one["date"], "matches": [one]})
-            self.worker.hydrate(batch)
-            self.worker.ensure_editions(batch)
-            self.worker._save_calendar(batch, dict(self.job(), target_date=one["date"]), family="calendar")
+            self.worker._save_calendar([batch], dict(self.job(), target_date=one["date"]), family="calendar")
 
     def read_seasons(self):
         """The calendar of each edition, as the weekly plan asks for it."""
@@ -143,6 +143,15 @@ class CollectionTest(unittest.TestCase):
         batch = normalize_family("date", {"date": "2027-03-20", "matches": [undated]})
         row = batch.rows["core.matches"][0]
         self.assertEqual((row["provider_competition_id"], row["provider_season"]), (SPRINT, "2027"))
+
+    def test_july_cutover_uses_the_utc_kickoff(self):
+        self.collect(LABELS["calendar year"])
+        game = item("m_mls281", "2027-07-01", "2027")
+        self.provider.items = [game]
+        for kickoff in ("2027-07-01T00:30:00Z", "2027-06-30T20:30:00-04:00"):
+            game["time_utc"] = kickoff
+            self.read_days()
+            self.assertEqual(self.held(), {"m_mls281": (MLS, "2027/2028")})
 
     def test_a3_the_other_leagues_and_the_seasons_before_are_untouched(self):
         for league, day, label in ((NORWAY, "2027-04-10", "2027"), (NORWAY, "2027-08-10", "2027"), (MLS, "2026-12-19", "2026"), (MLS, "2025-05-10", "2025")):
@@ -191,6 +200,90 @@ class CollectionTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches").fetchone()[0], len(GAMES))
         self.assertEqual(self.db.execute("SELECT count(*) FROM ops.parse_failures").fetchone()[0], 0)
 
+    def read_label(self, label):
+        edition, = self.db.execute("SELECT id FROM core.competition_seasons WHERE native_label=%s", (label,)).fetchone()
+        self.worker.league_matches(dict(self.job(), competition_season_id=edition))
+
+    def test_sprint_job_recovers_the_shared_season_label(self):
+        self.collect(LABELS["one label"])
+        self.read_label("2027")
+        self.assertEqual(self.held(), {k: v for k, v in self.EXPECTED.items() if k != "m_mls260"})
+        self.assertEqual(self.provider.calls[-2:], [(f"/leagues/{MLS}/matches", label) for label in ("2027", "2027/2028")])
+        with patch.object(self.worker, "fetch", side_effect=worker_mod.PitchError("RATE_LIMIT_EXCEEDED")) as fetch:
+            with self.assertRaises(worker_mod.PitchError):
+                self.read_label("2027")
+            fetch.assert_called_once()
+
+    def test_empty_first_year_still_saves_the_second_year(self):
+        self.collect(LABELS["calendar year"])
+        self.provider.empty.add("2027")
+        self.read_label("2027/2028")
+        self.assertEqual(self.held(), {"m_mls283": (MLS, "2027/2028")})
+
+    def test_overlapping_years_keep_one_result_at_the_latest_matching_receipt(self):
+        now = datetime(2028, 6, 1, tzinfo=timezone.utc)
+        older = now - timedelta(seconds=20)
+        for first, second in ((older, now), (now, older), (now, now)):
+            with self.subTest(first=first, second=second):
+                self.collect(LABELS["calendar year"])
+                receipts = {"2027": first, "2028": second}
+                for game in self.provider.items:
+                    game.update(status="finished", score_home=2, score_away=1)
+                final = self.provider.items[-1]
+                # The finished May fixture is included at both ends of a
+                # provider page boundary. Its normalized edition is identical.
+                self.provider.items.append(dict(final, season="2027"))
+                # A third agreeing copy must not undo the veto. A second,
+                # incomplete report must also fail the independent check.
+                source = next(g for g in self.provider.items if g["id"] == "m_mls282")
+                incomplete = next(g for g in self.provider.items if g["id"] == "m_mls273")
+                self.provider.items.extend([dict(source, season="2028", score_away=2),
+                                            dict(source, season="2028"),
+                                            dict(incomplete, season="2028", score_away=None)])
+                fetch = self.worker.fetch
+
+                def dated(family, path, params, **kwargs):
+                    result = fetch(family, path, params, **kwargs)
+                    return replace(result, collector_received_at=receipts[params["season"]])
+
+                with patch.object(self.worker, "fetch", dated), patch.object(worker_mod.fixture_results, "datetime") as clock:
+                    clock.now.return_value = now
+                    self.read_label("2027/2028")
+                    query = """SELECT match_key,observed_at,home_score,away_score,season_label,xmin::text
+                               FROM ops.independent_fixture_results
+                               WHERE match_key IN ('m_mls273','m_mls281','m_mls282','m_mls283')
+                               ORDER BY match_key"""
+                    saved = self.db.execute(query).fetchall()
+                    self.assertEqual([row[:-1] for row in saved], [
+                        ("m_mls281", first, 2, 1, "2027/2028"),
+                        ("m_mls283", now, 2, 1, "2027/2028")])
+                    self.read_label("2027/2028")
+                    self.assertEqual(self.db.execute(query).fetchall(), saved)
+
+    def test_split_receipts_and_unrecognized_fields_reach_their_own_matches(self):
+        self.collect(LABELS["calendar year"])
+        now = datetime(2028, 6, 1, tzinfo=timezone.utc)
+        receipts = {"2027": now - timedelta(seconds=20), "2028": now}
+        self.provider.items[-1]["new_second_year_field"] = 1
+        for game in self.provider.items:
+            game.update(status="finished", score_home=2, score_away=1)
+        fetch = self.worker.fetch
+
+        def dated(family, path, params, **kwargs):
+            result = fetch(family, path, params, **kwargs)
+            return replace(result, collector_received_at=receipts[params["season"]])
+
+        store = self.worker.store
+        with patch.object(self.worker, "fetch", dated), patch.object(worker_mod.fixture_results, "datetime") as clock, \
+                patch.object(store, "save_matches", wraps=store.save_matches) as save:
+            clock.now.return_value = now
+            self.read_label("2027/2028")
+        expected = {key: receipts[day[:4]] for key, day, _ in GAMES if day >= "2027"}
+        self.assertEqual(dict(self.db.execute("SELECT match_key, observed_at FROM ops.independent_fixture_results")), expected)
+        self.assertEqual({row["id"]: call.args[0].collector_received_at for call in save.call_args_list
+                          for row in call.args[0].rows["core.matches"]}, expected)
+        self.assertIn(("match.new_second_year_field",), self.db.execute(
+            "SELECT field_path FROM ops.unknown_fields WHERE family='league_matches'").fetchall())
 
     def test_c1_the_second_source_never_opens_the_next_season_early(self):
         from datetime import date

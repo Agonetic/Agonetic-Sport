@@ -12,16 +12,6 @@ import s from "./PlayerScoutCharts.module.css";
 
 export const chartTokens = s.root;
 
-/* ---------------------------------------------------------------- format */
-
-function fmt(
-  value,
-  decimals = 0,
-  { signed = false, unit = "", locale = "fr-FR" } = {},
-) {
-  return formatLocalizedNumber(value, decimals, locale, { signed, unit });
-}
-
 /* ------------------------------------------------------------------ tone */
 
 export function tone(percentile) {
@@ -35,20 +25,14 @@ export function tone(percentile) {
 export const toneVar = (percentile) => `var(--mq-${tone(percentile)})`;
 export const toneClass = (percentile) => s[`tone-${tone(percentile)}`];
 
-export function PercentileBadge({
-  value,
-  prefix = "P",
-  className = "",
-  label,
-  title,
-}) {
+export function PercentileBadge({ value, label, title }) {
   const { td } = useI18n();
   return (
     <span
-      className={`${s.badge} ${toneClass(value)} ${className}`}
+      className={`${s.badge} ${toneClass(value)}`}
       title={title ?? td("player.chart.badgeTitle", { value })}
     >
-      {label ?? `${prefix}${value}`}
+      {label ?? `P${value}`}
     </span>
   );
 }
@@ -62,7 +46,7 @@ export function PercentileBar({ value }) {
   );
 }
 
-export function ToneLegend({ label }) {
+export function ToneLegend() {
   const { td } = useI18n();
   const steps = [
     [90, "≥ 80"],
@@ -73,7 +57,7 @@ export function ToneLegend({ label }) {
   ];
   return (
     <div className={s.legend}>
-      <span>{label ?? td("player.chart.percentile")}</span>
+      <span>{td("player.chart.percentile")}</span>
       {steps.map(([value, text]) => (
         <span key={text} className={toneClass(value)}>
           <i className={s.swatch} />
@@ -201,7 +185,7 @@ function wedge(cx, cy, r0, r1, a0, a1) {
   const [x3, y3] = polar(cx, cy, r0, a0);
   return `M${x0} ${y0}A${r1} ${r1} 0 ${large} 1 ${x1} ${y1}L${x2} ${y2}A${r0} ${r0} 0 ${large} 0 ${x3} ${y3}Z`;
 }
-function wrap(label, width = 14) {
+function wrap(label, width) {
   const lines = [];
   for (const word of label.split(" ")) {
     const last = lines[lines.length - 1];
@@ -240,13 +224,7 @@ function AxisLabel({ x, y, angle, lines, className, extra }) {
 const GROW = 1.3;
 const cap = (width) => ({ "--chart-cap": `${Math.round(width)}px` });
 
-export function PercentilePizza({
-  items,
-  cohort,
-  size = 560,
-  grow = GROW,
-  label,
-}) {
+export function PercentilePizza({ items, cohort, size, grow, label }) {
   const t = useTip();
   const { td, lang, locale } = useI18n();
   const [active, setActive] = useState(null);
@@ -291,12 +269,15 @@ export function PercentilePizza({
               title={item.label}
               rows={[
                 [
-                  td("player.chart.valPer90"),
-                  fmt(item.value, item.decimals, {
-                    signed: item.signed,
-                    unit: item.unit,
+                  td(
+                    item.per90 ? "player.chart.valPer90" : "player.chart.value",
+                  ),
+                  formatLocalizedNumber(
+                    item.value,
+                    item.decimals,
                     locale,
-                  }),
+                    item,
+                  ),
                 ],
                 [
                   td("player.chart.percentile"),
@@ -374,7 +355,7 @@ export function PercentilePizza({
 export function RadarChart({
   axes,
   series,
-  size = 420,
+  size,
   showValues = true,
   onAxisSelect,
   selectedAxis,
@@ -540,10 +521,10 @@ export function DistributionStrip({ metric, showLabels = true }) {
   const pad = (p90 - p10) * 0.14;
   const lo = Math.min(p10, metric.value) - pad,
     hi = Math.max(p90, metric.value) + pad;
-  const pos = (v) => `${((v - lo) / (hi - lo)) * 100}%`;
-  const f = (v) => fmt(v, metric.decimals, { signed: metric.signed, locale });
+  const pos = (v) => (hi === lo ? "50%" : `${((v - lo) / (hi - lo)) * 100}%`);
+  const f = (v) => formatLocalizedNumber(v, metric.decimals, locale);
   // Keep the median label; drop an outer label that would collide with it.
-  const room = (a, b) => Math.abs((a - b) / (hi - lo)) >= 0.3;
+  const room = (a, b) => hi > lo && Math.abs(a - b) >= (hi - lo) * 0.3;
   const labels = [
     ...(room(p10, p50) ? [["P10", p10]] : []),
     [td("player.chart.medShort"), p50],
@@ -659,13 +640,10 @@ export function PositionsPitch({ positions, total }) {
   const tip = useTip();
   const { t, td, locale } = useI18n();
   const [active, setActive] = useState(null);
-  const max = Math.max(0, ...positions.map((p) => p.minutes || 0));
-  const denom =
-    total > 0 ? total : positions.reduce((sum, p) => sum + (p.minutes || 0), 0);
-  const shareOf = (minutes) =>
-    denom > 0 ? Math.round(((minutes || 0) / denom) * 100) : 0;
+  const shareOf = (minutes) => Math.round((minutes / total) * 100);
   const pct = (share) => formatLocalizedNumber(share, 0, locale, { unit: "%" });
   const ranked = [...positions].sort((a, b) => b.minutes - a.minutes);
+  const max = ranked[0].minutes;
   const listed = ranked.filter((p) => shareOf(p.minutes) > 0);
   const rows = (listed.length ? listed : ranked.slice(0, 1)).slice(
     0,
@@ -693,7 +671,7 @@ export function PositionsPitch({ positions, total }) {
           </g>
           {/* Largest first: the smallest bubble is drawn last, never hidden by a neighbour. */}
           {ranked.map((p) => {
-            const ratio = max > 0 ? p.minutes / max : 0;
+            const ratio = p.minutes / max;
             const r =
               POSITION_R_MIN +
               (POSITION_R_MAX - POSITION_R_MIN) * Math.sqrt(ratio);
@@ -801,8 +779,8 @@ export function HeatmapPitch({ grid }) {
 /* ------------------------------------------------------ injury timeline */
 
 const SEASON_MONTH_INDEXES = [6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4, 5];
-const day = 86400000;
-const parse = (value) => new Date(`${value}T00:00:00Z`).getTime();
+const DAY_MS = 86_400_000;
+const dayOf = (iso) => Date.parse(`${iso}T00:00:00Z`);
 
 export function InjuryTimeline({ seasons, injuries }) {
   const t = useTip();
@@ -842,6 +820,7 @@ export function InjuryTimeline({ seasons, injuries }) {
         {seasons.map((season) => {
           const startYear = Number(season.slice(0, 4));
           const origin = Date.UTC(startYear, 6, 1);
+          const days = (Date.UTC(startYear + 1, 6, 1) - origin) / DAY_MS;
           const items = injuries.filter((item) => item.season === season);
           return (
             <React.Fragment key={season}>
@@ -863,10 +842,11 @@ export function InjuryTimeline({ seasons, injuries }) {
                 }}
               >
                 {items.map((item) => {
-                  const start = (parse(item.start) - origin) / day,
-                    length = (parse(item.end) - parse(item.start)) / day + 1;
+                  const from = dayOf(item.start);
+                  const start = (from - origin) / DAY_MS,
+                    length = (dayOf(item.end) - from) / DAY_MS + 1;
                   // The row holds twelve months: what starts after them would leave the page.
-                  if (start >= 365) return null;
+                  if (start >= days) return null;
                   const content = (
                     <TipBody
                       title={item.label}
@@ -901,8 +881,8 @@ export function InjuryTimeline({ seasons, injuries }) {
                         position: "absolute",
                         top: 3,
                         bottom: 3,
-                        left: `min(${(start / 365) * 100}%, 100% - 6px)`,
-                        width: `max(6px, ${(Math.min(length, 365 - start) / 365) * 100}%)`,
+                        left: `min(${(start / days) * 100}%, 100% - 6px)`,
+                        width: `max(6px, ${(Math.min(length, days - start) / days) * 100}%)`,
                         // An episode the source did not class is neutral, never an injury's red.
                         background:
                           item.type === "suspension"
@@ -945,24 +925,31 @@ function useScale(ref, width, wanted) {
 }
 /* ---------------------------------------------------- calendar columns */
 
-const DAY_MS = 86_400_000;
-const dayOf = (iso) => Date.parse(`${String(iso).slice(0, 10)}T00:00:00Z`);
-const monthStart = (time, step = 0) => {
+const nextMonth = (time) => {
   const d = new Date(time);
-  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + step, 1);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
 };
 
+export function nearestIndex(values, x, target) {
+  let best = 0;
+  for (let i = 1; i < values.length; i++) {
+    if (Math.abs(x(values[i]) - target) < Math.abs(x(values[best]) - target))
+      best = i;
+  }
+  return best;
+}
+
+const minuteTicks = [0, 45, 90];
+
 /** One thin square column per match, placed at its real date: filled when he started,
- * outlined when he came on, a dot under a match played after `shortRest` days or fewer,
- * a gap of `gapDays` or more named, the last `windowDays` shaded. Measure the panel,
+ * outlined when he came on, neutral for unknown starts. A dot marks short rest,
+ * gaps of at least 12 days are named, the last `windowDays` shaded. Measure the panel,
  * not the SVG, so it can also shrink when the adjacent rest table reflows. */
 export function CalendarColumns({
   games,
-  ticks = [0, 45, 90],
-  tickLabel = (v) => `${v}`,
+  tickLabel,
   shortRest,
   windowDays,
-  gapDays = 12,
   tip,
   ariaLabel,
 }) {
@@ -982,7 +969,7 @@ export function CalendarColumns({
   }, [t.ref]);
   const phone = width > 0 && width < 520;
   const style = { minHeight: phone ? 150 : 176 };
-  if (!width || !games.length)
+  if (!width)
     return (
       <div
         className={s.calendar}
@@ -999,21 +986,17 @@ export function CalendarColumns({
   const days = games.map((g) => dayOf(g.date));
   const first = days[0] - 2 * DAY_MS,
     last = days[days.length - 1] + 2 * DAY_MS;
-  const top =
-    Math.max(ticks[ticks.length - 1], ...games.map((g) => g.value)) / 0.94;
+  const top = Math.max(90, ...games.map((g) => g.minutes)) / 0.94;
   const x = (time) => m.left + (iw * (time - first)) / (last - first);
   const y = (v) => m.top + ih - (v / top) * ih;
   const base = y(0);
-  const spacing = Math.min(
-    Infinity,
-    ...days.slice(1).map((d, i) => x(d) - x(days[i])),
-  );
+  const spacing = Math.min(...days.slice(1).map((d, i) => x(d) - x(days[i])));
   const bar = Math.max(2, Math.min(phone ? 5 : 8, spacing - 2));
   const windowStart = days[days.length - 1] - windowDays * DAY_MS;
-  const inWindow = (d) => windowDays != null && d > windowStart;
+  const windowX = Math.max(m.left, x(windowStart + DAY_MS / 2));
 
   const months = [];
-  for (let at = monthStart(first, 1); at < last; at = monthStart(at, 1))
+  for (let at = nextMonth(first); at < last; at = nextMonth(at))
     months.push(at);
   const monthLabels = [
     { at: first, x: m.left },
@@ -1033,20 +1016,13 @@ export function CalendarColumns({
           }
         : null,
     )
-    .filter((gap) => gap && gap.days >= gapDays && gap.x1 - gap.x0 >= 34);
+    .filter((gap) => gap && gap.days >= 12 && gap.x1 - gap.x0 >= 34);
 
-  const show = (i, event) => {
-    setActive(i);
-    if (event) t.show(event, tip(games[i], i));
-  };
   const pick = (event) => {
     const box = event.currentTarget.getBoundingClientRect();
-    const px = event.clientX - box.left;
-    let best = 0;
-    days.forEach((d, i) => {
-      if (Math.abs(x(d) - px) < Math.abs(x(days[best]) - px)) best = i;
-    });
-    show(best, event);
+    const i = nearestIndex(days, x, event.clientX - box.left);
+    setActive(i);
+    t.show(event, tip(games[i]));
   };
   const leave = () => {
     setActive(null);
@@ -1061,31 +1037,29 @@ export function CalendarColumns({
         width={width}
         height={height}
         viewBox={`0 0 ${width} ${height}`}
-        role="img"
+        role="group"
         aria-label={ariaLabel}
         onPointerMove={pick}
         onPointerLeave={leave}
       >
-        {windowDays != null && (
-          <g data-window>
-            <rect
-              x={x(windowStart + DAY_MS / 2)}
-              y={m.top - 6}
-              width={width - m.right - x(windowStart + DAY_MS / 2)}
-              height={base - m.top + 6}
-              className={s.calendarWindow}
-            />
-            <text
-              x={width - m.right - 4}
-              y={m.top + 5}
-              textAnchor="end"
-              className={s.axisMuted}
-            >
-              {td("player.tile.daysShort", { count: windowDays })}
-            </text>
-          </g>
-        )}
-        {ticks.map((v) => (
+        <g data-window>
+          <rect
+            x={windowX}
+            y={m.top - 6}
+            width={width - m.right - windowX}
+            height={base - m.top + 6}
+            className={s.calendarWindow}
+          />
+          <text
+            x={width - m.right - 4}
+            y={m.top + 5}
+            textAnchor="end"
+            className={s.axisMuted}
+          >
+            {td("player.tile.daysShort", { count: windowDays })}
+          </text>
+        </g>
+        {minuteTicks.map((v) => (
           <g key={v}>
             <line
               x1={m.left}
@@ -1131,7 +1105,7 @@ export function CalendarColumns({
             data-gap
             key={gap.x0}
             x={(gap.x0 + gap.x1) / 2}
-            y={y(ticks[Math.floor(ticks.length / 2)]) + 4}
+            y={y(45) + 4}
             textAnchor="middle"
             className={s.axisMuted}
           >
@@ -1151,8 +1125,14 @@ export function CalendarColumns({
         )}
         {games.map((g, i) => {
           const cx = x(days[i]);
-          const h = base - y(g.value);
-          const starter = g.starter !== false;
+          const h = base - y(g.minutes);
+          const sub = g.starter === false;
+          const status =
+            g.starter == null
+              ? td("absence.unknown")
+              : sub
+                ? td("player.phys.sub")
+                : td("player.phys.starter");
           return (
             <g
               key={g.date + i}
@@ -1160,20 +1140,27 @@ export function CalendarColumns({
             >
               <rect
                 data-match
-                data-date={String(g.date).slice(0, 10)}
-                data-minutes={g.value}
+                data-date={g.date}
+                data-minutes={g.minutes}
                 data-starter={g.starter == null ? "" : String(g.starter)}
-                data-recent={String(inWindow(days[i]))}
-                x={starter ? cx - bar / 2 : cx - bar / 2 + 0.75}
-                y={starter ? base - h : base - h + 0.75}
-                width={starter ? bar : Math.max(0.5, bar - 1.5)}
-                height={starter ? h : Math.max(0, h - 0.75)}
-                className={starter ? s.columnOn : s.columnOff}
+                data-recent={String(days[i] > windowStart)}
+                x={cx - bar / 2 + (sub ? 0.75 : 0)}
+                y={base - h + (sub ? 0.75 : 0)}
+                width={sub ? Math.max(0.5, bar - 1.5) : bar}
+                height={sub ? Math.max(0, h - 0.75) : h}
+                className={
+                  g.starter == null
+                    ? s.columnUnknown
+                    : sub
+                      ? s.columnOff
+                      : s.columnOn
+                }
                 tabIndex={0}
-                aria-label={`${String(g.date).slice(0, 10)} : ${g.value}`}
+                role="img"
+                aria-label={`${g.date} · ${g.minutes}′ · ${status}`}
                 onFocus={(event) => {
                   setActive(i);
-                  t.showFor(event.currentTarget, tip(g, i));
+                  t.showFor(event.currentTarget, tip(g));
                 }}
                 onBlur={leave}
               />
@@ -1199,7 +1186,7 @@ export function CalendarColumns({
 const BADGE = 22;
 
 /**
- * `badges` ({ key, x, name, icon, tip, onActive }, by x, in the unit of `xValue`) float above
+ * `badges` ({ key, x, name, icon, tip }, by x, in the unit of `xValue`) float above
  * the line at their own x, each on a stem down to the line: a club's crest at the date of a
  * transfer. They get a band above the plot, which grows when badges close in time are
  * stacked, and one dated after the last point extends the axis to its date.
@@ -1209,13 +1196,11 @@ export function LineChart({
   domain,
   ticks,
   height = 200,
-  width = 640,
+  width,
   format,
   tip,
   reference,
-  area = true,
   labelEvery = 1,
-  color = "var(--accent)",
   ariaLabel,
   xValue,
   xTicks,
@@ -1225,7 +1210,8 @@ export function LineChart({
   selected,
 }) {
   const t = useTip();
-  const { td, locale } = useI18n();
+  const { locale } = useI18n();
+  const color = "var(--accent)";
   const formatVal = format || ((v) => formatLocalizedNumber(v, 0, locale));
   const scale = useScale(t.ref, width, badges.length > 0);
   const [active, setActive] = useState(null);
@@ -1244,6 +1230,13 @@ export function LineChart({
   const xAt = (value) =>
     left + inset + (iw - inset) * (xRange > 0 ? (value - xMin) / xRange : 0.5);
   const x = (i) => xAt(xValues[i]);
+  const labels =
+    xTicks ??
+    points.flatMap((p, i) =>
+      i % labelEvery === 0 || i === points.length - 1
+        ? [{ value: xValues[i], label: p.x, key: i }]
+        : [],
+    );
   const rise = (v) => ((v - domain[0]) / (domain[1] - domain[0])) * ih;
   // The badges' band over the plot: 20 units, and what a stack of badges needs beyond them.
   // Sizes meant on the screen are turned into the drawing's units: nothing is placed before
@@ -1263,7 +1256,7 @@ export function LineChart({
     y: spot.y + lift,
     footY: spot.footY + lift,
   }));
-  const m = { top: 14 + band + lift, right, bottom: 26, left };
+  const m = { top: 14 + band + lift, right, left };
   const full = height + band + lift;
   const y = (v) => m.top + ih - rise(v);
   const line = points
@@ -1271,29 +1264,17 @@ export function LineChart({
     .join("");
   const fill = `${line}L${x(points.length - 1)} ${m.top + ih}L${x(0)} ${m.top + ih}Z`;
   const gradient = `mq-grad-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
-  const pointTip = (i) =>
-    tip ? (
-      tip(points[i], i)
-    ) : (
-      <TipBody
-        title={points[i].x}
-        rows={[[td("player.chart.value"), formatVal(points[i].y)]]}
-      />
-    );
   const pick = (event) => {
     const box = event.currentTarget.ownerSVGElement.getBoundingClientRect();
     const vx = ((event.clientX - box.left) / box.width) * width;
-    let best = 0;
-    points.forEach((_, i) => {
-      if (Math.abs(x(i) - vx) < Math.abs(x(best) - vx)) best = i;
-    });
+    const best = nearestIndex(xValues, xAt, vx);
     if (event.type === "click") {
       onPick?.(points[best]);
       t.hide();
       return;
     }
     setActive(best);
-    t.show(event, pointTip(best));
+    t.show(event, tip(points[best], best));
   };
   return (
     <div className={s.chart} ref={t.ref} style={cap(width * GROW)}>
@@ -1343,7 +1324,7 @@ export function LineChart({
             </text>
           </g>
         )}
-        {area && <path d={fill} fill={`url(#${gradient})`} />}
+        <path d={fill} fill={`url(#${gradient})`} />
         <path
           d={line}
           fill="none"
@@ -1404,42 +1385,23 @@ export function LineChart({
             />
           </g>
         ))}
-        {xTicks
-          ? xTicks.map(({ value, label }, i) => {
-              let anchor = "middle";
-              if (xTicks.length > 1 && i === 0) anchor = "start";
-              if (i > 0 && i === xTicks.length - 1) anchor = "end";
-              return (
-                <text
-                  key={value}
-                  x={xAt(value)}
-                  y={full - 6}
-                  textAnchor={anchor}
-                  className={s.axisText}
-                >
-                  {label}
-                </text>
-              );
-            })
-          : points.map((p, i) =>
-              i % labelEvery === 0 || i === points.length - 1 ? (
-                <text
-                  key={`l${i}`}
-                  x={x(i)}
-                  y={full - 6}
-                  textAnchor={
-                    points.length > 1 && i === 0
-                      ? "start"
-                      : i > 0 && i === points.length - 1
-                        ? "end"
-                        : "middle"
-                  }
-                  className={s.axisText}
-                >
-                  {p.x}
-                </text>
-              ) : null,
-            )}
+        {labels.map(({ value, label, key }, i) => (
+          <text
+            key={key ?? value}
+            x={xAt(value)}
+            y={full - 6}
+            textAnchor={
+              i === 0 && labels.length > 1
+                ? "start"
+                : i > 0 && i === labels.length - 1
+                  ? "end"
+                  : "middle"
+            }
+            className={s.axisText}
+          >
+            {label}
+          </text>
+        ))}
         <rect
           x={m.left - 10}
           y={m.top}
@@ -1458,14 +1420,7 @@ export function LineChart({
       </svg>
       {spots.map((spot, i) => {
         const badge = badges[i];
-        const show = (event) => {
-          t.showFor(event.currentTarget, badge.tip);
-          badge.onActive?.(true);
-        };
-        const hide = () => {
-          t.hide();
-          badge.onActive?.(false);
-        };
+        const show = (event) => t.showFor(event.currentTarget, badge.tip);
         return (
           <span
             key={badge.key}
@@ -1482,9 +1437,11 @@ export function LineChart({
             onPointerEnter={show}
             onPointerDown={show}
             // A finger lifted leaves the badge: its tip stays until the next touch.
-            onPointerLeave={(event) => event.pointerType !== "touch" && hide()}
+            onPointerLeave={(event) =>
+              event.pointerType !== "touch" && t.hide()
+            }
             onFocus={show}
-            onBlur={hide}
+            onBlur={t.hide}
           >
             {badge.icon}
           </span>

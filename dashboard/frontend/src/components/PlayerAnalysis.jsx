@@ -8,7 +8,10 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { useTools } from "../i18n/tools.js";
 import { ToolLink } from "./ToolLink.jsx";
 import { formatOrdinal } from "../i18n/engine.js";
-import { formatDayMonthIso } from "../i18n/details-client.js";
+import {
+  formatDayMonthIso,
+  formatNumberCached,
+} from "../i18n/details-client.js";
 import {
   atLeast,
   goalsDistribution,
@@ -57,7 +60,7 @@ const lastName = (name) =>
     .slice(-1)[0];
 
 function AgeChart({ curves, id, names, versus }) {
-  const { td } = useI18n();
+  const { td, locale } = useI18n();
   const all = [...curves.values()].flat();
   const H = 320;
   const low = Math.min(...all.map((p) => p.score)),
@@ -78,7 +81,7 @@ function AgeChart({ curves, id, names, versus }) {
               <g key={v}>
                 <line className="gl" x1="30" x2={w} y1={y(v)} y2={y(v)} />
                 <text x="0" y={y(v) + 4}>
-                  {fmt(v, 0)}
+                  {formatNumberCached(v, locale, 0, 10)}
                 </text>
               </g>
             ))}
@@ -236,13 +239,13 @@ function AgainstLevel({ points, line }) {
               <g key={v}>
                 <line className="gl" x1="30" x2={w} y1={y(v)} y2={y(v)} />
                 <text x="0" y={y(v) + 4}>
-                  {fmt(v, 0)}
+                  {formatNumberCached(v, locale, 0, 10)}
                 </text>
               </g>
             ))}
             {ticks(low - pad, high + pad, w > 600 ? 7 : 4).map((v) => (
               <text key={v} x={x(v)} y={H - 24} textAnchor="middle">
-                {fmt(v, 0)}
+                {formatNumberCached(v, locale, 0, 10)}
               </text>
             ))}
             <text x={w} y={H - 6} textAnchor="end">
@@ -329,9 +332,11 @@ function PlayerLevel({
   const attempts = shots.filter(
     (s) => !s.isOwnGoal && shotSituation(s.situation) !== "penalty",
   );
-  const spread = attempts.length
-    ? goalsDistribution(attempts.map((s) => s.xg))
-    : null;
+  const spread =
+    !keeper && attempts.length
+      ? goalsDistribution(attempts.map((s) => s.xg))
+      : null;
+  const finishing = spread || (!keeper && shotsPending);
   const goals = attempts.filter((s) => s.isGoal).length,
     xg = attempts.reduce((sum, s) => sum + (s.xg || 0), 0);
 
@@ -394,27 +399,34 @@ function PlayerLevel({
   // One of the two can be below zero: they share nothing then.
   const shared = parts?.every((v) => v >= 0) && parts[0] + parts[1] > 0;
   const loading = power === undefined || (position && ranking.loading);
-  const nothing = !loading && !power?.score && !spread && !line;
+  const ranked = finite(power?.score);
   // A goalkeeper has no finishing: his opponents go beside his age curve.
-  const alone = !(!keeper && (shotsPending || spread)) && finite(power?.score);
+  const alone = !finishing && ranked;
   const opponents = line && (
     <Block id="player-opponents" title={td("analysis.player.opponents")}>
       <AgainstLevel points={faced} line={line} />
     </Block>
   );
-  if (nothing)
+  if (!loading && !ranked && !finishing && !line)
     return (
       <Analysis data-player-analysis="">
         {nav}
         <Empty>{td("analysis.player.few")}</Empty>
       </Analysis>
     );
+  const swap =
+    team &&
+    position &&
+    td("analysis.player.swap", {
+      club: clubLabel(team.name),
+      player: name,
+    });
   return (
     <Analysis data-player-analysis="">
       {nav}
       <Findings
         items={[
-          finite(power?.score) && {
+          ranked && {
             value: fmt(power.score),
             text: td(
               first ? "analysis.player.findFirst" : "analysis.player.findScore",
@@ -452,7 +464,7 @@ function PlayerLevel({
           },
         ]}
       />
-      {(loading || finite(power?.score)) && (
+      {(loading || ranked) && (
         <div className="an-grid">
           <Block
             id="player-age"
@@ -484,7 +496,7 @@ function PlayerLevel({
               <Empty>{td("analysis.none")}</Empty>
             )}
           </Block>
-          {finite(power?.score) && (
+          {ranked && (
             <div>
               <Block id="player-parts" title={td("analysis.player.parts")}>
                 {shared && (
@@ -591,7 +603,7 @@ function PlayerLevel({
         </div>
       )}
       <div className="an-grid" data-even="true" hidden={alone || undefined}>
-        {!keeper && (shotsPending || spread) && (
+        {finishing && (
           <Block id="player-finishing" title={td("analysis.player.finishing")}>
             {spread ? (
               <>
@@ -614,22 +626,8 @@ function PlayerLevel({
         {!alone && opponents}
       </div>
       {team && position && (
-        <PlanGate
-          feature="simulator"
-          says="swap"
-          title={td("analysis.player.swap", {
-            club: clubLabel(team.name),
-            player: name,
-          })}
-          art="network"
-        >
-          <Block
-            id="player-swap"
-            title={td("analysis.player.swap", {
-              club: clubLabel(team.name),
-              player: name,
-            })}
-          >
+        <PlanGate feature="simulator" says="swap" title={swap} art="network">
+          <Block id="player-swap" title={swap}>
             <SwapBoard
               season={f.season}
               out={id}

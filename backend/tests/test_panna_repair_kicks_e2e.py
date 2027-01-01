@@ -109,7 +109,7 @@ class RepairKicks(OptaFilesCase):
         model = x(f"""INSERT INTO agg.xg_models(version,shots,goals,penalty,{','.join(xg.TERMS)})
                       VALUES (%s,100,10,0.75,{','.join('0' for _ in xg.TERMS)}) RETURNING id""",
                   (xg.MODEL_VERSION,)).fetchone()[0]
-        x("INSERT INTO agg.shot_xg SELECT season_id,match_id,shot_no,0.5,%s FROM core.shots", (model,))
+        x("INSERT INTO agg.shot_xg SELECT season_id,match_id,shot_no,0.5,%s,shot_version FROM core.shots", (model,))
         return model
 
     def test_a_period_repair_with_unpublished_calculations_never_claims_completion(self):
@@ -360,7 +360,7 @@ class RepairKicks(OptaFilesCase):
         model = x("""INSERT INTO agg.xg_models(version,shots,goals,penalty,intercept,angle,distance,distance_sq,angle_distance,
                          header,other_body,from_corner,set_piece,fast_break,free_kick,throw_in,individual_play,header_distance)
                      VALUES (%s,100,10,0.75,0,0,0,0,0,0,0,0,0,0,0,0,0,0) RETURNING id""", (xg.MODEL_VERSION,)).fetchone()[0]
-        x("INSERT INTO agg.shot_xg SELECT season_id,match_id,shot_no,0.5,%s FROM core.shots", (model,))
+        x("INSERT INTO agg.shot_xg SELECT season_id,match_id,shot_no,0.5,%s,shot_version FROM core.shots", (model,))
         before, fields = self.state(), self.unchanged_fields(mid)
         plan = self.command("--dry-run")
         self.assertEqual((plan["matches"], plan["shots"], plan["updated"]), (1, 3, 0))

@@ -1058,6 +1058,23 @@ class RefreshTest(RefreshBase):
         self.assertIn(106, self.starters(CUP_TIE))
         self.assertEqual(self.absent(CUP_TIE), [])
 
+    def test_61h_an_unplayed_sheet_cannot_move_a_player_to_another_club(self):
+        x = self.db.execute
+        self.addCleanup(probable().reset_refresh_cache)
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, kickoff_at, match_date)
+                 VALUES (3001, 30, 2026, 'pitchapi', 'canceled', %s, %s, '2026-11-24T15:00Z', '2026-11-24')""", (MONACO, OPP))
+            self.lineup(3001, MONACO, {111: SLOTS[111]}, confirmed=False)
+            x("DELETE FROM core.player_match_stats WHERE season_id=2026 AND match_id=3001")
+            for status, moved in (("canceled", False), ("postponed", False), ("not_started", False), ("awarded", False),
+                                  ("in_play", True), ("suspended", True), ("finished", True), ("canceled", False)):
+                with self.subTest(status=status):
+                    x("UPDATE core.matches SET status=%s WHERE id=3001", (status,))
+                    self.run_step()
+                    starters = self.starters()
+                    self.assertEqual((111 in starters, 114 in starters), (not moved, moved))
+                    self.assertTrue(self.run_step()["skipped"])
+
     def test_61h_a_player_gone_to_another_club(self):
         x = self.db.execute
         self.scenario()

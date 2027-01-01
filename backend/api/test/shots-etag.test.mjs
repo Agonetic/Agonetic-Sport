@@ -69,9 +69,10 @@ test("PN-80 / OP-03: /api/matches/{id}/shots uses versioned v2 ETag and invalida
      RETURNING id`,
   );
   await owner.query(
-    `INSERT INTO agg.shot_xg(season_id, match_id, shot_no, xg, model_id)
-     VALUES (2025, 1, 1, 0.1234, $1)
-     ON CONFLICT (season_id, match_id, shot_no) DO UPDATE SET xg = EXCLUDED.xg, model_id = EXCLUDED.model_id`,
+    `INSERT INTO agg.shot_xg(season_id, match_id, shot_no, xg, model_id, shot_version)
+     SELECT season_id,match_id,shot_no,0.1234,$1,shot_version FROM core.shots WHERE season_id=2025 AND match_id=1 AND shot_no=1
+     ON CONFLICT (season_id, match_id, shot_no) DO UPDATE
+       SET xg = EXCLUDED.xg, model_id = EXCLUDED.model_id, shot_version = EXCLUDED.shot_version`,
     [model.id],
   );
   const { rows: [revBefore] } = await owner.query("SELECT revision FROM core.matches WHERE id = 1");
@@ -109,4 +110,14 @@ test("PN-80 / OP-03: /api/matches/{id}/shots uses versioned v2 ETag and invalida
   assert.equal(cached2.status, 304);
   assert.equal(cached2.etag, updated.etag);
   assert.equal(cached2.statements.length, 1);
+
+  // The supplier can correct the location before the calculator sees that correction.
+  await owner.query(`UPDATE core.shots SET x = CASE WHEN x=85 THEN 86 ELSE 85 END, xg=0.25
+                     WHERE season_id=2025 AND match_id=1 AND shot_no=1`);
+  const corrected = await freshHandler()(path, { "if-none-match": updated.etag });
+  assert.equal(corrected.status, 200);
+  const current = corrected.body.data.periods.flatMap(p => p.shots).find(s => s.id === shot1After.id);
+  assert.equal(current.expected_goals, 0.25);
+  assert.equal(current.expected_goals_vega, undefined);
+  assert.equal(current.shot_version, undefined);
 });

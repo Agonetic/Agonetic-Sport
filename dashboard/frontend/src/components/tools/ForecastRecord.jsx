@@ -26,7 +26,7 @@ import { useResource } from "../../services/resources.js";
 import { clubLabel } from "../HomeCommon.jsx";
 import SelectPill from "../SelectPill.jsx";
 import ToolView, { ToolFailed } from "../ToolView.jsx";
-import { Segments, Skeleton } from "../UI.jsx";
+import { Empty, Segments, Skeleton } from "../UI.jsx";
 import {
   Block,
   Chart,
@@ -40,7 +40,12 @@ import {
 
 const SPLIT = "2026-07-01";
 const ROUNDS = 5;
-const SHAPE = { saison: "all", ligue: "all", audace: [100, 60, 160] };
+const LEAGUES = EUROPE_FOCUS.slice(0, 5);
+const SHAPE = {
+  saison: ["all", "last", "now"],
+  ligue: ["all", ...LEAGUES.map((l) => l.id)],
+  audace: [100, 60, 160],
+};
 const useRecord = () =>
   useResource("tool-record", () =>
     siteFile("/data/forecast-record.json").then((file) => ({
@@ -307,11 +312,44 @@ function RecordTool() {
     ),
     tried = useMemo(() => (list.length ? boldness(list, k) : null), [list, k]);
   if (read.error) return <ToolFailed onRetry={read.retry} />;
-  if (!view) return <Skeleton label={t("ui.loading")} lines={10} />;
+  if (!read.value) return <Skeleton label={t("ui.loading")} lines={10} />;
+  const controls = (
+    <div className="tool-bar">
+      <Segments
+        label={t("home.seasonLabel")}
+        value={season}
+        onChange={(saison) => patch({ saison })}
+        items={[
+          ["all", tl("record.both")],
+          ["last", "2025/26"],
+          ["now", "2026/27"],
+        ]}
+      />
+      <SelectPill
+        label={t("nav.competitions")}
+        value={league}
+        options={[
+          { value: "all", label: tl("record.five") },
+          ...LEAGUES.map((l) => ({
+            value: l.id,
+            label: l.name,
+          })),
+        ]}
+        onChange={(ligue) => patch({ ligue })}
+      />
+    </div>
+  );
+  if (!view)
+    return (
+      <>
+        {controls}
+        <Empty>{t("ui.noData")}</Empty>
+      </>
+    );
   const { score, clubs, wild } = view,
     band =
-      bands.find((b) => b.from === picked) ||
-      bands.filter((b) => b.from >= 0.6 && b.count > 20)[0] ||
+      bands.find((b) => b.from === picked && b.count) ||
+      bands.find((b) => b.from >= 0.6 && b.count > 20) ||
       bands.find((b) => b.count),
     beyond = clubs.clubs.filter((c) => Math.abs(c.z) > 2),
     ends = [...clubs.clubs.slice(0, 5), ...clubs.clubs.slice(-5)],
@@ -323,30 +361,7 @@ function RecordTool() {
     );
   return (
     <>
-      <div className="tool-bar">
-        <Segments
-          label={t("home.seasonLabel")}
-          value={season}
-          onChange={(saison) => patch({ saison })}
-          items={[
-            ["all", tl("record.both")],
-            ["last", "2025/26"],
-            ["now", "2026/27"],
-          ]}
-        />
-        <SelectPill
-          label={t("nav.competitions")}
-          value={league}
-          options={[
-            { value: "all", label: tl("record.five") },
-            ...EUROPE_FOCUS.slice(0, 5).map((l) => ({
-              value: l.id,
-              label: l.name,
-            })),
-          ]}
-          onChange={(ligue) => patch({ ligue })}
-        />
-      </div>
+      {controls}
       <Findings
         items={[
           {

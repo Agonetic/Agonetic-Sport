@@ -44,6 +44,7 @@
   max-width: var(--chart-cap, none);
   margin-inline: auto;
 }
+.positionsPitch svg,
 .chart svg {
   display: block;
   width: 100%;
@@ -63,12 +64,6 @@
 }
 .positionsPitch {
   min-width: 0;
-}
-.positionsPitch svg {
-  display: block;
-  width: 100%;
-  height: auto;
-  overflow: visible;
 }
 .positionMark {
   cursor: default;
@@ -231,15 +226,14 @@
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
+.gridStrong,
 .grid {
   fill: none;
   stroke: var(--grid);
   stroke-width: 1;
 }
 .gridStrong {
-  fill: none;
   stroke: var(--border-strong);
-  stroke-width: 1;
 }
 .track {
   fill: var(--mq-track);
@@ -444,6 +438,9 @@
 .columnOn {
   fill: var(--accent);
 }
+.columnUnknown {
+  fill: var(--muted);
+}
 .columnOff {
   fill: var(--accent);
   fill-opacity: 0.14;
@@ -453,10 +450,14 @@
 .shortRest {
   fill: var(--warning-ink);
 }
+.swatchColumnUnknown,
 .swatchColumn {
   width: 8px;
   height: 10px;
   background: var(--accent);
+}
+.swatchColumnUnknown {
+  background: var(--muted);
 }
 .swatchColumnOff {
   width: 8px;

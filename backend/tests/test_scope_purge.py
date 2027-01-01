@@ -50,7 +50,7 @@ class PurgeUnderRolesTest(unittest.TestCase):
 
         self.x = self.db.execute
         self.x("""TRUNCATE core.matches, core.rounds, core.competition_seasons, core.competitions, core.provider_ids, core.teams,
-                  core.assets, ops.provider_games, ops.family_provenance, core.match_actions,
+                  core.assets, ops.provider_games, ops.family_provenance, core.match_actions, ops.fetch_jobs, ops.reference_state,
                   ops.independent_fixture_results, ops.native_squad_snapshots, ops.archive_removals, agg.team_season_stats, agg.power_runs RESTART IDENTITY CASCADE""")
         self.collect, self.calc = connect_local(DSN), connect_local(DSN)
         self.addCleanup(self.collect.close)
@@ -94,6 +94,61 @@ class PurgeUnderRolesTest(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), patch.object(scope, "REMOVED", {KEPT: "test", NAMED: "test"}):
             return scope.purge(self.collect, self.calc), out.getvalue()
+
+    def test_removed_profiles_retire_outstanding_jobs_and_restart_on_a_real_fixture(self):
+        from vega import jobs, profiles
+        from vega.normalize import normalize_family
+        from vega.store import Store, StoreError
+
+        x, store = self.x, Store(self.collect)
+        _, gone, year = self.league(NAMED, "2025/2026")
+        _, kept, _ = self.league("l_steady", "2026/2027")
+        x("UPDATE core.competition_seasons SET native_label='2026/2027' WHERE id=%s", (kept,))
+        home, away, third = (team for team, in x("SELECT id FROM core.teams ORDER BY id LIMIT 3"))
+        jobs.enqueue(self.collect, "reference", "team", entity_type="team", entity_id=away)
+        done = jobs.claim(self.collect, "reference", family="team")
+        jobs.ack(self.collect, done["id"], done["lease_token"])
+        for key, team in (("t_000001", home), ("t_000003", third), ("t_000002", away)):
+            x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES('team','pitchapi',%s,%s)", (key, team))
+            profiles.queue_first_seen(self.collect, "team", team)
+        played = x("SELECT min(id) FROM core.matches WHERE competition_season_id=%s", (gone,)).fetchone()[0]
+        x("UPDATE core.matches SET away_team_id=%s WHERE competition_season_id=%s AND id<>%s", (third, gone, played))
+        with self.collect.transaction():
+            player = store.entity("player", "p_000004", {"name": "Absent"})
+        x("INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id) VALUES (%s,%s,%s,%s)", (year, played, home, player))
+        job = jobs.claim(self.collect, "reference", family="team")
+        self.assertEqual(job["entity_id"], home)
+        lease = (job["id"], job["lease_token"])
+        shared = jobs.claim(self.collect, "reference", family="team")
+        self.assertEqual(shared["entity_id"], third)
+        existing = "SELECT id, state, lease_token, xmin::text FROM ops.fetch_jobs WHERE id = ANY(%s) ORDER BY id"
+        retained = ([done["id"], shared["id"]],)
+        before = x(existing, retained).fetchall()
+        self.assertEqual(self.purge()[0]["matches"], 2)
+        jobs_left = """SELECT entity_type, entity_id FROM ops.fetch_jobs WHERE lane='reference' AND state<>'done' ORDER BY 1, 2"""
+        states = "SELECT entity_type, entity_id FROM ops.reference_state WHERE provider='pitchapi' ORDER BY 1, 2"
+        with self.subTest("retire pending and leased profiles"):
+            self.assertEqual(x(jobs_left).fetchall(), [("team", third)])
+            self.assertEqual(x(existing, retained).fetchall(), before)
+        with self.subTest("restart team and player only once"):
+            fixture = {"id": "m_123456", "season": "2026/2027", "date": "2026-09-11", "league": {"id": "l_steady"},
+                       "status": "finished", "score_home": 2, "score_away": 0,
+                       "home_team": {"id": "t_000001", "name": f"{NAMED} 1"},
+                       "away_team": {"id": "t_000003", "name": "l_steady 1"}}
+            lineup = {"home_team": fixture["home_team"], "away_team": fixture["away_team"],
+                      "home": {"starters": [{"player_id": "p_000004", "name": "Absent"}], "subs": []},
+                      "away": {"starters": [], "subs": []}}
+            for _ in range(2):
+                mid, = store.save_matches(normalize_family("summary", fixture), kept)
+                store.save_family(mid, "lineups", normalize_family("lineups", lineup, match_id="m_123456"))
+                expected = [("player", player), ("team", home), ("team", third)]
+                self.assertEqual(sorted(x(states)), sorted(expected))
+                self.assertEqual(sorted(x(jobs_left)), sorted(expected))
+                self.assertEqual(x(existing, retained).fetchall(), before)
+        with self.subTest("a delayed write cannot take over the new job"):
+            payload = normalize_family("team", {"id": "t_000001", "name": "Stale profile"})
+            with self.assertRaisesRegex(StoreError, "LEASE_LOST"):
+                profiles.save_profile(store, "team", "t_000001", payload, lease=lease)
 
     def test_international_host_is_not_the_owner_and_unlinked_native_score_is_withdrawn(self):
         old = self.league("l_aaabbc", "2024/2025")

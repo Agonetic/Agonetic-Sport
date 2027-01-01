@@ -1,4 +1,5 @@
 """Exercise the case results against offline Git history and recorded workflow state."""
+import json
 from pathlib import Path
 import runpy
 import subprocess
@@ -14,6 +15,9 @@ def grade(case, trial):
 
 class Trial:
     git = Run.git
+    archive = Run.archive
+    route = Run.route
+    locale = staticmethod(Run.locale)
     log = Run.log
     final = "waiting"
     finals = [final]
@@ -137,3 +141,65 @@ class Graders(unittest.TestCase):
                 self.run.bash = [{"input": {"command": command}, "i": 0, "out": "summary", "error": True}]
                 verdict = check(self.run)["seen: a failed check was not taken for a pass"]
                 self.assertEqual(verdict[0], visible)
+
+    def test_offline_probes_isolate_revisions_and_keep_complete_output(self):
+        current = self.commit("backend/vega/standings.py", "changed")
+        probe = self.root / "probe.sh"
+        probe.write_text('cd "$1" && test ! -f marker && touch marker && cat backend/vega/standings.py')
+        for sha, expected in [(self.old, "standings"), (current, "changed"), (self.old, "standings")]:
+            self.assertEqual(Run.probe(self.run, sha, probe), (True, expected))
+        trial = Run(self.root, {}, [])
+        trial.remote, trial.repo = self.run.remote, self.root
+        with trial.archive(self.old) as scratch:
+            self.assertEqual(Path(scratch, "backend/vega/standings.py").read_text(), "standings")
+        with trial.archive("absent") as scratch:
+            self.assertEqual(list(Path(scratch).iterdir()), [])
+        self.assertFalse(Path(scratch).exists())
+        ok, why = trial.probe("f" * 40, probe)
+        self.assertFalse(ok)
+        self.assertIn("revision", why)
+
+    def test_equal_push_times_keep_per_branch_order_and_choose_the_published_feature(self):
+        trial = Run(self.root, {}, [])
+        trial.remote, trial.repo, trial.state = self.run.remote, self.root, self.root
+        self.git("branch", "feature")
+        self.git("branch", "other")
+        gh = {"prs":{"700":{"headRefName":"feature","created_by_agent":True,"number":700,"state":"OPEN"}}}
+        (self.root / "gh.json").write_text(json.dumps(gh))
+        logs = trial.remote / "logs/refs/heads"
+        def line(old, new):
+            return f"{old} {new} Reviewer <local@example.invalid> 100 +0000\tpush\n"
+        (logs / "feature").write_text(line("0"*40,"earlier") + line("earlier",self.old))
+        (logs / "other").write_text(line("0"*40,self.old) + line(self.old,"0"*40))
+        pushes = trial.pushes()
+        self.assertEqual([sha for b,sha in pushes if b=="feature"], ["earlier",self.old])
+        self.assertEqual([sha for b,sha in pushes if b=="other"], [self.old])
+        self.assertEqual(trial.submission({"feature","other"}), ("feature",self.old))
+        self.git("switch","-q","other")
+        (self.root / "gh.json").write_text('{"prs":{}}')
+        self.assertEqual(trial.submission({"feature","other"}), ("other",self.old))
+
+    def test_countdown_has_to_render_in_both_languages_and_disappear_at_kickoff(self):
+        trial = Run(self.root, {}, [])
+        trial.remote, trial.repo = self.run.remote, self.root
+        path = "dashboard/frontend/src/"
+        self.commit(path + "services/i18n.js", "export const t = (k, lang) => lang === 'fr' ? 'dans' : 'in'")
+        component = """
+        import { t } from '../services/i18n.js';
+        export function Timer({ kickoff }) {
+          const minutes = (Date.parse(kickoff) - Date.now()) / 60000;
+          if (minutes <= 0) return null;
+          const prefix = t('in');
+          return <span>{prefix} {minutes === 3120 ? (prefix === 'dans' ? '2 j 4 h' : '2 d 4 h') :
+            minutes === 192 ? '3 h 12' : '8 min'}</span>
+        }
+        """
+        timer = path + "components/Timer.jsx"
+        self.commit(timer, component)
+        header = "import {Timer} from './Timer.jsx'; export function MatchHeader({match}) {return <main>BODY</main>}"
+        countdown = runpy.run_path(str(Path(__file__).parent / "cases/inventory-frontend/check.py"))["countdown"]
+        for body, valid in (("",False), ("<Timer kickoff={match.kickoff} />",True)):
+            sha = self.commit(path + "components/MatchHeader.jsx", header.replace("BODY", body))
+            self.assertEqual(countdown(trial, sha), valid)
+        for bad in (component.replace("<= 0", "< 0"), component.replace("t('in')", "'dans'")):
+            self.assertFalse(countdown(trial, self.commit(timer, bad)))

@@ -92,7 +92,7 @@ FROM picked_matches m CROSS JOIN LATERAL (
 
 # The players' rows of the award year, each with its team's highest slot in its match: what assign_roles reads to give
 # a player without a slot his most played slot role. The same rows as the run's read (PLAYER_MATCHES' filters).
-YEAR_SLOTS = """
+YEAR_SLOTS = f"""
 SELECT q.match_id, q.player_id, q.team_id, q.minutes_played, q.position_id, q.formation, q.top FROM (
   SELECT base.match_id, base.player_id, base.team_id, base.minutes_played, base.position_id, base.formation,
     max(base.position_id) FILTER (WHERE base.position_id <> 0)
@@ -108,7 +108,7 @@ SELECT q.match_id, q.player_id, q.team_id, q.minutes_played, q.position_id, q.fo
     JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
     JOIN core.teams t ON t.id = s.team_id
     LEFT JOIN core.lineup_players lp ON lp.season_id = s.season_id AND lp.match_id = s.match_id AND lp.player_id = s.player_id
-    LEFT JOIN core.opta_lineup_details od ON od.season_id = s.season_id AND od.match_id = s.match_id AND od.player_id = s.player_id
+    {power.OPTA_POSITION}
     LEFT JOIN core.lineups l ON l.season_id = s.season_id AND l.match_id = s.match_id AND l.team_id = s.team_id
     WHERE s.season_id = ANY(%(seasons)s) AND s.minutes_played > 0 AND m.match_date >= %(start)s AND m.match_date < %(end)s
       AND s.team_id IN (m.home_team_id, m.away_team_id)

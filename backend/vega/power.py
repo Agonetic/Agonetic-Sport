@@ -581,9 +581,9 @@ def elo_matches(rows):
 # continental/world tournaments, qualifiers, and friendlies while never matching domestic leagues.
 _NON_LEAGUE_NAME_RE = re.compile(
     r"(?:^|[^a-zA-ZÀ-ÿ0-9])("
-    r"fa\s+cup|efl\s+cup|carabao\s+cup|league\s+cup|checkatrade|efl\s+trophy|"
+    r"fa\s+cup|efl\s+cup|carabao\s+cup|league\s+cup|checkatrade|(?:fa|efl)\s+trophy|"
     r"dfb[- ]?pokal|pokal|coupe|coppa|copa|ta[cç]a|beker|kupa|kupas[iı]|"
-    r"poh[aá]r|puchar|cupa|cupen|nm\s+cup|scottish\s+cup|"
+    r"poh[aá]r|puchar|cupa|cupen|(?:nm|scottish|swiss|öfb)\s+cup|"
     r"super\s*cup|supercup|supercopa|supercoppa|superta[cç]a|supercoupe|"
     r"community\s+shield|troph[eé]e\s+des\s+champions|johan\s+cru(?:ij|y)ff|finalissima|"
     r"champions\s+league|europa\s+league|conference\s+league|nations\s+league|"
@@ -1359,12 +1359,13 @@ def elo_groups(conn, matches):
 # keys by that name (the measurement's map, elo_engine.FIFA_TO_IR: a nation the base names in French, « Andorre », or
 # otherwise, « United States », still starts at its points).
 NATION_SEED = """
-WITH e AS (SELECT id, label FROM core.ranking_editions WHERE kind = 'fifa_men' ORDER BY label <> %(edition)s, label LIMIT 1)
-SELECT e.label, coalesce(t.merged_into, r.team_id, n.merged_into, n.id), r.points
+WITH e AS (SELECT id, label FROM core.ranking_editions WHERE kind = 'fifa_men' ORDER BY label <> %s, label LIMIT 1)
+SELECT e.label, coalesce(t.merged_into, r.team_id, n.merged_into, n.id), r.points,
+  greatest(r.updated_at, k.updated_at) AS changed_at
 FROM e JOIN core.ranking_rows r ON r.edition_id = e.id
 LEFT JOIN core.teams t ON t.id = r.team_id
 LEFT JOIN core.provider_ids k ON r.team_id IS NULL AND k.entity_type = 'team' AND k.provider = 'international_results'
-  AND k.provider_key = coalesce((%(names)s::jsonb) ->> r.entity_name, r.entity_name)
+  AND k.provider_key = coalesce((%s::jsonb) ->> r.entity_name, r.entity_name)
 LEFT JOIN core.teams n ON n.id = k.entity_id AND n.is_national
 WHERE r.points IS NOT NULL ORDER BY r.row_no"""
 # FIFA's names → International Results' (elo_engine.FIFA_TO_IR, 23 Nov 2026: no FIFA row of 2021-02-18 unmatched).
@@ -1377,6 +1378,7 @@ FIFA_TO_IR = {
     "St. Vincent and the Grenadines": "Saint Vincent and the Grenadines", "Chinese Taipei": "Taiwan",
     "Macau, China": "Macau", "US Virgin Islands": "United States Virgin Islands", "Brunei Darussalam": "Brunei",
 }
+NATION_SEED_ARGS = (NATION_SEED_EDITION, json.dumps(FIFA_TO_IR))
 # An internationals match's tournament: its round's name (§50).
 NATION_ROUNDS = """
 SELECT m.id, r.name FROM core.matches m
@@ -1391,15 +1393,20 @@ FROM core.teams WHERE is_national AND merged_into IS NULL"""
 
 
 def nation_inputs(conn, matches, merge, weights):
-    """(the national teams, the seed edition's label or None, the seeds, {match: w}, the PitchAPI World Cup matches on
-    neutral ground) for the national pass. Reads only."""
-    nations = {t for (t,) in conn.execute("SELECT id FROM core.teams WHERE is_national").fetchall()}
+    """National teams, seed label and values, weights, neutral matches and the membership recorded for this run."""
+    # The pass includes aliases; its published evidence counts only the surviving teams.
+    # Both must see the same flags, even if a merge commits during the run.
+    ids, count, digest = conn.execute(
+        f"SELECT ARRAY(SELECT id FROM core.teams WHERE is_national), s.* FROM ({NATION_SET}) s"
+    ).fetchone()
+    nations = set(ids)
     nations |= {merge.get(t, t) for t in nations}
-    found = conn.execute(NATION_SEED, {"edition": NATION_SEED_EDITION, "names": json.dumps(FIFA_TO_IR)}).fetchall()
-    seeds = nation_seeds([(None if team is None else merge.get(team, team), points) for _, team, points in found])
+    found = conn.execute(NATION_SEED, NATION_SEED_ARGS).fetchall()
+    seeds = nation_seeds([(None if team is None else merge.get(team, team), points) for _, team, points, _ in found])
     rounds = dict(conn.execute(NATION_ROUNDS).fetchall())
     steps = {m[0]: nation_weight(m[12], rounds.get(m[0]), weights.get(m[0], 1.0)) for m in matches if m[3] in nations and m[4] in nations}
-    return nations, (found[0][0] if found else None), seeds, steps, pitchapi_neutral(conn.execute(PITCHAPI_WORLD_CUP).fetchall())
+    neutral = pitchapi_neutral(conn.execute(PITCHAPI_WORLD_CUP).fetchall())
+    return nations, (found[0][0] if found else None), seeds, steps, neutral, (count, digest)
 
 
 def refresh_elo(conn):
@@ -1425,8 +1432,7 @@ def refresh_elo(conn):
     moves = league_moves(conn, conn.execute("SELECT current_date").fetchone()[0], {l for l in leagues.values() if not isinstance(l, tuple)})
     seeds, errors, settings = every_level(matches, leagues, weights=weights, moves=moves, tiers=tiers, countries=countries,
                                           apart=women, previous=previous)
-    nations, seed_edition, national_seeds, steps, neutral = nation_inputs(conn, every, merge, weights)
-    national_set = conn.execute(NATION_SET).fetchone()
+    nations, seed_edition, national_seeds, steps, neutral, national_set = nation_inputs(conn, every, merge, weights)
     rows, national_rows, stored = elo_passes(matches, every, nations, seeds=seeds, leagues=leagues, weights=weights,
                                              nation_seeds=national_seeds, nation_steps=steps, nation_neutral=neutral)
     present = {s for (s,) in conn.execute("SELECT id FROM core.seasons").fetchall()}
@@ -1548,11 +1554,22 @@ def refresh_elo(conn):
 
 # Players: the role-relative method (§§ 4–8) --------------------------------
 
+# A joined match can retain a PitchAPI source and a current Opta key. Test
+# that before any per-player lookup, including arrival_grades' role fallback.
+OPTA_POSITION = """
+LEFT JOIN LATERAL (
+  SELECT d.position, d.position_side, d.sub_position FROM core.opta_lineup_details d
+  WHERE d.season_id = s.season_id AND d.match_id = s.match_id AND d.player_id = s.player_id
+    AND (m.source = 'opta' OR EXISTS (
+      SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match' AND p.provider='opta' AND p.is_current AND p.entity_id=m.id))
+  LIMIT 1
+) od ON true"""
+
 # The first parameters: the seasons read (the award year spans two), then the year's first
 # day and the day after its last. A row whose team is neither side of its match (in_match
 # false) joins no opponent: it would join both sides, two rows for one player-match, and the
 # publication stopped on 23505 (FAILURE_MODES §38); refresh_players records it ungraded.
-PLAYER_MATCHES = """
+PLAYER_MATCHES = f"""
 SELECT s.match_id, s.player_id, s.season_id AS edition, s.team_id, s.minutes_played,
   CASE WHEN (lp.pitch_x IS NULL OR (lp.pitch_x = 0 AND lp.pitch_y = 0)) AND od.position IS NOT NULL
        THEN coalesce(core.opta_position_id(od.position, od.position_side, od.sub_position, l.formation), lp.position_id, s.position_id)
@@ -1560,7 +1577,7 @@ SELECT s.match_id, s.player_id, s.season_id AS edition, s.team_id, s.minutes_pla
   lp.is_starter,
   l.formation, cs.competition_id, m.competition_season_id, s.touches IS NOT NULL AS measured, t.is_national IS TRUE AS national,
   s.team_id IN (m.home_team_id, m.away_team_id) AS in_match,
-  own.elo_before AS own_elo, opp.elo_before AS opponent_elo,
+  own.elo_before AS own_elo, opp.elo_before AS opponent_elo, s.goals,
   CASE WHEN mc.events = 'ok' THEN s.goals - (SELECT count(*) FROM core.match_events e
     WHERE e.season_id = s.season_id AND e.match_id = s.match_id AND e.player_id = s.player_id
       AND e.event_type = 'goal' AND e.is_penalty AND e.is_own_goal IS NOT TRUE
@@ -1584,7 +1601,7 @@ JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archi
 JOIN core.teams t ON t.id = s.team_id
 LEFT JOIN core.match_coverage mc ON mc.season_id = s.season_id AND mc.match_id = s.match_id
 LEFT JOIN core.lineup_players lp ON lp.season_id = s.season_id AND lp.match_id = s.match_id AND lp.player_id = s.player_id
-LEFT JOIN core.opta_lineup_details od ON od.season_id = s.season_id AND od.match_id = s.match_id AND od.player_id = s.player_id
+{OPTA_POSITION}
 LEFT JOIN core.opta_player_match_extra ox ON ox.season_id = s.season_id AND ox.match_id = s.match_id AND ox.player_id = s.player_id
 LEFT JOIN core.lineups l ON l.season_id = s.season_id AND l.match_id = s.match_id AND l.team_id = s.team_id
 LEFT JOIN core.player_match_advanced a ON a.season_id = s.season_id AND a.match_id = s.match_id AND a.player_id = s.player_id
@@ -1613,7 +1630,6 @@ WITH marks AS MATERIALIZED (
   m.match_date AS day
 FROM core.player_match_stats s
 LEFT JOIN core.lineup_players lp ON lp.season_id = ANY(%(seasons)s) AND lp.season_id = s.season_id AND lp.match_id = s.match_id AND lp.player_id = s.player_id
-LEFT JOIN core.opta_lineup_details od ON od.season_id = ANY(%(seasons)s) AND od.season_id = s.season_id AND od.match_id = s.match_id AND od.player_id = s.player_id
 LEFT JOIN core.opta_player_match_extra ox ON ox.season_id = ANY(%(seasons)s) AND ox.season_id = s.season_id AND ox.match_id = s.match_id AND ox.player_id = s.player_id
 LEFT JOIN core.player_match_advanced a ON a.season_id = ANY(%(seasons)s) AND a.season_id = s.season_id AND a.match_id = s.match_id AND a.player_id = s.player_id
 LEFT JOIN marks ON marks.season_id = s.season_id AND marks.match_id = s.match_id AND marks.player_id = s.player_id
@@ -1623,6 +1639,9 @@ LEFT JOIN agg.team_elo own ON own.match_id = s.match_id AND own.team_id = s.team
 JOIN core.teams t ON t.id = s.team_id
 JOIN core.matches m ON m.id = s.match_id AND m.season_id = s.season_id AND m.status = 'finished'
 JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
+LEFT JOIN core.provider_ids p ON p.entity_type='match' AND p.provider='opta' AND p.is_current AND p.entity_id=m.id
+LEFT JOIN core.opta_lineup_details od ON od.season_id = ANY(%(seasons)s) AND od.season_id = s.season_id
+  AND od.match_id = s.match_id AND od.player_id = s.player_id AND (m.source = 'opta' OR p.entity_id IS NOT NULL)
 LEFT JOIN agg.team_elo opp ON opp.match_id = s.match_id AND opp.team_id <> s.team_id AND s.team_id IN (m.home_team_id, m.away_team_id)
 WHERE s.season_id = ANY(%(seasons)s) AND s.minutes_played > 0 AND m.match_date >= %(start)s AND m.match_date < %(end)s"""
 _KEPT = ("match_id", "player_id", "edition", "team_id", "position_id", "is_starter", "formation", "competition_id", "competition_season_id", "measured", "national",
@@ -1668,6 +1687,9 @@ def restore_zeros(rows, editions=None):
                 restored += 1
         seen = in_edition.get(r.get("competition_season_id"), ())
         for name in ZERO_IN_EDITION:
+            # A scorer without event coverage has an unknown penalty split.
+            if name == "np_goals" and r.get("goals"):
+                continue
             if r.get(name) is None and name in seen:
                 r[name] = 0.0
                 restored += 1

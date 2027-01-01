@@ -54,27 +54,26 @@ UPSERT = """
 """
 
 
-def observations(batch, *, family):
+def _collect_observations(batch, family, unique):
     """A fresh receipt may describe an old game. Expire delayed batches, not historical results."""
     at = batch.collector_received_at
     now = datetime.now(timezone.utc)
     if (batch.coverage != "ok" or not at or at.tzinfo is None
             or not now - timedelta(days=1) <= at <= now + timedelta(minutes=5)):
-        return []
+        return
     at = at.astimezone(timezone.utc)
     matches = batch.rows.get("core.matches", [])
     # normalize._match emits exactly two team references in home/away order.
     # Require the keys as well. A name from another match is never a fallback.
     teams = [ref for ref in batch.references if ref.entity_type == "team"]
     if len(teams) != len(matches) * 2:
-        return []
-    unique = {}
+        return
     for i, row in enumerate(matches):
         key, status = row["id"], row.get("status")
         competition = row.get("provider_competition_id")
         if competition in scope.REMOVED or status not in MATCH_STATUSES:
             continue
-        item = dict(match_key=key, status="withdrawn", family=family, observed_at=at.isoformat())
+        item = dict(match_key=key, status="withdrawn", family=family)
         if cancelled := cancellation_day(row):
             item["match_date"] = cancelled.isoformat()
         if status == "finished":
@@ -93,13 +92,24 @@ def observations(batch, *, family):
                             competition_key=competition, season_label=row.get("provider_season"), match_date=day.isoformat())
             else:
                 item = None
-        # A conflicting copy vetoes the entire key, regardless of input order.
-        unique[key] = item if key not in unique or unique[key] == item else None
-    return [item for item in unique.values() if item is not None]
+        # Two year feeds can cover the same fixture. Compare the facts
+        # without their receipt times. A conflict vetoes all later copies.
+        if key in unique:
+            previous, received = unique[key]
+            unique[key] = (item if previous == item else None, max(received, at))
+        else:
+            unique[key] = (item, at)
 
 
-def capture(conn, batch, *, family):
-    rows = observations(batch, family=family)
+def observations(batch, *following, family):
+    unique = {}
+    for part in (batch, *following):
+        _collect_observations(part, family, unique)
+    return [dict(item, observed_at=at.isoformat()) for item, at in unique.values() if item is not None]
+
+
+def capture(conn, batch, *following, family):
+    rows = observations(batch, *following, family=family)
     return conn.execute(UPSERT, (Jsonb(rows),)).rowcount if rows else 0
 
 

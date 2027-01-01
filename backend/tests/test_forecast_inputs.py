@@ -30,7 +30,7 @@ else:
     from template_base import fresh
 
 DSN = os.environ.get("VEGA_V2_SOURCES_TEST_DSN")
-LEAGUE, OTHER, CUP, WAFU, NATIONS, TROPHY = 1, 2, 70, 71, 72, 73
+LEAGUE, OTHER, CUP, WAFU, NATIONS, TROPHY, UNLISTED = 1, 2, 70, 71, 72, 73, 74
 FIELD = (power.FIELD_CLUBS, CUP)
 
 
@@ -137,7 +137,8 @@ class Base:
 
 COMPETITIONS = {"FROM core.competitions": [
     (LEAGUE, "Ligue 1", "league", False, "FRA"), (OTHER, "Serie A", None, False, "ITA"), (CUP, "Coupe de France", None, False, "FRA"),
-    (WAFU, "WAFU Zone A", "cup", False, None), (NATIONS, "Champions League", "league", True, None), (TROPHY, "FA Trophy", None, False, "ENG")]}
+    (WAFU, "WAFU Zone A", "cup", False, None), (NATIONS, "Champions League", "league", True, None),
+    (TROPHY, "FA Trophy", None, False, "ENG"), (UNLISTED, "Example Trophy", None, False, "ENG")]}
 
 
 class FitTest(unittest.TestCase):
@@ -277,9 +278,9 @@ class FitTest(unittest.TestCase):
         self.assertEqual({t: own.get(t) for t in (*range(1, 9), 100, 101)}, {**dict.fromkeys(range(1, 5), LEAGUE), **dict.fromkeys(range(5, 9), OTHER), 100: None, 101: None})
         # The last four are of editions with a cup key (99g): a cup whose name no one knows for one, then a league of open-matchday's.
         pairs = [(1, 5, NATIONS, .25), (5, 1, CUP, .25), (1, 2, CUP, .5), (1, 100, CUP, .25), (100, 101, CUP, .5), (1, 5, LEAGUE, .5), (5, 6, OTHER, .5),
-                 (1, 5, TROPHY, .25), (100, 1, TROPHY, .25), (1, 2, TROPHY, .5), (1, 5, LEAGUE, .5)]
+                 (1, 5, TROPHY, .25), (1, 5, UNLISTED, .25), (100, 1, UNLISTED, .25), (1, 2, UNLISTED, .5), (1, 5, LEAGUE, .5)]
         keyed = len(pairs) - 4
-        season = [(900 + k, 5 if k < keyed else 7 if c == TROPHY else 8, h, a, False, "not_started", None, None, True, k >= keyed and c == LEAGUE,
+        season = [(900 + k, 5 if k < keyed else 7 if c == UNLISTED else 8, h, a, False, "not_started", None, None, True, k >= keyed and c == LEAGUE,
                    self.now + timedelta(days=40), k >= keyed, c, False) for k, (h, a, c, _) in enumerate(pairs)]
         elo = {**{n: 1500.0 - 40 * n for n in range(1, 9)}, 100: 1200.0, 101: 1180.0}
         phase = []
@@ -342,7 +343,7 @@ class NameTest(unittest.TestCase):
                 self.assertEqual(catalog.competition_meta(code)[2], "league", code)
 
     def test_the_cups_of_a_base(self):
-        self.assertEqual(power.cup_competitions(Base(COMPETITIONS)), {CUP, WAFU, NATIONS})
+        self.assertEqual(power.cup_competitions(Base(COMPETITIONS)), {CUP, WAFU, NATIONS, TROPHY})
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")

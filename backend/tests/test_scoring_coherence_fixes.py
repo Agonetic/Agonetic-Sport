@@ -8,6 +8,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -315,6 +316,86 @@ class ScoringCoherencePgE2ETest(unittest.TestCase):
         for schema in ("api", "ops", "agg", "core"):
             cls.db.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
         cls.db.close()
+
+    def national_match(self):
+        from vega.store import Store
+
+        Store(self.db).season("2025/2026")
+        self.x("INSERT INTO core.teams(id, name, is_national) VALUES (910,'Nation C',true), (911,'Nation D',true)")
+        self.x("INSERT INTO core.competitions(id, name) VALUES (91,'Internationals')")
+        self.x("""INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label,cup_key)
+                  VALUES(91,91,2025,'2025/2026','nations-results:internationals:2025/2026')""")
+        self.x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,
+                   home_score,away_score,match_date,is_neutral)
+                  VALUES(9100,91,2025,'international_results','finished',910,911,1,0,'2026-03-27',false)""")
+
+    def test_national_elo_tracks_the_chosen_edition_but_not_its_metadata(self):
+        from vega import worker
+        from vega.sources import fifa
+
+        def publish(before):
+            self.x("SET LOCAL ROLE vega_calc")
+            power.refresh_elo(self.db)
+            self.assertEqual(self.x("SELECT elo_before FROM agg.team_elo WHERE match_id=9100 AND team_id=910").fetchone(), (before,))
+            self.assertFalse(worker.elo_due(self.db))
+            self.x("RESET ROLE")
+
+        def save(day, lead, url=None):
+            rows = [("101", "Nation C", None, 1, None, 1500 + lead, None, None),
+                    ("102", "Nation D", None, 2, None, 1500 - lead, None, None)]
+            self.x("SET LOCAL ROLE vega_collect")
+            fifa.save(self.db, day, rows, url)
+            self.x("RESET ROLE")
+
+        with self.db.transaction(force_rollback=True):
+            self.national_match()
+            publish(1500)
+            save("2021-04-07", 50)
+            self.assertTrue(worker.elo_due(self.db))
+            publish(1550)
+            save(power.NATION_SEED_EDITION, 100)
+            self.assertTrue(worker.elo_due(self.db))
+            publish(1600)
+            save("2021-04-07", 55)
+            save(power.NATION_SEED_EDITION, 100, "https://example.test/edition")
+            with patch.object(self.db, "execute", wraps=self.db.execute) as seen:
+                self.assertFalse(worker.elo_due(self.db))
+            query, params = seen.call_args_list[0].args
+            plan = self.x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, params).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            nodes = [plan]
+            for node in nodes:
+                nodes.extend(node.get("Plans", []))
+            self.assertEqual([n["Actual Loops"] for n in nodes if n.get("Relation Name") == "ranking_rows"], [1])
+            save(power.NATION_SEED_EDITION, 110)
+            self.assertTrue(worker.elo_due(self.db))
+            publish(1610)
+            self.x("DELETE FROM core.ranking_editions WHERE label=%s", (power.NATION_SEED_EDITION,))
+            self.assertTrue(worker.elo_due(self.db))
+            publish(1555)
+
+    def test_national_elo_records_the_membership_it_used_when_the_next_read_would_differ(self):
+        from vega import worker
+
+        with self.db.transaction(force_rollback=True):
+            self.national_match()
+            expected = self.x(power.NATION_SET).fetchone()
+            original = power.nation_inputs
+
+            def reclassify(*args):
+                inputs = original(*args)
+                self.x("UPDATE core.teams SET is_national=false WHERE id=911")
+                return inputs
+
+            with patch.object(power, "nation_inputs", reclassify):
+                power.refresh_elo(self.db)
+            self.assertEqual(self.x("SELECT count(*) FROM agg.team_power WHERE scope='nations'").fetchone(), (2,))
+            self.assertEqual(self.x("SELECT national_teams, national_teams_md5 FROM agg.nation_elo_runs ORDER BY run_id DESC LIMIT 1").fetchone(),
+                             expected)
+            self.assertTrue(worker.elo_due(self.db))
+            power.refresh_elo(self.db)
+            self.assertFalse(worker.elo_due(self.db))
+            self.assertEqual(self.x("SELECT count(*) FROM agg.team_power WHERE scope='nations'").fetchone(), (0,))
 
     def test_pg_1_club_elo_runs_version_and_param_invalidation_in_elo_due_and_stale_rankings(self):
         from psycopg.types.json import Jsonb

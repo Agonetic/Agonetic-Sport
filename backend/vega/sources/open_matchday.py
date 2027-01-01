@@ -92,7 +92,6 @@ PERIODS = (("all", ""), ("first_half", "_1h"), ("second_half", "_2h"))
 PARTLY_READ = "PARTLY_READ"
 # The columns each file must have for its rows to name a match (and a result its score).
 HEADERS = {"results": {"date", "home", "away", "ft_home", "ft_away"}, "fixtures": {"date", "home", "away"}}
-DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 # The source's country codes the base writes otherwise (core.countries, PitchAPI's teams).
@@ -115,6 +114,13 @@ def _int(value):
 
 def _count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _valid_day(value):
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
 
 
 def season_label(code):
@@ -165,7 +171,7 @@ def candidate(folder, season, results, fixtures, label, report=None):
             home, away, day = (item.get("home") or "").strip(), (item.get("away") or "").strip(), (item.get("date") or "").strip()
             home, away = SPELLINGS.get(home, home), SPELLINGS.get(away, away)
             goals = (_int(item.get("ft_home")), _int(item.get("ft_away"))) if status == "finished" else (None, None)
-            if not home or not away or not DAY.fullmatch(day):
+            if not home or not away or not _valid_day(day):
                 if status == "finished":
                     raise SourceError("INVALID_RESULT_ROW", f"{label}: a result without its sides or day: {dict(item)}")
                 continue
@@ -302,14 +308,10 @@ def _of_opta(conn, folder, edition, league, before, snap, cup_key):
     return before, theirs, set(kept)
 
 
-def _window_start(snap):
-    return min((row["date"] for row in snap.values() if row["status"] == "finished"), default="")
-
-
 def _refuse_truncated(cup_key, stored, snap, named):
     """Refuse the files that name none of the results of `stored`, or lack more than LACKING of them inside their window."""
     results = {k: m for k, m in stored.items() if m["status"] == "finished"}
-    start = _window_start(snap)
+    start = min((row["date"] for row in snap.values() if row["status"] == "finished"), default="")
     window = [k for k, m in results.items() if (m["match_date"] or "") >= start]
     gone = sorted(k for k in window if k not in named)
     if results and (named.isdisjoint(results) or len(gone) > max(LACKING[0], LACKING[1] * len(window))):
@@ -718,6 +720,8 @@ def prepare(conn, get, scope, now):
     season, code = season_label(summary.get("season")), summary["season"]
     wanted = []
     for league in summary["leagues"]:
+        if not isinstance(league, dict):
+            raise SourceError("INVALID_RESPONSE")
         folder = str(league.get("folder") or "").split("/")[-1]
         if not FOLDER.fullmatch(folder) or folder.split("_", 1)[0] not in EUROPE:
             continue

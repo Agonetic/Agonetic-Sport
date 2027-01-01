@@ -728,17 +728,25 @@ def _conferences(conn, key, edition, tables, teams):
     if None in home.values() or min(map(len, found.values())) < 4 or placed(found) != home:
         return tables
 
-    def rank(row):
-        figures = (row["won"], row["goals_for"], row["goals_against"])
-        if key not in WINS_BREAK_TIES or None in figures:
-            return -row["points"], row["position"]
-        won, scored, conceded = figures
-        return -row["points"], -won, conceded - scored, -scored, row["position"]
+    def ranked(members):
+        table = [r for r in rows if teams[r["name"]] in members]
+        # A missing tie-break sends just that tie to the provider's order.
+        # A missing goal count cannot overturn a known advantage on wins.
+        missing_wins = {r["points"] for r in table if r["won"] is None}
+        missing_goals = {(r["points"], r["won"]) for r in table if None in (r["goals_for"], r["goals_against"])}
 
-    return [
-        (name, [dict(row, position=place) for place, row in enumerate(sorted((r for r in rows if teams[r["name"]] in found[name]), key=rank), 1)])
-        for name in sorted(found)
-    ]
+        def rank(row):
+            points, wins, position = row["points"], row["won"], row["position"]
+            if key not in WINS_BREAK_TIES or points in missing_wins:
+                return -points, position
+            if (points, wins) in missing_goals:
+                return -points, -wins, position
+            scored = row["goals_for"]
+            return -points, -wins, row["goals_against"] - scored, -scored, position
+
+        return [dict(row, position=place) for place, row in enumerate(sorted(table, key=rank), 1)]
+
+    return [(name, ranked(found[name])) for name in sorted(found)]
 
 
 def check(tables):

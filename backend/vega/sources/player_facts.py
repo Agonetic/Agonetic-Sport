@@ -64,10 +64,10 @@ def _value(row, key):
 def _height(row):
     try:
         amount = float(_value(row, "height"))
-    except (TypeError, ValueError):
+        unit = (_value(row, "unit") or "").rsplit("/", 1)[-1]
+        centimetres = round(amount * 100) if unit == METRE else round(amount) if unit == CENTIMETRE else None
+    except (TypeError, ValueError, OverflowError):
         return None
-    unit = (_value(row, "unit") or "").rsplit("/", 1)[-1]
-    centimetres = round(amount * 100) if unit == METRE else round(amount) if unit == CENTIMETRE else None
     return centimetres if centimetres is not None and MIN_HEIGHT <= centimetres <= MAX_HEIGHT else None
 
 
@@ -78,29 +78,32 @@ def people(bindings):
     statements agree on one value. Two different values are not averaged: none is kept.
     """
     found = {}
-    for row in bindings if isinstance(bindings, list) else []:
+    if not isinstance(bindings, list):
+        raise SourceError("INVALID_RESPONSE")
+    for row in bindings:
+        if (not isinstance(row, dict) or "p" not in row or "names" not in row
+                or any(not isinstance(_value(row, key), str) for key in row)):
+            raise SourceError("INVALID_RESPONSE")
         entity = ENTITY.match(_value(row, "p") or "")
         if not entity:
             continue
-        person = found.setdefault(entity.group(1), (set(), set(), set(), set()))
-        names, days, other_dates, heights = person
+        names, days, heights = found.setdefault(entity.group(1), (set(), set(), set()))
         for name in (_value(row, "names") or "").split("|"):
             key = normalize(name)
             if len(key) >= MIN_NAME:
                 names.add(key)
         birth = _value(row, "birth")
-        if birth:
+        if birth and _value(row, "prec") == "11":
             try:
-                day = date.fromisoformat(birth[:10])
+                days.add(date.fromisoformat(birth[:10]))
             except ValueError:
-                day = None
-            (days if day and _value(row, "prec") == "11" else other_dates).add(day)
+                pass
         height = _height(row)
         if height:
             heights.add(height)
     return {
         qid: (names, next(iter(days)) if len(days) == 1 else None, next(iter(heights)) if len(heights) == 1 else None)
-        for qid, (names, days, _, heights) in found.items()
+        for qid, (names, days, heights) in found.items()
     }
 
 
@@ -241,16 +244,17 @@ def prepare(conn, get, now):
     """Fetch Wikidata SPARQL player bindings outside any DB transaction (#169 B6)."""
     clubs = _due(conn, now)
     fetched = []
-    failed_teams = []
+    failed_teams = {}
     for team, qid in clubs:
         try:
             answer = get(ENDPOINT + quote(query(qid)), headers=AGENT)
-            bindings = answer["results"]["bindings"]
-        except SourceError:
-            failed_teams.append(team)
+            results = answer.get("results") if isinstance(answer, dict) else None
+            found = people(results.get("bindings") if isinstance(results, dict) else None)
+        except SourceError as error:
+            failed_teams[team] = error.code
             continue
-        fetched.append((team, bindings))
-    return {"total": len(clubs), "fetched": fetched, "failed_teams": failed_teams}
+        fetched.append((team, found))
+    return {"fetched": fetched, "failed_teams": failed_teams}
 
 
 def run(conn, get, now, prepared=None):
@@ -260,12 +264,13 @@ def run(conn, get, now, prepared=None):
         # A club the service fails on (a time-out on a very large squad) is tried again
         # tomorrow, and does not stop the others.
         conn.execute("UPDATE core.teams SET wikidata_players_at=%s WHERE id=%s", (now - PERIOD + RETRY, team))
-    for team, bindings in data["fetched"]:
+    for team, found in data["fetched"]:
         with conn.transaction():
-            done, left = save(conn, squad_of(conn, team), people(bindings))
+            done, left = save(conn, squad_of(conn, team), found)
             conn.execute("UPDATE core.teams SET wikidata_players_at=%s WHERE id=%s", (now, team))
         written += done
         unmatched += left
-    if data["failed_teams"] and len(data["failed_teams"]) == data["total"]:
-        raise SourceError("TRANSPORT_ERROR")
+    if data["failed_teams"] and not data["fetched"]:
+        # Return the scope error so run_due commits the per-club retry stamps.
+        return written, unmatched, SourceError(next(iter(data["failed_teams"].values())))
     return written, unmatched

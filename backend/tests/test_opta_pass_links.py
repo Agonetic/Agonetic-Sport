@@ -53,9 +53,6 @@ class OptaPassLinks(unittest.TestCase):
         cls.db.execute(former("player_pass_partners", "210_audit_secondary_refinements.sql", "CREATE OR REPLACE VIEW api.player_pass_partners", "GRANT SELECT ON api.player_pass_partners"))
         cls.db.execute(former("player_pass_share", "243_score_vega_role_readers.sql", "CREATE OR REPLACE FUNCTION api.player_pass_share", "-- 4. Reader grants"))
 
-    class undo(Exception):
-        pass
-
     @classmethod
     def tearDownClass(cls):
         cls.db.execute("DROP SCHEMA IF EXISTS former,api,ops,agg,core CASCADE")
@@ -145,9 +142,8 @@ class OptaPassLinks(unittest.TestCase):
         with psycopg.connect(DSN, autocommit=True) as writer:
             self.fill()
             before = self.db.execute("SELECT * FROM agg.opta_pass_links WHERE match_id=6").fetchone()
-            with contextlib.suppress(psycopg.Rollback), writer.transaction():
+            with writer.transaction(force_rollback=True):
                 self.write(extra, writer)
-                raise psycopg.Rollback
             self.assertEqual(self.db.execute("SELECT * FROM agg.opta_pass_links WHERE match_id=6").fetchone(), before)
 
             # The worker leaves the match being written, and takes it after the commit.
@@ -228,7 +224,7 @@ class OptaPassLinks(unittest.TestCase):
         actions = "SELECT coalesce(sum(coalesce(idx_tup_fetch,0)+coalesce(seq_tup_read,0)),0)::int FROM pg_stat_xact_user_tables WHERE relname LIKE 'match\\_actions\\_%'"
 
         def published():
-            with contextlib.suppress(self.undo), self.db.transaction():
+            with self.db.transaction(force_rollback=True):
                 x("SET LOCAL enable_seqscan=off")  # so few rows, once analysed, are read whole whatever is asked
                 before = x(actions).fetchone()[0]
                 x(calculator.TEAM_SQL, args)
@@ -236,7 +232,6 @@ class OptaPassLinks(unittest.TestCase):
                 read = x(actions).fetchone()[0] - before
                 rows = [x(f"SELECT to_jsonb(t)-'updated_at' FROM agg.{t} t ORDER BY competition_season_id,team_id").fetchall()
                         for t in ("team_season_stats", "team_attacking_zones")]
-                raise self.undo
             self.assertTrue(all(rows))
             return rows, read
 

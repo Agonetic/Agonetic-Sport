@@ -53,6 +53,7 @@ const MEDIA_CLASS = { player: "player-avatar", club: "crest" };
  * decides as before. `size`: a side of MEDIA_SIZES, else the CSS of its place sets it.
  * `label`: the name for screen readers when it is not written beside the image (true = `name`).
  * Order: the image, then `fallbackUrl`, then initials; while an image loads, the shell only.
+ * `defer="parent"`: its row observes several images together and removes the flag when nearby.
  * `afterCode`: for the many rows of a table in the page's HTML. On a slow line their images come before the page's code,
  * which then answers a tap later: they wait for it. "phone": only as wide as a phone, for what is off its first screen
  * and on a computer's.
@@ -81,6 +82,15 @@ export function Media({
   ]
     .filter(Boolean)
     .join(" ");
+  if (defer === "parent" && !priority && !label) {
+    return (
+      <span
+        aria-hidden="true"
+        className={classes}
+        style={size ? { width: size, height: size, flex: "none" } : undefined}
+      />
+    );
+  }
   // Source changes remount the attempt state.
   const image = (
     <MediaSource

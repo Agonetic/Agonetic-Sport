@@ -229,7 +229,7 @@ function WeekStrip({ days, anchor, ahead, competitions, period, now }) {
     };
   }, [anchor]);
   // A phone browser may fetch lazy images several screens down a horizontal
-  // strip. Unblock each distant pair together one card before it is shown.
+  // strip. Scale the look-ahead to the visible row, including after a rotation.
   const ids = days.flatMap(({ matches }) => matches.map((match) => match.id));
   // Moving a match to another day remounts its card, even when the IDs stay
   // in the same order. A scheduled match becoming a result also swaps nodes.
@@ -245,21 +245,23 @@ function WeekStrip({ days, anchor, ahead, competitions, period, now }) {
     const nav = ref.current;
     if (!nav) return;
     const pending = nav.querySelectorAll("[data-later]:not([data-nearby])");
+    const reveal = (card) => {
+      card.dataset.nearby = "";
+      card.__vegaShowCrests?.(true);
+    };
     if (typeof IntersectionObserver === "undefined") {
-      pending.forEach((el) => {
-        el.dataset.nearby = "";
-      });
+      pending.forEach(reveal);
       return;
     }
     const observer = new IntersectionObserver(
       (entries) => {
         for (const { target, isIntersecting } of entries) {
           if (!isIntersecting) continue;
-          target.dataset.nearby = "";
+          reveal(target);
           observer.unobserve(target);
         }
       },
-      { root: nav, rootMargin: "0px 240px" },
+      { root: nav, rootMargin: "0px 15%" },
     );
     nav.dataset.watch = "";
     pending.forEach((el) => observer.observe(el));
@@ -359,6 +361,24 @@ function WeekStrip({ days, anchor, ahead, competitions, period, now }) {
   );
 }
 
+// The strip already observes each match. Let that same observation mount
+// both distant badges instead of attaching a second observer to each image.
+function usePendingCrests(defer) {
+  const [near, show] = useState(false);
+  const attach = React.useCallback((card) => {
+    if (!card) return;
+    if (card.hasAttribute("data-nearby")) {
+      show(true);
+      return;
+    }
+    card.__vegaShowCrests = show;
+    return () => {
+      delete card.__vegaShowCrests;
+    };
+  }, []);
+  return defer && !near ? attach : null;
+}
+
 /**
  * A match to come or in play, in a result's box: the competition, the draw probability when known, and either the
  * kick-off (the visitor's hour, as the calendar) or the live clock / status from `useLiveMatch` when `m.tick === "live"`.
@@ -375,6 +395,7 @@ function ComingTick({
   imagesLater,
 }) {
   const { t, locale } = useI18n();
+  const pending = usePendingCrests(deferImages);
   const timeZone = useVisitorTimeZone();
   const { fixture } = m,
     live = m.tick === "live",
@@ -465,6 +486,7 @@ function ComingTick({
   return (
     <div
       className="home-tick"
+      ref={pending}
       data-tick={live ? "live" : "upcoming"}
       data-later={imagesLater || undefined}
       data-live-tone={tickLive.tone || undefined}
@@ -529,7 +551,7 @@ function ComingTick({
               prefetch={false}
             >
               <Media
-                defer={deferImages}
+                defer={pending && "parent"}
                 afterCode={imagesLater && "phone"}
                 name={team.name}
                 url={team.image_url}
@@ -605,6 +627,7 @@ function NationalTick({ match: m }) {
 
 function ClubTick({ match: m, competitions, f, deferImages, imagesLater }) {
   const { t } = useI18n();
+  const pending = usePendingCrests(deferImages);
   const hx = Number.isFinite(m.home.xg) ? m.home.xg : null,
     ax = Number.isFinite(m.away.xg) ? m.away.xg : null,
     hasXg = hx != null && ax != null && hx + ax > 0,
@@ -614,6 +637,7 @@ function ClubTick({ match: m, competitions, f, deferImages, imagesLater }) {
   return (
     <div
       className="home-tick"
+      ref={pending}
       data-tick="result"
       data-later={imagesLater || undefined}
     >
@@ -645,7 +669,7 @@ function ClubTick({ match: m, competitions, f, deferImages, imagesLater }) {
               prefetch={false}
             >
               <Media
-                defer={deferImages}
+                defer={pending && "parent"}
                 afterCode={imagesLater && "phone"}
                 name={team.name}
                 url={team.imageUrl}

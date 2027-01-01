@@ -93,6 +93,10 @@ class Base(unittest.TestCase):
 
 class CopyBase(Base):
     NOW = datetime(2026, 10, 5, 12, tzinfo=timezone.utc)  # ten rounds are played
+    STATE = "SELECT id, competition_season_id, revision, xmin::text FROM core.matches ORDER BY id"
+
+    def state(self):
+        return self.db.execute(self.STATE).fetchall()
 
     def read(self, games=CALENDAR, now=NOW):
         report = []
@@ -107,7 +111,7 @@ class CopyBase(Base):
     def copy_id(self):
         return self.one("SELECT id FROM core.competition_seasons WHERE cup_key = %s", f"open-matchday:{FOLDER}:{SEASON}")
 
-    def as_on_24_december(self):
+    def as_on_24_december(self, omit=None):
         """The base as Opta's import left it: the matches of Ludo in the league, under Ludo's own identity; the fixtures of
         the other clubs linked to the copy's matches, whose `source` it takes over; nothing of Vasas."""
         self.read()
@@ -115,7 +119,7 @@ class CopyBase(Base):
         ludo = self.one("INSERT INTO core.teams(name) VALUES ('PFK Ludogorets') RETURNING id")
         self.ludo = ludo
         for n, (day, home, away, score) in enumerate(CALENDAR):
-            if "Vasas" in (home, away):
+            if "Vasas" in (home, away) or (day, home, away, score) == omit:
                 continue
             if "Ludo" in (home, away):
                 self.match(self.opta, day, *(ludo if c == "Ludo" else self.club(c) for c in (home, away)), score, f"opta-{n}")
@@ -154,15 +158,13 @@ class Copy(CopyBase):
     def test_b5_b6_the_next_reads_leave_them_there_and_follow_those_opta_lacks(self):
         self.as_on_24_december()
         self.read()
-        state = "SELECT id, competition_season_id, revision, xmin::text FROM core.matches ORDER BY id"
-        first = self.db.execute(state).fetchall()
+        first = self.state()
         self.read()
-        self.assertEqual(self.db.execute(state).fetchall(), first)
+        self.assertEqual(self.state(), first)
         # The next round is played: the copy gives Vasas's result, and leaves Opta's match to Opta.
-        coming = min(g[0] for g in CALENDAR if not g[3])
-        self.read([(*g[:3], (2, 1)) if g[0] == coming else g for g in CALENDAR], self.NOW + timedelta(days=7))
+        self.read([(*g[:3], (2, 1)) if g[0] == COMING else g for g in CALENDAR], self.NOW + timedelta(days=7))
         played = dict(self.db.execute("""SELECT EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_id = m.id AND p.entity_type = 'match' AND p.provider = 'opta'), array_agg(DISTINCT m.status::text)
-                                         FROM core.matches m WHERE m.competition_season_id = %s AND m.match_date = %s GROUP BY 1""", (self.opta, coming)).fetchall())
+                                         FROM core.matches m WHERE m.competition_season_id = %s AND m.match_date = %s GROUP BY 1""", (self.opta, COMING)).fetchall())
         self.assertEqual(played, {False: ["finished"], True: ["not_started"]})
         self.assertEqual(sorted(self.held(self.opta)), sorted(g[:3] for g in CALENDAR))
 
@@ -176,6 +178,22 @@ class Copy(CopyBase):
         league = self.held(self.opta)
         self.assertEqual(len(league), len(set(league)))
         self.assertFalse([g for g in league if g[1:] in (("Ludo", "Vasas"), ("Vasas", "Ludo"))])
+
+    def test_a_missing_opta_result_does_not_make_a_disputed_identity_a_new_club(self):
+        self.as_on_24_december(omit=LUDO_PLAYED)
+        self.db.execute("UPDATE core.matches SET home_score = home_score + 5 WHERE competition_season_id = %s AND status = 'finished'", (self.opta,))
+        report = self.read()
+        self.assertEqual([code for code, _ in report], ["COPY_CLUB_UNKNOWN"])
+        self.assertIn("Ludo", report[0][1])
+        league = self.held(self.opta)
+        self.assertEqual(len(league), len(set(league)))
+        self.assertIn(VASAS_PLAYED[:3], league)
+        self.assertNotIn(LUDO_PLAYED[:3], league)
+
+    def test_a_missing_opta_result_is_filled_for_a_recognised_club(self):
+        self.as_on_24_december(omit=LUDO_PLAYED)
+        self.assertEqual(self.read(), [])
+        self.assertEqual(sorted(self.held(self.opta)), sorted(g[:3] for g in CALENDAR))
 
     def test_b2_two_copies_that_share_no_club_are_not_added(self):
         """Bosnia on 24 December: the league whole, and the copy whole, every club under another identity."""
@@ -226,14 +244,9 @@ class Copy(CopyBase):
 class Refused(CopyBase):
     """The reads that follow Opta's import, on files that are not the ones already stored."""
 
-    STATE = "SELECT id, competition_season_id, revision, xmin::text FROM core.matches ORDER BY id"
-
     def setUp(self):
         super().setUp()
         self.as_on_24_december()
-
-    def state(self):
-        return self.db.execute(self.STATE).fetchall()
 
     def row(self, found):
         return self.db.execute("SELECT competition_season_id, match_date::text, status::text, home_score, away_score, source::text FROM core.matches WHERE id = %s", (found,)).fetchone()
@@ -626,7 +639,6 @@ class Tables(Base):
         self.assertIn(f"standings:{KEY}", sportscore.overtaken(self.db, NOW + timedelta(hours=5)))
 
     def test_a7_every_opta_league_has_an_address_and_no_pitchapi_key_is_one(self):
-        self.assertLessEqual(set(sportscore.OPTA_LEAGUES), set(sportscore.LEAGUES))
         self.assertEqual({key for key in sportscore.LEAGUES if key.startswith("l_v")}, set(sportscore.OPTA_LEAGUES))
         self.assertLessEqual(set(open_matchday.COPIES_OPTA.values()), set(sportscore.OPTA_LEAGUES.values()))
 

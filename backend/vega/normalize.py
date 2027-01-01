@@ -832,8 +832,8 @@ def normalize_family(family, data, *, match_id=None, collector_received_at=None,
                         value = _enum(out, "shot." + src, item[src], values)
                         if value is not None:
                             row[dst] = value
-                        if src == "event_type" and item[src] == "OwnGoal":
-                            row.setdefault("is_own_goal", True)
+                        if src == "event_type" and item[src] == "OwnGoal" and row.get("is_own_goal") is None:
+                            row["is_own_goal"] = True
                 if item.get("situation") is not None:
                     situations = {
                         "RegularPlay": "regular_play",

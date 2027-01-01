@@ -525,10 +525,11 @@ class NewProviderCodesTest(unittest.TestCase):
     def test_own_goal_shot(self):
         from vega.normalize import normalize_family
 
-        batch = normalize_family(
-            "shots",
-            {"periods": [{"period": "SecondHalf", "shots": [{"id": "s_222222", "team_id": "t_111111", "minute": 70, "event_type": "OwnGoal"}]}]},
-        )
-        shot = batch.rows["core.shots"][0]
-        self.assertEqual((shot["outcome"], shot["is_own_goal"]), ("goal", True))
-        self.assertEqual(batch.unknown_paths, set())
+        event = {"id": "s_222222", "team_id": "t_111111", "minute": 70, "event_type": "OwnGoal"}
+        for flags, own in (({}, True), ({"is_own_goal": None}, True), ({"is_own_goal": True}, True),
+                           ({"is_own_goal": False}, False), ({"event_type": "Goal", "is_own_goal": None}, None)):
+            with self.subTest(flags=flags):
+                batch = normalize_family("shots", {"periods": [{"period": "SecondHalf", "shots": [event | flags]}]})
+                shot = batch.rows["core.shots"][0]
+                self.assertEqual((shot["outcome"], shot["is_own_goal"]), ("goal", own))
+                self.assertEqual(batch.unknown_paths, set())

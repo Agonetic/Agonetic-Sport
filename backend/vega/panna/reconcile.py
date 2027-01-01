@@ -5044,6 +5044,20 @@ _SPLIT_APPEARANCES = sql.SQL("""
 ))
 
 
+def _player_match_scopes(cur, matches, appearances):
+    """Refresh changed matches even when no lineup exists. Only league appearances feed the season calculator."""
+    if not matches:
+        return [], set()
+    rows = cur.execute(
+        """SELECT m.season_id, m.id, m.competition_season_id, cs.archive_key IS NULL AND cs.cup_key IS NULL
+           FROM core.matches m LEFT JOIN core.competition_seasons cs ON cs.id=m.competition_season_id
+           WHERE m.id=ANY(%s)""", (sorted(matches),),
+    ).fetchall()
+    leagues = {mid: ed for _, mid, ed, league in rows if league and ed}
+    return ([(sid, mid, ed) for sid, mid, ed, _ in rows],
+            {(player, team, leagues[mid]) for mid, player, team in appearances if team and mid in leagues})
+
+
 _PLAYER_CLEANUP = "_player_agg_pending"
 
 
@@ -6065,37 +6079,11 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
     pairs = sorted(merge_map.items())
     touched_matches = list(hijacker_touched_matches)
 
-    def match_scopes(dup_ids_all):
-        if dup_ids_all:
-            touched_matches.extend(
-                conn.execute(
-                    """SELECT DISTINCT x.season_id, x.match_id, m.competition_season_id
-                       FROM (
-                         SELECT season_id, match_id FROM core.lineup_players WHERE season_id=ANY(%s) AND player_id=ANY(%s)
-                         UNION
-                         SELECT season_id, match_id FROM core.player_match_stats WHERE season_id=ANY(%s) AND player_id=ANY(%s)
-                       ) x
-                       JOIN core.matches m ON m.id = x.match_id AND m.season_id = x.season_id""",
-                    (seasons_2021, dup_ids_all, seasons_2021, dup_ids_all),
-                ).fetchall()
-            )
-        # Each season and club of a record that leaves: the sums of the player who stays are asked for there. A past edition gets no
-        # whole pass: its table can hold clubs whose matches the base no longer has (calculator.TABLE_BEHIND_SQL).
-        return conn.execute(
-            """SELECT DISTINCT x.player_id, x.team_id, m.competition_season_id
-               FROM (
-                 SELECT season_id, match_id, player_id, team_id FROM core.lineup_players WHERE season_id = ANY(%(seasons)s) AND player_id = ANY(%(left)s)
-                 UNION
-                 SELECT season_id, match_id, player_id, team_id FROM core.player_match_stats WHERE season_id = ANY(%(seasons)s) AND player_id = ANY(%(left)s)
-               ) x
-               JOIN core.matches m ON m.id = x.match_id AND m.season_id = x.season_id
-               JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
-               WHERE x.team_id IS NOT NULL""",
-            {"left": dup_ids_all, "seasons": sorted({season for season, _, _ in touched_matches})},
-        ).fetchall() if dup_ids_all else []
+    changed_matches = set()
+    appearances = set()
+    seasons = [s for s, in conn.execute("SELECT id FROM core.seasons ORDER BY id")]
+    seasons_2021 = [s for s in seasons if s >= 2021]
 
-    # Step 3: Single-pass per season partition on core.match_actions (119M rows) using partial index (player_id IS NOT NULL)
-    seasons_2021 = [r[0] for r in conn.execute("SELECT id FROM core.seasons WHERE id >= 2021 ORDER BY id").fetchall()]
     def repoint_actions(proved):
         for sid in seasons_2021:
             t_s = time.monotonic()
@@ -6107,14 +6095,18 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                         for dp, cp in proved:
                             copy.write_row((dp, cp))
                     cur.execute("ANALYZE pg_temp._panna_ma_map")
-                    cur.execute(
+                    # The full repair can transfer many actions per match. Keep just the distinct match IDs.
+                    n_upd = 0
+                    for mid, in cur.stream(
                         """UPDATE core.match_actions a
                            SET player_id = m.canon_pid
                            FROM pg_temp._panna_ma_map m
-                           WHERE a.season_id = %s AND a.player_id IS NOT NULL AND a.player_id = m.dup_pid""",
-                        (sid,),
-                    )
-                    n_upd = cur.rowcount or 0
+                           WHERE a.season_id = %s AND a.player_id IS NOT NULL AND a.player_id = m.dup_pid
+                           RETURNING a.match_id""",
+                        (sid,), size=8192,
+                    ):
+                        changed_matches.add(mid)
+                        n_upd += 1
                     summary["match_actions_repointed"] += n_upd
             _rlog("step4_match_actions_season", season_id=sid, repointed=n_upd, seconds=round(time.monotonic() - t_s, 1))
 
@@ -6185,10 +6177,9 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                 if not live_pairs:
                     summary["merged"] = 0
                 else:
-                    spells_left = match_scopes([dp for dp, _ in live_pairs])
                     # An action belongs to the redirect. Roll it back on any later veto.
                     repoint_actions(live_pairs)
-                    move_player_figures(cur, live_pairs)
+                    changed_matches.update(move_player_figures(cur, live_pairs))
                     cur.execute("DROP TABLE IF EXISTS pg_temp._panna_merge_map")
                     cur.execute(
                         """CREATE TEMP TABLE _panna_merge_map (
@@ -6304,55 +6295,36 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                         ),
                         (seasons_2021, seasons_2021),
                     )
+
+                    def move_rows(table):
+                        # A collision drops the duplicate row. Both that deletion and a transfer change the match.
+                        period = sql.SQL(" AND c.period=d.period" if table == "player_match_half_stats" else "")
+                        for statement in (
+                            sql.SQL("""DELETE FROM core.{t} d USING pg_temp._panna_merge_map m
+                                       WHERE d.season_id=ANY(%s) AND d.player_id=m.dup_pid AND EXISTS (
+                                         SELECT 1 FROM core.{t} c WHERE c.season_id=d.season_id AND c.match_id=d.match_id
+                                           AND c.player_id=m.canon_pid{period})""").format(t=sql.Identifier(table), period=period),
+                            sql.SQL("""UPDATE core.{t} d SET player_id=m.canon_pid FROM pg_temp._panna_merge_map m
+                                       WHERE d.season_id=ANY(%s) AND d.player_id=m.dup_pid""").format(t=sql.Identifier(table)),
+                        ):
+                            if table in ("lineup_players", "player_match_stats", "player_match_advanced"):
+                                cur.execute(statement + sql.SQL(" RETURNING d.match_id, m.canon_pid, d.team_id"), (seasons,))
+                                appearances.update(cur)
+                            else:
+                                cur.execute(statement + sql.SQL(" RETURNING d.match_id"), (seasons,))
+                                changed_matches.update(mid for mid, in cur)
+
                     for tbl in (
-                        "lineup_players",
-                        "player_match_stats",
-                        "player_match_advanced",
-                        "player_physical_match",
-                        "player_heatmaps",
-                        "pass_network_nodes",
+                        "lineup_players", "player_match_stats", "player_match_advanced", "player_physical_match",
+                        "player_heatmaps", "pass_network_nodes", "player_match_half_stats",
                     ):
-                        cur.execute(
-                            sql.SQL(
-                                """DELETE FROM core.{t} d
-                                   USING pg_temp._panna_merge_map m
-                                   WHERE d.player_id = m.dup_pid
-                                     AND EXISTS (
-                                       SELECT 1 FROM core.{t} c
-                                       WHERE c.season_id = d.season_id AND c.match_id = d.match_id AND c.player_id = m.canon_pid
-                                     )"""
-                            ).format(t=sql.Identifier(tbl))
-                        )
-                        cur.execute(
-                            sql.SQL(
-                                """UPDATE core.{t} d
-                                   SET player_id = m.canon_pid
-                                   FROM pg_temp._panna_merge_map m
-                                   WHERE d.player_id = m.dup_pid"""
-                            ).format(t=sql.Identifier(tbl))
-                        )
-                    # player_match_half_stats has PK (season_id, match_id, player_id, period)
-                    cur.execute(
-                        """DELETE FROM core.player_match_half_stats d
-                           USING pg_temp._panna_merge_map m
-                           WHERE d.player_id = m.dup_pid
-                             AND EXISTS (
-                               SELECT 1 FROM core.player_match_half_stats c
-                               WHERE c.season_id = d.season_id AND c.match_id = d.match_id
-                                 AND c.player_id = m.canon_pid AND c.period = d.period
-                             )"""
-                    )
-                    cur.execute(
-                        """UPDATE core.player_match_half_stats d
-                           SET player_id = m.canon_pid
-                           FROM pg_temp._panna_merge_map m
-                           WHERE d.player_id = m.dup_pid"""
-                    )
+                        move_rows(tbl)
+                    changed_matches.update(mid for mid, _, _ in appearances)
                     # pass_network_edges has PK (season_id, match_id, from_player_id, to_player_id)
                     cur.execute(
                         """DELETE FROM core.pass_network_edges d
                            USING pg_temp._panna_merge_map m
-                           WHERE d.from_player_id = m.dup_pid
+                           WHERE d.season_id=ANY(%s) AND d.from_player_id = m.dup_pid
                              AND (
                                d.to_player_id = m.canon_pid
                                OR EXISTS (
@@ -6360,18 +6332,20 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                                  WHERE c.season_id = d.season_id AND c.match_id = d.match_id
                                    AND c.from_player_id = m.canon_pid AND c.to_player_id = d.to_player_id
                                )
-                             )"""
+                             ) RETURNING d.match_id""", (seasons,),
                     )
+                    changed_matches.update(mid for mid, in cur)
                     cur.execute(
                         """UPDATE core.pass_network_edges d
                            SET from_player_id = m.canon_pid
                            FROM pg_temp._panna_merge_map m
-                           WHERE d.from_player_id = m.dup_pid"""
+                           WHERE d.season_id=ANY(%s) AND d.from_player_id = m.dup_pid RETURNING d.match_id""", (seasons,),
                     )
+                    changed_matches.update(mid for mid, in cur)
                     cur.execute(
                         """DELETE FROM core.pass_network_edges d
                            USING pg_temp._panna_merge_map m
-                           WHERE d.to_player_id = m.dup_pid
+                           WHERE d.season_id=ANY(%s) AND d.to_player_id = m.dup_pid
                              AND (
                                d.from_player_id = m.canon_pid
                                OR EXISTS (
@@ -6379,14 +6353,16 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                                  WHERE c.season_id = d.season_id AND c.match_id = d.match_id
                                    AND c.from_player_id = d.from_player_id AND c.to_player_id = m.canon_pid
                                )
-                             )"""
+                             ) RETURNING d.match_id""", (seasons,),
                     )
+                    changed_matches.update(mid for mid, in cur)
                     cur.execute(
                         """UPDATE core.pass_network_edges d
                            SET to_player_id = m.canon_pid
                            FROM pg_temp._panna_merge_map m
-                           WHERE d.to_player_id = m.dup_pid"""
+                           WHERE d.season_id=ANY(%s) AND d.to_player_id = m.dup_pid RETURNING d.match_id""", (seasons,),
                     )
+                    changed_matches.update(mid for mid, in cur)
                     _rlog("step5c_pitch_tables", seconds=round(time.monotonic() - t_sub, 1))
 
                     # 5d. Opta/FBref/Understat per-match tables: keep Opta/FBref/Understat data on canon_pid
@@ -6399,25 +6375,7 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                         "fbref_player_match_stats",
                         "understat_player_match_stats",
                     ):
-                        cur.execute(
-                            sql.SQL(
-                                """DELETE FROM core.{t} d
-                                   USING pg_temp._panna_merge_map m
-                                   WHERE d.player_id = m.dup_pid
-                                     AND EXISTS (
-                                       SELECT 1 FROM core.{t} c
-                                       WHERE c.season_id = d.season_id AND c.match_id = d.match_id AND c.player_id = m.canon_pid
-                                     )"""
-                            ).format(t=sql.Identifier(tbl))
-                        )
-                        cur.execute(
-                            sql.SQL(
-                                """UPDATE core.{t} d
-                                   SET player_id = m.canon_pid
-                                   FROM pg_temp._panna_merge_map m
-                                   WHERE d.player_id = m.dup_pid"""
-                            ).format(t=sql.Identifier(tbl))
-                        )
+                        move_rows(tbl)
                     _rlog("step5d_opta_tables", seconds=round(time.monotonic() - t_sub, 1))
 
                     # 5e. Events, shots, international_goals & league_player_seasons (repoint, never drop history!)
@@ -6435,15 +6393,17 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                                 """UPDATE core.{t} d
                                    SET {c} = m.canon_pid
                                    FROM pg_temp._panna_merge_map m
-                                   WHERE d.{c} = m.dup_pid"""
-                            ).format(t=sql.Identifier(tbl), c=sql.Identifier(col))
+                                   WHERE d.season_id=ANY(%s) AND d.{c} = m.dup_pid RETURNING d.match_id"""
+                            ).format(t=sql.Identifier(tbl), c=sql.Identifier(col)), (seasons,),
                         )
+                        changed_matches.update(mid for mid, in cur)
                     cur.execute(
                         """UPDATE core.international_goals d
                            SET player_id = m.canon_pid, updated_at = now()
                            FROM pg_temp._panna_merge_map m
-                           WHERE d.player_id = m.dup_pid"""
+                           WHERE d.player_id = m.dup_pid RETURNING d.match_id"""
                     )
+                    changed_matches.update(mid for mid, in cur)
                     cur.execute(
                         """UPDATE core.league_player_seasons d
                            SET player_id = m.canon_pid
@@ -6615,6 +6575,8 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                     _rlog("step5h_merged_into", merged=summary["merged"], seconds=round(time.monotonic() - t_sub, 1))
 
                     # 5i. Atomically bump resource versions & dirty scopes INSIDE core commit so crash before agg never loses invalidation!
+                    changed, spells = _player_match_scopes(cur, changed_matches, appearances)
+                    touched_matches.extend(changed)
                     dirty_editions = {ed for s, _, ed in touched_matches if ed and s >= 2025}
                     dirty_mids = {m for _, m, _ in touched_matches}
                     joined = dict(live_pairs)
@@ -6624,7 +6586,7 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
                                        WHERE id=ANY(%s) AND status='finished'""", (sorted(dirty_mids),))
                     _bump_player_invalidation(
                         cur, dirty_editions, dirty_mids, set(joined.values()) | set(isolated_hijacker_ids),
-                        {(joined[dp], team, ed) for dp, team, ed in spells_left if dp in joined},
+                        spells,
                     )
                     if only is not None:
                         # Commit the cleanup request with the redirect. A dead worker

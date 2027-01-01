@@ -56,6 +56,34 @@ class Base(clubs.Base):
 
 
 class Proof(Base):
+    def test_only_the_affected_matches_and_the_players_earlier_season_refresh(self):
+        from vega import calculator
+
+        old = self.league("Earlier", 2021)
+        action, advanced, event, shot, untouched = matches = [
+            self.match(old, self.home, self.away, date(2021, 4, day), (1, 0), "opta") for day in range(1, 6)
+        ]
+        self.x("""INSERT INTO core.match_actions(season_id, match_id, player_id, ordinal)
+                  VALUES (2021,%s,%s,0),(2021,%s,%s,1)""", action, self.gone, action, self.gone)
+        self.x("""INSERT INTO core.player_match_advanced(season_id, match_id, team_id, player_id, minutes_played)
+                  VALUES (2021,%s,%s,%s,90)""", advanced, self.home, self.gone)
+        self.x("""INSERT INTO core.match_events(season_id, match_id, team_id, related_player_id, seq)
+                  VALUES (2021,%s,%s,%s,1)""", event, self.home, self.gone)
+        self.x("""INSERT INTO core.shots(season_id, match_id, team_id, keeper_id, shot_no)
+                  VALUES (2021,%s,%s,%s,1)""", shot, self.away, self.gone)
+        self.x("INSERT INTO ops.resource_versions(resource_kind, resource_id) SELECT 'match', unnest(%s::int[])", matches)
+        versions = """SELECT resource_id, version FROM ops.resource_versions
+                      WHERE resource_kind='match' AND resource_id=ANY(%s)"""
+        for dry, joined in ((True, 0), (False, 1), (False, 0)):
+            self.assertEqual(self.settle(dry_run=dry)["joined"], joined)
+            self.assertEqual(dict(self.x(versions, matches)), {m: 1 if dry or m == untouched else 2 for m in matches})
+        self.assertEqual(self.x("""SELECT scope_kind, player_id, team_id FROM ops.dirty_scopes
+                                   WHERE competition_season_id=%s""", old).fetchall(), [("player_season", self.stays, self.home)])
+        with self.roles() as calc:
+            calculator.process_dirty(calc)
+        self.assertEqual(self.x("""SELECT player_id,team_id,minutes FROM agg.player_season_stats
+                                   WHERE competition_season_id=%s""", old).fetchall(), [(self.stays, self.home, 90)])
+
     def test_pd1_one_number_in_one_club_and_season(self):
         done = self.settle()
         self.assertEqual((done["found"], done["joined"], done["held"], done["unsure"]), (1, 1, [], []), done)

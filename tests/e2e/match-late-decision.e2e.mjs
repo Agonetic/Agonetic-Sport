@@ -20,10 +20,12 @@ const reply = (route, json, status = 200) =>
   route.fulfill({ json, status, headers });
 const failed = [];
 try {
-  for (const [status, pens, expected] of [
-    ["finished", [3, 4], "3–4"],
-    ["finished", null, "prolongation"],
-    ["in_play", undefined, "4–3"],
+  for (const [status, pens, expected, minutes] of [
+    ["finished", [3, 4], "3–4", 90],
+    ["finished", [4, 3], "4–3", 90],
+    ["finished", null, "prolongation", 120],
+    ["finished", null, "", 90],
+    ["in_play", undefined, "4–3", 120],
   ]) {
     const page = await browser.newPage({
       locale: "fr",
@@ -47,7 +49,7 @@ try {
       stats: [],
       coverage: {},
       summaryVersion: 1,
-      extraTime: status === "finished",
+      extraTime: status === "finished" ? minutes === 120 : undefined,
       penalties: pens,
     };
     const live = {
@@ -80,6 +82,15 @@ try {
         {
           seq: 2,
           revision: 2,
+          type: "goal",
+          playerName: "Martin",
+          minute: 36,
+          teamId: away.id,
+          period: "first_half",
+        },
+        {
+          seq: 3,
+          revision: 3,
           type: "penalty_goal",
           playerName: "Picard",
           minute: 120,
@@ -100,6 +111,25 @@ try {
       reply(r, { matches: { [id]: live } }),
     );
     await page.route("**/live/matches/" + id + "*", (r) => reply(r, live));
+    await page.route("**/api/forecasts/live*", (r) =>
+      reply(r, {
+        match: id,
+        status,
+        rates: { home: 1.6, away: 1.1 },
+        rho: -0.03,
+        inplay: {
+          profile: [0.13, 0.14, 0.18, 0.16, 0.16, 0.16, 0.07],
+          down: 0.6,
+          up: 1.7,
+          ahead: 0.9,
+          behind: 1.1,
+        },
+        points: [],
+        events: [],
+        extraTime: true,
+        penalties: [4, 3],
+      }),
+    );
     await page.routeWebSocket("wss://" + host + "/**", () => {});
     await page.goto(new URL("/matchs/?id=" + id, origin).href);
     await page
@@ -110,9 +140,18 @@ try {
       await page.locator(".scoreboard-center").innerText()
     ).toLowerCase();
     const visible = await page.locator("body").innerText();
+    const span = await page
+      .locator('[data-chart="win-probability"] [data-span]')
+      .first()
+      .getAttribute("data-span", { timeout: 8000 });
+    if (Number(span) !== minutes)
+      failed.push([status, expected, minutes, Number(span)]);
     if (
       !label.includes(expected) ||
-      (status === "finished" && /4\s*[–-]\s*3|Picard/.test(visible))
+      (!expected && /prolongation|tirs au but/.test(label)) ||
+      (status === "finished" &&
+        expected !== "4–3" &&
+        /4\s*[–-]\s*3|Picard/.test(visible))
     ) {
       failed.push([status, expected, label, visible.includes("Picard")]);
     }

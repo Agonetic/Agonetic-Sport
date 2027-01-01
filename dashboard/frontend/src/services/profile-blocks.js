@@ -9,15 +9,16 @@ import { useResource, json } from "./resources.js";
 
 const missing = (error) =>
   /\bHTTP 404\b/.test(error?.message || "") ? null : Promise.reject(error);
-const read = (path, season) =>
-  json(`${path}?${new URLSearchParams({ season })}`)
+const read = (path, season, { signal } = {}) =>
+  json(`${path}?${new URLSearchParams({ season })}`, { signal })
     .then((body) => body?.data ?? null)
     .catch(missing);
 
 export function useClubSquad(id, season, enabled = true) {
   return useResource(
     `club-squad:${id}:${season}`,
-    () => read(`/api/teams/${encodeURIComponent(id)}/squad`, season),
+    (request) =>
+      read(`/api/teams/${encodeURIComponent(id)}/squad`, season, request),
     Boolean(enabled && id && season),
   );
 }
@@ -25,7 +26,8 @@ export function useClubSquad(id, season, enabled = true) {
 export function usePlayerPhysical(id, season, enabled = true) {
   return useResource(
     `player-physical:${id}:${season}`,
-    () => read(`/api/players/${encodeURIComponent(id)}/physical`, season),
+    (request) =>
+      read(`/api/players/${encodeURIComponent(id)}/physical`, season, request),
     Boolean(enabled && id && season),
   );
 }
@@ -33,7 +35,8 @@ export function usePlayerPhysical(id, season, enabled = true) {
 export function usePlayerStyle(id, season, enabled = true) {
   return useResource(
     `player-style:${id}:${season}`,
-    () => read(`/api/players/${encodeURIComponent(id)}/style`, season),
+    (request) =>
+      read(`/api/players/${encodeURIComponent(id)}/style`, season, request),
     Boolean(enabled && id && season),
   );
 }

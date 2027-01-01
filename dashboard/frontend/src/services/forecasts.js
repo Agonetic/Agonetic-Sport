@@ -44,9 +44,9 @@ export function seasonProjectionResource(competitionId, season, depth = "") {
   const url = seasonProjectionUrl(competitionId, normalized);
   return [
     `season-projection:${competitionId || "none"}:${normalized || "none"}${depth && ":" + depth}`,
-    () =>
+    ({ signal } = {}) =>
       url
-        ? json(depth ? `${url}&depth=${depth}` : url).catch(none)
+        ? json(depth ? `${url}&depth=${depth}` : url, { signal }).catch(none)
         : Promise.resolve(null),
   ];
 }
@@ -78,10 +78,11 @@ export function useMatchForecast(matchId, enabled = true) {
     "matchScores",
     (depth) => [
       forecastKey(matchId, depth),
-      () =>
+      ({ signal } = {}) =>
         json(
           "/api/forecasts/match?" +
             new URLSearchParams({ match: matchId, ...(depth && { depth }) }),
+          { signal },
         ).catch(none),
     ],
     publicForecast,
@@ -658,10 +659,10 @@ export function useMatchOdds(match, enabled = isUpcomingForOdds(match)) {
   );
   const resource = useResource(
     `match-odds:${matchId}:${match?.leagueId}:${match?.season}:${home}:${away}:${kickoff}`,
-    () =>
-      json(
-        "/api/forecasts/odds?" + new URLSearchParams({ match: matchId }),
-      ).catch(none),
+    ({ signal } = {}) =>
+      json("/api/forecasts/odds?" + new URLSearchParams({ match: matchId }), {
+        signal,
+      }).catch(none),
     on,
   );
   const odds = on && !resource.error ? resource.value : null;

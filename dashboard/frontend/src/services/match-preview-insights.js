@@ -38,9 +38,10 @@ export function useMatchPreviewInsights(matchId, enabled = true) {
     "matchStyle",
     (depth) => [
       `preview-insights:${matchId || "none"}${depth && ":" + depth}`,
-      () =>
+      ({ signal } = {}) =>
         json(
           `/api/matches/${encodeURIComponent(matchId)}/preview${depth && `?depth=${depth}`}`,
+          { signal },
         )
           .then((body) => body?.data ?? null)
           .catch(() => null),

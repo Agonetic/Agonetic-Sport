@@ -58,19 +58,58 @@ const coming = ({ resources }) => Object.keys(resources).filter((key) => KEYS.in
 const refused = () => Promise.reject(new Error("Données indisponibles (HTTP 503)"));
 
 /** What the page's own hooks ask, and the loader of each key. */
-async function hooks(answer) {
+async function hooks(answer, responses) {
   const loaders = {};
-  const stubs = { react: { ...React, useMemo: (make) => make() }, "./resources.js": { json: answer, useResource: (key, loader, enabled = true) => (enabled && (loaders[key] = loader), { loading: enabled }) } };
-  stubs["../hooks/useHalves.js"] = await compile("hooks/useHalves.js", { react: stubs.react, "../services/resources.js": stubs["./resources.js"] });
+  const stubs = {
+    react: { ...React, useMemo: (make) => make() },
+    "./resources.js": {
+      json: answer,
+      useResource(key, loader, enabled = true) {
+        if (enabled) loaders[key] = loader;
+        return responses?.[key.endsWith(":full") ? "full" : "plain"] ?? { loading: enabled };
+      },
+    },
+  };
+  stubs["../hooks/useHalves.js"] = await compile("hooks/useHalves.js", {
+    react: stubs.react,
+    "../services/resources.js": stubs["./resources.js"],
+    "./useAccess.js": { useDepth: () => ({ open: true, depth: responses ? "full" : "" }) },
+  });
   const from = async (file, ...others) => {
     const own = { ...stubs };
     for (const name of others) own[name] = await import(new URL(name, new URL("../dashboard/frontend/src/services/", import.meta.url)));
     return compile(`services/${file}`, own);
   };
-  (await from("forecasts.js", "./public-half.js", "./fixtures.js", "../model.js", "../../../shared/inplay.js", "./cup-matches.js", "./match-clock.js", "./match-page-reads.js", "./match-live.js")).useMatchForecast(MATCH.id);
+  const forecasts = await from("forecasts.js", "./public-half.js", "./fixtures.js", "../model.js", "../../../shared/inplay.js", "./cup-matches.js", "./match-clock.js", "./match-page-reads.js", "./match-live.js");
+  forecasts.useMatchForecast(MATCH.id);
   (await from("match-preview-insights.js", "./public-half.js", "./club-analysis.js", "./match-preview.js", "./format.js", "./grades.js")).useMatchPreviewInsights(MATCH.id);
-  return { loaders, from };
+  return { loaders, from, forecasts };
 }
+
+test("the selected forecast owns its loading and error state when either request fails", async () => {
+  const waiting = { loading: true };
+  const failed = { loading: false, error: new Error("HTTP 503") };
+  const publicValue = { teams: [{ id: "h" }] };
+  const fullValue = { teams: [{ id: "h", places: [0.6, 0.4] }] };
+  const state = { plain: waiting, full: { value: fullValue, loading: false } };
+  const { forecasts } = await hooks(refused, state);
+  const season = () => forecasts.useSeasonProjectionState(MATCH.leagueId, MATCH.season);
+  const check = (value, settled) => {
+    assert.equal(forecasts.useMatchForecast(MATCH.id), value);
+    assert.deepEqual(season(), { value, settled });
+  };
+  check(fullValue, true);
+  state.plain = failed;
+  check(fullValue, true);
+  state.full = waiting;
+  check(null, false);
+  state.plain = { value: publicValue, loading: false };
+  check(publicValue, true);
+  state.full = failed;
+  check(publicValue, true);
+  state.plain = failed;
+  check(null, true);
+});
 
 test("CM-1 the values are those the page's own reads keep, under the same keys", async () => {
   const { bootstrap } = await html();

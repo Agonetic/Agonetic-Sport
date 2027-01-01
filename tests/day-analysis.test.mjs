@@ -83,12 +83,18 @@ const dayOf = (leagues) =>
   }));
 
 /** The hook's own code; React, the football context and the reads are stubs. Gives the loader it hands to useResource. */
-function loaderOf(leagues, read = async (value) => value, groups) {
+function loaderOf(leagues, read = async (value) => value, groups, access = { open: true, depth: "" }) {
   const asked = [];
-  let loader;
+  let loader, cacheKey;
   const answer = (key, value) => [key, () => value];
   const stubs = {
     react: { useMemo: (make) => make() },
+    "./useAccess.js": {
+      useDepth(feature) {
+        assert.equal(feature, "finalPlaces");
+        return access;
+      },
+    },
     "./FootballContext.jsx": {
       useFootball: () => ({
         statusKnown: true,
@@ -100,10 +106,14 @@ function loaderOf(leagues, read = async (value) => value, groups) {
     "../services/pool.js": pools,
     "../services/standings-zones.js": zones,
     "../services/forecasts.js": {
-      seasonProjectionResource: (id) =>
+      seasonProjectionResource: (id, season, depth) =>
         answer(
-          `projection:${id}`,
-          leagues[id].teams && { teams: leagues[id].teams },
+          `projection:${id}${depth ? ":" + depth : ""}`,
+          leagues[id].teams && {
+            teams: access.depth && depth !== access.depth
+              ? leagues[id].teams.map(({ places, ...team }) => team)
+              : leagues[id].teams,
+          },
         ),
       winProbabilityResource: (id) =>
         answer(`before:${id}`, {
@@ -118,7 +128,7 @@ function loaderOf(leagues, read = async (value) => value, groups) {
         asked.push(key);
         return read(load(options), key);
       },
-      useResource: (key, load) => ((loader = load), {}),
+      useResource: (key, load) => ((cacheKey = key), (loader = load), {}),
     },
   };
   const reads = stubs["../services/resources.js"];
@@ -141,10 +151,24 @@ function loaderOf(leagues, read = async (value) => value, groups) {
     module.exports,
   );
   module.exports.default(groups ?? dayOf(leagues));
-  return { loader, asked };
+  return { loader, asked, cacheKey };
 }
 const leaguesOf = (...ids) =>
   Object.fromEntries(ids.map((id) => [id, leagueOf(id)]));
+
+test("daily stakes request available places and never share an open day's cache with a closed plan", async () => {
+  const keys = new Set();
+  for (const access of [{ open: true, depth: "full" }, { open: true, depth: "" }, { open: false, depth: "" }]) {
+    const { loader, asked, cacheKey } = loaderOf(leaguesOf("l_a"), undefined, undefined, access);
+    const day = await loader({ signal: new AbortController().signal });
+    const samples = day.filter(m => !m.finished).map(m => m.stakes.length);
+    assert.deepEqual(samples, access.open ? [2, 2, 2] : [0, 0, 0]);
+    assert.deepEqual(asked.filter(key => key.startsWith("projection:")),
+      access.open ? [access.depth ? "projection:l_a:full" : "projection:l_a"] : []);
+    keys.add(cacheKey);
+  }
+  assert.equal(keys.size, 3);
+});
 
 test("the day's figures are those of each league calculated in one go", async () => {
   const leagues = leaguesOf("l_a", "l_b"),

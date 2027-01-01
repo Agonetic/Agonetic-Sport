@@ -70,6 +70,12 @@ export default function PlanChoice({ copy, title, drawings, country }) {
   // What the account has at Stripe: undefined while it is read, null when it could not be.
   const [billing, setBilling] = useState();
   useAfterReturn(() => setState(null));
+  async function finishPurchase() {
+    const result = await awaitPlan();
+    if (result !== "open" || window.location.pathname !== PLANS_PATH) return;
+    window.history.replaceState(null, "", PLANS_PATH);
+    setFrom(lockedPage());
+  }
   useEffect(() => {
     // Outside the data providers nobody else reads the level.
     refreshSession().then(({ status, level }) => {
@@ -82,14 +88,8 @@ export default function PlanChoice({ copy, title, drawings, country }) {
     if (params.get("offre") in PRICES) setAsked(params.get("offre"));
     if (INTERVALS.includes(params.get("periode")))
       setChosen(params.get("periode"));
-    if (params.get("paiement") !== "ok") return;
     // The address keeps « paid » until the plan is open: a reload meanwhile must not sell it a second time.
-    awaitPlan().then((purchase) => {
-      if (purchase !== "open" || window.location.pathname !== PLANS_PATH)
-        return;
-      window.history.replaceState(null, "", PLANS_PATH);
-      setFrom(lockedPage());
-    });
+    if (params.get("paiement") === "ok") finishPurchase();
   }, []);
   const isSignedIn = status === "signed-in";
   useEffect(() => {
@@ -155,7 +155,7 @@ export default function PlanChoice({ copy, title, drawings, country }) {
         message:
           code === "PAYMENTS_UNAVAILABLE"
             ? copy.soon
-            : code === "NO_CUSTOMER"
+            : code === "NO_CUSTOMER" && LEVELS[plan] === level && !isChange
               ? copy.current // given by hand: nothing to manage
               : copy.failed,
       });
@@ -305,7 +305,7 @@ export default function PlanChoice({ copy, title, drawings, country }) {
                   <button
                     type="button"
                     className={s.button}
-                    onClick={() => awaitPlan()}
+                    onClick={finishPurchase}
                   >
                     {t("errors.retry")}
                   </button>

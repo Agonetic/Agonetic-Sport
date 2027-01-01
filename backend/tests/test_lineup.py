@@ -50,6 +50,31 @@ class LineupTest(unittest.TestCase):
         self.assertEqual(lineup.deviations(*args, usuals_only=True), ([], {}, usual))
         self.assertEqual(lineup.deviations(*args, measured_gks={9}, usuals_only=True), ([], {}, measured))
 
+    def test_a_national_appearance_changes_both_sides_of_an_unchanged_xi_comparison(self):
+        matches = [(m, 1, 2, 0, 0, 0) for m in range(1, 6)]
+        starters = {(m, team): range(100 * team, 100 * team + 11) for m, *_ in matches for team in (1, 2)}
+        international = {"national": [(100, "winger", 90, 2)]}
+        kept, totals, usual = lineup.deviations(matches, international, starters, {})
+        confirmed = lineup.side_sums([(1, "winger", 2, 90)] + [(1, "winger", 0, 0)] * 10)
+        self.assertEqual(kept, [])
+        self.assertEqual(totals, {100: (2, 90, "winger")})
+        self.assertEqual(usual[1][0], 5)
+        self.assertAlmostEqual(usual[1][1] / 5, confirmed[1])
+
+    def test_only_earlier_appearances_enter_the_fit_even_if_they_are_not_club_games(self):
+        matches = [(m, 1, 2, 0, 0, 0) for m in range(1, 7)]
+        starters = {(m, team): list(range(100 * team, 100 * team + 11)) for m, *_ in matches for team in (1, 2)}
+        starters[6, 1][-1] = 111
+        appearances = {m: [(111, "winger", 90, 2)] for m in ("late", "early", "same", 6)}
+        clocks = {m: m for m, *_ in matches}
+        clocks.update(late=7, early=5.5, same=6)
+        kept, totals, usual = lineup.deviations(matches, appearances, starters, {}, kickoffs=clocks)
+        self.assertEqual(len(kept), 1)
+        self.assertAlmostEqual(kept[0][1], lineup.rate(2, 90))
+        self.assertEqual(totals[111], (8, 360, "winger"))
+        self.assertEqual(usual[1][0], 6)
+        self.assertAlmostEqual(usual[1][1] / 6, lineup.rate(8, 360) / sum(lineup.EWMA_DECAY ** n for n in range(6)))
+
     def test_a_date_belongs_to_the_award_year_that_starts_in_august(self):
         from datetime import date
 

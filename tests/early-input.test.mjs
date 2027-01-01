@@ -13,6 +13,17 @@ const source = path.join(root, "dashboard/frontend/src");
 
 const field = (p, own) => { const one = p.main.appendChild(p.field(own)); p.document.activeElement = one; return one; };
 const type = (p, one, text) => { one.shows = text; const event = new Click("input"); event.isTrusted = true; one.dispatchEvent(event); };
+test("a paste supersedes an earlier tap before hydration, a synthetic replay does not", () => {
+  for (const trusted of [false, true]) {
+    const p = page([["Next", { "aria-expanded": "false" }]]), done = [], input = field(p);
+    p.tap("Next");
+    input.shows = "new search";
+    input.dispatchEvent(Object.assign(new Click("input"), { inputType: "insertFromPaste", isTrusted: trusted }));
+    taken(p.button("Next"), done);
+    p.pass(10_000);
+    assert.deepEqual(done, trusted ? [] : ["Next"]);
+  }
+});
 /** Stands for React: the props on the tag, the last value it wrote or read, and a listener that hears only another one. */
 const take = (one, told) => {
   const { get, set } = Object.getOwnPropertyDescriptor(one.constructor.prototype, "value");

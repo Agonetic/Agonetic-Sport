@@ -133,7 +133,9 @@ try {
             ? { id: e.playerName, name: e.playerName }
             : null,
         }));
-        await page.route("**" + path + "*", (route) => {
+        await page.route("**/api/rankings/match*", (r) => send(r, {}, 404));
+        await page.route("**/api/forecasts/live*", (r) => send(r, {}, 404));
+        await page.route("**" + path + "**", (route) => {
           const key = new URL(route.request().url()).pathname.slice(
             path.length,
           );

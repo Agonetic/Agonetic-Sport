@@ -29,28 +29,24 @@ export default function WithdrawalForm({ copy }) {
     return true;
   }
   // The signed-in account's e-mail, read after the first render: the page is static.
-  const email = useRef(null);
-  const [isOwn, setIsOwn] = useState(false);
+  const [email, setEmail] = useState(null);
+  const [account, setAccount] = useState("");
+  const isOwn = (address) =>
+    email !== null && address.trim().toLowerCase() === email.toLowerCase();
   // Read before the click: nothing to withdraw from is said at once.
   const [hasNothing, setHasNothing] = useState(false);
   const [state, setState] = useState(null);
   const [wrong, setWrong] = useState([]);
-  const compare = () =>
-    setIsOwn(
-      email.current !== null &&
-        form.current.elements.account.value.trim().toLowerCase() ===
-          email.current.toLowerCase(),
-    );
   useEffect(() => {
     refreshSession().then(({ status, user }) => {
       const fields = form.current?.elements;
       if (!fields || status !== "signed-in" || !user?.email) return;
-      email.current = user.email;
+      setEmail(user.email);
       // What is already typed stays: the inputs are the form's own, readable before this code runs.
       fields.name.value ||= user.name || "";
       fields.account.value ||= user.email;
       copyAccount(fields);
-      compare();
+      setAccount(fields.account.value);
       fetchAccountBilling().then(
         (billing) =>
           form.current &&
@@ -72,14 +68,14 @@ export default function WithdrawalForm({ copy }) {
           name !== event.target.name && !(isCopied && name === "receipt"),
       ),
     );
-    compare();
+    setAccount(account.value);
   }
 
   async function send(event) {
     event.preventDefault();
     if (state === "busy") return;
     const fields = form.current.elements;
-    fields.receipt.value ||= fields.account.value;
+    copyAccount(fields);
     const refused = FIELDS.filter((name) => !fields[name].checkValidity());
     setWrong(refused);
     if (refused.length) {
@@ -93,7 +89,11 @@ export default function WithdrawalForm({ copy }) {
       const response = await fetch("/api/retractation", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...statement, own: isOwn, lang }),
+        body: JSON.stringify({
+          ...statement,
+          own: isOwn(statement.account),
+          lang,
+        }),
       });
       const result = await response.json();
       const refused = result.error?.fields ?? [];
@@ -178,14 +178,14 @@ export default function WithdrawalForm({ copy }) {
         </button>
         <p role="status" data-error={state?.error ? "" : undefined}>
           {state?.error ??
-            (isOwn
+            (isOwn(account)
               ? hasNothing
                 ? copy.nothing
                 : copy.signedIn
-              : email.current
-                ? copy.other.replace("{email}", email.current)
+              : email
+                ? copy.other.replace("{email}", () => email)
                 : copy.signedOut)}
-          {!state?.error && !isOwn && !email.current && (
+          {!state?.error && !email && (
             <>
               {" "}
               <Link prefetch={false} href="/connexion?next=/retractation">

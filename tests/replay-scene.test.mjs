@@ -3,11 +3,39 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   cleanReplays,
   sceneAt,
   tracks,
 } from "../dashboard/frontend/src/services/replay-scene.js";
+
+test("the replay builder verifies both final scores, including own goals, before writing", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "replay-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const out = "frontend/public/branding/vega";
+  for (const path of ["scripts", "frontend/src/services", out]) await mkdir(join(dir, path), { recursive: true });
+  for (const path of ["scripts/build-replays.mjs", "frontend/src/services/replay-scene.js"])
+    await copyFile(new URL("../dashboard/" + path, import.meta.url), join(dir, path));
+  const shots = [{ team_id: "a", is_goal: true, minute: 5 }, { team_id: "b", is_own_goal: true, minute: 28 }];
+  const match = { home: { id: "a", name: "One", score: 2 }, away: { id: "b", name: "Two", score: 0 } };
+  t.mock.method(globalThis, "fetch", async (url) => ({
+    ok: true, json: () => url.endsWith("/summary") ? { data: { match } }
+      : url.endsWith("/shots") ? { data: { periods: [{ period: "FirstHalf", shots }] } }
+        : { points: Array(90).fill({ home: 0.6, draw: 0.2, away: 0.2 }) },
+  }));
+  const script = pathToFileURL(join(dir, "scripts/build-replays.mjs"));
+  await import(script);
+  const read = () => readFileSync(join(dir, out, "replays.json"), "utf8");
+  const saved = read();
+  assert.deepEqual(sceneAt(JSON.parse(saved).replays[0], 95).score, [2, 0]);
+  shots.pop();
+  await assert.rejects(import(script + "?missing"), /score/);
+  assert.equal(read(), saved);
+});
 
 const points = [
   [0.4, 0.3, 0.3],

@@ -42,6 +42,14 @@ const researchStore = createBrowserStateStore({
   normalize: cleanResearch,
 });
 export const useResearch = () => useContext(Context);
+
+// The button describes an add or a removal on the list shown. Another tab
+// may already have done it, or saved other entries since the last render.
+function toggle(stored, entry, matches, selected = stored.some(matches)) {
+  if (selected) return stored.filter((item) => !matches(item));
+  return stored.some(matches) ? stored : [...stored, entry];
+}
+
 /** Where a refused favourite leads: a free account, or the plan that takes it. */
 function ToastOffer({ offer }) {
   const { t } = useI18n();
@@ -170,52 +178,51 @@ export function ResearchProvider({ children, initialState }) {
     [data.lists, data.activeList],
   );
   const toggleFavorite = useCallback(
-    (value, { own = true } = {}) => {
+    (value, { own = true, selected } = {}) => {
       const entry = cleanEntry(value);
       if (!entry) return;
       update(
         (previous) => ({
           ...previous,
           lists: previous.lists.map((list) =>
-            list.id !== previous.activeList
+            list.id !== currentList.id
               ? list
               : {
                   ...list,
-                  entries: list.entries.some(
+                  entries: toggle(
+                    list.entries,
+                    entry,
                     (item) => item.kind === entry.kind && item.id === entry.id,
-                  )
-                    ? list.entries.filter(
-                        (item) =>
-                          !(item.kind === entry.kind && item.id === entry.id),
-                      )
-                    : [...list.entries, entry],
+                    selected,
+                  ),
                 },
           ),
         }),
         { own },
       );
     },
-    [update],
+    [update, currentList.id],
   );
   const toggleComparison = useCallback(
     (value) => {
       const entry = cleanEntry({ ...value, kind: "players" });
       if (!entry?.season) return;
       const key = comparisonKey(entry);
-      const exists = data.comparison.some(
-        (item) => comparisonKey(item) === key,
-      );
-      if (!exists && data.comparison.length >= 4) {
-        setMessage(tRef.current("research.compareMax4"));
-        return;
-      }
-      setComparisonKind("players");
-      update((previous) => ({
-        ...previous,
-        comparison: exists
-          ? previous.comparison.filter((item) => comparisonKey(item) !== key)
-          : [...previous.comparison, entry],
-      }));
+      update((previous) => {
+        const matches = (item) => comparisonKey(item) === key;
+        const comparison = toggle(
+          previous.comparison,
+          entry,
+          matches,
+          data.comparison.some(matches),
+        );
+        if (comparison.length > 4) {
+          setMessage(tRef.current("research.compareMax4"));
+          return previous;
+        }
+        setComparisonKind("players");
+        return { ...previous, comparison };
+      });
     },
     [data.comparison, update],
   );
@@ -229,12 +236,10 @@ export function ResearchProvider({ children, initialState }) {
   );
   // Every bookmark checks the same list. Clubs and nations can share a team id.
   const isFavorite = useMemo(() => {
-    const byKind = new Map();
-    for (const { kind, id } of currentList.entries) {
-      if (!byKind.has(kind)) byKind.set(kind, new Set());
-      byKind.get(kind).add(id);
-    }
-    return (kind, id) => byKind.get(kind)?.has(id) ?? false;
+    const saved = new Set(
+      currentList.entries.map(({ kind, id }) => kind + ":" + id),
+    );
+    return (kind, id) => saved.has(kind + ":" + id);
   }, [currentList.entries]);
   const isComparing = useCallback(
     (entry) =>

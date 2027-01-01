@@ -146,19 +146,25 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
             self.conn.execute("INSERT INTO core.seasons(id, label) VALUES (2026, '2026/2027') ON CONFLICT DO NOTHING")
             self.conn.execute("SELECT core.ensure_season_partitions(2026)")
 
+    def _edition(self, competition_id):
+        return self.conn.execute(
+            "INSERT INTO core.competition_seasons(competition_id, season_id, native_label, is_current) VALUES (%s, 2026, '2026/2027', true) RETURNING id",
+            (competition_id,),
+        ).fetchone()[0]
+
+    def _la_liga(self):
+        cid = self.conn.execute(
+            "INSERT INTO core.competitions(name, country_code, kind, tier) VALUES ('La Liga', 'ESP', 'league', 1) RETURNING id"
+        ).fetchone()[0]
+        self.conn.execute(
+            "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('competition', 'opta', 'La_Liga', %s, true)",
+            (cid,),
+        )
+        return self._edition(cid)
+
     def _seed_match_and_players(self):
         with self.conn.transaction():
-            cid = self.conn.execute(
-                "INSERT INTO core.competitions(name, country_code, kind, tier) VALUES ('La Liga', 'ESP', 'league', 1) RETURNING id"
-            ).fetchone()[0]
-            self.conn.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('competition', 'opta', 'La_Liga', %s, true)",
-                (cid,),
-            )
-            csid = self.conn.execute(
-                "INSERT INTO core.competition_seasons(competition_id, season_id, native_label, is_current) VALUES (%s, 2026, '2026/2027', true) RETURNING id",
-                (cid,),
-            ).fetchone()[0]
+            csid = self._la_liga()
             t_home = self.conn.execute("INSERT INTO core.teams(name, country_code) VALUES ('FC Barcelona', 'ESP') RETURNING id").fetchone()[0]
             t_away = self.conn.execute("INSERT INTO core.teams(name, country_code) VALUES ('Atletico Madrid', 'ESP') RETURNING id").fetchone()[0]
             self.conn.execute(
@@ -597,14 +603,8 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
                           ('competition', 'opta', 'EPL', %s, true)""",
                 (c_ucl, c_ucl, c_epl, c_epl, c_epl),
             )
-            cs_ucl = self.conn.execute(
-                "INSERT INTO core.competition_seasons(competition_id, season_id, native_label, is_current) VALUES (%s, 2026, '2026/2027', true) RETURNING id",
-                (c_ucl,),
-            ).fetchone()[0]
-            cs_epl = self.conn.execute(
-                "INSERT INTO core.competition_seasons(competition_id, season_id, native_label, is_current) VALUES (%s, 2026, '2026/2027', true) RETURNING id",
-                (c_epl,),
-            ).fetchone()[0]
+            cs_ucl = self._edition(c_ucl)
+            self._edition(c_epl)
             r_ucl_1 = self.conn.execute(
                 "INSERT INTO core.rounds(competition_season_id, name, seq, stage) VALUES (%s, '1', 1, 'regular') RETURNING id",
                 (cs_ucl,),
@@ -748,17 +748,7 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
             repair_outfield_keeper_pollution(self.conn, apply=False, chunk_matches=0)
 
         with self.conn.transaction():
-            cid = self.conn.execute(
-                "INSERT INTO core.competitions(name, country_code, kind, tier) VALUES ('La Liga', 'ESP', 'league', 1) RETURNING id"
-            ).fetchone()[0]
-            self.conn.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('competition', 'opta', 'La_Liga', %s, true)",
-                (cid,),
-            )
-            csid = self.conn.execute(
-                "INSERT INTO core.competition_seasons(competition_id, season_id, native_label, is_current) VALUES (%s, 2026, '2026/2027', true) RETURNING id",
-                (cid,),
-            ).fetchone()[0]
+            csid = self._la_liga()
             t1 = self.conn.execute("INSERT INTO core.teams(name, country_code) VALUES ('Club A', 'ESP') RETURNING id").fetchone()[0]
             t2 = self.conn.execute("INSERT INTO core.teams(name, country_code) VALUES ('Club B', 'ESP') RETURNING id").fetchone()[0]
             self.conn.execute(

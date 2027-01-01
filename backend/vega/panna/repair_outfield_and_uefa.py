@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import json
 import os
 import sys
@@ -196,7 +197,6 @@ def repair_outfield_keeper_pollution(
 
     candidate_rows = 0
     candidate_matches = 0
-    updated_rows = 0
     chunks = 0
     dirty_editions: dict[int, dict[tuple[int, int], tuple[int, int]]] = {}
     per_season: dict[int, dict[str, int]] = {}
@@ -215,8 +215,7 @@ def repair_outfield_keeper_pollution(
         if not match_ids:
             continue
         candidate_matches += len(match_ids)
-        s_cand = 0
-        s_upd = 0
+        season_rows = 0
         for start in range(0, len(match_ids), chunk_matches):
             batch_mids = match_ids[start : start + chunk_matches]
             if not apply:
@@ -227,7 +226,7 @@ def repair_outfield_keeper_pollution(
                               AND {_OUTFIELD_POLLUTED_PREDICATE}""",
                         (sid, batch_mids),
                     ).fetchone()[0]
-                s_cand += int(cnt)
+                season_rows += int(cnt)
                 continue
 
             def _apply_chunk(sid_=sid, mids_=batch_mids):
@@ -269,16 +268,14 @@ def repair_outfield_keeper_pollution(
             rows_updated, scopes = _run_tx_with_retry(
                 conn, _apply_chunk, label=f"repair_outfield:{sid}:{start}",
             )
-            s_cand += rows_updated
-            s_upd += rows_updated
+            season_rows += rows_updated
             for edition, player, team, scope, revision in scopes:
                 requests = dirty_editions.setdefault(edition, {})
                 if refresh_agg:
                     requests[player, team] = (scope, revision)
             chunks += 1
-        candidate_rows += s_cand
-        updated_rows += s_upd
-        per_season[sid] = {"matches": len(match_ids), "candidate_rows": s_cand, "updated_rows": s_upd}
+        candidate_rows += season_rows
+        per_season[sid] = {"matches": len(match_ids), "candidate_rows": season_rows, "updated_rows": season_rows if apply else 0}
 
     refreshed_editions = 0
     if apply and refresh_agg and dirty_editions:
@@ -307,7 +304,7 @@ def repair_outfield_keeper_pollution(
         "apply": apply,
         "candidate_matches": candidate_matches,
         "candidate_rows": candidate_rows,
-        "updated_rows": updated_rows,
+        "updated_rows": candidate_rows if apply else 0,
         "chunks": chunks,
         "dirty_editions_queued": len(dirty_editions),
         "refreshed_editions": refreshed_editions,
@@ -495,8 +492,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--calc-dsn", default=None, help="Calculator PostgreSQL DSN (defaults to V2_CALC_DATABASE_URL or --dsn).")
     args = parser.parse_args(argv)
 
-    run_outfield = args.outfield or not (args.outfield or args.uefa)
-    run_uefa = args.uefa or not (args.outfield or args.uefa)
     dsn = args.dsn or os.environ.get("V2_DATABASE_URL") or os.environ.get("DATABASE_URL")
     calc_dsn = args.calc_dsn or os.environ.get("V2_CALC_DATABASE_URL")
     if not dsn:
@@ -505,36 +500,20 @@ def main(argv: list[str] | None = None) -> int:
 
     out = {}
     with psycopg.connect(dsn, autocommit=True) as conn:
-        if calc_dsn and calc_dsn != dsn:
-            with psycopg.connect(calc_dsn, autocommit=True) as calc_conn:
-                if run_uefa:
-                    out["uefa"] = repair_uefa_qualifying_rounds(
-                        conn,
-                        calc_conn=calc_conn,
-                        apply=args.apply,
-                        refresh_forecasts=args.refresh_forecasts,
-                        seasons=args.seasons,
-                    )
-                if run_outfield:
-                    out["outfield"] = repair_outfield_keeper_pollution(
-                        conn,
-                        calc_conn=calc_conn,
-                        apply=args.apply,
-                        refresh_agg=args.refresh_agg,
-                        chunk_matches=args.chunk_matches,
-                        seasons=args.seasons,
-                    )
-        else:
-            if run_uefa:
+        target = psycopg.connect(calc_dsn, autocommit=True) if calc_dsn and calc_dsn != dsn else nullcontext()
+        with target as calc_conn:
+            if args.uefa or not args.outfield:
                 out["uefa"] = repair_uefa_qualifying_rounds(
                     conn,
+                    calc_conn=calc_conn,
                     apply=args.apply,
                     refresh_forecasts=args.refresh_forecasts,
                     seasons=args.seasons,
                 )
-            if run_outfield:
+            if args.outfield or not args.uefa:
                 out["outfield"] = repair_outfield_keeper_pollution(
                     conn,
+                    calc_conn=calc_conn,
                     apply=args.apply,
                     refresh_agg=args.refresh_agg,
                     chunk_matches=args.chunk_matches,

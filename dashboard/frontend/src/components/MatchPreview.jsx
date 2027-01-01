@@ -500,7 +500,9 @@ function useSpotlights(match, clubs, absents, playerRows) {
             team: shortTeamName(match[side].name),
           }),
           player: formPlayer,
-          sub: td("match.preview.last5Matches"),
+          sub: t(pluralKey("common.match", formPlayer.matches), {
+            count: formPlayer.matches,
+          }),
           figure: number(matchGrade10(formPlayer.grade), 1),
         });
       } else {

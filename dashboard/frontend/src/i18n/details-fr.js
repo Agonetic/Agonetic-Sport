@@ -908,7 +908,7 @@ const detailsFr = {
   "comp.round.selectAria": "Journée",
   "comp.round.porsTitle": "Joueur de la saison",
   "comp.round.afterRoundNote":
-    "Après {round} · note Agonetic moyenne de ses matchs, resserrée vers 50 tant qu’il a peu joué",
+    "Après {round} · note Agonetic moyenne de ses matchs, resserrée vers 5 tant qu’il a peu joué",
   "comp.round.notEnoughMatches":
     "Pas encore assez de matchs joués pour départager les joueurs.",
   "comp.round.seasonGradeTitle": "Note moyenne dans ce championnat, sur 10",
@@ -922,7 +922,7 @@ const detailsFr = {
   "comp.round.matchGradeTitle": "Note du match sur 10",
   "comp.race.afterRound": "Après {round}",
   "comp.race.rankedNote":
-    "{count} joueurs classés · note Agonetic moyenne de ses matchs, resserrée vers 50 tant qu’il a peu joué",
+    "{count} joueurs classés · note Agonetic moyenne de ses matchs, resserrée vers 5 tant qu’il a peu joué",
   "comp.race.unavailable": "Course indisponible.",
   "comp.race.tableAria": "Course au joueur de la saison",
   "comp.race.pagesAria": "Pages de la course",

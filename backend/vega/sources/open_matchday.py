@@ -195,6 +195,11 @@ def candidate(folder, season, results, fixtures, label, report=None, *, undated=
                 continue  # a fixture still listed after its result: the result is the match
             out.pop(key, None)
             out[key] = row
+    _drop_stale_fixtures(out)
+    return out
+
+
+def _drop_stale_fixtures(out):
     # The fixture file may still carry yesterday's listing beside the final.
     # Require the same round, both sides and an unambiguous pair. Results win
     # regardless of which locator was already in the database.
@@ -207,7 +212,6 @@ def candidate(folder, season, results, fixtures, label, report=None, *, undated=
             a, b = group
             if out[a]["status"] != out[b]["status"] and _adjacent(out[a]["date"], out[b]["date"]):
                 del out[b if out[a]["status"] == "finished" else a]
-    return out
 
 
 def _adjacent(a, b):
@@ -386,6 +390,8 @@ def _respelt(folder, season, snap, before, clubs, shown):
                 continue
         if k not in out:
             out[k] = row
+    # The result and the old listing can first agree on the clubs after a rename.
+    _drop_stale_fixtures(out)
     # Two rows of the files under two names, neither stored.
     new = {k: clubs.of_file(row) for k, row in out.items() if k not in keys}
     for k, other in same_match.find(new, {k: clubs.of_file(row) for k, row in out.items()}, set(out), strangers).items():
@@ -427,7 +433,7 @@ def _apart(conn, folder, season, edition, before, snap, attested, cup_key):
     # The source's own match beside Opta's goes when it says nothing more.
     done, mine = set(theirs.values()) | {other for _, other in beside.values()}, {k: views[k] for k in before}
     finals, differ = {}, []
-    for k, other in (same_match.find(mine, {k: of_opta[k] for k in held}, done, set()) | same_match.find(mine, alone, done)).items():
+    for k, other in same_match.find(mine, of_opta, done, shared=held).items():
         final = open_matchday_history.reviewed_final(k, others[other])
         if final:
             finals[other] = final

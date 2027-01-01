@@ -85,7 +85,7 @@ ZONES = {
         r"backend/vega/(?:calculator|dated_players|fixture_results|forecast|jobs|joined_details|league_meetings|level|match_reports|migrate|models|normalize|opta_pass_links|period_scores|power|rounds|scope|seasons|shot_labels|stat_observations|store|transfermarkt|worker|xg)\.py$",
         r"backend/vega/sources/",
         r"backend/tests/(?:test_panna(?!_deploy\.py$|_infra\.py$|_fargate_infra\.py$)|test_reep)",
-        r"backend/tests/(?:template_base|test_deploy_migrations|prerequisites)\.py$",
+        r"backend/tests/(?:template_base|test_deploy_migrations|prerequisites|cli_signals)\.py$",
         r"backend/ci/durations\.json$",
     ),
     # What deploy.sh runs or ships (infra/aws/*.py, the migrations, the API bundles, the image) and its tests.

@@ -911,8 +911,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertEqual(rotated.tasks(), [(["--online"], 0)])
         self.assertEqual(rotated.built(), [])
         self.assertEqual(rotated.state["services"]["worker"]["replacements"], started.state["services"]["worker"]["replacements"] + 1)
-        target = urlsplit(sibling(self.db_name))
-        with psycopg.connect(urlunsplit(target._replace(netloc=f"vega_v2_collect:{new}@{target.hostname}:{target.port}")), autocommit=True) as c:
+        with psycopg.connect(sibling(self.db_name), user="vega_v2_collect", password=new, autocommit=True) as c:
             self.assertEqual(c.execute("SELECT current_user").fetchone()[0], "vega_v2_collect")
 
     # --- GH202-e: the checks of step 11b, run for real -------------------------------------------------------------

@@ -18,7 +18,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -62,11 +62,6 @@ def copy_backend(tmp, account_files=True):
     return backend
 
 
-def login_url(password):
-    target = urlparse(DSN)
-    return urlunparse(target._replace(netloc=f"vega_v2_account:{password}@{target.hostname}:{target.port or 5432}"))
-
-
 @required(DSN and psycopg, "requires a disposable local account migration DB (VEGA_V2_ACCOUNT_MIGRATE_TEST_DSN) and psycopg")
 class AccountMigrationsTest(unittest.TestCase):
     @classmethod
@@ -91,7 +86,7 @@ class AccountMigrationsTest(unittest.TestCase):
         cls.off = last_line(run(ROOT))
         cls.records_off = x("SELECT name, sha256, applied_at FROM account_admin.applied ORDER BY name").fetchall()
         # The login, with the second password, as the store connects.
-        with psycopg.connect(login_url(SECOND), autocommit=True) as login:
+        with psycopg.connect(DSN, user="vega_v2_account", password=SECOND, autocommit=True) as login:
             cls.login_reads = login.execute("SELECT count(*) FROM account.accounts").fetchone()[0]
             try:
                 login.execute("SELECT 1 FROM core.matches LIMIT 1")

@@ -78,10 +78,8 @@ class PannaSchemaTest(unittest.TestCase):
         return self.db.execute(sql, params or None).fetchone()[0]
 
     def connect(self, role=None):
-        url = urlparse(DSN)
-        if role is None:
-            url = url._replace(netloc=f"vega_v2_panna:{PASSWORD}@{url.hostname}:{url.port or 5432}")
-        connection = psycopg.connect(urlunparse(url), autocommit=True)
+        login = {"user": "vega_v2_panna", "password": PASSWORD} if role is None else {}
+        connection = psycopg.connect(DSN, autocommit=True, **login)
         self.addCleanup(connection.close)
         if role:
             connection.execute(f"SET ROLE {role}")

@@ -2,10 +2,13 @@
 import hashlib
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
+from archive_fixtures import make_sources
 from template_base import fresh, is_disposable_local_dsn
 from vega import archives
 from vega.store import Store
@@ -257,6 +260,103 @@ class ArchiveRepeatedGoals(unittest.TestCase):
             self.assertEqual([e[3:5] for e in events], scores)
             self.assertEqual(counts, (len(scores), 1, 0))
         self.assertNotIn("g:esp-copa-del-rey:2021-12-01:1448", archives.twin_keep())
+
+    def test_fresh_archives_keep_both_cup_games_without_reopening_a_reviewed_result(self):
+        berlin, cologne = "Tasmania 1900 Berlin", "1. FC Köln"
+        replay, draw = "g:dfb-pokal:1966-02-19:309", "g:dfb-pokal:1966-01-22:287"
+        season = "1965-1966"
+        # Preserve both original CSV line numbers and the two public group
+        # ordinals. The builder orders groups by date, not by line number.
+        def prefix(first, count, date):
+            return [(season, date, f"Club {i} vs. Another 1:0", "Other", f"Club {i}", "3", 1, 0)
+                    for i in range(first, first + count)]
+
+        january = f"{cologne} vs. {berlin} 1:1 n.V."
+        february = f"{berlin} vs. {cologne} 1:2"
+        rows = [*prefix(0, 269, "1965-08-01"),
+                (season, "1966-01-22", january, "Heinz Hornig", cologne, "69", 1, 0),
+                (season, "1966-01-22", january, "Klaus Konieczka", berlin, "87", 1, 1),
+                *prefix(269, 18, "1965-08-02"), *prefix(287, 18, "1966-01-29"),
+                (season, "1966-02-19", february, "Hannes Löhr", cologne, "29", 0, 1),
+                (season, "1966-02-19", february, "Hannes Löhr", cologne, "78", 0, 2),
+                *prefix(305, 3, "1966-02-01")]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = make_sources(path / "actual", {"dfb-pokal": rows})
+            changed = list(rows)
+            changed[-4] = (*rows[-4][:5], "80", 0, 2)
+            drift = make_sources(path / "changed", {"dfb-pokal": changed})
+
+            def load(folder, *flags):
+                run = subprocess.run([sys.executable, "-m", "vega.archives", "--sources", str(folder),
+                                      "--seasons", "1965/1966", *flags], capture_output=True, text=True, timeout=90,
+                                     env=dict(os.environ, V2_DATABASE_URL=DSN, PGOPTIONS="-c role=vega_collect"))
+                self.assertNotIn(DSN, run.stdout+run.stderr)
+                self.assertEqual(run.returncode, 0, run.stderr[-250:])
+
+            def preview(folder):
+                plan = path / "plan.json"
+                load(folder, "--plan", str(plan))
+                result = json.loads(plan.read_bytes())["seasons"]["1965/1966"]
+                self.assertIsNone(result["refused"])
+                return {m["key"]: m for m in result["matches"]}
+
+            self.assertEqual(preview(drift)[replay]["held"], "reviewed_goal_sequence")
+            correct = preview(source)
+            self.assertEqual((correct[draw]["class"], correct[replay]["class"]), ("new", "new"))
+            self.assertEqual(correct[replay]["after"]["row"]["home_score"], "0")
+            load(source, "--fresh")
+            actual = self.images()
+            self.assertEqual(len(actual), 310)
+            for key, scores in ((draw, (1, 1, 1, 1, 1, 1)), (replay, (0, 2, None, None, None, None))):
+                m = actual[key]["match"]
+                self.assertEqual(tuple(m[f] for f in ("home_score","away_score","home_score_90","away_score_90",
+                                                        "home_score_et","away_score_et")), scores)
+            self.assertEqual([(g["player_name"], g["source_minute"], g["score_home"], g["score_away"],
+                               g["score_disagreement"]) for g in actual[replay]["events"]],
+                             [("Hannes Löhr","29",0,1,None), ("Hannes Löhr","78",0,2,None)])
+            for folder in (source, drift):
+                self.assertEqual(preview(folder)[replay]["held"], "reviewed_goal_sequence")
+            self.assertEqual(actual, self.images())
+
+    def test_seed_only_the_exact_source_and_never_resurrect_a_removed_sheet(self):
+        home, away = "Vénissieux FC", "Moulins Yzeure Foot"
+        edition = dict(id="g:fra-coupe-de-france", name="Coupe de France", country="France")
+        match = dict(key=VEN, competitionId=edition["id"], competition=edition["name"], country=edition["country"],
+                     date="2021-11-27", dateNote=False, round="", team1=home, team2=away, score=[2, 2],
+                     notes=["tirs au but"], source=None, goals=[])
+        for i, score in enumerate(([0, 1], [0, 2], [1, 2], [2, 2])):
+            match["goals"].append(dict(date=match["date"], player="Maxime Pélican" if i < 2 else "Bilel Guechi",
+                                       team=away if i < 2 else home, minute="3" if i < 2 else "75", score=score,
+                                       match=f"{home} vs. {away} 4:3 i.E.", sourceSeason="2021-2022",
+                                       sourceFile="fra-coupe-de-france.csv.gz", sourceRow=5049+i,
+                                       side="away" if i < 2 else "home"))
+        raw = json.dumps(match)
+
+        def replay(game, label="2021/2022", write=False):
+            with self.db.transaction():
+                self.x("SET LOCAL ROLE vega_collect")
+                data = {"matches": [game], "competitions": [edition]}
+                return archives._season(self.db, label, data, archives.provider_of, {}, {}, write)
+
+        for other in (match | dict(date="2021-12-01"), match | dict(team2=home), match | dict(goals=match["goals"][:2]),
+                      match | dict(goals=[match["goals"][0] | dict(sourceRow=900), *match["goals"][1:]])):
+            self.assertEqual(replay(other)["matches"][0]["class"], "held")
+        self.assertEqual(replay(match, "2022/2023")["matches"][0]["class"], "held")
+        with self.db.transaction(force_rollback=True):
+            self.x("""INSERT INTO ops.archive_removals (kind,id,season_id,archive_key,plan_sha256)
+                      VALUES ('match',732869,2021,%s,repeat('a',64))""", (VEN,))
+            self.assertEqual(replay(match)["matches"][0]["class"], "held")
+        self.assertEqual(replay(match)["matches"][0]["class"], "new")
+        self.assertTrue(replay(match, write=True)["wrote"])
+        self.assertEqual(self.public(2021), (
+            (1, 1, 1, 1, None, None, 4, 3, 2),
+            [("3", "Maxime Pélican", away, 0, 1, None),
+             ("75", "Bilel Guechi", home, 1, 1, None)], (2, 1, 0)))
+        before = self.images()
+        self.assertFalse(replay(match, write=True)["wrote"])
+        self.assertEqual(self.images(), before)
+        self.assertEqual(json.dumps(match), raw)
 
     def test_the_berlin_replay_has_two_away_goals_not_the_draws_home_goal(self):
         key = "g:dfb-pokal:1966-02-19:309"

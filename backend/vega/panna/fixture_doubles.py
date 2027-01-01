@@ -218,13 +218,12 @@ def _candidates(conn, edition=None):
 
 
 def _plan(conn, calc):
-    """([(rule, row to leave, row that stays)], [(the same, why not)] of the pairs that look alike without proof). Each row
-    leaves once."""
-    plan, unsure = {}, []
+    """Keepers can receive several rows, but cannot leave in the same pass."""
+    plan, keepers, unsure = {}, set(), []
     columns = None
     for pair, doubt in _candidates(conn):
         rule, gone, stays = pair
-        if gone.id in plan or stays.id in plan:
+        if gone.id in plan or stays.id in plan or gone.id in keepers:
             continue
         if rule == TWO_SOURCES:
             gone.details = {}
@@ -249,6 +248,7 @@ def _plan(conn, calc):
             unsure.append((pair, doubt))
         else:
             plan[gone.id] = pair
+            keepers.add(stays.id)
     return list(plan.values()), unsure
 
 
@@ -269,25 +269,22 @@ def _merge(conn, calc, pairs):
     _, logs, elevens = _copy_loser_forecasts_prelock(calc, [p[:3] for p in played], core_conn=conn)
     try:
         _execute_match_merges(conn, calc, planned, halves, touched, set(), set(), summary,
-                              allow_loser_forecasts=True, recheck_league=recheck)
+                              allow_loser_forecasts=True, recheck_league=recheck, league_copies={p[0] for p in played})
     finally:
         _rollback_unmerged_copied_forecasts(calc, logs, elevens, core_conn=conn)
     left = {i for (i,) in conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s)", ([p[0] for p in planned],)).fetchall()}
-    for gone, stays, season, *_ in played:
-        if gone in left:
-            continue
-        leave_unnamed_players(conn, calc, gone, stays, season)
     return left, summary.get("status") == "incomplete"
 
 
-def leave_unnamed_players(conn, calc, gone, stays, season):
+def leave_unnamed_players(conn, calc, gone, stays, season, *, original_keeper=None):
     """After two rows of a match played became one. A player only one source names has no figures here: his grade was the other row's."""
     calc.execute("""DELETE FROM agg.player_match_grades g WHERE g.season_id = %s AND g.match_id = %s
                       AND EXISTS (SELECT 1 FROM core.player_match_stats s WHERE s.season_id = g.season_id AND s.match_id = g.match_id)
                       AND NOT EXISTS (SELECT 1 FROM core.player_match_stats s WHERE s.season_id = g.season_id AND s.match_id = g.match_id AND s.player_id = g.player_id)""",
                  (season, stays))
     with conn.transaction():
-        _close_identity_reviews(conn, entity_type="match", reason="CROSS_PROVIDER_DUPLICATE_MATCH", resolved_entity_id=stays, exact_candidate_pair=[gone, stays])
+        _close_identity_reviews(conn, entity_type="match", reason="CROSS_PROVIDER_DUPLICATE_MATCH",
+                                resolved_entity_id=stays, exact_candidate_pair=[gone, original_keeper if original_keeper is not None else stays])
 
 
 def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
@@ -301,13 +298,14 @@ def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None)
             return {"status": "locked", "dry_run": False, "found": 0, "merged": 0, "held": [], "pairs": [], "unsure": [], "leagues": {}}
     try:
         incomplete = False
-        if not dry_run:
+        plan, unsure = _plan(conn, calc)
+        too_many = len(plan) > (AT_MOST if at_most is None else at_most)
+        if not dry_run and not too_many:
             summary = {"agg_rows_deleted": 0}
             _drain_fixture_agg_pending(conn, calc, summary)
             if summary.get("status") == "incomplete":
                 return {"status": "incomplete", "dry_run": False, "found": 0, "merged": 0,
                         "held": [], "pairs": [], "unsure": [], "leagues": {}}
-        plan, unsure = _plan(conn, calc)
         by_league = defaultdict(list)
         for pair in plan:
             by_league[pair[1].edition].append(pair)
@@ -316,7 +314,7 @@ def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None)
             """SELECT cs.id, c.name || ' ' || coalesce(nullif(btrim(cs.native_label), ''), '(#' || cs.id || ')')
                FROM core.competition_seasons cs JOIN core.competitions c ON c.id = cs.competition_id
                WHERE cs.id = ANY(%s)""", (editions,)))
-        held, too_many = [], len(plan) > (AT_MOST if at_most is None else at_most)
+        held = []
         for edition in () if dry_run or too_many else sorted(by_league):
             pairs, why = by_league[edition], None
             try:

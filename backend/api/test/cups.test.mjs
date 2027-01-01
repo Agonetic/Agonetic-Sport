@@ -106,6 +106,10 @@ test("international editions keep 90, extra time and kicks separate, even when t
     await read(`UPDATE core.matches SET home_score_90=0, away_score_90=0, home_score_et=1, away_score_et=1,
       home_penalty_score=6, away_penalty_score=5 WHERE competition_season_id=$1 AND home_score=1`, [edition]);
     assert.deepEqual(await fetch(), [ordinary, { ...draw, penalties: [6, 5], periods: { ft: [0, 0], et: [1, 1], p: [6, 5] } }]);
+    await read("UPDATE core.matches SET home_score_et=NULL, away_score_et=NULL WHERE competition_season_id=$1", [edition]);
+    assert.deepEqual(await fetch(), [ordinary, { ...draw, penalties: [6, 5], periods: { ft: [0, 0], et: [1, 1], p: [6, 5] } }],
+      "known goals after 90 minutes remain separate even without an explicit extra-time pair");
+    await read("UPDATE core.matches SET home_score_et=1, away_score_et=1 WHERE competition_season_id=$1 AND home_score=1", [edition]);
     await read(`UPDATE core.matches SET home_score_90=NULL, away_score_90=NULL, home_penalty_score=NULL, away_penalty_score=NULL
       WHERE competition_season_id=$1`, [edition]);
     assert.deepEqual(await fetch(), [ordinary, { ...draw, periods: { et: [1, 1] } }]);
@@ -118,7 +122,12 @@ test("international shoot-outs do not imply extra time or invent a winner in an 
   await withInternationalEdition("nations-league", "2026/2027", async (edition, read, fetch) => {
     const [draw] = await fetch();
     await read("UPDATE core.matches SET home_penalty_score=0, away_penalty_score=3 WHERE competition_season_id=$1", [edition]);
-    assert.deepEqual(await fetch(), [{ ...draw, periods: { ft: [1, 1], p: [0, 3] }, penalties: [0, 3] }]);
+    const shootout = { ...draw, periods: { ft: [1, 1], p: [0, 3] }, penalties: [0, 3] };
+    assert.deepEqual(await fetch(), [{ ...shootout, notes: ["tirs au but 0 – 3"] }]);
+    await read("UPDATE core.matches SET home_score_et=1, away_score_et=1 WHERE competition_season_id=$1", [edition]);
+    assert.deepEqual(await fetch(), [{ ...shootout, periods: { et: [1, 1], p: [0, 3] },
+      notes: ["après prolongation", "tirs au but 0 – 3"] }]);
+    await read("UPDATE core.matches SET home_score_et=NULL, away_score_et=NULL WHERE competition_season_id=$1", [edition]);
     await read("UPDATE core.matches SET away_penalty_score=0 WHERE competition_season_id=$1", [edition]);
     assert.deepEqual(await fetch(), [draw]);
   });

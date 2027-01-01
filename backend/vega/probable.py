@@ -56,6 +56,7 @@ from .forecast import LEAGUE_PHASE_CUPS
 from .lineup import year_of
 from .panna.catalog import opta_position_id
 from .power import award_year, role_of
+from .transfermarkt_disputes import DISPUTED
 
 METHOD = "probable-v3"  # the method the worker's step writes
 WINDOW = 10  # the club's last complete confirmed elevens, every competition
@@ -572,8 +573,6 @@ def _absent_order(player, e):
 
 _DAY = "coalesce(m.match_date, (m.kickoff_at AT TIME ZONE 'UTC')::date)"
 _AT = "coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC')"
-_QUARANTINED = """EXISTS (SELECT 1 FROM ops.provider_links k WHERE k.entity_type = 'player' AND k.provider = 'transfermarkt'
-                  AND k.entity_id = {} AND k.quarantined_at IS NOT NULL)"""
 
 # probable-v2: a match's competition type, as the study v4 reads it (its KIND): E a competition of
 # forecast.LEAGUE_PHASE_CUPS (Champions, Europa and Conference League); NULL without an edition; O an archive edition;
@@ -742,18 +741,20 @@ LEFT JOIN core.player_match_stats s ON s.season_id = lp.season_id AND s.match_id
 WHERE m.status = 'finished' AND {_AT} < %(now)s AND {_DAY} >= t.since AND (lp.is_starter OR s.minutes_played > 0)
   AND (m.home_team_id = ANY(club.ids) AND m.away_team_id = ANY(club.ids)) IS NOT TRUE
 GROUP BY 1, 2"""
-INJURIES = f"""
+INJURIES = DISPUTED + """
 SELECT i.player_id, i.kind::text, i.label, i.start_date, i.end_date FROM core.player_injuries i
 WHERE i.player_id = ANY(%s) AND i.source = 'transfermarkt' AND i.absent_since IS NULL AND i.start_date IS NOT NULL
-  AND i.kind IS DISTINCT FROM 'suspension' AND NOT {_QUARANTINED.format("i.player_id")}"""
-SUSPENSIONS = f"""
+  AND i.kind IS DISTINCT FROM 'suspension'
+  AND NOT EXISTS (SELECT 1 FROM disputed d WHERE d.entity_type = 'player' AND d.entity_id = i.player_id)"""
+SUSPENSIONS = DISPUTED + """
 SELECT u.player_id, u.label, u.start_date, u.end_date, u.competition_id,
   CASE WHEN u.matches_possible IS NOT NULL AND u.matches_missed IS NOT NULL THEN greatest(u.matches_possible - u.matches_missed, 0) END,
   (SELECT max(r.read_at) FROM core.provider_ids i
    JOIN ops.transfermarkt_reads r ON r.kind = 'suspensions' AND r.provider_key = i.provider_key AND r.read_at IS NOT NULL
    WHERE i.entity_type = 'player' AND i.provider = 'transfermarkt' AND i.is_current AND i.entity_id = u.player_id)
 FROM core.player_suspensions u
-WHERE u.player_id = ANY(%s) AND u.source = 'transfermarkt' AND u.absent_since IS NULL AND NOT {_QUARANTINED.format("u.player_id")}"""
+WHERE u.player_id = ANY(%s) AND u.source = 'transfermarkt' AND u.absent_since IS NULL
+  AND NOT EXISTS (SELECT 1 FROM disputed d WHERE d.entity_type = 'player' AND d.entity_id = u.player_id)"""
 # A player's latest line-up with a club (a national team's does not count), of a match kicked off before now. Only from
 # the first day of the windows he came in: he has a line-up there, so his latest is not before it. The matches since
 # `oldest`, the first of those days, are listed first, then their sheets read by match (SP-2): joined straight away, the
@@ -774,7 +775,7 @@ WHERE kept.is_national IS NOT TRUE
 ORDER BY lp.player_id, r.at DESC, r.id DESC"""
 # A club's current Transfermarkt squad, as api.team_absence_players reads it: the latest season held, its members not
 # marked absent, the club's link current and not in quarantine; with the day it was read.
-SQUADS = """
+SQUADS = DISPUTED + """
 SELECT i.entity_id, q.player_key, q.read_on
 FROM core.provider_ids i
 JOIN LATERAL (SELECT max(s.season_year) AS year FROM core.provider_squads s
@@ -782,13 +783,11 @@ JOIN LATERAL (SELECT max(s.season_year) AS year FROM core.provider_squads s
 JOIN core.provider_squads q ON q.provider = 'transfermarkt' AND q.club_key = i.provider_key AND q.season_year = last.year
   AND q.absent_since IS NULL
 WHERE i.entity_type = 'team' AND i.provider = 'transfermarkt' AND i.is_current AND i.entity_id = ANY(%s)
-  AND NOT EXISTS (SELECT 1 FROM ops.provider_links k WHERE k.entity_type = 'team' AND k.provider = 'transfermarkt'
-                  AND k.provider_key = i.provider_key AND k.quarantined_at IS NOT NULL)"""
-PLAYER_LINKS = """
+  AND NOT EXISTS (SELECT 1 FROM disputed d WHERE d.entity_type = 'team' AND d.entity_id = i.entity_id)"""
+PLAYER_LINKS = DISPUTED + """
 SELECT i.entity_id, i.provider_key FROM core.provider_ids i
 WHERE i.entity_type = 'player' AND i.provider = 'transfermarkt' AND i.is_current AND i.entity_id = ANY(%s)
-  AND NOT EXISTS (SELECT 1 FROM ops.provider_links k WHERE k.entity_type = 'player' AND k.provider = 'transfermarkt'
-                  AND k.provider_key = i.provider_key AND k.quarantined_at IS NOT NULL)"""
+  AND NOT EXISTS (SELECT 1 FROM disputed d WHERE d.entity_type = 'player' AND d.entity_id = i.entity_id)"""
 
 
 def _opta_fallback_spot(pos, x, y, opta_pos, opta_side, opta_sub, formation=None, *, source=None):

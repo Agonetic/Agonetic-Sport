@@ -981,6 +981,48 @@ class RefreshTest(RefreshBase):
         self.run_step(datetime(2026, 11, 28, 19, 50, tzinfo=timezone.utc))
         self.assertNotIn((TARGET, PSG), self.sides())
 
+    def test_disputed_absences_stop_replacing_starters_even_after_a_fresh_read(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.player_injuries(player_id, kind, label, start_date, end_date, source, as_of)
+                 VALUES (103,'injury','Knock','2026-11-23','2026-12-06','transfermarkt','2026-11-24')""")
+            x("""INSERT INTO core.player_suspensions(player_id,label,start_date,matches_missed,matches_possible,
+                     competition_code,competition_id,season_year,source,as_of)
+                 VALUES (106,'Cards','2026-11-22',0,1,'FR1',%s,2026,'transfermarkt','2026-11-23')""", (L1,))
+            x("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule)
+                 VALUES ('player','transfermarkt',%s,114,'name_match')""", (LINKS[103],))
+            x("""INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                     release_sha256,direction,anchor_tier,anchor_provider,anchor_key)
+                 VALUES ('player','transfermarkt','old',106,'r1','s',repeat('0',64),'forward','tier0a','opta','k')""")
+            for held in (False, True, False):
+                with self.subTest(held=held):
+                    x("UPDATE ops.provider_links SET quarantined_at=CASE WHEN %s THEN now() END WHERE provider_key=%s",
+                      (held, LINKS[103]))
+                    x("UPDATE ops.reep_links SET status=%s WHERE target_key='old'", ('quarantined' if held else 'active',))
+                    self.run_step()
+                    self.assertEqual({p for p, *_ in self.absent()}, set() if held else {103, 106})
+                    self.assertEqual({103, 106}.intersection(self.starters()), {103, 106} if held else set())
+
+    def test_squad_can_only_drop_a_starter_when_both_club_and_player_are_undisputed(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                 VALUES ('team','transfermarkt','583',%s)""", (PSG,))
+            x("""INSERT INTO core.provider_squads(provider,club_key,season_year,player_key,read_on)
+                 SELECT 'transfermarkt','583',2026,k,'2026-11-24' FROM unnest(%s::text[]) k""",
+              ([k for p, k in LINKS.items() if p != 109],))
+            x("""INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                     release_sha256,direction,anchor_tier,anchor_provider,anchor_key)
+                 VALUES ('team','transfermarkt','old',%s,'t','s',repeat('0',64),'forward','tier0a','opta','k'),
+                        ('player','transfermarkt',%s,114,'p','s',repeat('0',64),'forward','tier0a','opta','p')""",
+              (PSG, LINKS[109]))
+            for kind in (None, 'team', 'player', None):
+                with self.subTest(kind=kind):
+                    x("""UPDATE ops.reep_links SET status=CASE WHEN entity_type::text=%s THEN 'quarantined' ELSE 'active' END
+                         WHERE target_provider='transfermarkt' AND target_key IN ('old',%s)""", (kind, LINKS[109]))
+                    self.run_step()
+                    self.assertEqual(109 in self.starters(), kind is not None)
+
     def test_61e_61g_an_injured_starter_is_replaced_in_his_slot(self):
         # 103 hurt on 23 Nov, after his last appearance (22 Nov): out, 112 (the centre back most started) in his slot.
         injury = """INSERT INTO core.player_injuries(player_id, kind, label, start_date, end_date, source, as_of)

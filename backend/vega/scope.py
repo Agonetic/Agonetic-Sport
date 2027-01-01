@@ -404,6 +404,83 @@ def _locked_plan(conn, country_plan):
         yield approved
 
 
+def _player_reads():
+    """Match roles that can be the only sighting of a player, including the two ends of a substitution or pass."""
+    from .panna.catalog import UNINDEXED_MIG188_TEAM_TABLES
+
+    # The common families have an index starting with the player. Check the
+    # secondary roles in bulk only for people still missing after that pass.
+    indexed, others = [], []
+    leaving = []
+    roles = {
+        "player_match_stats": ("player_id",),
+        "lineup_players": ("player_id",),
+        "player_match_half_stats": ("player_id",),
+        "player_match_advanced": ("player_id",),
+        "player_heatmaps": ("player_id",),
+        "shots": ("player_id", "keeper_id"),
+        "match_events": ("player_id", "related_player_id"),
+        "pass_network_nodes": ("player_id",),
+        "pass_network_edges": ("from_player_id", "to_player_id"),
+        "player_physical_match": ("player_id",),
+        **dict.fromkeys(UNINDEXED_MIG188_TEAM_TABLES, ("player_id",)),
+    }
+    for table, columns in roles.items():
+        value = columns[0] if len(columns) == 1 else f"unnest(ARRAY[{', '.join(columns)}])"
+        read = f"SELECT {value} AS player_id FROM core.{table} d WHERE d.season_id = %(season)s"
+        leaving.append(read + " AND d.match_id = ANY(%(matches)s)")
+        target = others if table in ("match_events", "pass_network_nodes", "pass_network_edges", "player_physical_match",
+                                     "opta_shot_aggregates", "fbref_shots", "understat_shots") else indexed
+        read += " AND (" + " OR ".join(f"{col}=ANY(%(players)s)" for col in columns) + ")"
+        # Native details can outlive a fixture. Check the unique match key
+        # after filtering the players, without driving a scan from every match.
+        if table in UNINDEXED_MIG188_TEAM_TABLES:
+            read += " AND d.season_id = (SELECT m.season_id FROM core.matches m WHERE m.id=d.match_id)"
+        target.append(read)
+    leaving.append("SELECT player_id FROM core.international_goals WHERE match_id=ANY(%(matches)s)")
+
+    def distinct(parts):
+        return "SELECT DISTINCT player_id FROM (" + " UNION ALL ".join(parts) + ") sightings WHERE player_id IS NOT NULL"
+
+    return distinct(leaving), distinct(indexed), distinct(others)
+
+
+def _departing_profiles(conn, matches):
+    """Read each fixture's actors before the withdrawal clears its native details."""
+    teams, players, by_season = set(), set(), {}
+    for season, mid, home, away in conn.execute(
+        "SELECT season_id,id,home_team_id,away_team_id FROM core.matches WHERE id=ANY(%s)", (matches,)
+    ):
+        teams.update((home, away))
+        by_season.setdefault(season, []).append(mid)
+    if by_season:
+        leaving, _, _ = _player_reads()
+        # Bound the match_actions input even for an entire country.
+        for season, mids in by_season.items():
+            for start in range(0, len(mids), 32):
+                players.update(p for p, in conn.execute(leaving, {"season": season, "matches": mids[start:start+32]}))
+    return sorted(teams - {None}), sorted(players)
+
+
+def _uncovered_players(conn, players):
+    """Any retained match in any season keeps the player's existing job and monthly profile."""
+    pending = {p for p, in conn.execute(
+        """SELECT entity_id FROM ops.reference_state WHERE provider='pitchapi' AND entity_type='player'
+           AND entity_id=ANY(%s)""", (players,))}
+    if not pending:
+        return []
+    pending.difference_update(p for p, in conn.execute(
+        "SELECT player_id FROM core.international_goals WHERE player_id=ANY(%s)", (sorted(pending),)))
+    seasons = [s for s, in conn.execute("SELECT DISTINCT season_id FROM core.competition_seasons ORDER BY 1 DESC")]
+    _, indexed, others = _player_reads()
+    for query in (indexed, others):
+        for season in seasons:
+            if not pending:
+                return []
+            pending.difference_update(p for p, in conn.execute(query, {"season": season, "players": sorted(pending)}))
+    return sorted(pending)
+
+
 def purge(conn, calc, *, country_plan=None):
     """Remove from the base every competition of the lists above, one competition at a time:
     its matches (with everything that cascades from them: statistics, events, line-ups,
@@ -479,16 +556,9 @@ def purge(conn, calc, *, country_plan=None):
                     conn.execute("SELECT id FROM core.matches WHERE id=ANY(%s) ORDER BY id FOR UPDATE", (matches,))
                     if _blocking(conn, competition, editions, matches):
                         raise RuntimeError("PROTECTED_COMPETITION")
+                teams, players = _departing_profiles(conn, matches)
+                if approved is not None:
                     _details(conn, approved[competition])
-                teams = [r[0] for r in conn.execute(
-                    "SELECT home_team_id FROM core.matches WHERE id = ANY(%s) UNION SELECT away_team_id FROM core.matches WHERE id = ANY(%s)",
-                    (matches, matches),
-                ) if r[0] is not None]
-                players = [r[0] for r in conn.execute(
-                    """SELECT player_id FROM core.player_match_stats WHERE season_id = ANY(%s) AND match_id = ANY(%s)
-                       UNION SELECT player_id FROM core.lineup_players WHERE season_id = ANY(%s) AND match_id = ANY(%s)""",
-                    (seasons, matches, seasons, matches),
-                ) if r[0] is not None]
                 # Ids held without a foreign key.
                 conn.execute(
                     """DELETE FROM ops.fetch_jobs WHERE (entity_type = 'match' AND entity_id = ANY(%s))
@@ -512,6 +582,7 @@ def purge(conn, calc, *, country_plan=None):
                 # (profiles.queue_first_seen).
                 # Take jobs before state, in the same order as a leased profile write. Keep
                 # work for any club or player still followed in another competition.
+                players = _uncovered_players(conn, players)
                 jobs = [job for job, in conn.execute(
                     """SELECT j.id FROM ops.fetch_jobs j JOIN ops.reference_state r
                          ON r.provider='pitchapi' AND r.entity_type=j.entity_type AND r.entity_id=j.entity_id
@@ -526,9 +597,7 @@ def purge(conn, calc, *, country_plan=None):
                     (teams,),
                 )
                 conn.execute(
-                    """DELETE FROM ops.reference_state r WHERE r.provider = 'pitchapi' AND r.entity_type = 'player' AND r.entity_id = ANY(%s)
-                   AND NOT EXISTS (SELECT 1 FROM core.player_match_stats s WHERE s.player_id = r.entity_id)
-                   AND NOT EXISTS (SELECT 1 FROM core.lineup_players l WHERE l.player_id = r.entity_id)""",
+                    """DELETE FROM ops.reference_state r WHERE r.provider = 'pitchapi' AND r.entity_type = 'player' AND r.entity_id = ANY(%s)""",
                     (players,),
                 )
                 if jobs:

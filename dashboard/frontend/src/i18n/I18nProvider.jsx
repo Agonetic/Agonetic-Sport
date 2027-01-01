@@ -318,7 +318,7 @@ export function I18nProvider({
     const run = () => {
       raf1 = requestAnimationFrame(() => {
         raf2 = requestAnimationFrame(() => {
-          if (!cancelled)
+          if (!cancelled && switchSeqRef.current === 0)
             void switchTo(stored, { persist: true, notifySync: false });
         });
       });

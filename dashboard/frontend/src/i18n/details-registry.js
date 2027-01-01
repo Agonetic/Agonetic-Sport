@@ -92,16 +92,19 @@ const RETRY_MS = [1_000, 3_000, 9_000, 27_000];
 export function askDetails(lang, waits = RETRY_MS) {
   let timer,
     left = [...waits],
+    pending = false,
     ended = false;
   const online = () => {
     left = [...waits];
     void ask();
   };
   const ask = async () => {
+    if (pending || ended) return;
     clearTimeout(timer);
+    pending = true;
     await loadDetails(lang);
+    pending = false;
     if (ended || getCachedDetails(lang) || !left.length) return;
-    clearTimeout(timer);
     timer = setTimeout(ask, left.shift());
   };
   globalThis.window?.addEventListener?.("online", online);

@@ -3,7 +3,7 @@
 import os, sys, unittest
 from pathlib import Path
 from urllib.parse import urlparse
-from template_base import fresh
+from template_base import FreshEmpty
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -15,7 +15,7 @@ DSN = os.environ.get("VEGA_V2_UNKNOWN_TEST_DSN")
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local unknown-player DB")
-class UnknownPlayerTest(unittest.TestCase):
+class UnknownPlayerTest(FreshEmpty, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -24,20 +24,10 @@ class UnknownPlayerTest(unittest.TestCase):
             or target.path != "/vega_v2_unknown_test"
         ):
             raise RuntimeError("dedicated local unknown DB required")
-        from vega.store import connect_local, Store
+        from vega.store import Store
 
-        cls.db = connect_local(DSN)
-        if not cls.db.execute(
-            "SELECT to_regnamespace('core') IS NULL AND to_regnamespace('agg') IS NULL AND to_regnamespace('ops') IS NULL"
-        ).fetchone()[0]:
-            raise RuntimeError("test DB must be empty")
-        cls.db = fresh(DSN, cls.db)
+        cls.fresh_empty(DSN)
         cls.store = Store(cls.db)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS ops,agg,core CASCADE")
-        cls.db.close()
 
     def test_unknown_identity_facts_atomic_and_eventual_enrichment(self):
         from vega.normalize import normalize_family

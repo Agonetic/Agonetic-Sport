@@ -12,6 +12,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
+from template_base import plan_nodes
 from test_panna_halves_e2e import A, CARD, DSN, GOAL, H, MISS, TODAY, OptaFilesCase, raw_file  # noqa: F401
 from vega import match_reports as mr
 from vega import transfermarkt as tm
@@ -552,10 +553,7 @@ class MatchReportsTest(OptaFilesCase):
         def scans(sql, args=None):
             root = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, args).fetchone()[0][0]["Plan"]
             self.assertEqual(root["Temp Written Blocks"], 0)
-            nodes = [root]
-            while nodes:
-                node = nodes.pop()
-                nodes.extend(node.get("Plans", []))
+            for node in plan_nodes(root):
                 if "Relation Name" in node and node["Actual Loops"]:
                     yield node["Relation Name"], node["Actual Rows"] * node["Actual Loops"]
 
@@ -586,12 +584,7 @@ class MatchReportsTest(OptaFilesCase):
         x("SET enable_hashjoin = off")  # the plan the planner takes when it expects a single match
         x("SET enable_mergejoin = off")
         root = x("EXPLAIN (ANALYZE, FORMAT JSON) " + mr._IN_NEED, args).fetchone()[0][0]["Plan"]
-        nodes, counted = [root], []
-        while nodes:
-            node = nodes.pop()
-            nodes.extend(node.get("Plans", []))
-            if node["Node Type"] == "Aggregate":
-                counted.append(node["Actual Loops"])
+        counted = [node["Actual Loops"] for node in plan_nodes(root) if node["Node Type"] == "Aggregate"]
         self.assertEqual(counted, [1])
 
     def test_a_match_missing_from_the_list_is_looked_for_at_its_club(self):

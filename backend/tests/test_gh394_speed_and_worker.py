@@ -17,6 +17,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
+from template_base import plan_nodes  # noqa: E402
+
 DSN = os.environ.get("VEGA_V2_SPEED_TEST_DSN")
 
 
@@ -321,12 +323,7 @@ class SpeedDbAndWorkerLiveTest(unittest.TestCase):
             args = {"players": players, "player_since": since, "oldest": min(since), "now": now, "first": 2024}
             plan = x("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) " + probable.LATEST_CLUBS, args).fetchone()[0][0]["Plan"]
 
-        def nodes(node):
-            yield node
-            for child in node.get("Plans", ()):
-                yield from nodes(child)
-
-        sheets = [n for n in nodes(plan) if n.get("Relation Name", "").startswith("lineup_players")]
+        sheets = [n for n in plan_nodes(plan) if n.get("Relation Name", "").startswith("lineup_players")]
         self.assertEqual(plan["Actual Rows"], clubs * squad)
         self.assertEqual({n["Node Type"] for n in sheets} & {"Seq Scan", "Bitmap Heap Scan"}, set(), "a season's sheets must not be read whole")
         self.assertEqual(sum(round(n["Actual Rows"] * n["Actual Loops"]) for n in sheets), (rounds[2025] + rounds[2026]) * clubs * squad)

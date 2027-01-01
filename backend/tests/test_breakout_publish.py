@@ -6,18 +6,12 @@ from time import monotonic
 import unittest
 from unittest.mock import patch
 
-from template_base import fresh, is_disposable_local_dsn
+from template_base import fresh, is_disposable_local_dsn, plan_nodes as nodes
 from vega import breakout
 
 DSN = os.getenv("VEGA_V2_SOURCES_TEST_DSN")
 PARAMS = dict(season=2030, minutes=breakout.MIN_MINUTES, top=breakout.TOP_SHARE,
               regulars=breakout.MIN_REGULARS, age=breakout.MAX_AGE)
-
-
-def nodes(plan):
-    yield plan
-    for child in plan.get("Plans", []):
-        yield from nodes(child)
 
 
 @unittest.skipUnless(DSN, "requires a disposable PostgreSQL 18 database")

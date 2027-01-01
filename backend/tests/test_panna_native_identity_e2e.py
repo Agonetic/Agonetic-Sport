@@ -12,7 +12,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from template_base import fresh, is_disposable_local_dsn
+from template_base import fresh, is_disposable_local_dsn, plan_nodes
 from test_pannadata_native_e2e import _asset_entry, _write_parquet
 
 
@@ -183,11 +183,7 @@ class NativeRoster(unittest.TestCase):
                               (self.native.ROSTER_SQL, (self.now,))):
             plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, params).fetchone()[0][0]["Plan"]
             self.assertEqual(plan["Temp Written Blocks"], 0)
-            def walk(node):
-                yield node
-                for child in node.get("Plans", []):
-                    yield from walk(child)
-            for node in walk(plan):
+            for node in plan_nodes(plan):
                 if query == self.native.LINEUP_ANCHORS_SQL and node.get("Relation Name") == "matches":
                     self.assertLessEqual(node["Actual Rows"], 1)
                 relation = node.get("Relation Name", "")

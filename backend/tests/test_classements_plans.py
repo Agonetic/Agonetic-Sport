@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import fresh, plan_nodes as nodes  # noqa: E402
 
 try:
     import psycopg
@@ -37,12 +37,6 @@ def route_sql():
     found = re.search(r"const rows = await read\(\s*`([\s\S]*?)`,\s*\[competition, season \?\? null\]", ROUTE)
     assert found, "standingsBody's statement"
     return found[1]
-
-
-def nodes(plan):
-    yield plan
-    for child in plan.get("Plans", []):
-        yield from nodes(child)
 
 
 def body(db, signature):

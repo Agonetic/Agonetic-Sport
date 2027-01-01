@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from prerequisites import required  # noqa: E402
+from template_base import plan_nodes  # noqa: E402
 from vega import ml_observations  # noqa: E402
 from vega.normalize import EntityRef, NormalizedFamily  # noqa: E402
 
@@ -633,22 +634,17 @@ class MlObservationsPgTest(unittest.TestCase):
             self.assertEqual(ml_observations.get_admissible_lineup_as_of(
                 self.db, **key, team_id=777, deadline_at=as_of)["source_revision"], 1)
 
-            def nodes(plan):
-                yield plan
-                for child in plan.get("Plans", []):
-                    yield from nodes(child)
-
             plans = {}
             def check(label, query, params, *, indexed=True):
                 plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, params).fetchone()[0][0]["Plan"]
                 plans[label] = plan
-                for n in nodes(plan):
+                for n in plan_nodes(plan):
                     self.assertEqual(n["Temp Written Blocks"], 0, label)
                     if indexed:
                         self.assertNotEqual(n["Node Type"], "Seq Scan", label)
                         self.assertLessEqual(n["Actual Rows"] + n.get("Rows Removed by Filter", 0), 64, label)
                 if indexed:
-                    self.assertTrue(any("Index Name" in n for n in nodes(plan)), label)
+                    self.assertTrue(any("Index Name" in n for n in plan_nodes(plan)), label)
 
             check("lineup", ml_observations.LINEUP_AS_OF_SQL, (2026, mid, 777, as_of, as_of))
             check("schedule", ml_observations.SCHEDULE_AS_OF_SQL, (2026, mid, as_of, as_of))

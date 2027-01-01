@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import fresh, other_connection  # noqa: E402
 
 try:
     import psycopg
@@ -93,12 +93,9 @@ class WindowBase(unittest.TestCase):
         cls.db.close()
 
     def setUp(self):
-        from vega.store import connect_local
-
         type(self).db = fresh(DSN, self.db)
         self.x = self.db.execute
-        self.collect = connect_local(DSN)
-        self.addCleanup(self.collect.close)
+        self.collect = other_connection(self, DSN)
         self.collect.execute("SET ROLE vega_collect")
         self.step = 0
         if self.attested is not None:
@@ -351,11 +348,10 @@ class EloAfterCreationTest(WindowBase):
 
     def setUp(self):
         super().setUp()
-        from vega.store import Store, connect_local
+        from vega.store import Store
         from vega.worker import Worker
 
-        self.calc = connect_local(DSN)
-        self.addCleanup(self.calc.close)
+        self.calc = other_connection(self, DSN)
         self.calc.execute("SET ROLE vega_calc")
         self.clock = NOW
         self.worker = Worker(Store(self.collect), SimpleNamespace(), clock=lambda: self.clock, calc_conn=self.calc, source_get=self.get)

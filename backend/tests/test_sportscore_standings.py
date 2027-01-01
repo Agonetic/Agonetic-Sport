@@ -19,7 +19,7 @@ from sportscore_cases import CASES, GROUPS, GROUPS_AND_SECOND, H, START, T0, rep
 import sportscore_replay as replay
 from prerequisites import require, required
 from read_http import read_http
-from template_base import fresh
+from template_base import fresh, other_connection
 
 try:
     import psycopg
@@ -363,10 +363,7 @@ class SportScoreNativeRaceTest(SportScoreDatabase):
     provider called while the publication lock is held."""
 
     def setUp(self):
-        from vega.store import connect_local
-
-        self.collect = connect_local(DSN)
-        self.addCleanup(self.collect.close)
+        self.collect = other_connection(self, DSN)
         self.collect.execute("SET ROLE vega_collect")
         self.scope = "standings:" + CASES[0]["key"]
 

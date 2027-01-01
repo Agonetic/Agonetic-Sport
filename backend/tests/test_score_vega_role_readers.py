@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT / "backend" / "tests"))
 
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import fresh, plan_nodes as _walk_plan  # noqa: E402
 
 try:
     import psycopg
@@ -41,12 +41,6 @@ REWIRED_API_RELATIONS = (
     "api.competition_physical_peers",
     "api.player_pass_share",
 )
-
-
-def _walk_plan(node):
-    yield node
-    for child in node.get("Plans") or ():
-        yield from _walk_plan(child)
 
 
 def _max_temp_written(plan):

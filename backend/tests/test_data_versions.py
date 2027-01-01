@@ -49,7 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prerequisites import required  # noqa: E402
 from vega.store import Store, migrate
 from vega.worker import Worker
-from template_base import fresh
+from template_base import DropShadowSchemas, fresh
 
 DSN = os.environ.get("VEGA_V2_DATA_VERSIONS_TEST_DSN")
 TRIGGERS = {"vega_change_insert", "vega_change_update", "vega_change_delete", "vega_change_truncate"}
@@ -57,7 +57,7 @@ TRIGGERS = {"vega_change_insert", "vega_change_update", "vega_change_delete", "v
 
 # Skipped without its base outside CI; under CI=true a missing base fails (prerequisites.py, backend/ci/test_databases.py).
 @required(bool(DSN), "VEGA_V2_DATA_VERSIONS_TEST_DSN, the disposable local vega_v2_data_versions_test")
-class DataVersionsTest(unittest.TestCase):
+class DataVersionsTest(DropShadowSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -77,11 +77,6 @@ class DataVersionsTest(unittest.TestCase):
         x("CREATE VIEW api.gh137a_now AS SELECT now() AS at, label FROM core.gh137a_plain")
         x("CREATE VIEW api.gh137a_today AS SELECT current_date AS day, label FROM core.gh137a_plain")
         x("SELECT ops.track_data_changes()")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.db.execute("TRUNCATE core.gh137a_plain")

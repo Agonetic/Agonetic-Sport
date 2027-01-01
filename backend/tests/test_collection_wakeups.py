@@ -963,20 +963,9 @@ class EmptyStatisticsTest(CollectionBase):
 
     def setUp(self):
         super().setUp()
-        from test_worker import AWAY, HOME, LIGUE1, PLAYER, FakeApi
-        from vega.pitchapi import PitchClient
-        from vega.store import Store
-        from vega.worker import Worker
+        from test_worker import set_up_worker
 
-        # Two minutes, not one: the next full minute can be a moment away, and what the test then queues by the database's
-        # clock would come after this one, never due.
-        self.now = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=2)
-        self.api = FakeApi()
-        self.api.routes.update({"/leagues": {"leagues": [dict(LIGUE1, seasons=["2025/2026"])]},
-                                "/leagues/" + LIGUE1["id"]: dict(LIGUE1, season="2025/2026"),
-                                "/teams/" + HOME["id"]: HOME, "/teams/" + AWAY["id"]: AWAY, "/players/" + PLAYER["id"]: PLAYER})
-        client = PitchClient("pk_test_synthetic", interval=0, retries=0, transport=self.api, sleep=lambda _: None)
-        self.worker = Worker(Store(self.db), client, clock=lambda: self.now, cohort_delay=0)
+        set_up_worker(self)
 
     def drain(self):
         count = 0

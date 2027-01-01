@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from cup_samples import SAMPLES
 import worldcup_samples
 import footballdata_samples
-from template_base import fresh
+from template_base import fresh, other_connection
 
 try:
     import psycopg
@@ -1692,10 +1692,7 @@ class UefaTest(unittest.TestCase):
 
     def slow_base(self, limit="500ms"):
         """A connection with the limit of production (60 s without a statement inside a transaction), here half a second."""
-        from vega.store import connect_local
-
-        db = connect_local(DSN)
-        self.addCleanup(db.close)
+        db = other_connection(self, DSN)
         db.execute("DELETE FROM ops.source_runs WHERE source IN ('uefa', 'fifa', 'wikimedia', 'open_matchday')")
         db.execute(f"SET idle_in_transaction_session_timeout = '{limit}'")
         self.addCleanup(self.db.execute, "DELETE FROM ops.source_runs WHERE source IN ('uefa', 'fifa', 'wikimedia', 'open_matchday')")

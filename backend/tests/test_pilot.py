@@ -11,14 +11,14 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vega.pilot import Pilot
-from vega.store import Store, StoreError, connect_local
-from template_base import fresh
+from vega.store import Store, StoreError
+from template_base import FreshEmpty
 
 DSN = os.environ.get("VEGA_V2_PILOT_TEST_DSN")
 
 
 @unittest.skipUnless(DSN, "requires dedicated local vega_v2_pilot_test DB")
-class PilotTest(unittest.TestCase):
+class PilotTest(FreshEmpty, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -27,17 +27,7 @@ class PilotTest(unittest.TestCase):
             or target.path != "/vega_v2_pilot_test"
         ):
             raise RuntimeError("dedicated local pilot DB required")
-        cls.db = connect_local(DSN)
-        if cls.db.execute(
-            "SELECT to_regnamespace('core') IS NOT NULL OR to_regnamespace('agg') IS NOT NULL OR to_regnamespace('ops') IS NOT NULL"
-        ).fetchone()[0]:
-            raise RuntimeError("pilot test DB must be empty")
-        cls.db = fresh(DSN, cls.db)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS ops,agg,core CASCADE")
-        cls.db.close()
+        cls.fresh_empty(DSN, "pilot test DB must be empty")
 
     def setUp(self):
         self.enterContext(self.db.transaction(force_rollback=True))

@@ -2,11 +2,16 @@
 
 import os, sys, unittest
 from pathlib import Path
-from urllib.parse import urlparse
 import psycopg
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+if __package__:
+    from .template_base import rollback_database
+else:
+    from template_base import rollback_database
+
 from vega.schema_contract import (
     PLAYER_STATS_COLUMNS,
     TEAM_STATS_COLUMNS,
@@ -23,27 +28,14 @@ DSN = os.environ.get("VEGA_V2_TEST_DSN")
 class SchemaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if (
-            target.hostname not in ("localhost", "127.0.0.1", "::1")
-            or target.path != "/vega_v2_test"
-        ):
-            raise RuntimeError("Only disposable local vega_v2_test allowed")
-        cls.db = psycopg.connect(DSN)
-        assert cls.db.execute(
-            "SELECT to_regnamespace('core') IS NULL AND to_regnamespace('agg') IS NULL AND to_regnamespace('ops') IS NULL"
-        ).fetchone()[0]
-        for name in (
-            "001_core.sql",
-            "002_aggregates.sql",
-            "003_ops.sql",
+        cls.db = rollback_database(
+            cls, DSN, "vega_v2_test", "Only disposable local vega_v2_test allowed",
             "005_team_pass_percentage.sql",
             "006_reference_state.sql",
             "007_unknown_player_name.sql",
             "008_validated_core_ops.sql",
             "074_source_fields.sql",  # the statistics columns the contract gained since
-        ):
-            cls.db.execute((ROOT / "sql" / name).read_text(encoding="utf-8"))
+        )
         cls.db.execute(
             "INSERT INTO core.seasons(id,label) VALUES(2025,'2025/2026'),(2026,'2026/2027')"
         )
@@ -65,11 +57,6 @@ class SchemaTests(unittest.TestCase):
         cls.db.execute(
             "CREATE TABLE core.shots_s2026 PARTITION OF core.shots FOR VALUES IN (2026)"
         )
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.rollback()
-        cls.db.close()
 
     def setUp(self):
         self.db.execute("SAVEPOINT case_start")

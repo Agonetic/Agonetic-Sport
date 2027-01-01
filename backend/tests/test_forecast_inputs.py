@@ -23,15 +23,15 @@ from vega.panna import catalog, reconcile
 
 if __package__:
     from .forecast_fixtures import Base
+    from .template_base import DropSchemas, fresh
 else:
     from forecast_fixtures import Base
+    from template_base import DropSchemas, fresh
 
 try:
     import psycopg
 except ImportError:
     psycopg = None
-else:
-    from template_base import fresh
 
 DSN = os.environ.get("VEGA_V2_SOURCES_TEST_DSN")
 LEAGUE, OTHER, CUP, WAFU, NATIONS, TROPHY, UNLISTED = 1, 2, 70, 71, 72, 73, 74
@@ -316,7 +316,7 @@ class NameTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
-class NightTest(unittest.TestCase):
+class NightTest(DropSchemas, unittest.TestCase):
     """The nightly pass on a base: two leagues, the European cup that links them, a national cup and its amateurs."""
 
     @classmethod
@@ -360,11 +360,6 @@ class NightTest(unittest.TestCase):
                 play(70, 17 + k, 1 + (k * 5) % 16)
         play(1, 1, 8, "not_started")
         play(70, 40, 1, "not_started")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def test_uefa_knockout_keeps_awards_and_postponements_but_skips_canceled_copies(self):
         x = self.db.execute

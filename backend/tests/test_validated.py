@@ -9,7 +9,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from vega.seasons import season_id, sporting_season
 from prerequisites import available, required
-from template_base import fresh
+from template_base import FreshEmpty
 
 DSN = os.environ.get("VEGA_V2_VALIDATED_TEST_DSN")
 HAS_PSYCOPG = available("psycopg")
@@ -64,7 +64,7 @@ class SeasonRuleTest(unittest.TestCase):
 
 
 @required(DSN and HAS_PSYCOPG, "requires disposable local validated DB and psycopg")
-class ValidatedStoreTest(unittest.TestCase):
+class ValidatedStoreTest(FreshEmpty, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -73,25 +73,12 @@ class ValidatedStoreTest(unittest.TestCase):
             or target.path != "/vega_v2_validated_test"
         ):
             raise RuntimeError("dedicated local validated DB required")
-        from vega.store import connect_local, Store
+        from vega.store import Store
         from vega.normalize import normalize_family
 
         cls.normalize = staticmethod(normalize_family)
-        cls.db = connect_local(DSN)
-        if (
-            cls.db.execute(
-                "SELECT to_regnamespace('core') IS NULL AND to_regnamespace('agg') IS NULL AND to_regnamespace('ops') IS NULL"
-            ).fetchone()[0]
-            is not True
-        ):
-            raise RuntimeError("test DB must be empty")
-        cls.db = fresh(DSN, cls.db)
+        cls.fresh_empty(DSN)
         cls.store = Store(cls.db)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS ops,agg,core CASCADE")
-        cls.db.close()
 
     def rejects(self, statement, params=()):
         with self.assertRaises(psycopg.Error):

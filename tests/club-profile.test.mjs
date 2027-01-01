@@ -169,6 +169,7 @@ test("Wikidata identity, temporal selection and Commons credits are preserved", 
   assert.equal(result.stadiumAlias, "San Siro");
   assert.equal(result.stadiumId, "Q133566");
   assert.equal(result.coach.name, "Coach");
+  assert.equal(result.coach.sourceUrl, "http://www.wikidata.org/entity/Q1");
   assert.equal(imageQuery.get("iiurlwidth"), "320");
   assert.match(
     result.coach.photo.url,

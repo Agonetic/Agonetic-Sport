@@ -507,14 +507,18 @@ def save(conn, kind, competition, season, body, now):
         before[key] = snapshot.rekey(conn, provider, before[key], former, key)
     if kind == "open-cups" and before:
         _reviewed_sides(conn, before, rows, edition)
-    # Another key on the owner's day must not create a second match even
-    # when a club is now spelt differently or the two sides were reversed.
-    shared = {
-        (old["match_date"], frozenset((old["home_team_id"], old["away_team_id"]))): key
-        for key, old in before.items()
-        if kind == "open-cups" and old["status"] == "finished" and old["source"] == "opta"
-        and any(owner == "opta" and active for owner, _, active in old["keys"])
-    }
+    # Reserve both already bound dates before processing a new listing.
+    # An alternative spelling or reversed sides can resolve to the same clubs.
+    shared = {}
+    if kind == "open-cups" and before:
+        for key, row in rows:
+            old = before.get(key)
+            if (old and old["status"] == "finished" and old["source"] == "opta"
+                    and any(owner == "opta" and active for owner, _, active in old["keys"])):
+                sides = frozenset((old["home_team_id"], old["away_team_id"]))
+                for day in (old["match_date"], row["date"]):
+                    if shared.setdefault((day, sides), key) != key:
+                        raise SourceError("SHARED_MATCH", f"{key}: overlapping shared fixtures")
     changes, keep = 0, set()
     # The internationals rename no side (§50): the Nations League edition names the same keys in French.
     rename = (kind, competition) != ("nations-results", "internationals")

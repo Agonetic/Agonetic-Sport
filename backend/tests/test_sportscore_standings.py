@@ -18,6 +18,7 @@ from vega.sources import SourceError, sportscore
 from sportscore_cases import CASES, GROUPS, GROUPS_AND_SECOND, H, START, T0, replace, tables, without
 import sportscore_replay as replay
 from prerequisites import require, required
+from read_http import read_http
 from template_base import fresh
 
 try:
@@ -379,17 +380,12 @@ class SportScoreNativeRaceTest(SportScoreDatabase):
                                   WHERE competition_season_id = 5001 AND source = 'sportscore' ORDER BY team_id""").fetchall()
 
     def http(self, etag=None):
-        import json
         import shutil
-        import subprocess
 
         node = shutil.which("node")
         require(self, node and (ROOT / "api" / "node_modules" / "pg").is_dir(), "requires node and backend/api/node_modules")
-        done = subprocess.run([node, str(ROOT / "tests" / "read_http.mjs"), DSN,
-                               json.dumps([{"path": f"/api/standings?competition={CASES[0]['key']}", "etag": etag}])],
-                              capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout.strip().splitlines()[-1])[0]
+        request = {"path": f"/api/standings?competition={CASES[0]['key']}", "etag": etag}
+        return read_http(self, node, DSN, [request])[0]
 
     def test_35t_a_fourth_club_written_after_qualification_refuses_the_publication(self):
         self.assertEqual(self.run_scope(START, T0), "ok")

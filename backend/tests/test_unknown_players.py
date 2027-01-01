@@ -101,24 +101,28 @@ class UnknownPlayerTest(unittest.TestCase):
         self.store.save_family(mid, "events", event)
         self.store.save_family(mid, "shots", shot)
         player = self.store.resolve("player", "p_123456")
-        self.assertEqual(
-            self.db.execute(
-                "SELECT name FROM core.players WHERE id=%s", (player,)
-            ).fetchone()[0],
-            None,
-        )
-        self.assertEqual(
-            self.db.execute(
-                "SELECT player_id FROM core.match_events WHERE match_id=%s", (mid,)
-            ).fetchone()[0],
-            player,
-        )
-        self.assertEqual(
-            self.db.execute(
-                "SELECT player_id FROM core.shots WHERE match_id=%s", (mid,)
-            ).fetchone()[0],
-            player,
-        )
+
+        def assert_identity(expected_name):
+            self.assertEqual(
+                self.db.execute(
+                    "SELECT name FROM core.players WHERE id=%s", (player,)
+                ).fetchone()[0],
+                expected_name,
+            )
+            self.assertEqual(
+                self.db.execute(
+                    "SELECT player_id FROM core.match_events WHERE match_id=%s", (mid,)
+                ).fetchone()[0],
+                player,
+            )
+            self.assertEqual(
+                self.db.execute(
+                    "SELECT player_id FROM core.shots WHERE match_id=%s", (mid,)
+                ).fetchone()[0],
+                player,
+            )
+
+        assert_identity(None)
         self.assertEqual(
             self.db.execute(
                 "SELECT count(*) FROM ops.fetch_jobs WHERE family='player' AND entity_id=%s AND state='pending'",
@@ -157,21 +161,4 @@ class UnknownPlayerTest(unittest.TestCase):
             normalize_family("player", {"id": "p_123456", "name": "Known later"}),
         )
         self.assertEqual(self.store.resolve("player", "p_123456"), player)
-        self.assertEqual(
-            self.db.execute(
-                "SELECT name FROM core.players WHERE id=%s", (player,)
-            ).fetchone()[0],
-            "Known later",
-        )
-        self.assertEqual(
-            self.db.execute(
-                "SELECT player_id FROM core.match_events WHERE match_id=%s", (mid,)
-            ).fetchone()[0],
-            player,
-        )
-        self.assertEqual(
-            self.db.execute(
-                "SELECT player_id FROM core.shots WHERE match_id=%s", (mid,)
-            ).fetchone()[0],
-            player,
-        )
+        assert_identity("Known later")

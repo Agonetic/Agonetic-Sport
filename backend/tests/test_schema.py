@@ -103,13 +103,6 @@ class SchemaTests(unittest.TestCase):
         self.rejects("INSERT INTO core.teams(id,name) VALUES(3,NULL)")
 
     def test_types_and_absence(self):
-        rows = dict(
-            self.db.execute(
-                "SELECT column_name,data_type FROM information_schema.columns WHERE table_schema='core' AND table_name='player_match_stats'"
-            )
-        )
-        for key, typ in PLAYER_STATS_COLUMNS.items():
-            self.assertEqual(rows[key], typ)
         self.db.execute(
             "INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played,xg) VALUES(2025,1,1,1,90,0.123456789)"
         )
@@ -118,18 +111,13 @@ class SchemaTests(unittest.TestCase):
         ).fetchone()
         self.assertAlmostEqual(xg, 0.123456789, places=7)
         self.assertIsNone(goals)
-        for table in (
-            "player_match_stats",
-            "team_match_stats",
-            "player_match_advanced",
-            "team_match_advanced",
-        ):
-            contract = {
-                "player_match_stats": PLAYER_STATS_COLUMNS,
-                "team_match_stats": TEAM_STATS_COLUMNS,
-                "player_match_advanced": PLAYER_ADVANCED_COLUMNS,
-                "team_match_advanced": TEAM_ADVANCED_COLUMNS,
-            }[table]
+        contracts = {
+            "player_match_stats": PLAYER_STATS_COLUMNS,
+            "team_match_stats": TEAM_STATS_COLUMNS,
+            "player_match_advanced": PLAYER_ADVANCED_COLUMNS,
+            "team_match_advanced": TEAM_ADVANCED_COLUMNS,
+        }
+        for table, contract in contracts.items():
             found = dict(
                 self.db.execute(
                     "SELECT column_name,data_type FROM information_schema.columns WHERE table_schema='core' AND table_name=%s",

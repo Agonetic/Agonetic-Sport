@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
@@ -367,12 +368,8 @@ class Pg18ScoreVegaRoleReadersTest(unittest.TestCase):
                     SELECT g, 1, 1, 2025, 10, 10, 900, {vals}
                     FROM generate_series(9, 32) g"""
             )
-            saved_min = embedding.MIN_PLAYERS
-            embedding.MIN_PLAYERS = 10
-            try:
+            with patch.object(embedding, "MIN_PLAYERS", 10):
                 placed = embedding.refresh(self.db, 2025)
-            finally:
-                embedding.MIN_PLAYERS = saved_min
             self.assertEqual(placed, 24)
             subs = dict(x("SELECT player_id, subspace FROM agg.player_embeddings WHERE season_id = 2025").fetchall())
             self.assertEqual({p for p, s in subs.items() if s == "goalkeeper"}, set(range(21, 33)))

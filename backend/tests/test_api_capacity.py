@@ -24,17 +24,16 @@ from pathlib import Path
 
 from vega import migrate
 
+if __package__:
+    from .template_blocks import api_template, one
+else:
+    from template_blocks import api_template, one
+
 ROOT = Path(__file__).resolve().parents[2]
-TEMPLATE = (ROOT / "infra/aws/api.yaml").read_text()
+TEMPLATE = api_template()
 DEPLOY = (ROOT / "infra/aws/deploy.sh").read_text()
 ENTRY = (ROOT / "infra/aws/api-index.mjs").read_text()
 READER = (ROOT / "backend/api/src/db.mjs").read_text()
-
-
-def one(pattern, text, what):
-    found = re.findall(pattern, text, re.S)
-    assert len(found) == 1, f"{what}: expected once, found {len(found)}"
-    return found[0]
 
 
 class ApiCapacityTest(unittest.TestCase):

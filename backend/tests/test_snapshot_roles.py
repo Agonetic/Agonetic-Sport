@@ -19,11 +19,9 @@ a withdrawn fixture stays on the site, or a concurrent writer claims the propose
 
 import copy
 from datetime import timedelta
-import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
@@ -40,6 +38,7 @@ from test_source_snapshots import (  # noqa: E402
     EDITIONS, FIXTURES, FOLDER, NOW, ROUND_RESULTS, blocked, league, matchday_source, serve_editions,
 )
 from prerequisites import required  # noqa: E402
+from read_http import read_http  # noqa: E402
 from template_base import fresh  # noqa: E402
 
 try:
@@ -83,10 +82,7 @@ class RolesBase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def read(self, *requests):
-        done = subprocess.run([NODE, str(ROOT / "tests" / "read_http.mjs"), DSN, json.dumps(list(requests))],
-                              capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout.strip().splitlines()[-1])
+        return read_http(self, NODE, DSN, requests)
 
     def failures(self):
         return self.x("SELECT error_code, message FROM ops.parse_failures ORDER BY id").fetchall()

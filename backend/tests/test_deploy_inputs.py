@@ -18,6 +18,81 @@ def simulate(code, **values):
 
 
 class DeployInputs(unittest.TestCase):
+    def test_only_absent_provider_parameters_can_disable_a_source(self):
+        helpers = section("call() {", "sha256()") + section("ssm_optional() {", "# GH203")
+        providers = section("ODDS=$(", "TZ=UTC secrets_revision")
+        program = helpers + """
+aws() {
+    [[ $* == *'--query Parameter.Name'* && $* != *--with-decryption* ]] || exit 81
+    if [ "$4" = "/vega/v2/$BAD" ]; then
+        if [ "$FAULT" = empty ]; then echo None; return; fi
+        echo "An error occurred ($FAULT) when calling GetParameter: sensitive" >&2
+        return 1
+    fi
+    echo "$4"
+}
+""" + providers + 'printf "%s\\n" "$ODDS" "$YOUTUBE" "$VK" "$CHINA_HL" "$CHINA_HL_BASE"'
+        names = ["odds-api-key", "youtube-api-key", "vk-api-token", "china-highlights-api-key", "china-highlights-api-base"]
+        for fault in ("ThrottlingException", "AccessDeniedException", "empty", "ParameterNotFound"):
+            for name in names:
+                with self.subTest(fault=fault, name=name):
+                    result = simulate(program, BAD=name, FAULT=fault)
+                    self.assertNotIn("sensitive", result.stderr)
+                    if fault == "ParameterNotFound":
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.splitlines(), ["" if k == name else "/vega/v2/" + k for k in names])
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(name, result.stderr)
+
+    def test_a_kept_disabled_schedule_turns_off_an_existing_alert_on_retry(self):
+        watch = section("watch_worker=true", "dist_id=$(output")
+        apply = section("stack vega-v2-alerts alerts.yaml", '\n) >"$wave2_dir')
+        program = """
+COUNT=1 BACKFILL=0 alert_email= alert_email2=
+stack() { printf '%s\\n' "$@"; }
+""" + watch + apply
+        for state, enabled in (("ENABLED", "true"), ("DISABLED", "false")):
+            with self.subTest(state=state):
+                result = simulate(program, PANNA_SCHEDULE=state, CUR_PANNA_SCHEDULE=state)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("WatchPannaSync=" + enabled, result.stdout.splitlines())
+
+    def test_archive_launch_needs_a_task(self):
+        run = section("run_task() {", "ssm_value()")
+        program = """
+SUBNETS=local
+output() { echo local; }
+aws() { echo "$TASK"; }
+""" + run + 'run_task vega-v2-archives'
+        for task in ("None", "", "arn:aws:ecs:us-east-2:123456789012:task/test/abc"):
+            result = simulate(program, TASK=task)
+            self.assertEqual(result.returncode == 0, task.startswith("arn:"), result.stderr)
+
+    def test_a_failed_origin_read_never_clears_an_existing_map(self):
+        program = section("output() {", "# A stack's operation") + """
+key=local url=local ops=local API_COPIES=2 web_acl=local PAYWALL_KEYS= AWS_REGION=local COMPONENTS=all
+hold_state() { :; }
+stack_status() { STATUS=$PRIOR; }
+aws() {
+    if [[ $* == *ApiOrigin* ]]; then
+        if [ "$ORIGIN" = failure ]; then return 1; fi
+        if [ "$ORIGIN" = partial ]; then echo "https://incomplete"; return 1; fi
+        echo "$ORIGIN"
+    else echo local; fi
+}
+stack() { for entry in "$@"; do [[ $entry != MediaBaseUrl=* ]] || echo "$entry"; done; }
+""" + section('  echo "== 8. Read API stack', '  echo "read API: $media"')
+        for prior in ("", "UPDATE_COMPLETE"):
+            for origin in ("failure", "partial", "None", "", "https://example.cloudfront.net"):
+                with self.subTest(prior=prior, origin=origin):
+                    result = simulate(program, PRIOR=prior, ORIGIN=origin)
+                    wanted = [] if prior else ["MediaBaseUrl="]
+                    if origin.startswith("https"):
+                        wanted.append("MediaBaseUrl=" + origin + "/")
+                    self.assertEqual(result.returncode == 0, origin.startswith("https"), result.stderr)
+                    self.assertEqual(result.stdout.splitlines()[1:], wanted)
+
     def test_keep_needs_each_parameter_independently(self):
         read = section("CUR_IMAGE= CUR_COUNT=", "# The repository, and the release bucket")
         choose = section('if [ "$COUNT" = keep ]', '# Track A F12:')

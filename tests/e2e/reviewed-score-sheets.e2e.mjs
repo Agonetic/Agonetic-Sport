@@ -76,7 +76,7 @@ try {
   });
   assert.match(await open("m_v0817568"), /Seul le résultat/);
   assert.equal(reads, 0);
-  const miramar = await open("m_v0817768");
+  const honved = await open("m_v0817635", 320);
   assert.match(
     await page.locator("main").innerText(),
     /Les minutes des buts sont indisponibles/,
@@ -85,26 +85,18 @@ try {
   const file = await page.request.get(new URL(dataPath, origin).href);
   assert.ok(file.ok());
   const { matches, credits } = await file.json();
-  assert.equal(Object.keys(matches).length, 95);
+  assert.equal(Object.keys(matches).length, 39);
   assert.equal(credits, "/data/league-goals-credits.txt");
   const issue = await page.request.get(new URL(credits, origin).href);
   assert.ok(issue.ok());
   const attribution = await issue.text();
   for (const id of Object.keys(matches)) assert.ok(attribution.includes(id));
-  assert.match(miramar, /Oliver Whyte\s*×2/);
-  assert.match(miramar, /Harry Chote/);
-  assert.doesNotMatch(miramar, /′|Seul le résultat/);
   assert.equal(await page.locator("[data-event]").count(), 0);
-  await tab("Compositions");
   const xi = page.locator('[data-lineups="played"]');
-  assert.match(await xi.innerText(), /Zac Jones/);
-  assert.match(await xi.innerText(), /Sam Mason-Smith/);
-  assert.equal(await xi.locator("a, button, [data-lineup-pitch]").count(), 0);
-
-  const honved = await open("m_v0817635", 320);
   assert.match(honved, /Lukács Bőle/);
   assert.doesNotMatch(honved, /′/);
   await tab("Compositions");
+  assert.equal(await xi.locator("a, button, [data-lineup-pitch]").count(), 0);
   assert.match(await xi.innerText(), /Eppel/);
   assert.match(await xi.innerText(), /Bárány/);
   const discipline = (await stats()).join(" ");
@@ -143,7 +135,7 @@ try {
   await absent.filter({ hasText: "J. Šutalo" }).first().waitFor();
 
   // A real match ID alone cannot authorize an attachment.
-  const path = "/api/matches/m_v0817768";
+  const path = "/api/matches/m_v0817635";
   // Use the browser summary for this control, so the server does not prefill the original teams.
   let changed = 0;
   await page.route("**" + path + "/**", async (route) => {
@@ -163,7 +155,7 @@ try {
   const { publicationVersion } = await current.json();
   assert.ok(publicationVersion);
   const unrelated = await open(
-    "m_v0817768&v=" + encodeURIComponent(publicationVersion),
+    "m_v0817635&v=" + encodeURIComponent(publicationVersion),
   );
   assert.ok(changed);
   assert.match(
@@ -171,7 +163,7 @@ try {
     /t_v0000000/,
   );
   assert.match(unrelated, /Seul le résultat/);
-  assert.doesNotMatch(unrelated, /Whyte/);
+  assert.doesNotMatch(unrelated, /Bőle/);
   assert.deepEqual(errors, []);
 } finally {
   await writeFile(

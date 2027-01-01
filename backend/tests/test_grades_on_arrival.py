@@ -662,6 +662,36 @@ class GradesOnArrivalTest(unittest.TestCase):
         self.assertIsNone(self.arrival(self.M))
         self.db.execute("UPDATE core.lineup_players SET updated_at = %s - interval '1 minute' WHERE season_id=2026 AND match_id=%s", (self.year_run[1], self.M))
 
+    def test_ranking_records_the_previous_cells_it_read_before_a_repair(self):
+        from vega import level
+
+        x = self.calc.execute
+        digest = "SELECT agg.level_cells_digest(2025::smallint, %s)"
+        recorded = "SELECT prev_digest FROM agg.level_runs WHERE season_id = 2026 AND status = 'published'"
+        repair = "UPDATE agg.player_level_cells SET defence_sum = defence_sum + 99 WHERE season_id = 2025"
+        score = level.season_players
+
+        def repair_then_score(*args, **kwargs):
+            x(repair)
+            return score(*args, **kwargs)
+
+        with self.calc.transaction(force_rollback=True):
+            before = x(digest, (level.LEVEL_VERSION,)).fetchone()[0]
+            with mock.patch.object(level, "season_players", repair_then_score):
+                self.power.refresh_players(self.calc, 2026)
+            after = x(digest, (level.LEVEL_VERSION,)).fetchone()[0]
+            self.assertNotEqual(before, after)
+            self.assertEqual(x(recorded).fetchone()[0], before)
+            self.assertIn(2026, level.stale(self.calc))
+
+        # A fresh pass sees the same repair before it reads the previous year.
+        with self.calc.transaction(force_rollback=True):
+            x(repair)
+            self.assertIn(2026, level.stale(self.calc))
+            self.power.refresh_players(self.calc, 2026)
+            self.assertEqual(x(recorded).fetchone()[0], after)
+            self.assertNotIn(2026, level.stale(self.calc))
+
     def test_69g_a_run_that_read_before_the_rows_spares_the_step_s_grades(self):
         # The run of 25 Nov: it reads the year, the match's rows arrive, the step grades them, the run writes.
         saved = self.db.execute("SELECT * FROM core.player_match_stats WHERE season_id=2026 AND match_id=%s", (self.M,)).fetchall()

@@ -29,6 +29,24 @@ const INPLAY_MODEL = {
 const CHELSEA_PRE = { home: 0.2401, draw: 0.2455, away: 0.5144 };
 const CHELSEA_RATES = { home: 1.1, away: 1.7157 };
 
+function checkGoal(result, minute) {
+  const [eh, ed, ea] = outcome(
+    CHELSEA_RATES.home,
+    CHELSEA_RATES.away,
+    remaining(INPLAY_MODEL.profile, minute, 0),
+    1,
+    0,
+    0,
+    0,
+    INPLAY_MODEL,
+    INPLAY_MODEL.rho,
+    lateShare(INPLAY_MODEL.profile, minute, 0),
+  );
+  assert.ok(Math.abs(result.home - eh) < 1e-9);
+  assert.ok(Math.abs(result.draw - ed) < 1e-9);
+  assert.ok(Math.abs(result.away - ea) < 1e-9);
+}
+
 test("LP-06: liveForecast matches inplay-v2 across 1H goal, red card, half-time, extra-time, finished/penalties hidden, and fallback", () => {
   // 1. Chelsea 1-0 Liverpool at 22' -> exact parity with inplay.outcome() (~50% / 26% / 24%)
   const live22 = {
@@ -41,22 +59,8 @@ test("LP-06: liveForecast matches inplay-v2 across 1H goal, red card, half-time,
     families: { score: "live", events: "live", stats: "live" },
   };
   const res22 = forecasts.liveForecast(CHELSEA_PRE, CHELSEA_RATES, live22, INPLAY_MODEL);
-  const [eh, ed, ea] = outcome(
-    CHELSEA_RATES.home,
-    CHELSEA_RATES.away,
-    remaining(INPLAY_MODEL.profile, 22, 0),
-    1,
-    0,
-    0,
-    0,
-    INPLAY_MODEL,
-    INPLAY_MODEL.rho,
-    lateShare(INPLAY_MODEL.profile, 22, 0),
-  );
   assert.equal(res22.isLive, true);
-  assert.ok(Math.abs(res22.home - eh) < 1e-9);
-  assert.ok(Math.abs(res22.draw - ed) < 1e-9);
-  assert.ok(Math.abs(res22.away - ea) < 1e-9);
+  checkGoal(res22, 22);
   assert.deepEqual(forecasts.shareTriplet(res22.home, res22.draw, res22.away), { home: "50 %", draw: "26 %", away: "24 %" });
 
   // 2. Red card to home drops home win prob sharply
@@ -76,21 +80,7 @@ test("LP-06: liveForecast matches inplay-v2 across 1H goal, red card, half-time,
     { ...live22, status: "half_time", minute: 48, score: { home: 1, away: 0 } },
     INPLAY_MODEL,
   );
-  const [htH, htD, htA] = outcome(
-    CHELSEA_RATES.home,
-    CHELSEA_RATES.away,
-    remaining(INPLAY_MODEL.profile, 45, 0),
-    1,
-    0,
-    0,
-    0,
-    INPLAY_MODEL,
-    INPLAY_MODEL.rho,
-    lateShare(INPLAY_MODEL.profile, 45, 0),
-  );
-  assert.ok(Math.abs(resHt.home - htH) < 1e-9);
-  assert.ok(Math.abs(resHt.draw - htD) < 1e-9);
-  assert.ok(Math.abs(resHt.away - htA) < 1e-9);
+  checkGoal(resHt, 45);
 
   // 3b. Unknown minute in_play (e.g. suspended with minute=null) falls back to isLive: false (never minute 0)
   const nullMin = forecasts.liveForecast(

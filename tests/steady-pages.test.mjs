@@ -12,6 +12,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { matchDetailStubs } from "./support/match-detail-stubs.mjs";
 import { compile, React, renderToStaticMarkup, root, src } from "./support/render-component.mjs";
 import { prepareEntityBootstrap } from "../dashboard/frontend/src/server/entity-bootstrap.js";
 
@@ -146,20 +147,10 @@ async function matchHeader(match, now) {
   for (const [, name] of (await read(file)).matchAll(/from "(\.\.?\/[^"]+)"/g))
     if (!name.includes("i18n/")) stubs[name] = name.includes("/hooks/") ? partly({ FINAL_READS: { first: [0] } }, {}) : name.endsWith(".jsx") ? partly() : await src(path.join("components", name));
   const { default: MatchDetail } = await compile(file, {
-    ...stubs,
-    "next/link": { __esModule: true, default: ({ prefetch, ...props }) => h("a", props) },
-    "next/navigation": { useSearchParams: () => new URLSearchParams("id=" + match.id) },
+    ...matchDetailStubs(stubs, match, now),
     // The channels' code is on its way: what a browser shows until it comes.
     "./MatchBroadcast.jsx": { MatchBroadcastStrip: () => h("i", { "data-channels": "" }) },
     "./MatchReserved.jsx": await compile("components/MatchReserved.jsx", {}),
-    "../hooks/FootballContext.jsx": { useFootball: () => ({ href: () => "/", data: { appearances: [] }, allCompetitions: [], manifest: {}, client: {}, season: match.season }) },
-    "../hooks/useLiveMatch.js": { useLiveMatchState: (id, open) => ({ data: null, settling: open }) },
-    "../hooks/useStaticRender.js": { useStaticQuery: (query) => query, useStaticTime: () => now },
-    "../services/forecasts.js": { useMatchWinProbability: () => null },
-    "../services/match-preview.js": { ...stubs["../services/match-preview.js"], useCompetitionTable: () => ({}) },
-    "../services/match-reserve.js": { ...stubs["../services/match-reserve.js"], useHoldWindow: () => false },
-    "../services/match-grades.js": { ...stubs["../services/match-grades.js"], useMatchGrades: () => null },
-    "../services/resources.js": { ...stubs["../services/resources.js"], useResource: () => ({ data: null }), useResourceState: () => ({ data: null }) },
   });
   return renderToStaticMarkup(h(MatchDetail, { match }));
 }

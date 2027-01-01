@@ -323,8 +323,7 @@ test("the two steps: nothing once a finger is down, and the second only on a net
 
   // 3G again, and a visitor who scrolls on while the first step arrives: the second rest knows the whole time it took.
   const tick = () => new Promise((resolve) => setImmediate(resolve));
-  let arrive;
-  const page = new Promise((resolve) => (arrive = resolve)),
+  const { promise: page, resolve: arrive } = Promise.withResolvers(),
     more = [];
   const { readCodeAhead } = await visit();
   const steps3G = [() => page, async () => more.push("detail")];

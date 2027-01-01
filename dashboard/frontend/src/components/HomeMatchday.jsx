@@ -39,6 +39,7 @@ import {
   shotMinute,
   shotValue,
   shotLabel,
+  ChartGrid,
   ChartTip,
   fixtureHref,
   clubLabel,
@@ -740,25 +741,7 @@ function XgRace({ match, timeline, active, onActive, onPin, visible }) {
         }}
       >
         <rect x="0" y="0" width={W} height={H} fill="transparent" />
-        {ticks.map((v) => (
-          <g key={v}>
-            <line
-              x1={P.l}
-              x2={W - P.r}
-              y1={Y(v)}
-              y2={Y(v)}
-              className="home-grid"
-            />
-            <text
-              x={P.l - 8}
-              y={Y(v) + 3.5}
-              textAnchor="end"
-              className="home-axis"
-            >
-              {v}
-            </text>
-          </g>
-        ))}
+        <ChartGrid ticks={ticks} width={W} padding={P} y={Y} inset={8} />
         {[0, 15, 30, 45, 60, 75, 90].map((m) => (
           <text
             key={m}

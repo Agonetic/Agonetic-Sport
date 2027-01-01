@@ -96,9 +96,7 @@ function Model({ fixture, forecast }) {
         row
         feature="matchScores"
         title={td("match.preview.exactScoreTab")}
-      >
-        {null}
-      </PlanGate>
+      />
     );
   const grid = gridReading(model.grid);
   if (

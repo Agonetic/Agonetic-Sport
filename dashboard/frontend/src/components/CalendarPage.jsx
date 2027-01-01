@@ -285,6 +285,13 @@ function CalendarBar() {
   );
 }
 
+const activeTick = (live) =>
+  Boolean(
+    live &&
+    live.status !== "scheduled" &&
+    live.status !== "finished" &&
+    live.status !== "abandoned",
+  );
 const OFF_KEYS = {
   awarded: "calendar.awarded",
   postponed: "calendar.postponed",
@@ -1057,28 +1064,22 @@ export default function CalendarPage({ saved = false, record = false }) {
     Boolean(dayFilters),
   );
   const dayRead = dayFilters ? dayResource.value : null;
-  const dayError =
-    dayFilters &&
-    dayResource.error &&
-    !dayRead &&
-    (!read || !coveredDay(day, read))
-      ? dayResource.error
-      : null;
-  const dayUnsettled = Boolean(
-    dayRead?.publicationUnsettled && (!read || !coveredDay(day, read)),
-  );
+  const failed =
+    resource.error && !read
+      ? resource
+      : dayFilters && !dayRead
+        ? dayResource
+        : null;
+  const dayUnsettled = Boolean(dayRead?.publicationUnsettled);
   // The day itself longer than its pages: what was read is shown, said to be cut (never as the whole day).
-  const dayCut = Boolean(
-    dayRead && !dayRead.publicationUnsettled && !dayRead.complete,
-  );
+  const dayCut = Boolean(dayRead && !dayUnsettled && !dayRead.complete);
   const entries = useMemo(() => {
-    if (read && day && coveredDay(day, read) && days)
-      return days.get(day) || [];
-    if (dayRead && !dayRead.publicationUnsettled && day) {
+    if (day && coveredDay(day, read)) return days.get(day) || [];
+    if (dayRead && !dayUnsettled) {
       return byDay(dayRead.matches, { start: day, end: day }).get(day) || [];
     }
     return null;
-  }, [read, day, days, dayRead]);
+  }, [read, day, days, dayRead, dayUnsettled]);
   // Cover the whole visible week so unselected day live dots receive both clock ticks and live-score status updates (e.g. finished).
   const weekEntries = useMemo(() => {
     if (!days) return entries || [];
@@ -1101,17 +1102,8 @@ export default function CalendarPage({ saved = false, record = false }) {
       weekEntries
         .filter((e) => {
           const st = fixtureState(e.fixture, e.kickoff, now);
-          if (
-            st === "live" ||
-            st === "suspended" ||
-            e.fixture.status === "in_play"
-          )
-            return true;
-          return (
-            st === "stale" &&
-            e.kickoff != null &&
-            now - e.kickoff <= PROVISIONAL_SPAN_MS
-          );
+          if (st === "live" || st === "suspended") return true;
+          return st === "stale" && now - e.kickoff <= PROVISIONAL_SPAN_MS;
         })
         // The day shown, then the last to kick off: too many of them, and useLiveScores follows the first ones.
         .sort(
@@ -1147,21 +1139,13 @@ export default function CalendarPage({ saved = false, record = false }) {
   );
   const { hasLiveWindow, nextWakeAt } = useMemo(() => {
     let earliestWake = nextParisMidnightMs(now);
-    if (!weekEntries.length)
-      return { hasLiveWindow: false, nextWakeAt: earliestWake };
     for (const entry of weekEntries) {
       const state = fixtureState(entry.fixture, entry.kickoff, now);
-      if (state === "live") return { hasLiveWindow: true, nextWakeAt: null };
-      if (state === "suspended") {
-        const ld = liveScores[entry.fixture.id];
-        if (
-          ld &&
-          ld.status !== "scheduled" &&
-          ld.status !== "finished" &&
-          ld.status !== "abandoned"
-        ) {
-          return { hasLiveWindow: true, nextWakeAt: null };
-        }
+      if (
+        state === "live" ||
+        (state === "suspended" && activeTick(liveScores[entry.fixture.id]))
+      ) {
+        return { hasLiveWindow: true, nextWakeAt: null };
       }
       if (state === "upcoming" && entry.kickoff != null) {
         if (entry.kickoff - now <= LIVE_LEAD_MS) {
@@ -1185,14 +1169,7 @@ export default function CalendarPage({ saved = false, record = false }) {
     () => (entry) => {
       const st = fixtureState(entry.fixture, entry.kickoff, now);
       const ld = liveScores[entry.fixture.id];
-      if (st === "suspended") {
-        return Boolean(
-          ld &&
-          ld.status !== "scheduled" &&
-          ld.status !== "finished" &&
-          ld.status !== "abandoned",
-        );
-      }
+      if (st === "suspended") return activeTick(ld);
       if (st !== "live") return false;
       if (ld?.status === "finished" || ld?.status === "abandoned") return false;
       return entry.fixture.status === "in_play" || ld?.status !== "scheduled";
@@ -1247,6 +1224,14 @@ export default function CalendarPage({ saved = false, record = false }) {
     })
       .replace(" de ", " ")
       .replace(/\.$/, "");
+  const updating = () => (
+    <p role="status" className="calendar-notice">
+      {t("calendar.weekUpdating")}{" "}
+      <button type="button" className="calendar-pill" onClick={again}>
+        {t("ui.refresh")}
+      </button>
+    </p>
+  );
   let body;
   if (record)
     body = (
@@ -1260,33 +1245,16 @@ export default function CalendarPage({ saved = false, record = false }) {
         <ResearchLists kind="matches" />
       </div>
     );
-  else if (resource.error && !read)
+  else if (failed?.error)
     body = (
       <div role="alert" className="notice notice-warning calendar-error">
-        {resource.error}{" "}
-        <button className="button button-secondary" onClick={resource.retry}>
+        {failed.error}{" "}
+        <button className="button button-secondary" onClick={failed.retry}>
           {t("errors.retry")}
         </button>
       </div>
     );
-  else if (dayError)
-    body = (
-      <div role="alert" className="notice notice-warning calendar-error">
-        {dayError}{" "}
-        <button className="button button-secondary" onClick={dayResource.retry}>
-          {t("errors.retry")}
-        </button>
-      </div>
-    );
-  else if ((!read && unsettled) || dayUnsettled)
-    body = (
-      <p role="status" className="calendar-notice">
-        {t("calendar.weekUpdating")}{" "}
-        <button type="button" className="calendar-pill" onClick={again}>
-          {t("ui.refresh")}
-        </button>
-      </p>
-    );
+  else if ((!read && unsettled) || dayUnsettled) body = updating();
   else if (!day || entries === null) body = <CalendarBodySkeleton />;
   else if (!entries.length && !dayCut) {
     const later = days
@@ -1335,14 +1303,7 @@ export default function CalendarPage({ saved = false, record = false }) {
     const displayedEntries = activeLiveOnly ? liveEntries : entries;
     body = (
       <>
-        {unsettled && (
-          <p role="status" className="calendar-notice">
-            {t("calendar.weekUpdating")}{" "}
-            <button type="button" className="calendar-pill" onClick={again}>
-              {t("ui.refresh")}
-            </button>
-          </p>
-        )}
+        {unsettled && updating()}
         {dayCut && (
           <p role="status" className="calendar-notice">
             {t("calendar.tooManyMatches")}
@@ -1408,22 +1369,12 @@ export default function CalendarPage({ saved = false, record = false }) {
           </SamePageLink>
           <div ref={strip} className="calendar-days">
             {weekDays.map((d) => {
-              const dayFallbackKnown =
-                d === day &&
-                Boolean(
-                  dayRead &&
-                  !dayRead.publicationUnsettled &&
-                  dayRead.complete &&
-                  Array.isArray(entries),
-                );
+              const covered = coveredDay(d, read);
               const known =
-                (Boolean(days) && coveredDay(d, read)) || dayFallbackKnown;
+                covered || (d === day && dayRead?.complete && !dayUnsettled);
               const dayList =
-                Boolean(days) && coveredDay(d, read)
-                  ? days.get(d) || []
-                  : dayFallbackKnown
-                    ? entries
-                    : [];
+                (covered ? days.get(d) : known ? entries : null) || [];
+              const title = dayTitle(d, today, lang, todayLabel);
               const n = dayList.length;
               const hasLive = d === day ? live > 0 : dayList.some(isEntryLive);
               const count = !known ? "" : n ? matchCount(n) : "—";
@@ -1432,8 +1383,8 @@ export default function CalendarPage({ saved = false, record = false }) {
                   key={d}
                   className={`calendar-day${d === today ? " is-today" : ""}${known && !n ? " is-empty" : ""}${hasLive ? " has-live" : ""}`}
                   aria-current={!aside && d === day ? "date" : undefined}
-                  aria-label={`${dayTitle(d, today, lang, todayLabel)}${count && count !== "—" ? `, ${count}` : ""}${hasLive ? `, ${t("common.live")}` : ""}`}
-                  title={`${dayTitle(d, today, lang, todayLabel)}${count ? ` · ${count}` : ""}`}
+                  aria-label={`${title}${count && count !== "—" ? `, ${count}` : ""}${hasLive ? `, ${t("common.live")}` : ""}`}
+                  title={`${title}${count ? ` · ${count}` : ""}`}
                   href={dayHref(d)}
                 >
                   {dateLabel(d)}

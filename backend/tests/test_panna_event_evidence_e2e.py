@@ -280,6 +280,7 @@ class EventEvidence(CupFilesCase):
         from vega.panna.extra_time import repair_opta_extra_time
         from vega.panna.halves import repair_opta_halves
 
+        confirmed = None
         for period in (3, 2):
             with self.subTest(period=period):
                 key = str(period)
@@ -296,6 +297,9 @@ class EventEvidence(CupFilesCase):
                 self.assertEqual(applied["calculated"], int(period == 3))
                 self.assertEqual(preview["calculated"], applied["calculated"])
                 self.assertEqual(self.scores(mid), ((1, 1),) * 3 if period == 3 else self.as_filed(1, 1))
+                if period == 3:
+                    confirmed = mid
+                self.assertEqual(self.events(confirmed)[-1][2], "extra_time")
                 before = self.state(mid)
                 for preview_only in (True, False):
                     self.assertEqual(repair_opta_extra_time(self.db, dry_run=preview_only)["matches"], 0)

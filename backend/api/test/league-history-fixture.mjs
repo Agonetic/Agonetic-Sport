@@ -16,12 +16,8 @@ x = db.execute
 with db.transaction():
     for label in ("2011/2012", "2015/2016", "2016/2017", "2020/2021", "2021/2022"):
         Store(db).season(label)
-    comp = x("SELECT entity_id FROM core.provider_ids WHERE entity_type='competition' AND provider='pitchapi' AND provider_key='l_1Isor4'").fetchone()
-    if comp:
-        bl = comp[0]
-    else:
-        bl = x("INSERT INTO core.competitions(name) VALUES ('Bundesliga') RETURNING id").fetchone()[0]
-        x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('competition','pitchapi','l_1Isor4',%s)", (bl,))
+    bl = x("INSERT INTO core.competitions(name) VALUES ('Bundesliga') RETURNING id").fetchone()[0]
+    x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('competition','pitchapi','l_1Isor4',%s)", (bl,))
     x("INSERT INTO core.competitions(id, name) VALUES (9790, 'Deutsche Bundesliga'), (9791, 'Champions League (archive)'), (9792, 'Ligue 1 (archive)'), (9793, 'Ligue 1 (engsoccerdata)')")
     x("INSERT INTO core.assets(id, kind, source_url) VALUES (9799, 'crest', 'https://cdn.test/bayern.png') ON CONFLICT DO NOTHING")
     x("""INSERT INTO core.teams(id, name, crest_asset_id) VALUES (9701, 'Bayern Munich', 9799), (9702, 'Borussia Dortmund', NULL),

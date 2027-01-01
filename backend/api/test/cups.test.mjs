@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { createHandler } from "../src/handler.mjs";
-import { context, get, skip } from "./context.mjs";
+import { context, cupId, get, skip } from "./context.mjs";
 import { forecastOf, tableRow, withForecast } from "../src/routes/cups.mjs";
 
 // The very bodies the seed wrote (backend/tests/cup_samples.py).
@@ -18,12 +18,6 @@ const samples = JSON.parse(
 // Exact compatibility for all existing match fields, alongside optional FK metadata.
 const withoutMatchSides = (body) => ({ ...body, matches: body.matches.map(({ sides, ...match }) => match) });
 const sample = (kind, competition, season) => samples.find(([k, c, s]) => k === kind && c === competition && s === season)[3];
-
-// The cups by their Agonetic id, found through the index (as the site does).
-async function cupId(key, format) {
-  const { cups } = (await get("/api/cups/index")).body;
-  return cups.find((c) => c.key === key && c.format === format)?.id;
-}
 
 test("the cup index lists each cup by its Agonetic id, never by its source", { skip }, async () => {
   const { response, body } = await get("/api/cups/index");

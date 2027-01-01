@@ -160,6 +160,9 @@ test("MK-C2 a kept page is the live one byte for byte, in one statement, without
     assert.deepEqual([kept.statements.length, kept.line.kept], [1, "kept"]);
     const again = await ask(pageOf(match), { "if-none-match": `"autre", ${live.etag}` });
     assert.deepEqual([again.status, again.text, again.etag, again.statements.length], [304, "", live.etag, 1]);
+    const invalid = await ask(pageOf(match), { "if-none-match": live.etag + ", invalid" });
+    assert.deepEqual([invalid.status, invalid.etag, invalid.statements.length], [200, live.etag, 1]);
+    assert.ok(invalid.text === live.text, "a malformed list must receive the entire page");
   }
 });
 

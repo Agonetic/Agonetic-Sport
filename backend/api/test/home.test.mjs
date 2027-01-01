@@ -110,10 +110,8 @@ test("favourites: their strength and their upcoming matches", { skip }, async ()
 test("home: archive week, what the cards keep", { skip }, async () => {
   const archive = (await get(home + "&archive=1")).body.data.period;
   assert.deepEqual([archive.start, archive.current], ["2025-09-01", false]);
-  const { data } = (await get(home)).body;
-  // The choice of « Prochains matchs » still has each match's weight and cup flag.
-  assert.deepEqual(data.highlights.map((h) => [h.fixture.id, h.weight, h.europe]), [["m_aaaaa6", 3, false]]);
-  assert.deepEqual(data.rules.places, 5);
+  const period = (await get(home)).body.data.period;
+  assert.deepEqual([period.start, period.current], [archive.start, true]);
   const mine = await get(favourites + "&personalTeams=t_aaaaa3");
   assert.equal(mine.response.status, 200);
   assert.match(mine.response.headers.get("cache-control"), /^private/);

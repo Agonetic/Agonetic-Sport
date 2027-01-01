@@ -1,8 +1,20 @@
 // Contract tests of /api/read/players (relational-players.js on main) on the seed of
 // test/seed.py; expected values are recomputed by hand from that seed.
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import pg from "pg";
 import { context, get, skip } from "./context.mjs";
+import { changeImpact, keeperStanding, passingTriangle, similarity } from "../src/routes/profiles.mjs";
+
+let admin;
+before(async () => {
+  if (skip) return;
+  admin = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await admin.connect();
+  await admin.query(readFileSync(new URL("./passing-lineup.sql", import.meta.url), "utf8"));
+});
+after(() => admin?.end());
 
 const players = "/api/read/players?depth=full&season=2025/2026&leagues=all";
 const ids = (body) => body.data.players.map((p) => p.id);
@@ -188,7 +200,7 @@ test("a player's passing partners of a season, the most exchanged first", { skip
   const { data } = (await get("/api/players/p_aaaab1/partners?season=2025/2026")).body;
   assert.deepEqual(data, { id: "p_aaaab1", season: "2025/2026", partners: [
     { id: "p_aaaab2", name: "Marc Petit", given: 10, received: 4, matches: 2 },
-    { id: "p_aaaab4", name: "Cristiano Test", given: 2, received: 0, matches: 1 },
+    { id: "p_aaaab5", name: "Lou Martin", given: 2, received: 0, matches: 1 },
   ] });
   // A player without a network that season, a missing or malformed season.
   assert.equal((await get("/api/players/p_aaaab3/partners?season=2025/2026")).response.status, 404);
@@ -202,9 +214,6 @@ test("a player's passing partners of a season, the most exchanged first", { skip
 test("a player's passes of a season, by match, in order", { skip }, async () => {
   const path = "/api/players/p_aaaab1/passes?season=2025/2026";
   assert.equal((await get(path)).response.status, 404);
-  const { default: pg } = await import("pg");
-  const admin = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await admin.connect();
   try {
     const { rows: [k] } = await admin.query(`SELECT api.internal_id('player','p_aaaab1') AS player, api.internal_id('player','p_aaaab2') AS other,
       (SELECT id FROM core.matches WHERE season_id=2025 AND status='finished' AND archive_key IS NULL ORDER BY match_date, id LIMIT 1) AS played,
@@ -243,7 +252,6 @@ test("a player's passes of a season, by match, in order", { skip }, async () => 
     assert.equal((await get("/api/players/p_aaaab1/passes?season=2025/2026&x=1")).response.status, 400);
   } finally {
     await admin.query("DELETE FROM core.match_actions WHERE season_id=2025 AND ordinal BETWEEN 9001 AND 9012");
-    await admin.end();
   }
 });
 
@@ -261,8 +269,7 @@ test("the players whose season's profile is the closest to a player's", { skip }
   assert.equal((await get("/api/players/p_aaaab1/similar")).response.status, 400);
 });
 
-test("the similarity runs from 100 for the same profile to 0 at the median distance", async () => {
-  const { similarity } = await import("../src/routes/profiles.mjs");
+test("the similarity runs from 100 for the same profile to 0 at the median distance", () => {
   assert.deepEqual([similarity(0, 12), similarity(3, 12), similarity(12, 12), similarity(30, 12), similarity(1, 0)], [100, 75, 0, 0, 0]);
 });
 
@@ -275,8 +282,7 @@ test("what followed a club's first change of each match", { skip }, async () => 
   assert.equal((await get("/api/teams/t_aaaaa1/substitutions")).response.status, 400);
 });
 
-test("points before and after the changes, by the state of the score", async () => {
-  const { changeImpact } = await import("../src/routes/profiles.mjs");
+test("points before and after the changes, by the state of the score", () => {
   const row = (thenFor, thenAgainst, goalsFor, goalsAgainst, minute = 60, complete = true) =>
     ({ change_minute: minute, goals_for_then: thenFor, goals_against_then: thenAgainst, goals_for: goalsFor, goals_against: goalsAgainst, complete });
   const impact = changeImpact([
@@ -313,8 +319,7 @@ test("a player's season by half", { skip }, async () => {
   assert.equal((await get("/api/players/p_aaaab1/halves")).response.status, 400);
 });
 
-test("a keeper's shots faced: the goals they should have given, the goals they gave, his place", async () => {
-  const { keeperStanding } = await import("../src/routes/profiles.mjs");
+test("a keeper's shots faced: the goals they should have given, the goals they gave, his place", () => {
   const others = Array.from({ length: 9 }, (_, i) => ({ own: false, shots: 100, goals: 30, xgot: 32 + i }));
   // 40 shots worth 14.3 goals for 11 conceded: 3.3 prevented, 8.3 raw per 100, 3.3 EB-shrunk per 100 (prior 60 shots -> rank 6 of 10).
   assert.deepEqual(keeperStanding([{ own: true, shots: 40, goals: 11, xgot: 14.3 }, ...others, { own: false, shots: 12, goals: 0, xgot: 6 }]),
@@ -333,7 +338,7 @@ test("a player no shot on target names as its keeper has no such reading", { ski
 test("a player's action values of his league season, placed among his role", { skip }, async () => {
   const { data } = (await get("/api/players/p_aaaab1/actions?season=2025/2026")).body;
   assert.deepEqual(data, {
-    id: "p_aaaab1", season: "2025/2026", competition: { id: data.competition.id, name: "Ligue 1" },
+    id: "p_aaaab1", season: "2025/2026", competition: { id: "l_3FJFUl", name: "Ligue 1" },
     role: "centre_forward", position: "Avant-centre", minutes: 1260, peers: 24,
     values: [
       { key: "vaep", value: 0.413, rank: 3, percentile: 89.6, offensive: 0.439, defensive: -0.027 },
@@ -342,7 +347,6 @@ test("a player's action values of his league season, placed among his role", { s
     ],
     method: { version: "actions-v2", computedAt: "2025-09-06T03:13:00.000Z" },
   });
-  assert.match(data.competition.id, /^l_/);
   // Too few players of his role in his league: his values, without a place; a part the source did not send is left out.
   const alone = (await get("/api/players/p_aaaab2/actions?season=2025/2026")).body.data;
   assert.deepEqual([alone.peers, alone.values], [7, [{ key: "vaep", value: 0.151, offensive: 0.14, defensive: 0.011 }, { key: "pv", value: 0.13 }, { key: "xt", value: 0.091 }]]);
@@ -352,15 +356,14 @@ test("a player's action values of his league season, placed among his role", { s
 });
 
 test("a club's most used passing triangle and its most linked pair", { skip }, async () => {
-  // The seed's edges of team 1: 101-102 (7+4+3), 101-104 (2), 102-104 (9).
+  // The seed's edges of team 1: 101-102 (7+4+3), 101-105 (2), 102-105 (9).
   const { data } = (await get("/api/teams/t_aaaaa1/passing?season=2025/2026")).body;
-  assert.deepEqual([data.triangle.passes, data.triangle.players.map((p) => p.id)], [25, ["p_aaaab1", "p_aaaab2", "p_aaaab4"]]);
+  assert.deepEqual([data.triangle.passes, data.triangle.players.map((p) => p.id)], [25, ["p_aaaab1", "p_aaaab2", "p_aaaab5"]]);
   assert.deepEqual([data.pair.passes, data.pair.players.map((p) => p.name)], [14, ["Élie Durand", "Marc Petit"]]);
   assert.equal((await get("/api/teams/t_aaaaa3/passing?season=2025/2026")).response.status, 404);
 });
 
-test("the triangle needs its three sides", async () => {
-  const { passingTriangle } = await import("../src/routes/profiles.mjs");
+test("the triangle needs its three sides", () => {
   const found = passingTriangle([{ a: 1, b: 2, passes: 50 }, { a: 2, b: 3, passes: 5 }, { a: 1, b: 3, passes: 4 }, { a: 4, b: 5, passes: 60 }, { a: 5, b: 6, passes: 40 }, { a: 4, b: 7, passes: 0 }]);
   // 4-5-6 exchanges more in total but 4 and 6 never pass to each other: no triangle there.
   assert.deepEqual(found, { triangle: { players: [1, 2, 3], passes: 59 }, pair: { players: [4, 5], passes: 60 } });

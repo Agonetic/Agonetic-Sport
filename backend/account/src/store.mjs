@@ -187,6 +187,10 @@ async function exportOf(client, id) {
   };
 }
 
+// PostgreSQL's transaction clock decides both renewal and what the caller sees.
+const WEEKLY_UNTIL = "w.opened_at + interval '168 hours'";
+const weeklyOf = (row) => row.match_id ? { match: row.match_id, until: iso(row.weekly_until) } : null;
+
 // Runs AFTER transaction() acquires pg_advisory_xact_lock(hashtextextended($1, 38)) in a preceding statement
 // so PostgreSQL READ COMMITTED takes a fresh post-lock snapshot (preventing concurrent erase() from being missed
 // by a pre-lock CTE snapshot, PERF-ACC-2).
@@ -218,15 +222,8 @@ SELECT e.is_erased,
             WHEN EXISTS (SELECT 1 FROM ins) THEN 1::smallint
             ELSE account.level_of($1)
        END AS level,
-       w.match_id, w.opened_at
-FROM erased e LEFT JOIN account.weekly_matches w ON w.account_id = $1 AND NOT e.is_erased`;
-
-/** The match a free account opens, and when it may choose another. A row past its week is no choice any more. */
-const WEEK_MS = 7 * 24 * 3600 * 1000;
-const weeklyOf = (row, now = Date.now()) => {
-  const until = row?.match_id ? new Date(row.opened_at).getTime() + WEEK_MS : 0;
-  return until > now ? { match: row.match_id, until: new Date(until).toISOString() } : null;
-};
+       w.match_id, ${WEEKLY_UNTIL} AS weekly_until
+FROM erased e LEFT JOIN account.weekly_matches w ON w.account_id = $1 AND NOT e.is_erased AND ${WEEKLY_UNTIL} > now()`;
 
 const GET_PREFERENCES_SQL = `SELECT EXISTS (SELECT 1 FROM account.erasures WHERE account_id = $1) AS is_erased,
        p.document, p.revision, p.updated_at
@@ -355,11 +352,11 @@ export function createStore({ pool, hooks = {}, limits = null }) {
         await client.query(
           `INSERT INTO account.weekly_matches AS w (account_id, match_id) VALUES ($1, $2)
            ON CONFLICT (account_id) DO UPDATE SET match_id = excluded.match_id, opened_at = excluded.opened_at
-           WHERE w.opened_at <= now() - interval '7 days'`,
+           WHERE ${WEEKLY_UNTIL} <= now()`,
           [id, match],
         );
-        const weekly = weeklyOf((await client.query("SELECT match_id, opened_at FROM account.weekly_matches WHERE account_id = $1", [id])).rows[0]);
-        if (weekly?.match !== match) throw new Refusal("WEEKLY_USED", "another match was opened this week", { until: weekly?.until });
+        const weekly = weeklyOf((await client.query(`SELECT match_id, ${WEEKLY_UNTIL} AS weekly_until FROM account.weekly_matches w WHERE account_id = $1`, [id])).rows[0]);
+        if (weekly.match !== match) throw new Refusal("WEEKLY_USED", "another match was opened this week", { until: weekly.until });
         return { level: 1, weekly };
       }, { write: true }),
     completeOnboarding: (id) =>

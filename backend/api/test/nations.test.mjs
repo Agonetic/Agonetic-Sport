@@ -19,7 +19,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { get, skip } from "./context.mjs";
-import { createNationRoute, nationOf, placeholderTeam, seasonRecord, tournamentRuns } from "../src/routes/nations.mjs";
+import { createNationRoute, matchOf, nationOf, placeholderTeam, seasonRecord, tournamentRuns } from "../src/routes/nations.mjs";
 
 const FR = "t_fr", m = (over) => ({
   date: "2026-06-16", competition: "World Cup", edition: null, round: "1", season: "2025/2026", status: "finished",
@@ -245,8 +245,7 @@ test("the nations and a nation are served", { skip }, async () => {
 // edition `nations-results:internationals:<season>`, International Results) comes with its tournament as its
 // competition and no round (the file has no stage). Another edition's match is served as before. The carousel's labels
 // of these matches are tested with the site (tests/nation-match-carousel.test.mjs): this package has no site module.
-test("a match of the season's other internationals is served under its tournament", async () => {
-  const route = await import("../src/routes/nations.mjs");
+test("a match of the season's other internationals is served under its tournament", () => {
   const row = (over) => ({
     match_id: "m_x", match_date: "2024-09-07", season: "2024/2025", competition: "Matchs internationaux 2024/2025",
     edition: "nations-results:internationals:2024/2025", round: "Friendly", status: "finished", collected: false,
@@ -258,14 +257,14 @@ test("a match of the season's other internationals is served under its tournamen
       edition: "nations-results:internationals:2025/2026", round: "FIFA World Cup qualification" }),
     row({ match_date: "2025-06-09", round: "Friendly" }),
     row({ match_date: "2024-09-07", round: "UEFA Nations League" }),
-  ].map(route.matchOf);
+  ].map(matchOf);
   assert.deepEqual(served.map((s) => [s.competition, s.round, s.edition]), [
     ["FIFA World Cup qualification", null, "nations-results:internationals:2025/2026"],
     ["Friendly", null, "nations-results:internationals:2024/2025"],
     ["UEFA Nations League", null, "nations-results:internationals:2024/2025"],
   ]);
   // Another edition's match: its competition and round as stored.
-  const league = route.matchOf(row({ competition: "nations-league", edition: "openligadb:nations-league:2026/2027", round: "Groupe 3" }));
+  const league = matchOf(row({ competition: "nations-league", edition: "openligadb:nations-league:2026/2027", round: "Groupe 3" }));
   assert.deepEqual([league.competition, league.round], ["nations-league", "Groupe 3"]);
 });
 

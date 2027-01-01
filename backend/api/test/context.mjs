@@ -157,3 +157,9 @@ export async function get(path, headers = {}) {
   if (response.status === 200 && VERSIONED.test(response.headers.get("etag") || "") && !conditional) await revalidated(path, headers, response);
   return { response, body: text ? JSON.parse(text) : null };
 }
+
+// The cups by their Agonetic id, found through the index (as the site does).
+export async function cupId(key, format) {
+  const { cups } = (await get("/api/cups/index")).body;
+  return cups.find((c) => c.key === key && c.format === format)?.id;
+}

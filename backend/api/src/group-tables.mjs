@@ -296,7 +296,7 @@ export function groupTables(league, season, matches, ids) {
     // knockout rounds that follow may contain exactly the same home/away pairing.
     if (ids?.size !== 32) return null;
     const inside = played.filter((m) => ids.has(m.home.id) && ids.has(m.away.id) && !m.playoff &&
-      (!m.round || /^[1-6]$/.test(m.round))).slice(0, 96), clubs = clubsOf(inside);
+      (!m.round || /^(?:group stage(?:\s*-\s*|\s+))?[1-6]$/i.test(m.round))).slice(0, 96), clubs = clubsOf(inside);
     if (inside.length !== 96 || inside.some((m, n) => n > 0 && Date.parse(m.day) - Date.parse(inside[n-1].day) > 28 * 86400000)) return null;
     const groups = LETTERS[edition].split(" ").map((seed) => groupOf(seed, 4, inside)), phases = groups.map((group) => group.size === 4 && roundRobin(inside.filter((m) => group.has(m.home.id) && group.has(m.away.id)), 2, 4));
     if (phases.some((phase) => phase?.length !== 12) || new Set(groups.flatMap((group) => [...group])).size !== 32) return null;

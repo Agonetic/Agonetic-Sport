@@ -150,13 +150,12 @@ test("the closest styles across every league, ten at most, the closest first", {
   assert.equal(data.compared, 28);
   // 9111 has 9101's style in a league 100 above: 100 − 7.5. Z's twin pays 22.5 (77.5, after
   // 9118's 77.5 on the key); the ties of .5 round up.
+  // Never the club itself, a women's club, a club of a league under ten, the cup's or the Europe
+  // pool's twin, a league without a level.
   assert.deepEqual(
     data.similar.map((c) => [c.id, c.similarity]),
     [["t_9a9102", 96], ["t_9a9111", 93], ["t_9a9114", 92], ["t_9a9103", 90], ["t_9a9104", 86], ["t_9a9105", 82], ["t_9a9116", 82], ["t_9a9117", 80], ["t_9a9106", 78], ["t_9a9118", 78]],
   );
-  // Never the club itself, a women's club, a club of a league under ten, the cup's or the Europe
-  // pool's twin, a league without a level.
-  for (const id of ["t_9a9101", "t_9a9121", "t_9a9131", "t_9a9113", "t_9a9151"]) assert.ok(!data.similar.some((c) => c.id === id), id);
 });
 
 test("each club with its league, place, record and closest axes", { skip }, async () => {

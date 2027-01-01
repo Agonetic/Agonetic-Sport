@@ -204,9 +204,21 @@ def _drop_stale_fixtures(out):
     # Require the same round, both sides and an unambiguous pair. Results win
     # regardless of which locator was already in the database.
     rounds = defaultdict(list)
+    missing = {}
     for key, row in out.items():
         if row["round"]:
             rounds[row["home"], row["away"], row["round"]].append(key)
+        else:
+            missing[row["home"], row["away"], date.fromisoformat(row["date"]).toordinal()] = row
+    if missing:
+        for row in out.values():
+            day = date.fromisoformat(row["date"]).toordinal()
+            for shift in (-1, 1):
+                other = missing.get((row["home"], row["away"], day + shift))
+                if other and other["status"] != row["status"]:
+                    final, fixture = (row, other) if row["status"] == "finished" else (other, row)
+                    raise SourceError("AMBIGUOUS_RESCHEDULE", f"{row['home']}–{row['away']}: fixture {fixture['date']}, "
+                                      f"result {final['date']} {final['home_score']}-{final['away_score']}, missing round")
     for group in rounds.values():
         if len(group) == 2:
             a, b = group
@@ -413,11 +425,14 @@ def _apart(conn, folder, season, edition, before, snap, attested, cup_key):
     clubs = same_match.Clubs(conn, {row[side] for row in snap.values() for side in ("home", "away")}, teams)
     rows, twice, names = _respelt(folder, season, snap, before, clubs, {k: m for k, m in lone.items() if m["home_team_name"] and m["away_team_name"]})
     before, held = opta_leagues.split(before)
-    theirs = opta_leagues.told(None, held, before, rows)
+    of_file = {k: clubs.of_file(row) for k, row in rows.items()}
+    # Once a duplicate has left the base, its key is free. The same-clubs
+    # fallback must still respect the other round listed in these files.
+    theirs = {k: target for k, target in opta_leagues.told(None, held, before, rows).items()
+              if target not in of_file or not same_match.different_rounds(of_file[k], of_file[target])}
     keys = {name: stored for stored, m in before.items() for provider, name, _ in m["keys"] if provider == "open_matchday"}
     others, beside = held | lone, {}
     # One match the source gave under two names: the one that says more stays, then the one the files still have, then the first.
-    of_file = {k: clubs.of_file(row) for k, row in rows.items()}
     views = {k: dict(clubs.of_base(m), round=m["round_id"]) for k, m in before.items()}
     for k, view in of_file.items():
         if keys.get(k) in views:
@@ -428,6 +443,8 @@ def _apart(conn, folder, season, edition, before, snap, attested, cup_key):
         if k in before and other in before and (views[k]["score"] is None or views[k]["score"] == views[other]["score"]) and first(other) < first(k):
             beside[k] = (before.pop(k), other)
     of_opta = {k: clubs.of_base(m) for k, m in others.items()}
+    for k, match in held.items():
+        of_opta[k]["round"] = match["round_id"]
     alone = {k: of_opta[k] for k in lone}
     theirs.update(same_match.find({k: view for k, view in of_file.items() if k not in theirs and k not in keys}, alone, set(theirs.values())))
     # The source's own match beside Opta's goes when it says nothing more.

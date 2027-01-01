@@ -316,9 +316,33 @@ class Reconciliation(Base):
         self.assert_final_replaces_fixture(("2026-12-14", "Nordsjaelland", "Aarhus", None, "4"),
                                            ("2026-12-15", "Nordsjælland", "Aarhus", (1, 2), "4"))
 
+    def test_a_missing_round_cannot_discard_a_final_or_claim_the_fixture(self):
+        planned = ("2026-12-14", "Nordsjaelland", "Aarhus", None, "4")
+        self.read([*FIRST, planned])
+        self.seal()
+        owner = self.stored(*planned)
+        for old, new in (("4", None), (None, "4"), (None, None)):
+            with self.subTest(old=old, new=new):
+                final = ("2026-12-15", "Nordsjælland", "Aarhus", (1, 2), new)
+                games = [*FIRST, final, (*planned[:4], old)]
+                self.refused("AMBIGUOUS_RESCHEDULE", games)
+                self.assertEqual(self.stored(*planned), owner)
+        self.assertEqual(self.shown(), sorted([*FIRST, planned]))
+
     def test_distinct_rounds_are_not_duplicate_scores(self):
         games = [*FIRST, ("2026-12-14", "Bala", "Cefn", (1, 1), "2"),
                  ("2026-12-15", "Bala", "Cefn", (1, 1), "3")]
+        self.assertEqual(self.read(games), [])
+        self.assertEqual(self.shown(), sorted(games))
+        self.again(games)
+
+    def test_a_shared_opta_match_keeps_its_round_when_compared_with_another_target(self):
+        first = ("2026-12-14", "Bala", "Cefn", (1, 1), "2")
+        second = ("2026-12-15", "Bala", "Cefn", (1, 1), "3")
+        games = [*FIRST, first, second]
+        self.read(games)
+        self.link(second)
+        self.beside(first, "Bala", "Cefn Druids", (1, 1))
         self.assertEqual(self.read(games), [])
         self.assertEqual(self.shown(), sorted(games))
         self.again(games)

@@ -116,11 +116,15 @@ def _same(one, other):
     return (one[1] is not None and one[1] == other[1]) or _any(lambda a, b: a == b or bool(_core(a)) and _core(a) == _core(b), one, other)
 
 
-def _rank(one, other, strangers):
-    """How surely two matches a day apart at most are one: 0 the surest, 4 by names merely alike, None two matches."""
+def different_rounds(one, other):
     # Within one version, different days and rounds can mean a replay. The
     # same fixture on the same day can be listed with two round numbers.
-    if one["day"] != other["day"] and one.get("round") and other.get("round") and one["round"] != other["round"]:
+    return one["day"] != other["day"] and one.get("round") and other.get("round") and one["round"] != other["round"]
+
+
+def _rank(one, other, strangers):
+    """How surely two matches a day apart at most are one: 0 the surest, 4 by names merely alike, None two matches."""
+    if different_rounds(one, other):
         return None
     pairs = list(zip(one["clubs"], other["clubs"]))
     same = [_same(*pair) for pair in pairs]

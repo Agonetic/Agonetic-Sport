@@ -195,6 +195,35 @@ class Copy(CopyBase):
         self.assertEqual(self.read(), [])
         self.assertEqual(sorted(self.held(self.opta)), sorted(g[:3] for g in CALENDAR))
 
+    def test_too_few_agreeing_scores_do_not_admit_a_duplicate_schedule(self):
+        games = [(str(date(2026, 8, 1) + timedelta(days=7 * i)), "Ludo", rival, (i, 1))
+                 for i, rival in enumerate(CLUBS[:5])]
+        self.read(games)
+        copy, league = self.copy_id(), self.edition()
+        ludo = self.one("INSERT INTO core.teams(name) VALUES ('PFK Ludogorets') RETURNING id")
+        for rival in CLUBS[2:5]:
+            self.match(league, "2026-11-01", self.club(rival), self.club("Arda"), None, f"fixture-{rival}")
+
+        def result(i):
+            day, _, rival, score = games[i]
+            self.match(league, day, ludo, self.club(rival), score, f"opta-{i}")
+
+        def settle():
+            report = []
+            with self.db.transaction():
+                moved = opta_leagues.settle(self.db, CODE, copy, league, self.NOW.date(), report)
+            return moved, [code for code, _ in report]
+
+        result(0)
+        result(1)
+        before = self.state()
+        self.assertEqual(settle(), (0, ["COPY_CLUB_UNKNOWN"]))
+        self.assertEqual(self.state(), before)
+        result(2)
+        self.assertEqual(settle(), (2, []))
+        self.assertEqual(self.one("SELECT count(*) FROM core.matches WHERE competition_season_id=%s AND home_team_id=%s", league, ludo), 5)
+        self.assertEqual(settle(), (0, []))
+
     def test_b2_two_copies_that_share_no_club_are_not_added(self):
         """Bosnia on 24 December: the league whole, and the copy whole, every club under another identity."""
         self.read()

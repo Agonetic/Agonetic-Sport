@@ -99,11 +99,15 @@ class PureTest(unittest.TestCase):
     def test_a_shared_city_requires_more_than_a_partial_alias(self):
         clubs = {1: {"Paris Saint-Germain", "Paris"}, 2: {"Paris Football Club", "PFC"}}
         self.assertEqual(odds.designated({"Paris"}, clubs), {"Paris": 1})
-        self.assertEqual(odds.designated({"Paris FC"}, clubs), {})
+        for spelling in ("Paris FC", "Paris F.C.", "Paris f.c", "F.C. Paris", "Paris A.F.C.", "Paris F. C.", "Paris F.C. B", "F . C . Paris"):
+            with self.subTest(spelling=spelling):
+                self.assertEqual(odds.designated({spelling}, clubs), {})
+        self.assertEqual(odds.designated({"P.F.C."}, clubs), {"P.F.C.": 2})
         self.assertEqual(odds.designated({"Lens FC"}, {1: {"Lens"}, 2: {"Lens U19"}}), {"Lens FC": 1})
         self.assertEqual(odds.designated({"Paris FC", "PFC"}, clubs), {"PFC": 2})
         clubs[2].add("Paris FC")
         self.assertEqual(odds.designated({"Paris Saint-Germain", "Paris FC"}, clubs), {"Paris Saint-Germain": 1, "Paris FC": 2})
+        self.assertEqual(odds.designated({"Paris F.C."}, clubs), {"Paris F.C.": 2})
 
     def test_the_bookmakers_a_page_may_show(self):
         [sent] = [event("e1", "Troyes", "Le Havre", "2026-11-20T19:45:00Z",
@@ -423,6 +427,13 @@ class SnapshotTest(OddsFixture, unittest.TestCase):
         self.assertFalse(self.db.execute("SELECT match_key FROM api.match_odds").fetchall())
         self.assertFalse(self.db.execute("SELECT match_id FROM core.market_odds").fetchall())
 
+    def test_an_empty_competing_event_also_blocks_a_private_reading(self):
+        body = [self.quote(), {**self.quote(), "id": "b", "bookmakers": []}]
+        for hour, shown in enumerate(("true", "false")):
+            with self.subTest(shown=shown), patch.dict(os.environ, {"V2_ODDS_SHOWN": shown}):
+                self.assertEqual(self.read(body, NOW + timedelta(hours=hour)), "ok")
+                self.assertEqual((self.visible(), self.model()), ([], []))
+
     def test_a_city_alone_cannot_reassign_odds_to_a_different_club(self):
         x = self.db.execute
         x("UPDATE core.teams SET name='Manchester City' WHERE id=1")
@@ -436,14 +447,26 @@ class SnapshotTest(OddsFixture, unittest.TestCase):
         self.read([self.quote(home="Troyes Athletic")])
         self.assertEqual((self.visible(), self.model()), ([], []))
 
-    def test_a_shared_city_alias_cannot_put_a_price_on_another_clubs_match(self):
+    def paris_clubs(self):
         x = self.db.execute
         x("UPDATE core.teams SET name='Paris Saint-Germain', short_name='Paris' WHERE id=1")
         x("INSERT INTO core.teams(id, name, short_name, country_code) VALUES (19, 'Paris Football Club', 'PFC', 'FRA')")
         x("INSERT INTO core.team_seasons(team_id, competition_season_id) VALUES (19, 30)")
+
+    def test_a_shared_city_alias_cannot_put_a_price_on_another_clubs_match(self):
+        self.paris_clubs()
         self.assertEqual(self.read([self.quote(home="Paris FC")]), "ok")
         self.assertEqual((self.visible(), self.model()), ([], []))
+        self.assertEqual(self.read([self.quote(home="Paris F.C.")], NOW + timedelta(minutes=30)), "ok")
+        self.assertEqual((self.visible(), self.model()), ([], []))
         self.assertEqual(self.read([self.quote(home="Paris Saint-Germain")], NOW + timedelta(hours=1)), "ok")
+        self.assertEqual((self.visible(), self.model()), ([("betclic_fr", 2, 2)], [(2, 1)]))
+
+    def test_a_shared_city_alias_cannot_withdraw_another_clubs_price(self):
+        self.paris_clubs()
+        self.assertEqual(self.read([self.quote(home="Paris Saint-Germain")]), "ok")
+        missing = {**self.quote(home="Paris F.C."), "bookmakers": []}
+        self.assertEqual(self.read([missing], NOW + timedelta(hours=1)), "ok")
         self.assertEqual((self.visible(), self.model()), ([("betclic_fr", 2, 2)], [(2, 1)]))
 
     def test_only_unambiguous_pre_match_prices_contribute_to_either_reading(self):

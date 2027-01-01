@@ -90,6 +90,12 @@ function unusable(r) {
   return r.json === undefined ? "not JSON" : null;
 }
 
+function leaders(data) {
+  const boards = isObject(data.leaders) ? data.leaders : {};
+  return [boards.goals, boards.assists].flatMap((rows) => (Array.isArray(rows) ? rows : []))
+    .filter((row) => isObject(row) && PLAYER.test(row.playerId ?? "") && TEAM.test(row.teamId ?? ""));
+}
+
 async function main() {
   const options = parseArguments(process.argv.slice(2));
   if (!options) {
@@ -143,9 +149,7 @@ async function main() {
           week: { match: star.matchId, date: typeof star.date === "string" ? star.date : null } };
         break;
       }
-      const boards = isObject(data.leaders) ? data.leaders : {};
-      const top = [boards.goals, boards.assists].flatMap((rows) => (Array.isArray(rows) ? rows : []))
-        .find((row) => isObject(row) && PLAYER.test(row.playerId ?? "") && TEAM.test(row.teamId ?? ""));
+      const [top] = leaders(data);
       if (top) {
         pick = { season: s, source: `the top of the leaders of ${s} and his club`, team: top.teamId, player: top.playerId };
         break;
@@ -162,12 +166,16 @@ async function main() {
     ["player", { personalPlayers: pick.player }],
     ["both", { personalTeams: pick.team, personalPlayers: pick.player }],
   ];
+  // A visitor's list (GH220.4): the pick, then the home's leaders (goals, then assists) and their clubs, each once.
+  const rows = [{ playerId: pick.player, teamId: pick.team }, ...leaders(picked)];
+  const list = { players: [...new Set(rows.map((row) => row.playerId))].slice(0, MANY.players), clubs: [...new Set(rows.map((row) => row.teamId))].slice(0, MANY.clubs) };
+  if (list.players.length >= 2) cases.push(["many", { personalTeams: list.clubs.join(","), personalPlayers: list.players.join(",") }]);
   let failed = 0;
   // Whether the base knows a club of the player of the week: the answer for him alone tells, the answer for both reuses it.
   const context = { clubKnown: false };
   for (const [name, followed] of cases) {
     const r = await read(`/api/read/home-favourites?${scope}&${new URLSearchParams(followed)}`);
-    const { problems, checked, data, knows } = judge(r, followed, pick, context);
+    const { problems, checked, data, knows } = name === "many" ? judgeMany(r, list) : judge(r, followed, pick, context);
     if (name === "player") context.clubKnown = Boolean(knows);
     const db = budget(r, problems);
     const sizes = data ? ` favourites=${data.favourites.length} upcoming=${data.upcoming.length} yourPlayers=${data.yourPlayers.length}` : "";
@@ -176,32 +184,20 @@ async function main() {
     if (problems.length) failed++;
   }
 
-  // A visitor's list (GH220.4): the pick, then the home's leaders (goals, then assists) and their clubs, each once.
-  const boards = isObject(picked.leaders) ? picked.leaders : {};
-  const rows = [{ playerId: pick.player, teamId: pick.team }, ...[boards.goals, boards.assists].flatMap((r) => (Array.isArray(r) ? r : []))]
-    .filter((row) => isObject(row) && PLAYER.test(row.playerId ?? "") && TEAM.test(row.teamId ?? ""));
-  const list = { players: [...new Set(rows.map((row) => row.playerId))].slice(0, MANY.players), clubs: [...new Set(rows.map((row) => row.teamId))].slice(0, MANY.clubs) };
   if (list.players.length < 2) say("favourites many not checked (the home names no other player)");
-  else {
-    const followed = { personalTeams: list.clubs.join(","), personalPlayers: list.players.join(",") };
-    const r = await read(`/api/read/home-favourites?${scope}&${new URLSearchParams(followed)}`);
-    const { problems, checked, data } = judgeMany(r, list);
-    const db = budget(r, problems);
-    const sizes = data ? ` favourites=${data.favourites.length} upcoming=${data.upcoming.length} yourPlayers=${data.yourPlayers.length}` : "";
-    const outcome = problems.length ? ` FAILED: ${problems.join(", ")}` : ` checked: ${checked.join(", ")}`;
-    say(`favourites many ${r.network ? "network" : r.status} ${r.ms ?? "-"} ms db ${db ?? "?"} ms${sizes}${outcome}`);
-    if (problems.length) failed++;
-  }
   return failed ? 1 : 0;
 }
 
-// The base's time the answer gives (Server-Timing db;dur), rounded, or null; past the budget, a problem.
+// Compare the reported time before rounding passing reads for display.
 function budget(r, problems) {
   const raw = /db;dur=([\d.]+)/.exec(r.headers?.get("server-timing") || "")?.[1];
   if (!raw) return null;
-  const db = Math.round(Number(raw));
-  if (db > DB_BUDGET_MS) problems.push(`db ${db} ms over ${DB_BUDGET_MS} ms`);
-  return db;
+  const db = Number(raw);
+  if (db > DB_BUDGET_MS) {
+    problems.push(`db ${db} ms over ${DB_BUDGET_MS} ms`);
+    return db;
+  }
+  return Math.round(db);
 }
 
 // The answer's form (200 JSON, private, its three lists, the publication's generation): the problems and its data.

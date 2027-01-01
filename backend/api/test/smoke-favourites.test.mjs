@@ -74,7 +74,7 @@ after(() => Promise.all(servers.map((s) => new Promise((done) => s.close(done)))
 // A local origin: the real handler, but for what `change(url, real)` answers itself (`real()` is the handler's answer,
 // for a change to edit). `seen` keeps every URL asked.
 async function origin(change = () => null) {
-  const handle = createHandler({ read: context.reader.read, clock: () => context.now });
+  const handle = context.reader && createHandler({ read: context.reader.read, clock: () => context.now });
   const seen = [];
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://local");
@@ -343,6 +343,28 @@ test("GH220-r an empty base confirmed by /api/health: the only skip; seasons wit
   assert.doesNotMatch(r.out, /skipped/);
   assert.deepEqual(asked(none.seen), []);
   assert.equal(badUrl.code, 2);
+});
+
+test("GH220-z the first tenth of a millisecond over budget fails, even on the fourth read", async () => {
+  const first = { playerId: "p_aaaaa1", teamId: "t_aaaaa1" };
+  const second = { playerId: "p_aaaaa2", teamId: "t_aaaaa2" };
+  const leaders = { goals: [null, { playerId: "invalid" }, first], assists: [first, second] };
+  const favourites = [first, second].map(({ playerId, teamId }) => ({ teamId, strength: 1, reason: "club", players: [playerId] }));
+  for (const [ms, expected] of [[3000, 0], [3000.1, 1]]) {
+    const url = await origin((u) => {
+      if (u.pathname === "/api/dashboard/manifest") return json(200, { seasons: [{ id: "2025" }], defaultSeason: "2025" });
+      if (u.pathname === "/api/read/home") return json(200, { data: { leaders } });
+      if (u.pathname !== "/api/read/home-favourites") return json(404, {});
+      const headers = { ...PRIVATE };
+      if (u.searchParams.get("personalPlayers") === "p_aaaaa1,p_aaaaa2") headers["server-timing"] = `total;dur=3050, db;dur=${ms}`;
+      return json(200, { data: { favourites, yourPlayers: [], upcoming: [] }, meta: { generation: "1" } }, headers);
+    });
+    const { code, out } = await probe(url);
+    assert.equal(code, expected, out);
+    assert.match(out, /favourites club 200 \d+ ms db \? ms .* checked:/);
+    if (expected) assert.match(out, /favourites many 200 .* FAILED: db 3000\.1 ms over 3000 ms/);
+    else assert.match(out, /favourites many 200 \d+ ms db 3000 ms .* checked: 2 clubs .* 2 players named/);
+  }
 });
 
 test("GH220-z GH220-ab a read over the budget of the base's time; the fourth answer missing a club or a player", { skip }, async () => {

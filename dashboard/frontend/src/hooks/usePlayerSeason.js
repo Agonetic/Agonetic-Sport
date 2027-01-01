@@ -27,10 +27,30 @@ export function usePlayerSeason(manifest, { id, season, known, read }) {
       Date.now(),
       Boolean(cachedResource(later[0])?.appearances?.length),
     );
-  const next = useResource(...later, doubt);
+  // An internal link may have neither the server's decision nor the next season
+  // cached. Check the same route index the player page already prefetches.
+  const checkRoutes =
+    asks &&
+    Boolean(current.value) &&
+    !doubt &&
+    Boolean(manifest.seasons?.some((entry) => entry.id === ahead));
+  const index = useResource(
+    later[0] + ":routes",
+    async ({ signal }) => {
+      const { playerRoutes } = await import("../services/scouting-history.js");
+      return playerRoutes(manifest, { players: [id] }, fetch, { signal });
+    },
+    checkRoutes,
+  );
+  const compare =
+    doubt ||
+    (checkRoutes && Boolean(index.value?.routes?.[id]?.[ahead]?.length));
+  const next = useResource(...later, compare);
   if (!finds) return undefined;
   if (known) return known;
-  if (current.error || (current.value && !doubt) || next.error) return site;
+  if (current.error || (compare && next.error)) return site;
+  if (checkRoutes && index.loading) return null;
+  if (current.value && !compare) return site;
   if (!current.value || !next.value) return null;
   return playsAhead(manifest, current.value.appearances, next.value.appearances)
     ? ahead

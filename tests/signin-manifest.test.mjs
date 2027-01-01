@@ -55,6 +55,12 @@ async function visit(t, accounts = true) {
     return null;
   }
   const page = await mount(t);
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, get: () => window.location });
+  t.after(() => {
+    if (saved) Object.defineProperty(globalThis, "location", saved);
+    else delete globalThis.location;
+  });
   document.cookie = "";
   return {
     calls,

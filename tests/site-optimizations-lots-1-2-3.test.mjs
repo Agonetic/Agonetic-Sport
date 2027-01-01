@@ -35,6 +35,30 @@ test("OPT-1D: safe-card-image allowlists origins and blocks SSRF", async () => {
 
 /* ----------------------------------------------------------- Lot 3: OPT-3A */
 
+test("the server seeds the level ranking only when the award race is absent", async (t) => {
+  const { prepareDirectoryBootstrap } = await import("../dashboard/frontend/src/server/directory-bootstrap.js");
+  let season, status, levelReads;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.includes("/manifest")) return Response.json({ defaultSeason: season });
+    if (url.includes("/award?")) return new Response(null, { status });
+    if (url.includes("/breakouts?")) return Response.json({ rows: [{ percentile: 92 }] });
+    levelReads++;
+    return Response.json({ rows: [{ playerId: "p_222222" }] });
+  });
+  // The speculative read for the current season and the ordinary read for a different default.
+  for (season of ["2026/2027", "2025/2026"]) {
+    for (status of [503, 429, 404]) {
+      levelReads = 0;
+      const page = await prepareDirectoryBootstrap("classement-joueurs", undefined, Date.UTC(2026, 11, 5));
+      const rows = page.resources[`power-ranking:players:${season}`];
+      assert.equal(levelReads, status === 404 ? 1 : 0);
+      if (status === 404) assert.equal(rows[0].rankingSource, "level");
+      else assert.equal(rows, undefined);
+      assert.equal(page.resources[`power-ranking:breakouts:${season}`][0].score, 92);
+    }
+  }
+});
+
 test("OPT-3A: directory-bootstrap & directory-route provide SSR+ISR hydration for the 6 strategic directory pages", async () => {
   const { prepareDirectoryBootstrap } = await import(
     "../dashboard/frontend/src/server/directory-bootstrap.js"

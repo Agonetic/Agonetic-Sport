@@ -255,7 +255,6 @@ class RolesTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM ops.schema_migrations").fetchone()[0], len(list((ROOT / "sql").glob("*.sql"))) - 2)
 
     def test_migration_task_sets_login_work_mem(self):
-        from urllib.parse import urlsplit, urlunsplit
         from vega import migrate
 
         had_calc = bool(self.db.execute("SELECT 1 FROM pg_roles WHERE rolname = 'vega_v2_calc'").fetchone())
@@ -279,9 +278,7 @@ class RolesTest(unittest.TestCase):
             for login in ("vega_v2_collect", "vega_v2_calc", "vega_v2_read"):
                 self.assertIn("jit=off", configs[login] or [])
                 self.assertIn("max_parallel_workers_per_gather=0", configs[login] or [])
-            target = urlsplit(DSN)
-            read_dsn = urlunsplit(target._replace(netloc=f"vega_v2_read:pw-read-1@{target.hostname}:{target.port}"))
-            with psycopg.connect(read_dsn, autocommit=True) as read_conn:
+            with psycopg.connect(DSN, user="vega_v2_read", password="pw-read-1", autocommit=True) as read_conn:
                 self.assertEqual(read_conn.execute("SHOW work_mem").fetchone()[0], "4MB")
                 self.assertEqual(read_conn.execute("SHOW jit").fetchone()[0], "off")
                 self.assertEqual(read_conn.execute("SHOW max_parallel_workers_per_gather").fetchone()[0], "0")

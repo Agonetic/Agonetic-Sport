@@ -31,7 +31,7 @@ SHORT, HOST = machine_host()
 
 class MaintenanceEntriesTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="vega-deploy-state-"))
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="vega-deploy-state-")))
         self.bin = deploy_fakes.install(self.tmp / "bin")
         self.world = self.tmp / "state.json"
         self.locks = self.tmp / "locks"  # this machine's lock directory (deploy.sh's DEPLOY_LOCK_DIR)
@@ -171,9 +171,9 @@ class MaintenanceEntriesTest(unittest.TestCase):
         for path, expected in (("backend/README.md", "none"), ("backend/tools/evaluate_unified_models.py", "none"),
                                ("backend/tools/unknown.py", "all"), ("backend/unknown.md", "all")):
             with self.subTest(path=path):
-                before = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
-                after = commit(path, "# offline\n")
-                self.assertEqual(decided(before, after)[0], expected)
+                before = base
+                base = commit(path, "# offline\n")
+                self.assertEqual(decided(before, base)[0], expected)
         # An image dependency outranks any exact exemption.
         before = commit("backend/Dockerfile.dockerignore", "*\n!backend/vega/**\n!backend/tools/**\n")
         after = commit("backend/tools/evaluate_unified_models.py", "# copied\n")
@@ -288,7 +288,7 @@ class MachineIdentityTest(unittest.TestCase):
     def run_lock(self, machine_id=None, platform_uuid=None):
         """`run_lock.py host` with its sources replaced: `machine_id`, the file's content (None: no file); `platform_uuid`,
         what ioreg says (None: no ioreg)."""
-        tmp = Path(tempfile.mkdtemp(prefix="vega-machine-"))
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="vega-machine-")))
         sources = [str(tmp / "machine-id"), str(tmp / "ioreg")]
         if machine_id is not None:
             (tmp / "machine-id").write_text(machine_id)
@@ -300,13 +300,19 @@ class MachineIdentityTest(unittest.TestCase):
                 "sys.exit(run_lock.main(['host']))")
         return subprocess.run([sys.executable, "-c", code, str(ROOT / "infra/aws"), *sources], capture_output=True, text=True, timeout=60)
 
+    def assert_no_host(self, done):
+        self.assertEqual(done.returncode, 3, (done.stdout, done.stderr))
+        self.assertEqual(done.stdout, "", "no name: the short name alone would be any machine of that name")
+        self.assertIn("no identity of its own", done.stderr)
+
     def test_GH157_af_a_machine_is_its_name_and_its_identity(self):
         done = subprocess.run([sys.executable, str(ROOT / "infra/aws/run_lock.py"), "host"], capture_output=True, text=True, timeout=60)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(done.stdout.strip(), HOST)
         if HOST == SHORT:
-            self.skipTest("this machine has no identity of its own")
-        self.assertRegex(HOST, rf"^{SHORT}-[0-9a-f]{{10}}$")
+            self.assert_no_host(done)
+        else:
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout.strip(), HOST)
+            self.assertRegex(HOST, rf"^{SHORT}-[0-9a-f]{{10}}$")
         for given, ident in ((dict(machine_id="0123456789abcdef0123456789abcdef\n"), "0123456789abcdef0123456789abcdef"),
                              (dict(platform_uuid="12345678-9ABC-DEF0-1234-56789ABCDEF0"), "12345678-9ABC-DEF0-1234-56789ABCDEF0")):
             with self.subTest(**given):
@@ -320,9 +326,7 @@ class MachineIdentityTest(unittest.TestCase):
                       dict(platform_uuid=""), dict(machine_id="uninitialized\n", platform_uuid="12345678-9ABC-DEF0-1234-56789ABCDEF0")):
             with self.subTest(**given):
                 done = self.run_lock(**given)
-                self.assertEqual(done.returncode, 3, (done.stdout, done.stderr))
-                self.assertEqual(done.stdout, "", "no name: the short name alone would be any machine of that name")
-                self.assertIn("no identity of its own", done.stderr)
+                self.assert_no_host(done)
 
     def test_GH348_R6_stopping_task_turning_missing_fails_closed(self):
         """R5 P2-3: a task first seen in list-tasks STOPPED with lastStatus=STOPPING must NEVER be masked by --aged-out if it turns MISSING."""

@@ -8,6 +8,8 @@ import { tree } from "./support/render-tree.mjs";
 import * as brandMark from "../dashboard/frontend/src/brand-mark.js";
 import * as format from "../dashboard/frontend/src/services/format.js";
 import { prepareEntityBootstrap } from "../dashboard/frontend/src/server/entity-bootstrap.js";
+import { loadReport } from "../dashboard/frontend/src/server/report-data.js";
+import { clubPowerKey } from "../dashboard/frontend/src/services/club-resources.js";
 import { entityJsonLd, entityMetadata } from "../dashboard/frontend/src/server/seo.js";
 
 const NOW = Date.parse("2026-12-30T12:00:00Z");
@@ -88,6 +90,58 @@ const { ogCard } = await compile("server/og-cards.jsx", {
   "../services/format.js": format,
 });
 const card = (ready, lang = "fr") => text(ogCard("club", ready, {}, lang)).replace(/\s+/g, " ");
+
+test("a former club key uses the current club's matches, rank and deductions at the old address", async () => {
+  const id = "t_old52a";
+  const open = async (actor) => {
+    const read = async (path) => {
+      if (path === "/api/dashboard/manifest") return MANIFEST;
+      if (path.startsWith("/api/read/club?")) {
+        const page = clubRead();
+        page.data.meta = { actor };
+        return page;
+      }
+      if (path.startsWith("/api/rankings/power?")) return { rows: [{ teamId: CLUB, rank: 9, elo: 1700 }] };
+      if (path.startsWith("/api/standings?")) return table(1);
+      return null;
+    };
+    return prepareEntityBootstrap("club", new URLSearchParams({ id }), read, NOW);
+  };
+  const page = await open({ kind: "club", id, resolvedId: CLUB });
+  assert.equal(page?.entityReady.id, id);
+  assert.deepEqual(page.entityReady.seo, (await made()).seo);
+  assert.equal(page.resources[clubPowerKey(SEASON, id)].rank, 9);
+  // Neither a common opponent nor another club's response is evidence for an alias.
+  assert.equal(await open({ kind: "club", id }), null);
+  assert.equal(await open({ kind: "club", id: "t_aaaaa2", resolvedId: CLUB }), null);
+});
+
+test("a domestic cup cannot displace a known league in the report, projection or page summary", async () => {
+  const cup = { ...CUP, country: "FRA", kind: "cup" };
+  for (const [count, country] of [[1, "FRA"], [3, "FRA"], [3, null]]) {
+    const league = { ...LEAGUE, kind: "league", country };
+    const matches = [
+      game(1, league, CLUB, "t_aaaaa2", 2, 0),
+      ...Array.from({ length: count }, (_, n) => game(n + 2, cup, CLUB, "t_aaaaa3", 1, 0)),
+    ];
+    const read = clubRead(league, matches);
+    read.data.competitions = [cup, league];
+    const asked = [];
+    const report = await loadReport(CLUB, {
+      season: "2025/2026",
+      get: async (path, query) => {
+        if (path === "/api/dashboard/manifest") return MANIFEST;
+        if (path === "/api/teams/" + CLUB) return { data: { id: CLUB } };
+        if (path === "/api/read/club") return read;
+        if (path === "/api/forecasts/season") asked.push(query.competition);
+        return null;
+      },
+    });
+    assert.deepEqual([report.club.league, asked, report.record.matches], [league.name, [league.id], matches.length]);
+    const { seo } = await made({ read });
+    assert.deepEqual([seo.league, seo.played], [league.name, 1]);
+  }
+});
 
 test("a club's text and image count its league alone, less the points it was docked", async () => {
   const { ready, seo, asked } = await made();

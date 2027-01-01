@@ -185,11 +185,11 @@ class ReportedShotNames(OptaFilesCase):
 
     def load(self, rows, **kwargs):
         from vega.panna.sync import run_sync
-        self.run += 1
+        self.run_number += 1
         path = self.file(rows, **kwargs)
         asset = dict(release_tag="opta-latest", name=path.name, path=str(path), size=path.stat().st_size,
-                     sha256=None, updated_at=f"2026-11-{self.run:02d}T00:00:00Z")
-        result = run_sync(self.db, assets=[asset], scratch_dir=self.dir / f"load-{self.run}", recent_days=0)
+                     sha256=None, updated_at=f"2026-11-{self.run_number:02d}T00:00:00Z")
+        result = run_sync(self.db, assets=[asset], scratch_dir=self.dir / f"load-{self.run_number}", recent_days=0)
         self.assertEqual((result["status"], result["errors"]), ("ok", 0), result)
 
     def labels(self, mid):

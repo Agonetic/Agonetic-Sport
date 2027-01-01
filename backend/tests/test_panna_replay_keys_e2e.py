@@ -252,7 +252,7 @@ class ReplayKeys(OptaFilesCase):
         shots[2] = (*shots[2][:5], "h4", *shots[2][6:])
         self.sync(shots=shots)
         # A database rollback does not undo a previous subtest's Parquet edit.
-        self.files = self.dir / f"run{self.run}"
+        self.files = self.dir / f"run{self.run_number}"
         for i, (_, key, minute, second, side, actor, kind, *_) in enumerate(shots, 1):
             held = key in withheld
             self.db.execute("""INSERT INTO core.match_actions(season_id, match_id, ordinal,

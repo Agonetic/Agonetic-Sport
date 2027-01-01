@@ -551,6 +551,7 @@ function OverviewContent({
   } = model;
   if (
     !results.length &&
+    !internationals.length &&
     !featured &&
     !potw &&
     !tables.length &&

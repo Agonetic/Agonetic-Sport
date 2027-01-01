@@ -146,19 +146,25 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
             self.conn.execute("INSERT INTO core.seasons(id, label) VALUES (2026, '2026/2027') ON CONFLICT DO NOTHING")
             self.conn.execute("SELECT core.ensure_season_partitions(2026)")
 
+    def _edition(self, competition_id):
+        return self.conn.execute(
+            "INSERT INTO core.competition_seasons(competition_id, season_id, native_label, is_current) VALUES (%s, 2026, '2026/2027', true) RETURNING id",
+            (competition_id,),
+        ).fetchone()[0]
+
+    def _la_liga(self):
+        cid = self.conn.execute(
+            "INSERT INTO core.competitions(name, country_code, kind, tier) VALUES ('La Liga', 'ESP', 'league', 1) RETURNING id"
+        ).fetchone()[0]
+        self.conn.execute(
+            "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('competition', 'opta', 'La_Liga', %s, true)",
+            (cid,),
+        )
+        return self._edition(cid)
+
     def _seed_match_and_players(self):
         with self.conn.transaction():
-            cid = self.conn.execute(
-                "INSERT INTO core.competitions(name, country_code, kind, tier) VALUES ('La Liga', 'ESP', 'league', 1) RETURNING id"
-            ).fetchone()[0]
-            self.conn.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('competition', 'opta', 'La_Liga', %s, true)",
-                (cid,),
-            )
-            csid = self.conn.execute(
-                "INSERT INTO core.competition_seasons(competition_id, season_id, native_label, is_current) VALUES (%s, 2026, '2026/2027', true) RETURNING id",
-                (cid,),
-            ).fetchone()[0]
+            csid = self._la_liga()
             t_home = self.conn.execute("INSERT INTO core.teams(name, country_code) VALUES ('FC Barcelona', 'ESP') RETURNING id").fetchone()[0]
             t_away = self.conn.execute("INSERT INTO core.teams(name, country_code) VALUES ('Atletico Madrid', 'ESP') RETURNING id").fetchone()[0]
             self.conn.execute(
@@ -276,6 +282,55 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
         self.assertEqual((preview["candidate_matches"], changed["updated_matches"]), (1, 1))
         self.assertEqual(self.conn.execute("SELECT id FROM core.matches WHERE round_id IS NOT NULL").fetchall(), [(target,)])
         self.assertEqual(repair_uefa_qualifying_rounds(self.conn, apply=True)["updated_matches"], 0)
+
+    def test_summer_calendar_accepts_either_current_competition_key_once(self):
+        from vega.panna.repair_outfield_and_uefa import repair_uefa_qualifying_rounds
+
+        target, _ = self._qualifying_candidates()
+        with self.conn.transaction():
+            self.conn.execute("""UPDATE core.provider_ids SET provider_key='UCL'
+                                 WHERE entity_type='competition' AND provider='opta' AND provider_key='La_Liga'""")
+
+        def preview():
+            report = repair_uefa_qualifying_rounds(self.conn)
+            return [(row["league_id"], row["candidate_matches"]) for row in report["editions"]]
+
+        self.assertEqual(preview(), [("l_0bfbkO", 1)])
+        with self.conn.transaction():
+            self.conn.execute("UPDATE core.provider_ids SET is_current=false WHERE entity_type='competition'")
+        self.assertEqual(preview(), [])
+        with self.conn.transaction():
+            self.conn.execute("UPDATE core.provider_ids SET is_current=true WHERE entity_type='competition' AND provider='opta'")
+        self.assertEqual(preview(), [("UCL", 1)])
+        for key in ("UEL", "Conference_League"):
+            with self.conn.transaction():
+                self.conn.execute("""UPDATE core.provider_ids SET provider_key=%s
+                                     WHERE entity_type='competition' AND provider='opta'""", (key,))
+            self.assertEqual(preview(), [(key, 1)])
+        self.assertEqual(repair_uefa_qualifying_rounds(self.conn, apply=True, seasons=[2025])["updated_matches"], 0)
+        changed = repair_uefa_qualifying_rounds(self.conn, apply=True, seasons=[2026])
+        self.assertEqual((changed["candidate_matches"], changed["updated_matches"]), (1, 1))
+        self.assertEqual(repair_uefa_qualifying_rounds(self.conn, apply=True)["updated_matches"], 0)
+        self.assertEqual(self.conn.execute(
+            "SELECT m.id, r.stage FROM core.matches m JOIN core.rounds r ON r.id=m.round_id"
+        ).fetchall(), [(target, "qualifying")])
+
+    def test_summer_calendar_rechecks_the_competition_under_the_fixture_lock(self):
+        from unittest.mock import patch
+        from vega.panna import repair_outfield_and_uefa as repair
+
+        self._qualifying_candidates()
+        run = repair._run_tx_with_retry
+
+        def retire_key(conn, apply, *, label):
+            with conn.transaction():
+                conn.execute("UPDATE core.provider_ids SET is_current=false WHERE entity_type='competition'")
+            return run(conn, apply, label=label)
+
+        with patch.object(repair, "_run_tx_with_retry", retire_key):
+            report = repair.repair_uefa_qualifying_rounds(self.conn, apply=True)
+        self.assertEqual((report["candidate_matches"], report["updated_matches"]), (1, 0))
+        self.assertEqual(self.conn.execute("SELECT id FROM core.rounds").fetchall(), [])
 
     def test_summer_calendar_keeps_an_incomplete_standing_through_the_worker_retry(self):
         from vega.panna.repair_outfield_and_uefa import repair_uefa_qualifying_rounds
@@ -544,17 +599,12 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
                    VALUES ('competition', 'pitchapi', 'l_0bfbkO', %s, true),
                           ('competition', 'opta', 'UCL', %s, true),
                           ('competition', 'pitchapi', 'l_1epl00', %s, true),
+                          ('competition', 'pitchapi', 'l_2WZ2tt', %s, false),
                           ('competition', 'opta', 'EPL', %s, true)""",
-                (c_ucl, c_ucl, c_epl, c_epl),
+                (c_ucl, c_ucl, c_epl, c_epl, c_epl),
             )
-            cs_ucl = self.conn.execute(
-                "INSERT INTO core.competition_seasons(competition_id, season_id, native_label, is_current) VALUES (%s, 2026, '2026/2027', true) RETURNING id",
-                (c_ucl,),
-            ).fetchone()[0]
-            cs_epl = self.conn.execute(
-                "INSERT INTO core.competition_seasons(competition_id, season_id, native_label, is_current) VALUES (%s, 2026, '2026/2027', true) RETURNING id",
-                (c_epl,),
-            ).fetchone()[0]
+            cs_ucl = self._edition(c_ucl)
+            self._edition(c_epl)
             r_ucl_1 = self.conn.execute(
                 "INSERT INTO core.rounds(competition_season_id, name, seq, stage) VALUES (%s, '1', 1, 'regular') RETURNING id",
                 (cs_ucl,),
@@ -698,17 +748,7 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
             repair_outfield_keeper_pollution(self.conn, apply=False, chunk_matches=0)
 
         with self.conn.transaction():
-            cid = self.conn.execute(
-                "INSERT INTO core.competitions(name, country_code, kind, tier) VALUES ('La Liga', 'ESP', 'league', 1) RETURNING id"
-            ).fetchone()[0]
-            self.conn.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('competition', 'opta', 'La_Liga', %s, true)",
-                (cid,),
-            )
-            csid = self.conn.execute(
-                "INSERT INTO core.competition_seasons(competition_id, season_id, native_label, is_current) VALUES (%s, 2026, '2026/2027', true) RETURNING id",
-                (cid,),
-            ).fetchone()[0]
+            csid = self._la_liga()
             t1 = self.conn.execute("INSERT INTO core.teams(name, country_code) VALUES ('Club A', 'ESP') RETURNING id").fetchone()[0]
             t2 = self.conn.execute("INSERT INTO core.teams(name, country_code) VALUES ('Club B', 'ESP') RETURNING id").fetchone()[0]
             self.conn.execute(

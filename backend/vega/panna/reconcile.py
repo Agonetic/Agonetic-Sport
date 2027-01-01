@@ -2141,6 +2141,43 @@ class FixtureCoverage:
     replaced_keys: set[str] = field(default_factory=set)
 
 
+UEFA_PITCHAPI_KEYS = ("l_0bfbkO", "l_38d9HA", "l_2WZ2tt")
+UEFA_OPTA_KEYS = ("UCL", "UEL", "Conference_League")
+# Keep the public league key in repair reports when both feeds identify the same cup.
+_UEFA_COMPETITIONS = """
+    SELECT DISTINCT ON (entity_id) entity_id, provider, provider_key
+    FROM core.provider_ids
+    WHERE entity_type='competition' AND is_current
+      AND ((provider='pitchapi' AND provider_key=ANY(%s))
+        OR (provider='opta' AND provider_key=ANY(%s)))
+    ORDER BY entity_id, (provider='pitchapi') DESC
+"""
+
+
+def _qualifying_round_id(conn, edition_id: int) -> int:
+    existing = conn.execute(
+        "SELECT id FROM core.rounds WHERE competition_season_id = %s AND name = 'Qualifying' AND stage = 'qualifying'",
+        (edition_id,),
+    ).fetchone()
+    if existing:
+        return int(existing[0])
+    row = conn.execute(
+        """INSERT INTO core.rounds(competition_season_id, name, seq, stage)
+           VALUES (%s, 'Qualifying', 0, 'qualifying')
+           ON CONFLICT (competition_season_id, name) DO UPDATE
+           SET stage = 'qualifying', updated_at = now()
+           WHERE core.rounds.stage IS DISTINCT FROM 'qualifying'
+           RETURNING id""",
+        (edition_id,),
+    ).fetchone()
+    if row is None:
+        row = conn.execute(
+            "SELECT id FROM core.rounds WHERE competition_season_id = %s AND name = 'Qualifying'",
+            (edition_id,),
+        ).fetchone()
+    return int(row[0])
+
+
 def reconcile_matches(
     conn,
     fixtures: list[dict],
@@ -2168,15 +2205,7 @@ def reconcile_matches(
         ed_comp_id[eid] = cid
     uefa_comp_ids: set[int] = {
         int(r[0])
-        for r in conn.execute(
-            """SELECT DISTINCT entity_id
-               FROM core.provider_ids
-               WHERE entity_type = 'competition'
-                 AND (
-                   (provider = 'pitchapi' AND provider_key IN ('l_0bfbkO', 'l_38d9HA', 'l_2WZ2tt'))
-                   OR (provider = 'opta' AND provider_key IN ('UCL', 'UEL', 'Conference_League'))
-                 )"""
-        ).fetchall()
+        for r in conn.execute(_UEFA_COMPETITIONS, (list(UEFA_PITCHAPI_KEYS), list(UEFA_OPTA_KEYS)))
     }
     qual_round_cache: dict[int, int] = {}
 
@@ -2190,33 +2219,11 @@ def reconcile_matches(
             and date(match_sid, 6, 1) <= match_day < date(match_sid, 9, 5)
         )
 
-    def _qualifying_round_id(edition_id: int) -> int:
-        cached = qual_round_cache.get(edition_id)
-        if cached is not None:
-            return cached
-        existing = conn.execute(
-            "SELECT id FROM core.rounds WHERE competition_season_id = %s AND name = 'Qualifying' AND stage = 'qualifying'",
-            (edition_id,),
-        ).fetchone()
-        if existing:
-            qual_round_cache[edition_id] = int(existing[0])
-            return int(existing[0])
-        rid_q = conn.execute(
-            """INSERT INTO core.rounds(competition_season_id, name, seq, stage)
-               VALUES (%s, 'Qualifying', 0, 'qualifying')
-               ON CONFLICT (competition_season_id, name) DO UPDATE
-               SET stage = 'qualifying', updated_at = now()
-               WHERE core.rounds.stage IS DISTINCT FROM 'qualifying'
-               RETURNING id""",
-            (edition_id,),
-        ).fetchone()
-        if rid_q is None:
-            rid_q = conn.execute(
-                "SELECT id FROM core.rounds WHERE competition_season_id = %s AND name = 'Qualifying'",
-                (edition_id,),
-            ).fetchone()
-        qual_round_cache[edition_id] = int(rid_q[0])
-        return int(rid_q[0])
+    def _cached_qualifying_round(edition_id: int) -> int:
+        if edition_id not in qual_round_cache:
+            qual_round_cache[edition_id] = _qualifying_round_id(conn, edition_id)
+        return qual_round_cache[edition_id]
+
     venue_cache: dict[str, int | None] = {}
     located: set[int] = set()
     for key, ident, complete in conn.execute(
@@ -3099,7 +3106,7 @@ def reconcile_matches(
                            for half, limit in zip(final_half, limits)):
                         final_half = (None, None)
             final_round_id = (
-                _qualifying_round_id(cur[10])
+                _cached_qualifying_round(cur[10])
                 if (cur[14] is None and vega_mid not in pitch_mids and _is_uefa_summer_qualifying(cur[10], cur[11], new_day))
                 else cur[14]
             )
@@ -3145,7 +3152,7 @@ def reconcile_matches(
                         new_day, final_hs, final_as, f"{fx_i['home_team']} vs {fx_i['away_team']}",
                     ))
         else:
-            ins_round_id = _qualifying_round_id(ed_id) if _is_uefa_summer_qualifying(ed_id, sid, mday) else None
+            ins_round_id = _cached_qualifying_round(ed_id) if _is_uefa_summer_qualifying(ed_id, sid, mday) else None
             inserts.append((ed_id, sid, ins_round_id, mday, status, htid, atid, hs, as_, hs_ht, as_ht, vid, rid, att, status))
             insert_opta_keys.append((opta_mid, sid, ed_id, htid, atid, mday, hs, as_, status))
 

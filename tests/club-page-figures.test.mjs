@@ -26,7 +26,7 @@ const MANIFEST = {
   capabilities: { compactReads: { club: true, clubs: true, league: true } },
 };
 
-const match = (n, league, home, away, hs, as, day, xg, over = {}) => ({
+const match = (n, league, home, away, hs, as, day, xg) => ({
   id: `m_aaaaa${n}`,
   season: SEASON,
   leagueId: league.id,
@@ -44,7 +44,6 @@ const match = (n, league, home, away, hs, as, day, xg, over = {}) => ({
         { key: "total_shots", home: 14, away: 9 },
       ]
     : [],
-  ...over,
 });
 const [, B, C] = CLUBS;
 const MATCHES = [

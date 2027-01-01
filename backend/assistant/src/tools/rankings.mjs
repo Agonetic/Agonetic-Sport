@@ -89,7 +89,14 @@ export const prevision_saison = {
     const missing = read.missing("/api/forecasts/season");
     const body = await read("/api/forecasts/season", { competition: chosen.id, season: wanted.label, depth: missing ? null : "full" });
     const cup = body.format === "league-phase" || body.teams.some((t) => t.stages?.win > 0);
-    const share = (places, from, to) => percent((places ?? []).slice(from, to).reduce((a, b) => a + b, 0));
+    const share = (places, from, to) => {
+      // The public projection publishes four decimals per place. Add those units exactly:
+      // 0.7 + 0.2 + 0.1 must not turn a guaranteed podium into a near miss.
+      const selected = (places ?? []).slice(from, to);
+      if (selected.every((value) => round(value, 4) === value))
+        return percent(selected.reduce((total, value) => total + Math.round(value * 10_000), 0) / 10_000);
+      return percent(selected.reduce((total, value) => total + value, 0));
+    };
     const teams = [...body.teams].sort((a, b) => (cup ? (b.stages?.win ?? 0) - (a.stages?.win ?? 0) : 0) || (b.projectedPoints ?? 0) - (a.projectedPoints ?? 0));
     if (!missing)
       draw?.({

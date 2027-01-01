@@ -104,6 +104,23 @@ test("a forecast with small but real chances never tells a client that an outcom
   assert.deepEqual(table._meta["agonetic/chart"].rows.map((row) => row.values.slice(0, 2)), [[99.98, 100], [0.02, 100], [0, 100]]);
 });
 
+test("a guaranteed podium stays certain in the answer and chart in any order of the same places", async () => {
+  const { connect } = await setup({
+    instead: (url) => {
+      if (url.pathname === "/api/forecasts/season")
+        return json({ season: "2026/2027", format: "league", teams: [
+          { id: "t_aaaaa1", name: "Paris", projectedPoints: 79, places: [0.7, 0.2, 0.1] },
+          { id: "t_aaaaa2", name: "Lyon", projectedPoints: 69, places: [0.2, 0.1, 0.7] },
+          { id: "t_aaaaa3", name: "Nice", projectedPoints: 51, places: [0.1, 0.7, 0.2] },
+        ] });
+    },
+  });
+  const client = await connect();
+  const table = await client.callTool({ name: "prevision_saison", arguments: { competition: "Ligue 1" } });
+  assert.deepEqual(said(table).clubs.map((row) => row.chances_pourcent.podium), [100, 100, 100]);
+  assert.deepEqual(table._meta["agonetic/chart"].rows.map((row) => row.values[1]), [100, 100, 100]);
+});
+
 test("M22 a free account is told what is outside its plan, and no answer names or recommends another one", async () => {
   const closed = (url) => url.pathname === "/api/rankings/level" && json({ error: { code: "PLAN_REQUIRED", minimumLevel: 2 } }, 403);
   const { connect } = await setup({ store: fakeStore({ keys: [{ text: KEY, accountId: "acc-key" }] }), instead: closed });

@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { formatMarketAmount, localizeReportThread, translateDetail } from "../dashboard/frontend/src/i18n/details-client.js";
-import { translate } from "../dashboard/frontend/src/i18n/engine.js";
+import { translate, setActiveLocale } from "../dashboard/frontend/src/i18n/engine.js";
 import { buildClubReport, buildMatchReport, buildPlayerReport, currentSeason, gradeOf, loadReport, reportKind } from "../dashboard/frontend/src/server/report-data.js";
 import { reportImages, reportImageUrl, reportSlug } from "../dashboard/frontend/src/services/reports.js";
 import * as brandMark from "../dashboard/frontend/src/brand-mark.js";
@@ -16,14 +16,14 @@ const side = (id, name, score, xg) => ({ id, name, score, xg, imageUrl: null });
 const french = (key, vars) => translateDetail({}, key, vars);
 const pack = (part, lang) => JSON.parse(readFileSync(new URL(`../dashboard/frontend/public/i18n/${part}/${lang}.json`, import.meta.url), "utf8"));
 const { card } = tree({ "brand-mark.js": brandMark })("server/report-cards.jsx");
-const reportPage = async (report, lang, view = "technical") => {
+const reportPage = async (report, lang, view = "technical", Grade = () => null) => {
   const [messages, details] = [pack("core", lang), pack("details", lang)];
   const { default: ReportPage } = await compile("views/ReportPage.jsx", {
     react: { ...React, useState: (initial) => [initial === "thread" ? view : initial, () => {}] },
     "next/navigation": { useSearchParams: () => new URLSearchParams("id=" + report.id) },
     "../components/BackLink.jsx": () => null,
     "../components/Layout.jsx": ({ children }) => children,
-    "../components/UI.jsx": { Card: ({ children }) => children, Grade: () => null, Segments: () => null, Skeleton: () => null },
+    "../components/UI.jsx": { Card: ({ children }) => children, Grade, Segments: () => null, Skeleton: () => null },
     "../hooks/FootballContext.jsx": { useFootballData: () => ({ href: () => "/" }) },
     "../services/format.js": await src("services/format.js"),
     "../services/grades.js": await src("services/grades.js"),
@@ -114,6 +114,45 @@ test("the player log keeps live minutes, but individual season totals only use f
   for (const row of [player.seasonStats, club.players[0]])
     assert.deepEqual([row.matches, row.minutes, row.grade, row.graded, row.totals?.goals ?? row.goals], [2, 130, 50, 2, 0]);
   assert.deepEqual(player.best.map((a) => a.matchId), ["detailed"]);
+});
+
+test("a club report names the season grade, the player log names the match grade", async () => {
+  const read = { data: reportSeason() };
+  const club = buildClubReport({ id: clubKey, season, read }, today);
+  const player = buildPlayerReport({ id: playerKey, season, read }, today);
+  const messages = pack("core", "en");
+  const { Grade } = tree({
+    "i18n/I18nProvider.jsx": { useI18n: () => ({ t: (key) => translate(messages, key, {}, "en") }) },
+  })("components/UI.jsx");
+  assert.match(await reportPage(player, "en", "technical", Grade), /title="Match rating out of 10"/);
+  assert.match(await reportPage(club, "en", "technical", Grade), /title="Season grade">5[.,]0/);
+});
+
+test("one appearance and a first club result have their own match count", async (t) => {
+  t.after(() => setActiveLocale("fr"));
+  const data = reportSeason();
+  data.fixtures = data.fixtures.slice(0, 1);
+  data.appearances = data.appearances.slice(0, 1);
+  const read = { data };
+  const club = buildClubReport({ id: clubKey, season, read }, today);
+  const player = buildPlayerReport({ id: playerKey, season, read }, today);
+  assert.deepEqual([club.record.matches, player.seasonStats.matches], [1, 1]);
+  for (const lang of SUPPORTED_LANGUAGES) {
+    setActiveLocale(lang);
+    const details = pack("details", lang);
+    const one = translate(pack("core", lang), "common.match_one", { count: 1 }, lang);
+    const thread = localizeReportThread(player, (key, vars) => translateDetail(details, key, vars), lang, localeOf(lang));
+    assert.ok(thread.includes(one + " ") || thread.includes(one + "."), thread);
+    const html = await reportPage(club, lang);
+    assert.ok(html.includes(one + " · "), lang);
+  }
+});
+
+test("the German club thread uses one ordinal stop in the projected place", () => {
+  const club = buildClubReport({ id: clubKey, season, read: { data: reportSeason() } }, today);
+  const details = pack("details", "de");
+  const text = localizeReportThread({ ...club, outlook: { place: 3 } }, (key, vars) => translateDetail(details, key, vars), "de", "de-DE");
+  assert.match(text, /Wahrscheinlichster Platz: 3\.\s/);
 });
 
 test("a bare fixture counts once and supplies the player's date, opponent and result", () => {

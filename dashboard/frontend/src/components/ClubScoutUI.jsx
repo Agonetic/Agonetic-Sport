@@ -1324,7 +1324,9 @@ export function GameState({ states }) {
           <dt>{td("club.state.scoredFirst")}</dt>
           <dd>
             {states.scoredFirst.matches}{" "}
-            <small>{td("club.state.matchesUnit")}</small>
+            <small>
+              {td(pluralKey("club.subs.matchWord", states.scoredFirst.matches))}
+            </small>
           </dd>
           <small>{line(states.scoredFirst)}</small>
         </div>
@@ -1332,7 +1334,11 @@ export function GameState({ states }) {
           <dt>{td("club.state.concededFirst")}</dt>
           <dd>
             {states.concededFirst.matches}{" "}
-            <small>{td("club.state.matchesUnit")}</small>
+            <small>
+              {td(
+                pluralKey("club.subs.matchWord", states.concededFirst.matches),
+              )}
+            </small>
           </dd>
           <small>{line(states.concededFirst)}</small>
         </div>

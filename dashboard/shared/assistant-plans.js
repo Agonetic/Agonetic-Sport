@@ -43,6 +43,23 @@ export const MCP_PLANS = {
   4: { hour: 300, month: 10000 },
 };
 
+/**
+ * What keeps a program from copying the data through that server: how many different players, clubs and matches an account
+ * may be given there, each once a season however often it is read. Fifty-two varied questions, far more than a person's
+ * day, gave 630 on 1 January 2027. `day`, `month`: calendar, UTC. A level of MCP_PLANS without a line here has no access.
+ */
+export const MCP_RECORDS = {
+  1: { day: 300, month: 2000 },
+  2: { day: 800, month: 4000 },
+  3: { day: 1500, month: 6000 },
+  4: { day: 4000, month: 20000 },
+};
+/**
+ * The places a day's records are noted in (backend/assistant/src/mcp/records.mjs): the store counts the places taken, and
+ * never learns what was read. Kept as `bit(4096)` (backend/account/sql/017): changing it takes a migration.
+ */
+export const RECORD_MARKS = 4096;
+
 /** The lowest level that opens each. */
 export const ASSISTANT_LEVEL = Math.min(
   ...Object.keys(ASSISTANT_PLANS).map(Number),

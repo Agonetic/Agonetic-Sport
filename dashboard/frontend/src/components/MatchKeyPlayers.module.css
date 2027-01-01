@@ -11,6 +11,7 @@
   width: 100%;
   min-width: 820px;
   border-collapse: collapse;
+  color: var(--ink);
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
@@ -39,7 +40,6 @@
 .table td {
   padding: 9px 12px;
   border-bottom: 1px solid var(--border);
-  color: var(--ink);
   text-align: right;
   white-space: nowrap;
 }

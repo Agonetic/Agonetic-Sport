@@ -336,7 +336,6 @@ test("GH137A-l: a base without the versions keeps the former tags and outcomes",
   const path = "/api/rankings/associations?year=2026";
   const first = await fresh(missing).ask(path);
   assert.equal(first.status, 200);
-  assert.match(first.etag, /^W\/"catalog-v1-[a-f0-9]{64}"$/);
   assert.equal(first.etag, `W/"catalog-v1-${sha(first.text)}"`, "the base commit's tag");
   assert.equal((await fresh(missing).ask(path, { "if-none-match": first.etag })).status, 304);
   assert.equal((await fresh(missing).ask(path, { "if-none-match": "*" })).status, 304);

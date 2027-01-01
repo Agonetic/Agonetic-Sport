@@ -52,35 +52,23 @@ def command(argv):
         raise ApiError(f"{argv[0]} failed: {error}") from None
 
 
-def runs_of(answer):
-    """The runs of gh's --paginate --slurp answer: an array of pages, each {"workflow_runs": [run, ...], ...}."""
+def runs_of(answer, *, allow_single=False):
+    """Require --paginate --slurp pages except for the recent-runs lookup, which may return one object."""
     try:
         pages = json.loads(answer)
     except ValueError:
         raise ApiError("gh's answer is not JSON") from None
+    single = allow_single and not isinstance(pages, list)
+    if single:
+        pages = [pages]
     if not isinstance(pages, list) or not pages:
         raise ApiError("gh's answer is not an array of pages")
     runs = []
     for page in pages:
         if not isinstance(page, dict) or not isinstance(page.get("workflow_runs"), list):
-            raise ApiError("a page of gh's answer has no workflow_runs list")
+            subject = "gh's answer" if single else "a page of gh's answer"
+            raise ApiError(f"{subject} has no workflow_runs list")
         runs += page["workflow_runs"]
-    if not all(isinstance(run, dict) for run in runs):
-        raise ApiError("a run of gh's answer is not an object")
-    return runs
-
-
-def single_page_runs(answer):
-    """The runs of a single gh api page {"workflow_runs": [run, ...]} (or slurped array)."""
-    try:
-        parsed = json.loads(answer)
-    except ValueError:
-        raise ApiError("gh's answer is not JSON") from None
-    if isinstance(parsed, list):
-        return runs_of(answer)
-    if not isinstance(parsed, dict) or not isinstance(parsed.get("workflow_runs"), list):
-        raise ApiError("gh's answer has no workflow_runs list")
-    runs = parsed["workflow_runs"]
     if not all(isinstance(run, dict) for run in runs):
         raise ApiError("a run of gh's answer is not an object")
     return runs
@@ -183,7 +171,7 @@ def resolve(env):
                           "-f", "branch=main", "-F", "per_page=100"])
         if recent.returncode != 0:
             raise ApiError(f"gh api failed (exit {recent.returncode}): {' '.join(recent.stderr.split())[:300]}")
-        runs = single_page_runs(recent.stdout)
+        runs = runs_of(recent.stdout, allow_single=True)
         older_set = set(older)
         by_sha = {}
         for run in runs:

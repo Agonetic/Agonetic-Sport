@@ -232,12 +232,12 @@ test("a match just finished is kept 15 s at the edge until its events and its st
   assert.equal(await kept("/api/matches/m_aaaaa6/summary", 2), "no-store", "the same, during it");
 });
 
-// Every competition's lists show the forecast of each match to come (VI-19, 17 Nov 2026): /api/fixtures gives it,
-// as the cups' reads do, before kick-off only.
-test("a fixture to come carries its forecast, a played one none", async () => {
+test("VI-19: the fixture keeps its forecast before, during and through a suspension, then drops it at full time", async () => {
   const { fixture } = await import("../src/routes/matches.mjs");
-  const row = { id: "m_aaaaa6", status: "not_started", day: "2026-11-21", home_team_id: "t_1", away_team_id: "t_2", forecast: { home_win: 0.512345, draw: 0.25, away_win: 0.237655 } };
-  assert.deepEqual(fixture(row).forecast, { home: 0.5123, draw: 0.25, away: 0.2377 });
+  const row = { id: "m_aaaaa6", day: "2026-11-21", home_team_id: "t_1", away_team_id: "t_2", forecast: { home_win: 0.512345, draw: 0.25, away_win: 0.237655 } };
+  for (const status of ["not_started", "in_play", "suspended"]) {
+    assert.deepEqual(fixture({ ...row, status }).forecast, { home: 0.5123, draw: 0.25, away: 0.2377 }, status);
+  }
   assert.equal("forecast" in fixture({ ...row, status: "finished" }), false);
   assert.equal("forecast" in fixture({ ...row, forecast: null }), false);
 });

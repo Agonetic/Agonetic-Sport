@@ -26,13 +26,12 @@ import {
   readValidator,
   resolveEditions,
 } from "../publication.mjs";
-import { performanceProfileFromCounts, PROFILE_METRICS } from "../../../../dashboard/shared/player-profile.js";
+import { performanceProfileFromCounts, RANKED as ranked } from "../../../../dashboard/shared/player-profile.js";
 import { isCoreStat } from "../../../../dashboard/shared/core-stats.js";
 import { assembleMatch, matchRecordColumns } from "../match-record.mjs";
 import { positionLineSql } from "./players.mjs";
 
 const APPEARANCE = /^(m_(?:[A-Za-z0-9]{6}|v\d{7})):(p_(?:[A-Za-z0-9]{6}|v\d{7}))$/;
-const ranked = Object.keys(PROFILE_METRICS).filter((key) => !["goals", "assists", "xa"].includes(key));
 const snake = (key) => key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 // Peer line of shared/player-profile.js peerGroup(): position line, else a keeper by saves, else outfield (F).
 // agg.performance_values (055) files the peers the same way; the metrics are defined there.

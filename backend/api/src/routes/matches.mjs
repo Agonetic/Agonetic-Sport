@@ -21,17 +21,13 @@
  */
 import { editionArtworkFields } from "../edition-artwork.mjs";
 import { createHash } from "node:crypto";
-import { calendarDay, matchesEtag, reject, send, validateParams } from "../http.mjs";
-import { outcomeColumn } from "../match-record.mjs";
+import { calendarDay, LEAGUE_ID as LEAGUE, matchesEtag, NATIVE_SEASON as SEASON, reject, send, tooLarge as tooHeavy, validateParams } from "../http.mjs";
+import { matchCoverage, matchSides, outcomeColumn } from "../match-record.mjs";
 import { teamStats } from "../team-stats.mjs";
 import { currentGeneration, foldSql, generationParam, KEPT_PLAN, likeText, versionGate, versionParam } from "../publication.mjs";
 
 const MATCH = /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/,
-  LEAGUE = /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/,
-  TEAM = /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/,
-  // Accept canonical seasons (2025, 2025/2026) and bounded native edition labels emitted by the API
-  // (e.g. "2025 Morocco", "2023 Cote d'Ivoire", "Intl_Friendlies_2026", "2026-2027") while rejecting truncated years like "2025-26" — GH #417 R1.
-  SEASON = /^(?:\d{4}(?:[/-]\d{4})?(?: +[A-Za-z][A-Za-z0-9'/ -]{0,60})?|[A-Za-z][A-Za-z0-9_' -]{0,40}\d{4}(?:[/-]\d{4})?)$/;
+  TEAM = /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/;
 const PAGE_TTL = 120;
 const FINISHED_STABLE_MS = 48 * 3600 * 1000;
 
@@ -125,25 +121,22 @@ const FIXTURE_SCORES = "f.score_home,f.score_away,f.score_penalty_home,f.score_p
 const FIXTURE_COLUMNS = `${FIXTURE_TEAMS},
  f.league_id,f.league_name,f.league_image_url,f.edition_emblem_url,${FIXTURE_SCORES}`;
 
+const PRIMARY_FORECAST = `SELECT json_build_object(
+    'home_win',mf.home_win,'draw',mf.draw,'away_win',mf.away_win,
+    'home_goals',coalesce(mlf.home_goals,mf.home_goals),'away_goals',coalesce(mlf.away_goals,mf.away_goals))
+  FROM api.match_forecasts mf
+  LEFT JOIN api.match_lineup_forecasts mlf ON mlf.match_key=mf.match_key
+  WHERE mf.match_key=f.match_id LIMIT 1`;
+
 /** The forecast column `fixture()` reads, for the api.fixtures row `f`: null unless upcoming, in play, or suspended.
  * Keeps `home_win`/`draw`/`away_win` from `api.match_forecasts` (existing contract) while preferring confirmed
  * `api.match_lineup_forecasts` expected-goal rates (`home_goals`/`away_goals`). Falls back to `api.match_forecast_log`
  * (then `api.match_lineup_forecasts`) after kick-off if `forecast.refresh` clears `agg.match_forecasts` (GH #399). */
 export const FORECAST_COLUMN = `CASE
  WHEN f.status='not_started' THEN (
-  SELECT json_build_object(
-    'home_win',mf.home_win,'draw',mf.draw,'away_win',mf.away_win,
-    'home_goals',coalesce(mlf.home_goals,mf.home_goals),'away_goals',coalesce(mlf.away_goals,mf.away_goals))
-  FROM api.match_forecasts mf
-  LEFT JOIN api.match_lineup_forecasts mlf ON mlf.match_key=mf.match_key
-  WHERE mf.match_key=f.match_id LIMIT 1)
+  ${PRIMARY_FORECAST})
  WHEN f.status IN ('in_play','suspended') THEN coalesce(
-  (SELECT json_build_object(
-    'home_win',mf.home_win,'draw',mf.draw,'away_win',mf.away_win,
-    'home_goals',coalesce(mlf.home_goals,mf.home_goals),'away_goals',coalesce(mlf.away_goals,mf.away_goals))
-   FROM api.match_forecasts mf
-   LEFT JOIN api.match_lineup_forecasts mlf ON mlf.match_key=mf.match_key
-   WHERE mf.match_key=f.match_id LIMIT 1),
+  (${PRIMARY_FORECAST}),
   (SELECT json_build_object(
     'home_win',mfl.home_win,'draw',mfl.draw,'away_win',mfl.away_win,
     'home_goals',coalesce(mlf.home_goals,mfl.home_goals),'away_goals',coalesce(mlf.away_goals,mfl.away_goals))
@@ -352,8 +345,7 @@ export const SEASON_FIXTURES_MAX = 1000;
 const SEASON_FIXTURES_MAX_BYTES = 4 * 1024 * 1024;
 const changed = () => reject(409, "La publication a changé. Rechargez la saison.");
 const tooLarge = () => reject(413, `Plus de ${SEASON_FIXTURES_MAX} rencontres : lisez /api/fixtures par pages.`, "SEASON_TOO_LARGE");
-// The refusal send() gives a GET whose answer passes its bytes (http.mjs), word for word.
-const tooHeavy = (req) => send(req, { error: { code: "PAGE_TOO_LARGE", message: "Réduisez la taille de page.", retry: false } }, 413);
+
 const NAV_FIXTURE_COLUMNS = `${FIXTURE_TEAMS},
  ${FIXTURE_SCORES},
  CASE WHEN f.status='finished' THEN (
@@ -539,26 +531,9 @@ export function summaryMatch(r) {
     };
   }
   const sides = Object.fromEntries((r.sides || []).map((s) => [s.side, s]));
-  const side = (name) => {
-    const s = sides[name] || {};
-    return {
-      id: f[name + "_team_id"],
-      name: f[name + "_name"],
-      imageUrl: f[name + "_image_url"],
-      formation: s.formation ?? null,
-      coach: s.coach ?? null,
-      score: f["score_" + name],
-      xg: s.xg ?? null,
-      shots: s.shots ?? null,
-      shotsOnTarget: s.shots_on_target ?? null,
-      possession: s.possession ?? null,
-      lineupConfirmed: s.lineup_confirmed ?? null,
-    };
-  };
   const stats = teamStats(sides.home, sides.away, SUMMARY_STATS).map(({ key, home, away, format }) => ({
     key, label: null, home, away, homeRaw: home, awayRaw: away, format, reliable: true,
   }));
-  const n = r.players || {};
   return {
     state: "ready",
     match: {
@@ -575,24 +550,12 @@ export function summaryMatch(r) {
       hasPlayoff: f.has_playoff,
       referee: Object.hasOwn(r, "referee") ? r.referee : f.referee,
       stadium: Object.hasOwn(r, "stadium") ? r.stadium : f.stadium,
-      home: side("home"),
-      away: side("away"),
+      ...matchSides(f, sides),
       shots: (r.shots || []).map(camelRow),
       stats,
       coverage: {
         ...(r.families?.events === "ok" && r.state.events_ok === false ? { events: false } : {}),
-        players: Boolean(r.state.player_stats_ok) && n.listed > 0,
-        playerStats: n.played > 0,
-        grades: n.graded > 0,
-        xg: n.xg > 0,
-        xa: n.xa > 0,
-        shots: Boolean(r.state.shots_ok),
-        teamStatsReliable: Boolean(r.state.team_stats_ok),
-        listedPlayers: n.listed ?? 0,
-        playedPlayers: n.played ?? 0,
-        gradedPlayers: n.graded ?? 0,
-        xgPlayers: n.xg ?? 0,
-        xaPlayers: n.xa ?? 0,
+        ...matchCoverage(r.state, r.players),
       },
       detailCollected: true,
     },

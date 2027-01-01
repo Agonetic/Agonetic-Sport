@@ -30,7 +30,6 @@ class Probe(unittest.TestCase):
         with open(os.path.join(tempfile.gettempdir(), "same-name"), "x") as f:  # refused if another target has it
             f.write("left behind")
         seen = {"start": time.time(), "dsn": dsn, "pid": os.getpid(), "temporary": tempfile.gettempdir(),
-                "sources": {},
                 "given": sorted(k for k in os.environ if k.startswith("VEGA_V2_") and k.endswith("_DSN"))}
         with psycopg.connect(dsn, autocommit=True) as db:
             seen["settings"] = {n: db.execute("SELECT current_setting(%s)", (n,)).fetchone()[0] for n in (
@@ -50,8 +49,10 @@ class Probe(unittest.TestCase):
 '''
 
 
-def available():
-    return subprocess.run([sys.executable, str(SCRIPT), "--check"], capture_output=True).returncode == 0
+requires_postgres = required(
+    subprocess.run([sys.executable, str(SCRIPT), "--check"], capture_output=True).returncode == 0,
+    "PostgreSQL 18 (its binaries or Docker)",
+)
 
 
 def alive(pid):
@@ -117,7 +118,7 @@ class RunSuitesTest(unittest.TestCase):
         self.until(lambda: (temporary / "same-name").exists())
         return temporary
 
-    @required(available(), "PostgreSQL 18 (its binaries or Docker)")
+    @requires_postgres
     def test_RS1_two_sessions_never_pass_the_limit(self):
         first = self.start(self.probe("probe_a"), self.probe("probe_b"), slots=2, hold=2)
         second = self.start(self.probe("probe_c"), slots=2, hold=2)
@@ -137,7 +138,7 @@ class RunSuitesTest(unittest.TestCase):
             self.assertEqual(run["given"], ["VEGA_V2_STORE_TEST_DSN"])
             self.assertRegex(run["dsn"], r"^postgresql://postgres:[^@]+@127\.0\.0\.1:\d+/vega_v2_store_test$")
 
-    @required(available(), "PostgreSQL 18 (its binaries or Docker)")
+    @requires_postgres
     def test_RS2_a_killed_run_leaves_nothing_after_the_next(self):
         killed = self.start(self.probe("probe_a"), slots=1, hold=60)
         temporary = self.running_probe()
@@ -206,7 +207,7 @@ class RunSuitesTest(unittest.TestCase):
         self.assertTrue((mine / "kept").exists())
         self.assertTrue(plain.exists())
 
-    @required(available(), "PostgreSQL 18 (its binaries or Docker)")
+    @requires_postgres
     def test_RS3_RS4_RS8_a_failure_hides_nothing_and_leaves_nothing(self):
         out = self.end(self.start(self.probe("probe_bad"), self.probe("probe_a"), slots=2), code=1)
         for name in ("probe_bad", "probe_a"):
@@ -219,7 +220,7 @@ class RunSuitesTest(unittest.TestCase):
         self.assertFalse([r["temporary"] for r in self.reports() if Path(r["temporary"]).exists()])
         self.assertEqual(self.servers(), [])
 
-    @required(available(), "PostgreSQL 18 (its binaries or Docker)")
+    @requires_postgres
     def test_RS4_sigterm_stops_the_suite_and_its_server(self):
         process = self.start(self.probe("probe_a"), hold=60)
         self.running_probe()

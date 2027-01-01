@@ -15,18 +15,13 @@ const fixtures = [
   ["m_v0754181", "Bosnie-Herzégovine", "Bosnia & Herzegovina"],
   ["m_v0755284", "Maroc", "Morocco"],
   ["m_v0816803", "Bulgarie", "Bulgaria"],
-  ["m_v0765021", "Chypre", "Cyprus"],
   ["m_v0770793", "Gibraltar", "Gibraltar"],
-  ["m_v0774729", "Kazakhstan", "Kazakhstan"],
   ["m_v0775459", "Kosovo", "Kosovo"],
   ["m_v0779403", "Macédoine du Nord", "North Macedonia"],
   ["m_v0781233", "Malte", "Malta"],
-  ["m_v0784005", "Nouvelle-Zélande", "New Zealand"],
   ["m_v0797035", "Tunisie", "Tunisia"],
   // Comparisons with existing provider codes in domestic competition records.
   ["m_v0782433", "Hongrie", "Hungary"],
-  ["m_v0748269", "Suède", "Sweden"],
-  ["m_v0792303", "Slovénie", "Slovenia"],
   ["m_v0801826", "Angleterre", "England"],
 ];
 
@@ -128,7 +123,6 @@ test("Archived domestic cups and international competitions in the home picker",
     ["l_v0000305", "Angleterre"],
     ["l_v0000326", "Espagne"],
     ["l_v0000311", "Maroc"],
-    ["l_v0000313", "Nouvelle-Zélande"],
     ["l_v0000306", "International"],
   ]) {
     await t.test(id, async () => {

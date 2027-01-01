@@ -19,6 +19,34 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+class FakeWorker:
+    source_get = None
+
+    def __init__(self):
+        self.conn = self._calc_conn = types.SimpleNamespace(execute=lambda sql: types.SimpleNamespace(fetchone=lambda: None))
+
+    def _scoped_calc_conn(self):
+        return contextlib.nullcontext(self._calc_conn)
+
+    def clock(self):
+        return datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+
+
+def spot_dispatcher(client):
+    from vega.worker import EcsDailyDispatcher
+
+    return EcsDailyDispatcher(
+        cluster="vega-v2",
+        task_definition="vega-v2-daily:1",
+        subnets=(RDS_AZ_SUBNET,),
+        security_groups=("sg-1",),
+        clock=lambda: 1000.0,
+        ecs_client=client,
+        due_check=lambda c, cc, t, check_sources=True: ["due_seasons"],
+        capacity_provider="FARGATE_SPOT",
+    )
+
+
 class TestAwsCostOptimization(unittest.TestCase):
     def test_FM_COST_2_ecs_tasks_pinned_to_rds_az_subnet(self):
         worker_yaml = (AWS_DIR / "worker.yaml").read_text()
@@ -40,8 +68,6 @@ class TestAwsCostOptimization(unittest.TestCase):
         self.assertIn(RDS_AZ_SUBNET, database_yaml)
 
     def test_FM_COST_4_fargate_spot_capacity_provider_and_daily_fallback(self):
-        from vega import worker as worker_mod
-
         roles_yaml = (AWS_DIR / "deploy-roles.yaml").read_text()
         worker_yaml = (AWS_DIR / "worker.yaml").read_text()
 
@@ -66,29 +92,9 @@ class TestAwsCostOptimization(unittest.TestCase):
                 run_calls.append(kw)
                 return self._resps.pop(0)
 
-        class FakeWorker:
-            conn = types.SimpleNamespace(execute=lambda sql: types.SimpleNamespace(fetchone=lambda: None))
-            _calc_conn = conn
-            source_get = None
-
-            def _scoped_calc_conn(self):
-                return contextlib.nullcontext(self._calc_conn)
-
-            def clock(self):
-                return datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
-
         # Spot succeeds directly
         ecs_ok = FakeEcs([{"tasks": [{"taskArn": "arn:spot"}], "failures": []}])
-        disp = worker_mod.EcsDailyDispatcher(
-            cluster="vega-v2",
-            task_definition="vega-v2-daily:1",
-            subnets=(RDS_AZ_SUBNET,),
-            security_groups=("sg-1",),
-            clock=lambda: 1000.0,
-            ecs_client=ecs_ok,
-            due_check=lambda c, cc, t, check_sources=True: ["due_seasons"],
-            capacity_provider="FARGATE_SPOT",
-        )
+        disp = spot_dispatcher(ecs_ok)
         self.assertEqual(disp.tick(FakeWorker(), force=True), "launched")
         self.assertEqual(len(run_calls), 1)
         self.assertNotIn("launchType", run_calls[0])
@@ -105,16 +111,7 @@ class TestAwsCostOptimization(unittest.TestCase):
                 {"tasks": [{"taskArn": "arn:ondemand"}], "failures": []},
             ]
         )
-        disp_fb = worker_mod.EcsDailyDispatcher(
-            cluster="vega-v2",
-            task_definition="vega-v2-daily:1",
-            subnets=(RDS_AZ_SUBNET,),
-            security_groups=("sg-1",),
-            clock=lambda: 1000.0,
-            ecs_client=ecs_fb,
-            due_check=lambda c, cc, t, check_sources=True: ["due_seasons"],
-            capacity_provider="FARGATE_SPOT",
-        )
+        disp_fb = spot_dispatcher(ecs_fb)
         self.assertEqual(disp_fb.tick(FakeWorker(), force=True), "launched")
         self.assertEqual(len(run_calls), 2)
         self.assertEqual(
@@ -234,14 +231,7 @@ class TestAwsCostOptimization(unittest.TestCase):
                 return CountingCur()
 
             def transaction(self):
-                class _T:
-                    def __enter__(self):
-                        return self
-
-                    def __exit__(self, *a):
-                        return False
-
-                return _T()
+                return contextlib.nullcontext()
 
         class IdleAdapter(LiveAdapter):
             name = "pitchapi"
@@ -258,13 +248,12 @@ class TestAwsCostOptimization(unittest.TestCase):
         store = MemoryStore()
         store.lease(INGESTOR, "o1", (kickoff + timedelta(hours=10)).timestamp(), now_box["t"].timestamp())
 
-        # 1) Settled finished match (core_complete_at already set): throttled to 30 min (1800s)
-        store.put_state(
-            {
-                "match": "m_settled",
-                "match_id": 101,
+        def finished(match, match_id, revision, *, settled):
+            return {
+                "match": match,
+                "match_id": match_id,
                 "provider": "pitchapi",
-                "provider_match": "m_settled",
+                "provider_match": match,
                 "home_name": "H",
                 "away_name": "A",
                 "home_team": "t_1",
@@ -272,12 +261,14 @@ class TestAwsCostOptimization(unittest.TestCase):
                 "kickoff_at": _iso(kickoff),
                 "status": "finished",
                 "live_finalized": True,
-                "core_complete_at": _iso(kickoff + timedelta(hours=2, minutes=10)),
-                "core_families": ["match_summary", "events", "lineups", "team_stats", "player_stats"],
-                "revision": 20,
+                "core_complete_at": _iso(kickoff + timedelta(hours=2, minutes=10)) if settled else None,
+                "core_families": ["match_summary", "events", "lineups", "team_stats", "player_stats"] if settled else [],
+                "revision": revision,
                 "expires_at": int((kickoff + timedelta(hours=48)).timestamp()),
             }
-        )
+
+        # 1) Settled finished match (core_complete_at already set): throttled to 30 min (1800s)
+        store.put_state(finished("m_settled", 101, 20, settled=True))
         orig_lease = store.lease
         lease_calls = [0]
 
@@ -313,25 +304,7 @@ class TestAwsCostOptimization(unittest.TestCase):
         # 2) Long-unsettled finished match: 30s for first UNSETTLED_HANDOFF_FAST_CHECKS checks,
         # then exponential backoff up to UNSETTLED_HANDOFF_MAX_INTERVAL (600s).
         lease_calls[0] = 0
-        store.put_state(
-            {
-                "match": "m_stuck",
-                "match_id": 102,
-                "provider": "pitchapi",
-                "provider_match": "m_stuck",
-                "home_name": "H",
-                "away_name": "A",
-                "home_team": "t_1",
-                "away_team": "t_2",
-                "kickoff_at": _iso(kickoff),
-                "status": "finished",
-                "live_finalized": True,
-                "core_complete_at": None,
-                "core_families": [],
-                "revision": 5,
-                "expires_at": int((kickoff + timedelta(hours=48)).timestamp()),
-            }
-        )
+        store.put_state(finished("m_stuck", 102, 5, settled=False))
         t_cur = kickoff + timedelta(hours=3)
         sql_at_unsettled = sql_calls[0]
         # First 10 checks succeed at 30s intervals
@@ -376,8 +349,6 @@ class TestAwsCostOptimization(unittest.TestCase):
         self.assertGreater(lease_calls[0], prev_leases, "revision change must bypass hand_over backoff immediately")
 
     def test_FM_COST_7_spot_run_task_exception_falls_back_to_ondemand(self):
-        from vega import worker as worker_mod
-
         run_calls = []
 
         class RaisingSpotEcs:
@@ -390,27 +361,7 @@ class TestAwsCostOptimization(unittest.TestCase):
                     raise RuntimeError("ClientError: Capacity is unavailable at this time")
                 return {"tasks": [{"taskArn": "arn:ondemand-after-exc"}], "failures": []}
 
-        class FakeWorker:
-            conn = types.SimpleNamespace(execute=lambda sql: types.SimpleNamespace(fetchone=lambda: None))
-            _calc_conn = conn
-            source_get = None
-
-            def _scoped_calc_conn(self):
-                return contextlib.nullcontext(self._calc_conn)
-
-            def clock(self):
-                return datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
-
-        disp = worker_mod.EcsDailyDispatcher(
-            cluster="vega-v2",
-            task_definition="vega-v2-daily:1",
-            subnets=(RDS_AZ_SUBNET,),
-            security_groups=("sg-1",),
-            clock=lambda: 1000.0,
-            ecs_client=RaisingSpotEcs(),
-            due_check=lambda c, cc, t, check_sources=True: ["due_seasons"],
-            capacity_provider="FARGATE_SPOT",
-        )
+        disp = spot_dispatcher(RaisingSpotEcs())
         self.assertEqual(disp.tick(FakeWorker(), force=True), "launched")
         self.assertEqual(len(run_calls), 2)
         self.assertEqual(run_calls[0]["capacityProviderStrategy"], [{"capacityProvider": "FARGATE_SPOT", "weight": 1}])

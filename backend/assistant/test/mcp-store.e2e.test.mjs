@@ -1,7 +1,7 @@
 // End to end: a person's key from « Mon compte » to a tool's answer. The key is made through the account API's own
 // front, the MCP server counts through the real seam (JSON text, as a Lambda Invoke) in the real store as the role
 // vega_account, on a local PostgreSQL rebuilt from backend/account/sql; a real client speaks to it over HTTP.
-// The read API is played (fixtures/api.mjs). Failure modes: FAILURE_MODES.md, section 5 (M19, M20).
+// The read API is played (fixtures/api.mjs). Failure modes: FAILURE_MODES.md, section 5 (M19 to M21, M24, M41).
 //
 //   VEGA_V2_ACCOUNT_TEST_DSN=postgresql://<owner>@127.0.0.1:5432/vega_v2_account_test node --test test/mcp-store.e2e.test.mjs
 //
@@ -9,7 +9,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { MCP_PLANS } from "../../../dashboard/shared/assistant-plans.js";
+import { MCP_PLANS, MCP_RECORDS } from "../../../dashboard/shared/assistant-plans.js";
 import { createKeyring } from "../../account/src/pass.mjs";
 import { createStoreClient, localInvoker } from "../../account/src/store-client.mjs";
 import { createApi } from "../src/tools/api.mjs";
@@ -24,6 +24,13 @@ const PRO = "acc-pro",
   FREE = "acc-free";
 const issuer = issuerKey();
 let db, pool, server, account, logs;
+/** The read of the players as it is: 15,000 of them, page after page, no two the same. */
+function everyPlayer({ pathname, searchParams: q }) {
+  if (pathname !== "/api/read/players") return null;
+  const limit = Number(q.get("limit")), first = (Number(q.get("page")) - 1) * limit;
+  const players = Array.from({ length: limit }, (_, i) => ({ id: `p_${String(first + i).padStart(6, "0")}`, name: `Joueur ${first + i}`, team: "Paris", position: "Avant-centre", matches: 10, profile: { minutes: 900 }, [q.get("sort")]: 20 - (first + i) / 1000 }));
+  return json({ data: { players }, pagination: { total: 15000 } });
+}
 
 before(async () => {
   if (skip) return;
@@ -44,7 +51,7 @@ before(async () => {
   logs = [];
   server = await listen(createMcp({
     store,
-    api: createApi({ origin: "https://read.test", keyring, fetch: fakeApi().fetch, clock: () => NOW }),
+    api: createApi({ origin: "https://read.test", keyring, fetch: fakeApi({ instead: everyPlayer }).fetch, clock: () => NOW }),
     siteOrigin: SITE,
     address: ADDRESS,
     tokens: createTokenVerifier({ issuer: ISSUER, address: ADDRESS, clock: () => NOW, fetch: async () => json(issuer.jwks) }),
@@ -148,4 +155,45 @@ test("M24 « Déconnecter » closes the server to one application, from its next
   // Let in again, it works again.
   await letIn(PRO);
   assert.ok(!(await ask(one)).isError);
+});
+
+test("M41 a program that turns the pages to copy the players stops at the day's limit, one call after the other or all at once", { skip }, async () => {
+  const limit = MCP_RECORDS[1].day;
+  const copy = async (id, { isAtOnce }) => {
+    await letIn(id);
+    const client = await connect(issuer.token({ sub: id }));
+    const given = new Set();
+    let refusals = 0;
+    const turn = async (page) => {
+      const { isError, content, _meta } = await client.callTool({ name: "meilleurs_joueurs", arguments: { statistique: "buts", limite: 20, page } });
+      if (isError) {
+        assert.match(content[0].text, new RegExp(`Limite de ${limit} joueurs, clubs et matchs différents par jour`));
+        return void refusals++;
+      }
+      for (const [found] of (content[0].text + JSON.stringify(_meta ?? "")).matchAll(/p_\d{6}/g)) given.add(found);
+    };
+    const pages = Array.from({ length: 30 }, (_, i) => i + 1);
+    if (isAtOnce) await Promise.all(pages.map(turn));
+    else for (const page of pages) await turn(page);
+    return { client, given: given.size, refusals };
+  };
+  for (const [id, isAtOnce] of [["acc-copy-1", false], ["acc-copy-2", true]]) {
+    const { client, given, refusals } = await copy(id, { isAtOnce });
+    // 30 pages of 20 and a chart of 50 would be 630: the limit, within the count's 5 %, and the answer that reaches it.
+    assert.ok(given >= limit * 0.95 && given <= limit * 1.05 + 20, `${id}: ${given} players`);
+    assert.ok(refusals >= 10, `${id}: ${refusals} refusals`);
+    // What it already read is closed too, for the day; what it may do stays in sight.
+    assert.equal((await client.callTool({ name: "ballon_or", arguments: {} })).isError, true);
+    assert.equal((await client.listTools()).tools.length, Object.keys(TOOLS).length);
+  }
+  assert.ok(logs.some((line) => JSON.parse(line).reason === "RECORDS_REACHED") && !logs.join().includes("acc-copy"));
+});
+
+test("M42 a person who asks the same thing all day is never held back", { skip }, async () => {
+  const id = "acc-daily";
+  await letIn(id);
+  const client = await connect(issuer.token({ sub: id }));
+  for (let i = 0; i < 20; i++) assert.ok(!(await client.callTool({ name: "meilleurs_joueurs", arguments: { statistique: "buts", limite: 20 } })).isError);
+  const { rows } = await db.query("SELECT bit_count(seen)::int AS n FROM account.mcp_records WHERE account_id = $1", [id]);
+  assert.ok(rows.length === 1 && rows[0].n <= 50, JSON.stringify(rows));
 });

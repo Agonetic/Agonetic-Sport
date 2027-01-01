@@ -69,6 +69,29 @@ export function sideScoring(scoring, name) {
 
 const strip = (row) => (row ? Object.fromEntries(Object.entries(row).filter(([k]) => k.startsWith("for_")).map(([k, v]) => [k.slice(4), v])) : null);
 
+/** A record that requested the scoring fields keeps them even when their values are unknown. */
+export function matchSides(f, sides, record = {}) {
+  const side = (name) => {
+    const s = sides[name] || {};
+    return {
+      id: f[name + "_team_id"], name: f[name + "_name"], imageUrl: f[name + "_image_url"], formation: s.formation ?? null,
+      coach: s.coach ?? null, score: f["score_" + name], xg: s.xg ?? null, shots: s.shots ?? null,
+      shotsOnTarget: s.shots_on_target ?? null, possession: s.possession ?? null, lineupConfirmed: s.lineup_confirmed ?? null,
+      ...("scoring" in record ? sideScoring(record.scoring, name) : {}),
+    };
+  };
+  return { home: side("home"), away: side("away") };
+}
+
+export function matchCoverage(state, counts) {
+  const n = counts || {};
+  return {
+    players: Boolean(state.player_stats_ok) && n.listed > 0, playerStats: n.played > 0, grades: n.graded > 0,
+    xg: n.xg > 0, xa: n.xa > 0, shots: Boolean(state.shots_ok), teamStatsReliable: Boolean(state.team_stats_ok),
+    listedPlayers: n.listed ?? 0, playedPlayers: n.played ?? 0, gradedPlayers: n.graded ?? 0, xgPlayers: n.xg ?? 0, xaPlayers: n.xa ?? 0,
+  };
+}
+
 /** The legacy match object, or null when the match's details are not collected
  * (`allowPending`: the record of a scored match whose details are still coming). */
 export function assembleMatch(r, { allowPending = false } = {}) {
@@ -76,31 +99,17 @@ export function assembleMatch(r, { allowPending = false } = {}) {
   const state = r?.state || {};
   if (!f || (!state.detail_collected && !allowPending)) return null;
   const sides = Object.fromEntries((r.sides || []).map((s) => [s.side, s]));
-  const side = (name) => {
-    const s = sides[name] || {};
-    return {
-      id: f[name + "_team_id"], name: f[name + "_name"], imageUrl: f[name + "_image_url"], formation: s.formation ?? null,
-      coach: s.coach ?? null, score: f["score_" + name], xg: s.xg ?? null, shots: s.shots ?? null,
-      shotsOnTarget: s.shots_on_target ?? null, possession: s.possession ?? null, lineupConfirmed: s.lineup_confirmed ?? null,
-      ...("scoring" in r ? sideScoring(r.scoring, name) : {}),
-    };
-  };
-  const n = r.players || {};
   return {
     id: f.id, season: f.season, leagueId: f.league_id, league: f.league_name, country: f.country, date: f.day,
     timeUtc: f.time_utc, status: f.status, roundName: f.round_name, hasPlayoff: f.has_playoff,
-    referee: r.referee ?? null, stadium: r.stadium ?? null, home: side("home"), away: side("away"),
+    referee: r.referee ?? null, stadium: r.stadium ?? null, ...matchSides(f, sides, r),
     shots: r.shots || [],
     // The goals of a match without a shot, for its states of play (docs/calculs/09-audit-2026-11/FAILURE_MODES.md, 94).
     ...(r.goals && !r.shots?.length ? { goals: r.goals } : {}),
     ...(r.outcome ? { outcome: r.outcome } : {}),
     stats: teamStats(strip(r.home_stats), strip(r.away_stats)),
-    coverage: {
-      players: Boolean(state.player_stats_ok) && n.listed > 0, playerStats: n.played > 0, grades: n.graded > 0,
-      xg: n.xg > 0, xa: n.xa > 0, shots: Boolean(state.shots_ok), teamStatsReliable: Boolean(state.team_stats_ok),
-      listedPlayers: n.listed ?? 0, playedPlayers: n.played ?? 0, gradedPlayers: n.graded ?? 0, xgPlayers: n.xg ?? 0, xaPlayers: n.xa ?? 0,
-    },
+    coverage: matchCoverage(state, r.players),
     detailCollected: Boolean(state.detail_collected),
-    players: n.ids || [],
+    players: r.players?.ids || [],
   };
 }

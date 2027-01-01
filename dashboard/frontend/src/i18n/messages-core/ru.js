@@ -903,8 +903,7 @@ export default {
   "report.clubPowerLine":
     "{score} / 100 · {rank} из {of} · Elo {elo} ({change})",
   "report.recordCol": "Баланс",
-  "report.clubRecordLine":
-    "Матчей: {matches} · {wins} В, {draws} Н, {losses} П",
+  "report.clubRecordLine": "{matches} · {wins} В, {draws} Н, {losses} П",
   "report.clubGoalsLine": "{forGoals} забито, {againstGoals} пропущено",
   "report.clubXgLine": "{xgFor} за, {xgAgainst} против",
   "report.resultCol": "Исход",

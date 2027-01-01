@@ -1,15 +1,12 @@
 // What a played match's forecast said, beside what happened. Failure modes: docs/FAILURE_MODES_TOOLS.md section 13.
-import { scoreGrid } from "../../../shared/inplay.js";
+import { MAX_GOALS, scoreGrid } from "../../../shared/inplay.js";
 import { matchForecast } from "./chances.js";
 import { probabilityLines } from "./forecasts.js";
 
 const SIDES = ["home", "draw", "away"];
-const TOP = 10; // The last row of the grid holds « 10 or more ».
 
 /** How a result stood in its forecast: below one in five a surprise; a favourite starts at 45 %. */
-function rankOf(chances, actual) {
-  const p = chances[actual],
-    top = Math.max(...SIDES.map((side) => chances[side]));
+function rankOf(p, top) {
   if (p < 0.2) return "surprise";
   if (top < 0.45) return "open";
   return p === top ? "expected" : "against";
@@ -18,7 +15,11 @@ function rankOf(chances, actual) {
 function goalFigures(rates, rho, [home, away]) {
   if (!(rates?.home > 0 && rates.away > 0))
     return { rates: null, over: null, both: null, likely: null, exact: null };
-  const grid = scoreGrid(rates.home, rates.away, rho ?? 0, TOP),
+  // Keep the Poisson modes and the final score before the pooled last cells.
+  // Bound the grid even for implausible scores and withhold a mode beyond it.
+  const peak = Math.floor(Math.max(rates.home, rates.away)),
+    top = Math.min(64, Math.max(MAX_GOALS, 1 + Math.max(peak, home, away))),
+    grid = scoreGrid(rates.home, rates.away, rho ?? 0, top),
     likely = { score: [0, 0], p: -1 };
   let over = 0,
     both = 0;
@@ -26,15 +27,16 @@ function goalFigures(rates, rho, [home, away]) {
     row.forEach((p, j) => {
       if (i + j > 2) over += p;
       if (i && j) both += p;
-      if (p > likely.p) Object.assign(likely, { score: [i, j], p });
+      if (i < top && j < top && p > likely.p)
+        Object.assign(likely, { score: [i, j], p });
     }),
   );
   return {
     rates: [rates.home, rates.away],
     over: { p: over, hit: home + away > 2 },
     both: { p: both, hit: home > 0 && away > 0 },
-    likely,
-    exact: home < TOP && away < TOP ? grid[home][away] : null,
+    likely: peak < top ? likely : null,
+    exact: home < top && away < top ? grid[home][away] : null,
   };
 }
 
@@ -58,6 +60,7 @@ export function forecastCheck(past, match) {
     return null;
   const actual =
     final[0] === final[1] ? "draw" : final[0] > final[1] ? "home" : "away";
+  const top = Math.max(...SIDES.map((side) => chances[side]));
   const goals = chart.goals
     .filter((goal) => goal.minute <= 90)
     .map((goal) => {
@@ -73,7 +76,8 @@ export function forecastCheck(past, match) {
     chances: Object.fromEntries(SIDES.map((side) => [side, chances[side]])),
     actual,
     chance: chances[actual],
-    rank: rankOf(chances, actual),
+    leaders: SIDES.filter((side) => chances[side] === top),
+    rank: rankOf(chances[actual], top),
     final,
     extra: chart.extra,
     goals,

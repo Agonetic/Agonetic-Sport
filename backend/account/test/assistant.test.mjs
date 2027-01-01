@@ -2,7 +2,9 @@
 // through the real front and the real store on a local PostgreSQL. Failure modes: FAILURE_MODES.md, section 18.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { ASSISTANT_LEVEL, ASSISTANT_PLANS, MCP_KEYS_MAX, MCP_PLANS, QUESTION_HELD, REFUNDS_PER_DAY } from "../../../dashboard/shared/assistant-plans.js";
+import { createHash } from "node:crypto";
+import { ASSISTANT_LEVEL, ASSISTANT_PLANS, MCP_KEYS_MAX, MCP_PLANS, MCP_RECORDS, QUESTION_HELD, RECORD_MARKS, REFUNDS_PER_DAY } from "../../../dashboard/shared/assistant-plans.js";
+import { recordsOf } from "../src/assistant-store.mjs";
 import { createFront } from "../src/front.mjs";
 import { createKey, readKey } from "../src/keys.mjs";
 import { createSessionVerifier } from "../src/session.mjs";
@@ -202,6 +204,65 @@ test("P5: calls are counted by the hour and the month; the refused one is not", 
   assert.equal((await db.query("SELECT sum(calls)::int AS n FROM account.mcp_usage WHERE account_id = $1", [id])).rows[0].n, hour);
 });
 
+/** `n` records as the MCP server tells them: places drawn by a hash, so some share one. */
+const marksFor = (n, from = 0) => Array.from({ length: n }, (_, i) => createHash("sha256").update(`record ${from + i}`).digest().readUInt32BE() % RECORD_MARKS);
+const handOver = (id, marks) => store.call("countRecords", { accountId: id, marks });
+
+test("P9: records are counted once however often they are read, and the day's limit holds back the next ones", { skip }, async () => {
+  const id = await at("p9", 1),
+    { day } = MCP_RECORDS[1];
+  const first = marksFor(day - 20);
+  for (let i = 0; i < 30; i++) await handOver(id, first);
+  const { rows: [{ xmin }] } = await db.query("SELECT xmin FROM account.mcp_records WHERE account_id = $1", [id]);
+  await handOver(id, first);
+  assert.equal((await db.query("SELECT xmin FROM account.mcp_records WHERE account_id = $1", [id])).rows[0].xmin, xmin, "nothing new, nothing written");
+  // The answer that reaches the limit leaves whole; the next one does not, and neither does another call.
+  await handOver(id, marksFor(60, 10_000));
+  await refusal(handOver(id, marksFor(1, 20_000)), "RECORDS_REACHED", { records: "day", limit: day });
+  await refusal(handOver(id, first), "RECORDS_REACHED");
+  await store.call("allowApp", { accountId: id, clientId: "client-p9", name: "Claude", host: null });
+  await refusal(store.call("useMcp", { accountId: id, clientId: "client-p9", calls: 1 }), "RECORDS_REACHED", { records: "day", limit: day });
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM account.mcp_usage WHERE account_id = $1", [id])).rows[0].n, 0, "a refused call is not counted");
+  assert.equal((await store.call("useMcp", { accountId: id, clientId: "client-p9", calls: 0 })).level, 1, "listing still works");
+  // A higher plan has room, and somebody else has their own count.
+  await at(id, 3);
+  await handOver(id, marksFor(50, 30_000));
+  await handOver(await at("p9-other", 1), first);
+});
+
+test("P10: answers sent together do not pass the limit together", { skip }, async () => {
+  const id = await at("p10", 1);
+  const sent = await Promise.allSettled(Array.from({ length: 40 }, (_, i) => handOver(id, marksFor(50, i * 50))));
+  const passed = sent.filter((one) => one.status === "fulfilled").length * 50;
+  assert.ok(passed >= MCP_RECORDS[1].day && passed <= MCP_RECORDS[1].day + 50, String(passed));
+});
+
+test("P11: the month adds up its days, each record once, and forgets the months before", { skip }, async () => {
+  const id = await at("p11", 1),
+    { day, month } = MCP_RECORDS[1];
+  // Written as if on another day of this month: its first, or its second when today is the first.
+  const put = (when, marks) => db.query(`INSERT INTO account.mcp_records (account_id, day, seen) VALUES ($1, ${when}, $2::bit(${RECORD_MARKS}))`, [id, Array.from({ length: RECORD_MARKS }, (_, i) => Number(marks.has(i))).join("")]);
+  const today = "(now() AT TIME ZONE 'UTC')::date", first = "date_trunc('month', now() AT TIME ZONE 'UTC')::date";
+  await put(`${first} - 1`, new Set(marksFor(month * 2)));
+  await handOver(id, marksFor(10));
+  assert.equal((await db.query(`SELECT count(*)::int AS n FROM account.mcp_records WHERE account_id = $1 AND day < ${first}`, [id])).rows[0].n, 0, "the months before are erased");
+  await put(`${first} + (${today} = ${first})::int`, new Set(marksFor(month - 40)));
+  await handOver(id, marksFor(10));
+  await handOver(id, marksFor(day / 2, 50_000));
+  await refusal(handOver(id, marksFor(1)), "RECORDS_REACHED", { records: "month", limit: month });
+});
+
+test("P12: the count is within 5 % at every limit, and every plan that opens the server has one", { skip }, async () => {
+  assert.deepEqual(Object.keys(MCP_RECORDS), Object.keys(MCP_PLANS));
+  for (const n of new Set(Object.values(MCP_RECORDS).flatMap(Object.values))) {
+    const found = recordsOf(new Set(marksFor(n)).size);
+    assert.ok(Math.abs(found - n) <= n * 0.05, `${n} counted ${found}`);
+  }
+  assert.equal(recordsOf(0), 0);
+  assert.equal(recordsOf(RECORD_MARKS), Infinity);
+  for (const marks of [undefined, [], [-1], [RECORD_MARKS], [1.5], ["1"], "1", Array(RECORD_MARKS + 1).fill(0)]) await refusal(handOver("p12", marks), "INVALID_COMMAND");
+});
+
 test("P6: an account that leaves its plan keeps its keys, at the level and the limits it has now", { skip }, async () => {
   const id = await at("p6", 3);
   const { body } = await ask("POST", "/account/keys", id, { name: "poste" });
@@ -236,9 +297,10 @@ test("P7: a deleted account leaves no count and no key", { skip }, async () => {
   const { body } = await ask("POST", "/account/keys", id, { name: "poste" });
   await store.call("askQuestion", { accountId: id });
   await store.call("useMcpKey", { ...readKey(body.key), calls: 1 });
+  await store.call("countRecords", { accountId: id, marks: [1, 2] });
   await store.call("erase", { accountId: id });
-  const { assistant_usage, mcp_keys, mcp_usage } = await rowsOf(db, id);
-  assert.deepEqual({ assistant_usage, mcp_keys, mcp_usage }, { assistant_usage: 0, mcp_keys: 0, mcp_usage: 0 });
+  const { assistant_usage, mcp_keys, mcp_records, mcp_usage } = await rowsOf(db, id);
+  assert.deepEqual({ assistant_usage, mcp_keys, mcp_records, mcp_usage }, { assistant_usage: 0, mcp_keys: 0, mcp_records: 0, mcp_usage: 0 });
   await refusal(store.call("useMcpKey", { ...readKey(body.key), calls: 1 }), "KEY_INVALID");
   await refusal(store.call("askQuestion", { accountId: id }), "ACCOUNT_ERASED");
 });

@@ -269,8 +269,6 @@ function BenchTool({ match, live }) {
         >
           <div className="an-rows tool-plans">
             <div className="an-row an-head">
-              <span />
-              <span className="an-wide" />
               <span className="an-right">{tl(`bench.unit.${worth}`)}</span>
             </div>
             {plans.map(([plan, { chances, value }]) => (

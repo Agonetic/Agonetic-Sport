@@ -8,12 +8,17 @@ const LEAST = 10,
 
 /** The direction that separates the rows the most, once those of `done` are set aside. */
 function direction(rows, size, done) {
-  const free = rows.map((row) =>
+  const project = (row) =>
     done.reduce((r, axis) => {
       const k = dot(r, axis);
       return r.map((v, i) => v - k * axis[i]);
-    }, row),
-  );
+    }, row);
+  const free = rows.map(project);
+  // Standardised columns each have norm at most sqrt(rows.length). Do not
+  // magnify subtraction noise into a second direction on a one-axis map.
+  const tolerance = size * Number.EPSILON * Math.sqrt(rows.length * size);
+  if (done.length && free.every((row) => Math.hypot(...row) <= tolerance))
+    return new Array(size).fill(0);
   let axis = Array.from({ length: size }, (_, i) => 1 / (i + 1 + done.length));
   for (let step = 0; step < 300; step++) {
     const next = new Array(size).fill(0);
@@ -21,8 +26,9 @@ function direction(rows, size, done) {
       const k = dot(row, axis);
       row.forEach((v, i) => (next[i] += k * v));
     }
-    const length = Math.hypot(...next) || 1;
-    axis = next.map((v) => v / length);
+    const projected = project(next);
+    const length = Math.hypot(...projected) || 1;
+    axis = projected.map((v) => v / length);
   }
   // The first measure that weighs in points up: the map never turns over.
   const most = Math.max(...axis.map(Math.abs)),
@@ -45,7 +51,7 @@ function solve(A, y) {
 /**
  * entries: [{ club: { id, league, values }, level }]; keys: the style axes. Returns { clubs: [{
  * club, level, style, x, y, due }], axes: [{ weights, share }], explained, near(id, count) }, or
- * null with too few clubs. `due`: the level that clubs of this style have, estimated without it;
+ * null with too few clubs, an unsupported league or no style variation. `due`: the level that clubs of this style have, estimated without it;
  * `explained`: the share of the levels that styles account for, estimated the same way.
  */
 export function atlas(entries, keys) {
@@ -58,12 +64,14 @@ export function atlas(entries, keys) {
     const id = e.club.league?.id;
     leagues.set(id, [...(leagues.get(id) || []), e]);
   }
+  if (entries.some(({ club }) => !leagues.has(club.league?.id))) return null;
   const scale = new Map(
     [...leagues].map(([id, list]) => [
       id,
       keys.map((k) => {
-        const v = list.map((e) => e.club.values[k]),
-          m = mean(v);
+        const v = list.map((e) => e.club.values[k]);
+        if (v.every((x) => x === v[0])) return [v[0], 1];
+        const m = mean(v);
         return [m, Math.sqrt(mean(v.map((x) => (x - m) ** 2))) || 1];
       }),
     ]),
@@ -74,9 +82,10 @@ export function atlas(entries, keys) {
       return (club.values[k] - m) / sd;
     }),
   );
+  const total = add(rows.map((r) => dot(r, r)));
+  if (!total) return null;
   const axes = [];
   for (let i = 0; i < 2; i++) axes.push(direction(rows, keys.length, axes));
-  const total = add(rows.map((r) => dot(r, r)));
   // The level of a style: a ridge regression, each club read from the others' (hat matrix).
   const design = rows.map((r) => [1, ...r]),
     n = keys.length + 1,
@@ -105,17 +114,19 @@ export function atlas(entries, keys) {
       due: e.level - gap,
     };
   });
-  const middle = mean(levels);
+  const middle = mean(levels),
+    variance = levels.every((v) => v === levels[0])
+      ? 0
+      : add(levels.map((v) => (v - middle) ** 2));
   return {
     clubs,
     axes: axes.map((axis) => ({
       weights: Object.fromEntries(keys.map((k, i) => [k, axis[i]])),
       share: add(rows.map((r) => dot(r, axis) ** 2)) / total,
     })),
-    explained:
-      1 -
-      add(clubs.map((c) => (c.level - c.due) ** 2)) /
-        add(levels.map((v) => (v - middle) ** 2)),
+    explained: variance
+      ? 1 - add(clubs.map((c) => (c.level - c.due) ** 2)) / variance
+      : null,
     near(id, count = 4) {
       const me = clubs.find((c) => c.club.id === id);
       if (!me) return [];

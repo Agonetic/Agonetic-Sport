@@ -182,10 +182,6 @@ def update(bucket, owner, etag, changes, done=False, release=False):
     return shell(doc, put(bucket, doc, etag=etag))
 
 
-def this_host():
-    return run_lock.host()
-
-
 def abandon(bucket, holder, reason):
     """The owner's attestation that the holder is dead, for what nothing here can prove (GH157-ag): a workstation's run
     whose lock is not in this machine's lock directory (another machine's, of any name or identity; this one's before a
@@ -202,7 +198,7 @@ def abandon(bucket, holder, reason):
         raise Refused(1, f"{holder}: its lock {lock} is held: a process of that run lives; nothing is written")
     if state == "free":
         raise Refused(1, f"{holder}: its lock {lock} is here and free: the Deploy takes it over itself; nothing is written")
-    doc["abandoned"] = {"holder": holder, "at": int(time.time()), "reason": reason, "by": this_host() or run_lock.short_name()}
+    doc["abandoned"] = {"holder": holder, "at": int(time.time()), "reason": reason, "by": run_lock.host() or run_lock.short_name()}
     put(bucket, doc, etag=etag)
     return f"deploy state: {holder} attested dead by the owner ({reason}); the next Deploy takes the state over"
 

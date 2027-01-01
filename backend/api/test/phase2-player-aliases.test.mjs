@@ -2,7 +2,6 @@
 // /api/player-honours, /api/scouting/routes alias fan-out + ETag sensitivity, home.mjs unified canonical key, and core.player_native_aliases.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import pg from "pg";
 import { get, skip } from "./context.mjs";
 
@@ -99,7 +98,7 @@ test("PN-52: historical PitchAPI player key resolves in player-honours, scouting
 test("PN-56l: scouting/routes ETag changes on same-root appearance + player/team resource_versions bump (200, never stale 304)", { skip }, async () => {
   const admin = new pg.Client({ connectionString: DSN });
   await admin.connect();
-  let key = null;
+  const key = "p_mock56";
   let insertedKey = false;
   let createdPid = null;
   let insertedApp = null;
@@ -113,19 +112,6 @@ test("PN-56l: scouting/routes ETag changes on same-root appearance + player/team
     assert.equal(tRes.rows.length, 1);
     teamId = tRes.rows[0].entity_id;
 
-    // Pick a collision-free PitchAPI key so pre-existing fixtures are never collided with or deleted.
-    for (let attempt = 0; attempt < 20; attempt++) {
-      const cand = "p_" + crypto.randomBytes(8).toString("base64url").replace(/[^A-Za-z0-9]/g, "").slice(0, 6).padEnd(6, "x");
-      const exists = await admin.query(
-        "SELECT 1 FROM core.provider_ids WHERE entity_type='player' AND provider='pitchapi' AND provider_key=$1",
-        [cand],
-      );
-      if (exists.rows.length === 0) {
-        key = cand;
-        break;
-      }
-    }
-    assert.ok(key, "failed to allocate unused PitchAPI test key");
     const url = `/api/scouting/routes?player=${key}&team=t_aaaaa2`;
 
     const { rows: [{ id }] } = await admin.query("INSERT INTO core.players(name) VALUES ('Round Two ETag Player') RETURNING id");
@@ -218,7 +204,7 @@ test("PN-56l: scouting/routes ETag changes on same-root appearance + player/team
     }
     if (createdPid != null) {
       await admin.query("DELETE FROM ops.resource_versions WHERE resource_kind='player' AND resource_id=$1", [createdPid]);
-      if (insertedKey && key != null) {
+      if (insertedKey) {
         await admin.query(
           "DELETE FROM core.provider_ids WHERE entity_type='player' AND provider='pitchapi' AND provider_key=$1 AND entity_id=$2",
           [key, createdPid],

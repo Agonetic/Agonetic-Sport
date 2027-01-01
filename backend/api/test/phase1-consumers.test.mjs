@@ -68,7 +68,6 @@ test("P12-6a/6b/6c: fixed Elo anchor 1500, Shin inverse-margin consensus, and ve
   const softOnly = shinDevig(1.50, 3.60, 5.50);
   assert.ok(Math.abs(cons.home - sharpOnly.home) < Math.abs(cons.home - softOnly.home));
 
-  // Venue-adjusted comingMatches: 2 away games vs 1600 Elo is harder (rank 1) than 2 home games vs 1600 Elo (rank 2)
   const fixtures = [
     { home_key: 1, away_key: 10, home_elo: 1600, away_elo: 1600, home_win: 0.45, draw: 0.27, away_win: 0.28 },
     { home_key: 1, away_key: 11, home_elo: 1600, away_elo: 1600, home_win: 0.45, draw: 0.27, away_win: 0.28 },

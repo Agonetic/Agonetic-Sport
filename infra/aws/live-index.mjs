@@ -26,19 +26,22 @@ async function dynamo() {
   }
   return sdk;
 }
-async function query(table, match) {
-  const { client, QueryCommand, unmarshall } = await dynamo();
+async function readPages(operation, input) {
+  const { client, [operation]: Command, unmarshall } = await dynamo();
   const items = [];
   let start;
   do {
-    const page = await client.send(new QueryCommand({
-      TableName: TABLES[table], KeyConditionExpression: "#m = :m", ExpressionAttributeNames: { "#m": "match" },
-      ExpressionAttributeValues: { ":m": { S: match } }, ExclusiveStartKey: start, ConsistentRead: true,
-    }));
+    const page = await client.send(new Command({ ...input, ExclusiveStartKey: start }));
     items.push(...(page.Items || []).map((item) => unmarshall(item)));
     start = page.LastEvaluatedKey;
   } while (start);
   return items;
+}
+function query(table, match) {
+  return readPages("QueryCommand", {
+    TableName: TABLES[table], KeyConditionExpression: "#m = :m", ExpressionAttributeNames: { "#m": "match" },
+    ExpressionAttributeValues: { ":m": { S: match } }, ConsistentRead: true,
+  });
 }
 export const SCORE_PROJECTION =
   "#m, #s, #susp, status_reason, revision, generation, #min, minute_added, #p, home_score, away_score, home_penalty_score, away_penalty_score, home_red_cards, away_red_cards, kickoff_at, finished_at, updated_at, last_fresh_at, core_families, replaced_by, staging, key_retired, out_of_scope, expires_at";
@@ -53,22 +56,11 @@ const read = {
     const out = await client.send(new GetItemCommand({ TableName: TABLES.state, Key: { match: { S: match } }, ConsistentRead: true }));
     return out.Item ? unmarshall(out.Item) : null;
   },
-  async states() {
-    const { client, ScanCommand, unmarshall } = await dynamo();
-    const items = [];
-    let start;
-    do {
-      const page = await client.send(new ScanCommand({
-        TableName: TABLES.state,
-        ProjectionExpression: SCORE_PROJECTION,
-        ExpressionAttributeNames: SCORE_NAMES,
-        ExclusiveStartKey: start,
-        ConsistentRead: false,
-      }));
-      items.push(...(page.Items || []).map((item) => unmarshall(item)));
-      start = page.LastEvaluatedKey;
-    } while (start);
-    return items;
+  states() {
+    return readPages("ScanCommand", {
+      TableName: TABLES.state, ProjectionExpression: SCORE_PROJECTION,
+      ExpressionAttributeNames: SCORE_NAMES, ConsistentRead: false,
+    });
   },
   async touchDetailView(match, nowSec, { signal } = {}) {
     const { client, PutItemCommand } = await dynamo();

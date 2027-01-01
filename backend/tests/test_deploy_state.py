@@ -11,7 +11,6 @@ Rerun: PYTHONPATH=backend:backend/tests python3 -m unittest -v test_deploy_state
 """
 import hashlib
 import json
-import os
 from pathlib import Path
 import secrets
 import subprocess

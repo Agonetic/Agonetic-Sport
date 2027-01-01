@@ -6,17 +6,17 @@ import { openPage } from "./support/drive-component.mjs";
 import { compile, React, src } from "./support/render-component.mjs";
 
 // A last-minute goal exercises both the slow motion and the hold before the next match.
-function match(id, side) {
+function match(id, side, minute = 42) {
   return {
     id,
     home: { id: "a", name: "A" },
     away: { id: "b", name: "B" },
-    goals: [{ minute: 42, side, player: "P" }],
-    points: [...Array(42).fill([0.4, 0.3, 0.3]), side === "home" ? [1, 0, 0] : [0, 0, 1]],
+    goals: [{ minute, side, player: "P" }],
+    points: [...Array(minute).fill([0.4, 0.3, 0.3]), side === "home" ? [1, 0, 0] : [0, 0, 1]],
   };
 }
 
-async function screen(t, { still = "", observe = true } = {}) {
+async function screen(t, { still = "", observe = true, last } = {}) {
   const page = openPage(t);
   const frames = new Map(), watches = [], scene = {};
   let id = 0, now = 0, renders = 0, tree;
@@ -39,9 +39,14 @@ async function screen(t, { still = "", observe = true } = {}) {
     globalThis[name] = value;
   }
   t.mock.method(performance, "now", () => now);
-  page.window.matchMedia = (query) => ({ matches: Boolean(still) && query.split(", ").includes(still) });
+  const listeners = new Set();
+  page.window.matchMedia = (query) => ({
+    get matches() { return Boolean(still) && query.split(", ").includes(still); },
+    addEventListener(type, fn) { if (type === "change") listeners.add(fn); },
+    removeEventListener(type, fn) { if (type === "change") listeners.delete(fn); },
+  });
   t.mock.method(globalThis, "fetch", async () => ({
-    ok: true, json: () => ({ replays: [match(1, "away"), match(2, "home")] }),
+    ok: true, json: () => ({ replays: [match(1, "away", last), match(2, "home")] }),
   }));
   const { default: SignInScene } = await compile("components/SignInScene.jsx", {
     "./signin-scene-styles.js": await src("components/signin-scene-styles.js"),
@@ -73,7 +78,11 @@ async function screen(t, { still = "", observe = true } = {}) {
   const choices = () => tree.props.children[2].props.children[0];
   const pause = () => tree.props.children[2].props.children[1];
   return {
-    frames, watches, scene,
+    frames, watches, scene, listeners,
+    motion: (next) => React.act(() => {
+      still = next;
+      for (const fn of listeners) fn({ matches: Boolean(next) });
+    }),
     renders: () => renders,
     time: () => score()[1].props.children,
     goals: () => score()[0].props.children.map((b) => b.props.children),
@@ -148,6 +157,39 @@ test("V8 nothing moves on a phone held sideways", async (t) => {
   assert.deepEqual(s.goals(), [0, 1]);
   assert.equal(s.time(), "common.finished");
   assert.equal(s.frames.size, 0);
+});
+
+test("V2 switching to reduced motion during a replay stops at the result until the visitor starts it", async (t) => {
+  const s = await screen(t);
+  await s.see(true);
+  await s.step();
+  assert.equal(s.frames.size, 1);
+  await s.motion("(prefers-reduced-motion: reduce)");
+  assert.equal(s.time(), "common.finished");
+  assert.equal(s.frames.size, 0);
+  assert.deepEqual(s.goals(), [0, 1]);
+  assert.equal(s.listeners.size, 1);
+  await s.step(60);
+  assert.equal(s.selected(), 0);
+  await s.pause();
+  await s.step(3);
+  assert.equal(s.time(), "1′");
+  await s.motion("");
+  assert.equal(s.time(), "1′");
+  await s.leave();
+  assert.equal(s.listeners.size, 0);
+  assert.equal(s.frames.size, 0);
+});
+
+test("V3 the first fraction after ninety minutes never produces 90+0", async (t) => {
+  const s = await screen(t, { last: 94 });
+  await s.see(true);
+  await s.step(141); // From 41 at seven minutes per second, 90.35 minutes.
+  assert.equal(s.time(), "90′");
+  await s.step(2);
+  assert.equal(s.time(), "90+1′");
+  await s.step(10);
+  assert.equal(s.time(), "common.finished");
 });
 
 test("V2 leaving and returning respects pause, selection and reduced motion", async (t) => {

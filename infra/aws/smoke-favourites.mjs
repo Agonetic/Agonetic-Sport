@@ -23,6 +23,8 @@
 //   read follows the player and club above, then the home's leaders (goals, then assists) and their clubs, at most five
 //   players and three clubs; each club a favourite with strength 1, each player named. The home naming no other player:
 //   said, not asked. Every read whose Server-Timing gives the base's time fails past 3 000 ms.
+import { get } from "./probe-get.mjs";
+
 const USAGE = "usage: node infra/aws/smoke-favourites.mjs https://<the read API's distribution> [--team t_… --player p_…]";
 const TEAM = /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/;
 const PLAYER = /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/;
@@ -37,13 +39,12 @@ class Stop {
     this.code = code;
   }
 }
-const say = (line) => console.log(line);
 const fail = (what) => {
-  say(`favourites: FAILED ${what}`);
+  console.log(`favourites: FAILED ${what}`);
   throw new Stop(1);
 };
 const skipped = (why) => {
-  say(`favourites: skipped (${why})`);
+  console.log(`favourites: skipped (${why})`);
   throw new Stop(0);
 };
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -62,26 +63,6 @@ function parseArguments([origin, ...rest]) {
   return { base: origin.replace(/\/$/, ""), pair: given.team ? given : null };
 }
 
-// One GET, the network (no answer, a reset, 20 s without an answer) tried once more: its status, time, headers and JSON
-// (undefined when the body is not JSON), or the network's error code.
-async function get(base, path) {
-  for (let attempt = 1; ; attempt++) {
-    const started = performance.now();
-    try {
-      const response = await fetch(base + path, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
-      const text = await response.text();
-      let json;
-      try {
-        json = JSON.parse(text);
-      } catch {
-        json = undefined;
-      }
-      return { status: response.status, ms: Math.round(performance.now() - started), headers: response.headers, json };
-    } catch (error) {
-      if (attempt >= 2) return { network: String(error?.cause?.code || error?.name || "error").slice(0, 40) };
-    }
-  }
-}
 // Why an answer is not a JSON 200, or null. The API's error code is said (DATA_UNAVAILABLE…), never its body.
 function unusable(r) {
   if (r.network) return `network (${r.network})`;
@@ -158,7 +139,7 @@ async function main() {
     if (!pick)
       fail(`no player to follow: ${tried.length > 1 ? `the homes of ${tried.join(" and ")} name` : `the home of ${tried[0]} names`} no player of the week and no leader${before ? "" : ", and the manifest no season before it"}`);
   }
-  say(`favourites: following ${pick.source}`);
+  console.log(`favourites: following ${pick.source}`);
 
   const scope = `season=${encodeURIComponent(pick.season)}&leagues=all`;
   const cases = [
@@ -180,11 +161,11 @@ async function main() {
     const db = budget(r, problems);
     const sizes = data ? ` favourites=${data.favourites.length} upcoming=${data.upcoming.length} yourPlayers=${data.yourPlayers.length}` : "";
     const outcome = problems.length ? ` FAILED: ${problems.join(", ")}` : ` checked: ${checked.join(", ")}`;
-    say(`favourites ${name} ${r.network ? "network" : r.status} ${r.ms ?? "-"} ms db ${db ?? "?"} ms${sizes}${outcome}`);
+    console.log(`favourites ${name} ${r.network ? "network" : r.status} ${r.ms ?? "-"} ms db ${db ?? "?"} ms${sizes}${outcome}`);
     if (problems.length) failed++;
   }
 
-  if (list.players.length < 2) say("favourites many not checked (the home names no other player)");
+  if (list.players.length < 2) console.log("favourites many not checked (the home names no other player)");
   return failed ? 1 : 0;
 }
 

@@ -61,7 +61,7 @@ REMOVED_ARCHIVES = {
 # with excluded divisions explicitly keep their senior divisions and cups.
 EXCLUDED_COUNTRIES = frozenset({
     "BOL", "CHI", "CHN", "CYP", "EGY", "IND", "JPN", "KAZ", "KOR",
-    "LVA", "PAR", "PER", "RSA", "SVN", "SWE", "THA", "VEN",
+    "LVA", "NZL", "PAR", "PER", "RSA", "SVN", "SWE", "THA", "VEN",
 })
 # The public archives use names, including French; providers also use ISO codes.
 _COUNTRIES = {
@@ -71,13 +71,21 @@ _COUNTRIES = {
     "KOR": ("South Korea", "Korea Republic", "Corée du Sud"), "LVA": ("Latvia", "Lettonie"),
     "PAR": ("Paraguay", "PRY"), "PER": ("Peru", "Pérou"), "RSA": ("South Africa", "Afrique du Sud", "ZAF"),
     "SVN": ("Slovenia", "Slovénie"), "SWE": ("Sweden", "Suède"), "THA": ("Thailand", "Thaïlande"),
+    "NZL": ("New Zealand", "New_Zealand", "Nouvelle-Zélande", "Nouvelle-Zelande", "Nouvelle Zélande", "Nouvelle Zelande"),
     "VEN": ("Venezuela",),
 }
 _ALIASES = {alias.upper(): code for code, aliases in _COUNTRIES.items() for alias in aliases}
+# Country labels on archived editions and resumed calendars may be ISO alpha-2.
+_ALIASES.update({
+    "BO": "BOL", "CL": "CHI", "CN": "CHN", "CY": "CYP", "EG": "EGY", "IN": "IND",
+    "JP": "JPN", "KZ": "KAZ", "KR": "KOR", "LV": "LVA", "NZ": "NZL", "PY": "PAR",
+    "PE": "PER", "ZA": "RSA", "SI": "SVN", "SE": "SWE", "TH": "THA", "VE": "VEN",
+})
 
 # Stable source identities for historical rows which lack a country. Do not
 # infer the country from a name fragment, e.g. a tournament's host or sponsor.
 OPTA_COUNTRIES = {
+    "NZ_National_League": "NZL", "NZ_Chatham_Cup": "NZL",
     "Allsvenskan": "SWE", "Svenska_Cupen": "SWE", "Cyprus_First": "CYP",
     "Kazakhstan_Premier": "KAZ", "Slovenian_Liga": "SVN", "Slovenian_Cup": "SVN",
     "J1_League": "JPN", "K_League_1": "KOR",

@@ -13,8 +13,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vega import forecast
 if __package__:
+    from .forecast_fixtures import lineup_base
     from .score_draws import poisson_draw
 else:
+    from forecast_fixtures import lineup_base
     from score_draws import poisson_draw
 
 MODEL = {"home": (0.26, 0.93), "away": (0.32, 0.91), "rho": -0.03, "matches": 1000}
@@ -1222,7 +1224,6 @@ class DeductionRefreshTest(unittest.TestCase):
 
 class ProbableLineupShiftRefreshTest(unittest.TestCase):
     def test_refresh_executes_probable_lineup_shift_with_lineup_rate_and_keeps_form_separate(self):
-        from contextlib import contextmanager
         from datetime import date, datetime, timedelta, timezone
         from unittest.mock import patch
 
@@ -1255,76 +1256,17 @@ class ProbableLineupShiftRefreshTest(unittest.TestCase):
         # Team 3 has only 2 matches (< MIN_HISTORY), so its probable XI must NOT shift its forecast.
         usual_rows_all = [(1, 8, 0.0), (3, 2, 0.0)]
 
-        class FakeCopy:
-            def __init__(self, sink):
-                self.sink = sink
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-            def write_row(self, row):
-                self.sink.append(row)
-
-        class FakeCursor:
-            def __init__(self, rows=None, copy_sink=None):
-                self._rows = list(rows or [])
-                self._copy_sink = copy_sink
-
-            def fetchall(self):
-                return list(self._rows)
-
-            def fetchone(self):
-                return self._rows[0] if self._rows else None
-
-            def copy(self, sql):
-                self._copy_sink.setdefault(sql, [])
-                return FakeCopy(self._copy_sink[sql])
-
-        class FakeConn:
-            def __init__(self, with_prob):
-                self.with_prob = with_prob
-                self.copies = {}
-
-            @contextmanager
-            def transaction(self):
-                yield
-
-            def cursor(self):
-                return FakeCursor(copy_sink=self.copies)
-
-            def execute(self, sql, params=None):
-                s = " ".join(sql.split())
-                if "FROM core.matches m JOIN agg.team_elo eh" in s:
-                    return FakeCursor(observed)
-                if "th.is_national IS TRUE" in s:
-                    return FakeCursor([])
-                if sql is forecast.SEASON:
-                    return FakeCursor(season_rows)
-                if "FROM agg.team_power" in s:
-                    return FakeCursor([(1, 1600.0), (2, 1600.0), (3, 1500.0), (4, 1500.0)])
-                if s == "SELECT now()":
-                    return FakeCursor([(now,)])
-                if "FROM agg.lineup_models" in s:
-                    return FakeCursor([(45.0,)] if self.with_prob else [])
-                if "FROM agg.lineup_usuals" in s:
-                    min_h = params[1]
-                    return FakeCursor([row for row in usual_rows_all if row[1] >= min_h])
-                if "FROM agg.match_probable_lineup_players" in s:
-                    return FakeCursor(starters_t1 + starters_t3)
-                if "FROM agg.player_level" in s:
-                    return FakeCursor([(100,)])  # player 100 is a measured goalkeeper
-                if "FROM agg.player_power" in s:
-                    need = set(params[2])
-                    return FakeCursor([r for r in player_power_rows if r[0] in need])
-                if "INSERT INTO agg.forecast_models" in s:
-                    return FakeCursor([(77,)])
-                return FakeCursor([])
+        def player_power(params):
+            need = set(params[2])
+            return [row for row in player_power_rows if row[0] in need]
 
         def run_with(with_prob):
-            conn = FakeConn(with_prob)
+            conn = lineup_base(
+                observed, season_rows, [(1, 1600.0), (2, 1600.0), (3, 1500.0), (4, 1500.0)], now, 77,
+                enabled=with_prob, starters=starters_t1 + starters_t3,
+                usuals=lambda params: [row for row in usual_rows_all if row[1] >= params[1]],
+                measured=[(100,)], players=player_power,  # player 100 is a measured goalkeeper
+            )
             with patch.object(forecast, "MIN_FIT", 20), \
                  patch("vega.sources.identity.pairs", return_value=([],)), \
                  patch("vega.rounds.open_league_matches", return_value=frozenset()):

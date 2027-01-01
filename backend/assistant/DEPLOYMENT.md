@@ -193,6 +193,9 @@ Three limits, from the reader to the invoice:
    or the month ends.
 
 Two more alarms tell of five failures in 15 minutes (`…-assistant-errors`, `…-mcp-errors`). The MCP server calls no model.
+A last one, `vega-v2-account-mcp-copy`, says that an account was held back for having read more different players, clubs and matches
+than its plan gives. Which one, in the accounts' base: `SELECT account_id, day, bit_count(seen) FROM account.mcp_records ORDER BY 3 DESC LIMIT 10`.
+One account now and then is a curious person; several the same day look like a copy shared between accounts.
 Each answer's log line gives its tokens, its model and its cost in millionths of a dollar (`src/agent/cost.mjs`); the Console's invoice
 has the last word. It also gives the wait in milliseconds, `first` to the first word or chart and `ms` to the end.
 

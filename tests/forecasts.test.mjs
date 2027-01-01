@@ -1,10 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { elevenWord, knockoutRows, matchForecastReading, probabilityLines, projectionRows, share } from "../dashboard/frontend/src/services/forecasts.js";
+import { elevenWord, knockoutRows, matchForecastReading, probabilityLines, projectionRows, share, shareTriplet } from "../dashboard/frontend/src/services/forecasts.js";
+import { forecastPercentages, percentageLabel, previewChances } from "../dashboard/frontend/src/services/chances.js";
 
 test("shares read as the site writes them", () => {
   assert.deepEqual([0, null, 0.004, 0.005, 0.5, 0.994, 0.999, 1].map(share), ["—", "—", "< 1 %", "1 %", "50 %", "99 %", "> 99 %", "100 %"]);
 });
+
+test("a standalone share cannot round 99.5 percent to a certainty", () => {
+  assert.equal(share(0.995), "> 99 %");
+});
+
+for (const values of [[0.995, 0.005, 0], [0.995, 0.003, 0.002], [0.99, 0.005, 0.005]]) {
+  test("the preview, report and ticker preserve each nonzero chance in " + values, () => {
+    for (let i = 0; i < 3; i++) {
+      const [home, draw, away] = [...values.slice(i), ...values.slice(0, i)];
+      const forecast = { home, draw, away };
+      const expected = [home, draw, away].map(p => p === 0 ? 0 : p < 0.01 ? "< 1" : p === 0.995 ? "> 99" : 99);
+      assert.deepEqual(Object.values(shareTriplet(home, draw, away)), expected.map(p => p + " %"));
+      assert.deepEqual(previewChances(forecast).map(percentageLabel), expected);
+      assert.deepEqual(Object.values(forecastPercentages(forecast)), expected);
+    }
+  });
+}
 
 test("a projection's rows: the title, the first four places, the last three", () => {
   const places = (values) => values.concat(Array(8 - values.length).fill(0));

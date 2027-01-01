@@ -50,9 +50,15 @@ function Replay({ replays }) {
   const colours = useCrestColours(home, away, { charts: false });
   const names = [clubLabel(home.name), clubLabel(away.name)];
   useEffect(() => {
-    if (!still()) return;
-    setPaused(true);
-    seek(last);
+    const motion = window.matchMedia(STILL);
+    const stop = () => {
+      if (!motion.matches) return;
+      setPaused(true);
+      seek(last);
+    };
+    stop();
+    motion.addEventListener("change", stop);
+    return () => motion.removeEventListener("change", stop);
   }, [last, seek]);
   // V2: a phone keyboard can put the whole replay above the screen in a visible tab.
   useEffect(() => {
@@ -99,16 +105,17 @@ function Replay({ replays }) {
   }); // eslint-disable-line react-hooks/exhaustive-deps
 
   const scene = sceneAt(replay, at),
-    lines = tracks(replay, at);
+    lines = tracks(replay, at, scene);
   const small = width < 560,
     height = plot.current?.clientHeight || (small ? 112 : 420);
   const x = (m) => (m / last) * (width - (small ? 74 : 166)),
     y = (p) => 16 + (1 - p) * (height - (small ? 22 : 46));
+  const minute = Math.floor(scene.minute);
   const label = scene.over
     ? t("common.finished")
-    : scene.minute > 90
-      ? `90+${Math.floor(scene.minute - 90)}′`
-      : `${Math.floor(scene.minute)}′`;
+    : minute > 90
+      ? `90+${minute - 90}′`
+      : `${minute}′`;
   // Two close labels part instead of covering each other.
   const room = small ? 17 : 44,
     apart = Math.abs(y(scene.home) - y(scene.away)),

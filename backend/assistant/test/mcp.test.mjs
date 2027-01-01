@@ -11,7 +11,9 @@ import { createApi } from "../src/tools/api.mjs";
 import { TOOLS } from "../src/tools/index.mjs";
 import { lambdaHandler } from "../src/mcp/lambda.mjs";
 import { createMcp, createMcpFromEnv, MAX_BATCH, MAX_BODY } from "../src/mcp/server.mjs";
+import { marksOf } from "../src/mcp/records.mjs";
 import { createTokenVerifier } from "../src/mcp/tokens.mjs";
+import { RECORD_MARKS } from "../../../dashboard/shared/assistant-plans.js";
 import { CALLS, fakeApi, FORBIDDEN, json } from "./fixtures/api.mjs";
 import { ADDRESS, APP, fakeStore, ISSUER, issuerKey, listen, NOW, SITE } from "./mcp-support.mjs";
 
@@ -324,6 +326,74 @@ test("M17 a wrong input or an unknown name is said to the model, and a fault of 
   assert.equal(fault.isError, true);
   assert.deepEqual(said(fault), { erreur: "Agonetic n'a pas pu répondre. Réessayer dans un instant." });
   assert.ok(logs.some((l) => l.fault?.startsWith("TypeError") && l.tool === "ballon_or"));
+});
+
+test("M37 every record of an answer is counted, in its text and in its chart, and the store is told none", async () => {
+  const { connect, store } = await setup();
+  const client = await connect();
+  for (const [name, input] of CALLS) {
+    store.counted.length = 0;
+    const { content, _meta } = await client.callTool({ name, arguments: input });
+    const chart = _meta?.["agonetic/chart"];
+    const ids = new Set((content[0].text + JSON.stringify(chart ?? "")).match(/(?<![A-Za-z0-9])[ptm]_[A-Za-z0-9]+/g));
+    assert.ok(ids.size, `${name}: an answer without a record would be free`);
+    // One place each, a few sharing theirs.
+    const marks = store.counted.flatMap((c) => c.marks);
+    assert.ok(marks.length <= ids.size && marks.length >= ids.size * 0.9, `${name}: ${ids.size} records, ${marks.length} places`);
+    assert.ok(store.counted.every((c) => c.accountId === "acc-key" && Object.keys(c).length === 2), name);
+    assert.ok(marks.every((mark) => Number.isInteger(mark) && mark >= 0 && mark < RECORD_MARKS), name);
+  }
+});
+
+test("M38 the same record takes the same place for an account, another one for another account or season", () => {
+  const read = (accountId, id, saison) => marksOf(accountId, { saison, joueurs: [{ id, page: `https://site.test/joueurs?id=${id}&season=x` }] });
+  assert.equal(read("a", "p_aaaaa1", "2026/2027").length, 1);
+  assert.deepEqual(read("a", "p_aaaaa1", "2026/2027"), read("a", "p_aaaaa1", "2026/2027"));
+  for (const other of [read("b", "p_aaaaa1", "2026/2027"), read("a", "p_aaaaa1", "2025/2026"), read("a", "p_aaaaa2", "2026/2027")]) assert.notDeepEqual(read("a", "p_aaaaa1", "2026/2027"), other);
+  assert.deepEqual(marksOf("a", { erreur: "Paramètres invalides." }), []);
+});
+
+test("M39 past its records an account gets no more data, in words; an answer that cannot be counted does not leave", async () => {
+  const pattern = new RegExp(/FilterPattern: '%(.+)%'/.exec(await readFile(new URL("../../../infra/aws/account-ai.yaml", import.meta.url), "utf8"))[1]);
+  for (const [details, words] of [[{ records: "day", limit: 300 }, /300 joueurs, clubs et matchs différents par jour.+minuit/], [{ records: "month", limit: 2000 }, /2\s000 joueurs, clubs et matchs différents par mois.+premier du mois/]])
+    for (const held of ["useMcpKey", "countRecords"]) {
+      const inner = fakeStore({ keys: [{ text: KEY, accountId: "acc-key" }] });
+      const store = { call: (command, fields) => (command === held && fields.calls !== 0 ? Promise.reject(new StoreRefusal("RECORDS_REACHED", "", details)) : inner.call(command, fields)) };
+      const { connect, logs, asked } = await setup({ store });
+      const client = await connect();
+      assert.equal((await client.listTools()).tools.length, Object.keys(TOOLS).length);
+      const result = await client.callTool({ name: "meilleurs_joueurs", arguments: { statistique: "buts" } });
+      assert.equal(result.isError, true);
+      assert.deepEqual([Object.keys(said(result)), result._meta?.["agonetic/chart"]], [["erreur"], undefined]);
+      assert.match(said(result).erreur, words);
+      assert.doesNotMatch(said(result).erreur, /offre|Plus|Pro\b/);
+      if (held === "useMcpKey") assert.equal(asked.length, 0, "nothing read");
+      // The owners' alarm reads this line, as Lambda writes it: a text inside JSON.
+      assert.equal(logs.filter((line) => pattern.test(JSON.stringify({ message: JSON.stringify(line) }))).length, 1);
+    }
+  const inner = fakeStore({ keys: [{ text: KEY, accountId: "acc-key" }] });
+  const { connect, logs } = await setup({ store: { call: (command, fields) => (command === "countRecords" ? Promise.reject(new StoreUnavailable()) : inner.call(command, fields)) } });
+  const result = await (await connect()).callTool({ name: "ballon_or", arguments: {} });
+  assert.deepEqual([result.isError, said(result)], [true, { erreur: "Agonetic n'a pas pu répondre. Réessayer dans un instant." }]);
+  assert.ok(logs.every((line) => !pattern.test(JSON.stringify(line))));
+});
+
+test("M40 the calls of one message list are counted one after the other, and one refused stops none of the next", async () => {
+  const inner = fakeStore({ keys: [{ text: KEY, accountId: "acc-key" }] });
+  let at_once = 0, most = 0, asked = 0;
+  const store = {
+    async call(command, fields) {
+      if (command !== "countRecords") return inner.call(command, fields);
+      most = Math.max(most, ++at_once);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      at_once--;
+      if (++asked === 1) throw new StoreUnavailable();
+    },
+  };
+  const { post } = await setup({ store });
+  const out = await post(Array.from({ length: 5 }, (_, i) => call(i + 1)));
+  assert.deepEqual([out.status, most, asked], [200, 1, 5]);
+  assert.equal(out.text.match(/n'a pas pu répondre/g).length, 1);
 });
 
 test("M18 without its settings the server answers 503 and names what is missing, never a value", async () => {

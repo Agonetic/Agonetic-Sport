@@ -17,11 +17,11 @@
 // Exit 0: all passed; 1: one failed; 2: the arguments.
 import { execFile } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { get } from "./probe-get.mjs";
 import { promisify } from "node:util";
 
 const SHA = /^[a-f0-9]{64}$/;
 const SERVICE = /^(vega-v2-[a-z-]+)=([01])@(arn:aws:ecs:[a-z0-9-]+:\d{12}:task-definition\/[A-Za-z0-9_-]+:\d+)$/;
-const say = (line) => console.log(line);
 const sleep = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
 const short = (release) => (typeof release === "string" ? release.slice(0, 12) : "null");
 
@@ -47,25 +47,6 @@ export function parse(argv) {
   return o;
 }
 
-// One GET, the network tried once more (20 s each): its status and JSON, or the network's code.
-async function get(base, path) {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      const response = await fetch(base + path, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
-      const text = await response.text();
-      let json;
-      try {
-        json = JSON.parse(text);
-      } catch {
-        json = undefined;
-      }
-      return { status: response.status, json };
-    } catch (error) {
-      if (attempt >= 2) return { network: String(error?.cause?.code || error?.name || "error").slice(0, 40) };
-    }
-  }
-}
-
 export async function checkRelease({ base, release, tries, interval }) {
   let last = "no answer";
   for (let i = 1; i <= tries; i++) {
@@ -75,12 +56,12 @@ export async function checkRelease({ base, release, tries, interval }) {
     else if (r.json?.status !== "ok") last = `/api/health says ${String(r.json?.status).slice(0, 20)}`;
     else if (r.json.release !== release) last = `the distribution serves ${short(r.json.release)}, not ${short(release)}`;
     else {
-      say(`release: 200 ok, ${short(release)} served (try ${i} of ${tries})`);
+      console.log(`release: 200 ok, ${short(release)} served (try ${i} of ${tries})`);
       return true;
     }
     if (i < tries) await sleep(interval);
   }
-  say(`release: FAILED after ${tries} tries: ${last}`);
+  console.log(`release: FAILED after ${tries} tries: ${last}`);
   return false;
 }
 
@@ -116,13 +97,13 @@ export async function checkServices({ services, serviceTries: tries, serviceInte
       problems = [`describe-services ${code}`];
     }
     if (!problems.length) {
-      say(`services: ${services.map((w) => `${w.name} ${w.count}/${w.count} on ${family(w.taskDefinition)}`).join(", ")} (try ${i} of ${tries})`);
+      console.log(`services: ${services.map((w) => `${w.name} ${w.count}/${w.count} on ${family(w.taskDefinition)}`).join(", ")} (try ${i} of ${tries})`);
       return true;
     }
     last = problems.join("; ");
     if (i < tries) await sleep(interval);
   }
-  say(`services: FAILED after ${tries} tries: ${last}`);
+  console.log(`services: FAILED after ${tries} tries: ${last}`);
   return false;
 }
 

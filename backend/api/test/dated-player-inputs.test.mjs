@@ -35,7 +35,6 @@ test("only broad reads use the projection, with one season and match set per sou
   for (const detail of ["&detail=profile", ""]) {
     const sql = query(cohort + detail);
     assert.ok(sql.includes("JOIN api.dated_player_ready"));
-    assert.ok(sql.includes("FROM api.dated_player_facts"));
     for (const source of ["dated_player_facts", "dated_player_stats", "dated_player_lineups", "dated_player_grades", "dated_match_zeros"]) {
       const input = sql.split("FROM api." + source)[1];
       assert.match(input?.slice(0, 170) || "", /season_id=\$\d+::smallint AND match_id=ANY\(ARRAY\(SELECT match_id FROM /, source);
@@ -194,16 +193,21 @@ async function compare(query, label, { liveMatches = 800 } = {}) {
   return actual[0];
 }
 
-test("ten leagues read only the five selected matchdays, for profiles and regular pages", { skip }, async () => {
-  const beforeRead = await versions();
+async function checkPages(prefix, options) {
   for (const detail of ["&detail=profile", ""]) {
+    const name = detail ? "profile" : "regular";
     for (const [page, length] of [[1,3000], [2,200], [3,0]]) {
       const q = cohort + detail + "&page=" + page;
-      const result = await compare(q, page === 1 ? (detail ? "profile" : "regular") : null);
+      const result = await compare(q, page === 1 ? prefix + name : null, options);
       assert.equal(result.total, 3200);
       assert.equal(result.players.length, length);
     }
   }
+}
+
+test("ten leagues read only the five selected matchdays, for profiles and regular pages", { skip }, async () => {
+  const beforeRead = await versions();
+  await checkPages("");
   assert.deepEqual(await versions(), beforeRead);
 });
 
@@ -235,14 +239,7 @@ test("ready ten-league comparisons and mixed corrections match live rows, withou
   assert.ok(clean.length);
   await refresh(matches.slice(0, 100));
   assert.deepEqual(await state(), clean, "unchanged projected rows retain xmin");
-  for (const detail of ["&detail=profile", ""]) {
-    const name = detail ? "profile" : "regular";
-    for (const [page, length] of [[1,3000], [2,200], [3,0]]) {
-      const result = await compare(cohort + detail + "&page=" + page, page === 1 ? "ready-" + name : null, { liveMatches: 0 });
-      assert.equal(result.total, 3200);
-      assert.equal(result.players.length, length);
-    }
-  }
+  await checkPages("ready-", { liveMatches: 0 });
   assert.deepEqual(await state(), clean);
   await db.query(`
     UPDATE core.player_match_stats SET minutes_played=30

@@ -20,8 +20,6 @@ from pathlib import Path
 import sys
 import unittest
 
-import psycopg
-
 TESTS = Path(__file__).resolve().parent
 if str(TESTS) not in sys.path:
     sys.path.insert(0, str(TESTS))

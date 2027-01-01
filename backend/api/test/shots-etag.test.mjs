@@ -70,9 +70,7 @@ test("PN-80 / OP-03: /api/matches/{id}/shots uses versioned v2 ETag and invalida
   );
   await owner.query(
     `INSERT INTO agg.shot_xg(season_id, match_id, shot_no, xg, model_id, shot_version)
-     SELECT season_id,match_id,shot_no,0.1234,$1,shot_version FROM core.shots WHERE season_id=2025 AND match_id=1 AND shot_no=1
-     ON CONFLICT (season_id, match_id, shot_no) DO UPDATE
-       SET xg = EXCLUDED.xg, model_id = EXCLUDED.model_id, shot_version = EXCLUDED.shot_version`,
+     SELECT season_id,match_id,shot_no,0.1234,$1,shot_version FROM core.shots WHERE season_id=2025 AND match_id=1 AND shot_no=1`,
     [model.id],
   );
   const { rows: [revBefore] } = await owner.query("SELECT revision FROM core.matches WHERE id = 1");

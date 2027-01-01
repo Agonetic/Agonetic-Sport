@@ -26,6 +26,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
 from vega import elo_v2, forecast, power  # noqa: E402
+if __package__:
+    from .test_forecast import v3_projection
+else:
+    from test_forecast import v3_projection
 
 
 class Lot7ClubEloV2Test(unittest.TestCase):
@@ -176,17 +180,10 @@ class Lot7ForecastV4Test(unittest.TestCase):
             simulations=500, seed=7, ad_model=ad_model, comp_id=10, ad_counts=ad_counts,
         )
         # Verify exact parity with pure-Python _replays
-        teams, games, base, reach, elo = forecast._league(table, fixtures, strengths, forecast.STRENGTH_SPREAD)
-        counts = [[0] * len(teams) for _ in teams]
-        pts_sum = [0.0] * len(teams)
-        for _, order, pts in forecast._replays(
-            teams, games, base, reach, elo, elo_model, 500, 7,
+        proj_py = v3_projection(
+            table, fixtures, elo_model, strengths, simulations=500, seed=7,
             ad_model=ad_model, comp_id=10, ad_counts=ad_counts,
-        ):
-            for pos, i in enumerate(order):
-                counts[i][pos] += 1
-                pts_sum[i] += pts[i]
-        proj_py = {t: {"positions": [c / 500 for c in counts[i]], "points": pts_sum[i] / 500} for i, t in enumerate(teams)}
+        )
         self.assertEqual(proj_bulk, proj_py)
         # Team 1 (strong A/D) must project significantly more points than Team 2 (weak A/D) despite equal Elo!
         self.assertGreater(proj_bulk[1]["points"], proj_bulk[2]["points"] + 2.0)

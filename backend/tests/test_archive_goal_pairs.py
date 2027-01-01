@@ -202,5 +202,119 @@ class ArchiveGoalPairs(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
 
 
+@unittest.skipUnless(DSN, "dedicated disposable archive database required")
+class FreshArchiveGroups(unittest.TestCase):
+    """Run the season preview, approved write and public projections without any production IDs."""
+
+    def setUp(self):
+        if not is_disposable_local_dsn(DSN, exact=("vega_v2_archive_corrections_test",)):
+            raise RuntimeError("local archive test database required")
+        self.db = fresh(DSN)
+        self.addCleanup(self.db.close)
+        self.x = self.db.execute
+
+    @staticmethod
+    def pair():
+        def result(key, title, day, host, visitor, score, rnd):
+            return dict(key=key, competitionId=key.split(":")[1], competition=title, country="Allemagne",
+                        date=day, dateNote=False, round=rnd, team1=host, team2=visitor, score=score,
+                        notes=[], goals=None, source=dict(status=None, ft=score, et=None, p=None, neutral=False, nonmatch=None))
+
+        one = result(SOURCE, "Allemagne · Division 2 · 2North", "1978-09-10", "Fortuna Koln",
+                     "SC Viktoria 04 Koln", [2, 1], "")
+        two = result(TARGET, "Bundesliga", "1978-09-09", "Fortuna Düsseldorf", "1. FC Köln", [1, 1], "5")
+        one["goals"] = [dict(date=two["date"], player=player, team=team, minute=t, score=[i, 1],
+                             match="Fortuna Düsseldorf vs. 1. FC Köln 1:1", sourceSeason="1978-1979",
+                             sourceFile="bundesliga.csv.gz", sourceRow=14706+i, side=side)
+                        for i, (player, team, t, side) in enumerate((
+                            ("Pierre Littbarski", two["team2"], "62", None),
+                            ("Klaus Allofs", two["team1"], "66", "home")))]
+        return one, two
+
+    @staticmethod
+    def legs(year):
+        from test_archive_cup_finals import LEGS
+        out = []
+        for _, sid, _, key, _, title, country, home, away, label, first, goals in LEGS:
+            if year != sid:
+                continue
+            day, events, last = key.split(":")[2], [], 0
+            for i, (player, minute, h, a) in enumerate(goals):
+                events.append(dict(player=player, minute=minute, score=[h, a], match=label,
+                                   team=home[1] if h > last else away[1], side="home" if h > last else "away",
+                                   date=day, sourceSeason=f"{sid}-{sid+1}", sourceFile=key.split(":")[1]+".csv.gz",
+                                   sourceRow=first+i))
+                last = h
+            out.append(dict(key=key, competitionId=key.rsplit(":", 2)[0], competition=title, country=country,
+                            date=day, dateNote=False, round="", team1=home[1], team2=away[1], score=list(goals[-1][2:]),
+                            notes=["tirs au but"] if "i.E." in label else [], goals=events, source=None))
+        return out
+
+    def load(self, sid, games, expected):
+        label = f"{sid}/{sid+1}"
+        comps = {m["competitionId"]: dict(id=m["competitionId"], name=m["competition"], country=m["country"])
+                 for m in games}
+        data = dict(competitions=list(comps.values()), matches=games)
+        raw = json.dumps(data)
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_collect")
+            plan = archives._season(self.db, label, data, archives.provider_of, {}, {}, write=False)
+            self.assertIsNone(plan["refused"])
+            self.assertEqual(archives.apply_season(self.db, label, data, archives.provider_of, {}, plan, {}), expected)
+        self.assertEqual(json.dumps(data), raw)
+
+    def test_a_pair_is_imported_together_with_the_original_round_and_correct_scorers(self):
+        games = self.pair()
+        self.load(1978, games, "applied")
+        self.assertEqual(self.x("""SELECT key,round,home_score,away_score,goal_count FROM api.archive_matches
+                                  WHERE season_id=1978 ORDER BY position""").fetchall(),
+                         [(SOURCE, None, 2, 1, 0), (TARGET, "5", 1, 1, 2)])
+        self.assertEqual(self.x("""SELECT m.key,g.player,g.team,g.minute FROM api.archive_goals g
+                                  JOIN api.archive_matches m USING(season_id,match_id)
+                                  WHERE g.season_id=1978 ORDER BY g.seq""").fetchall(),
+                         [(TARGET, "Pierre Littbarski", "1. FC Köln", "62"),
+                          (TARGET, "Klaus Allofs", "Fortuna Düsseldorf", "66")])
+        query = """SELECT m.xmin::text,e.xmin::text FROM core.matches m LEFT JOIN core.match_events e
+                   ON e.season_id=m.season_id AND e.match_id=m.id WHERE m.season_id=1978 ORDER BY m.id,e.seq"""
+        before = self.x(query).fetchall()
+        self.load(1978, games[::-1], "partial")
+        self.assertEqual(self.x(query).fetchall(), before)
+
+    def test_only_a_complete_uncontested_pair_can_create_owners_rounds_or_goals(self):
+        a, b = self.pair()
+        moved = a | dict(key=SOURCE.rsplit(":", 1)[0]+":67")
+        detached = a | dict(key="g:bundesliga:1978-09-09:40", date=b["date"],
+                            team1=b["team1"], team2=b["team2"], source=None)
+        for rows in ([a], [b], [a, b | dict(round="6")], [a, b | dict(goals=a["goals"])],
+                     [moved, b], [detached], [a, b, detached], [a, a, b]):
+            with self.subTest(keys=[r["key"] for r in rows]), self.db.transaction(force_rollback=True):
+                self.load(1978, rows, "partial")
+                self.assertEqual(self.x("SELECT count(*) FROM core.matches").fetchone()[0], 0)
+                self.assertEqual(self.x("SELECT count(*) FROM core.teams").fetchone()[0], 0)
+                self.assertEqual(self.x("SELECT count(*) FROM core.rounds").fetchone()[0], 0)
+        with self.db.transaction(force_rollback=True):
+            self.x("""INSERT INTO ops.archive_removals(kind,id,season_id,archive_key,plan_sha256)
+                      VALUES ('match',42,1978,%s,repeat('a',64))""", (TARGET,))
+            self.load(1978, [a, b], "partial")
+            self.assertEqual(self.x("SELECT count(*) FROM core.matches").fetchone()[0], 0)
+
+    def test_both_legs_are_required_and_a_printed_zero_is_not_the_shootout(self):
+        second, first = self.legs(1971)
+        for rows in ([second], [first], [second, first | dict(score=[3, 1])]):
+            with self.subTest(keys=[m["key"] for m in rows]), self.db.transaction(force_rollback=True):
+                self.load(1971, rows, "partial")
+                self.assertEqual(self.x("SELECT count(*) FROM core.matches").fetchone()[0], 0)
+        self.load(1971, [second, first], "applied")
+        self.load(2019, self.legs(2019), "applied")
+        query = """SELECT home_score,away_score,home_score_90,away_score_90,home_score_et,away_score_et,
+                          home_penalty_score,away_penalty_score,goal_count FROM api.archive_matches ORDER BY date"""
+        expected = [(4, 1, None, None, None, None, None, None, 5), (5, 2, 5, 2, 5, 2, 6, 5, 7),
+                    (1, 1, 1, 1, 1, 1, 1, 4, 2)]
+        self.assertEqual(self.x(query).fetchall(), expected)
+        self.load(1971, [first, second], "partial")
+        self.load(2019, self.legs(2019), "partial")
+        self.assertEqual(self.x(query).fetchall(), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

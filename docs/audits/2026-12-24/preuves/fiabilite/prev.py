@@ -2,7 +2,7 @@
 import json,numpy as np
 from rel import load
 from rel2 import table
-R=json.load(open("rel.json"));A,B=table(load("old24")),table(load("old"));D=[0,.15,.3,.5,.7,1];tot=np.zeros(len(D));n=0
+R=json.load(open("rel.json"));A,B=table(load("old24")),table(load("old"));D=[0,.15,.3,.5,.6,.7,1];tot=np.zeros(len(D));n=0
 for k in("goals","assists","xg","xa","shots","chancesCreated","touchesBox","dribbles","tackles","interceptions","duels","passes"):
     e=np.zeros(len(D));raw=0;c=0
     for p,(g,X) in B.items():

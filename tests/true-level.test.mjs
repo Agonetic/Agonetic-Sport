@@ -103,6 +103,7 @@ test("TL-11 the matches needed to settle a comparison", () => {
 });
 
 test("TL-12 last season counts, at a discount, and never in the figure on show", () => {
+  assert.equal(CARRY, 0.6);
   const now = rows(5, { goals: 1 }), before = rows(34, { goals: 0.9 });
   const alone = belief("goals", "O", sampleOf("goals", now)), both = belief("goals", "O", sampleOf("goals", now), sampleOf("goals", before));
   near(both.raw, 1);

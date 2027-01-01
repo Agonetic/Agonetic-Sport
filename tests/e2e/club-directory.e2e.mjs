@@ -1,13 +1,8 @@
 // node tests/e2e/club-directory.e2e.mjs [origin] [screenshots directory]
 // Exercise the European cohort, the complete directory and the route into a club.
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { reviewScreens } from "./three-screens.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium, webkit, devices } = require(
-  process.env.PLAYWRIGHT_CORE || "playwright-core",
-);
 const [
   ,
   ,
@@ -18,31 +13,12 @@ const url = new URL(
   "/clubs?season=2026%2F2027&focus=europe&clubsView=explore",
   root,
 );
-await mkdir(dir, { recursive: true });
 
-for (const width of [1440, 390, 320]) {
-  const mobile = width < 600;
-  const browser = await (mobile ? webkit : chromium).launch();
-  try {
-    const page = await browser.newPage({
-      ...(mobile ? devices["iPhone 13"] : {}),
-      viewport: { width, height: mobile ? 844 : 960 },
-      locale: "fr",
-      colorScheme: mobile ? "light" : "dark",
-    });
-    const errors = [];
-    page.on("pageerror", (error) => errors.push(error.message));
-    await page
-      .context()
-      .addCookies([{ name: "vega.lang", value: "fr", url: root }]);
-    await page.addInitScript(() =>
-      localStorage.setItem(
-        "vega.consent.v1",
-        JSON.stringify({ measurement: false, at: new Date().toISOString() }),
-      ),
-    );
+await reviewScreens(
+  root,
+  dir,
+  async ({ page, width, mobile, click, pageErrors: errors, saveDirectory }) => {
     const el = (s) => page.locator(s);
-    const click = (node) => (mobile ? node.tap() : node.click());
     const board = el(".club-board");
     const rows = board.locator(".rb-pick");
     const profile = board.locator(".rb-profile");
@@ -77,21 +53,11 @@ for (const width of [1440, 390, 320]) {
       }, firstPage);
       await rows.first().waitFor();
     };
-    const save = async (name) => {
-      const overflow = await el(
+    const save = (name) =>
+      saveDirectory(
+        name,
         "html,main,.club-board,.rb-table,.rb-detail,.club-directory-toolbar,.filter-rail",
-      ).evaluateAll((nodes) =>
-        nodes
-          .filter((n) => n.scrollWidth > n.clientWidth + 1)
-          .map((n) => n.className || n.tagName),
       );
-      assert.deepEqual(overflow, []);
-      await page.screenshot({
-        path: dir + "/" + width + "-" + name + ".png",
-        scale: "css",
-        animations: "disabled",
-      });
-    };
     await page.goto(url.href, { waitUntil: "domcontentloaded" });
     await wheel.nth(11).waitFor();
     await board
@@ -176,7 +142,5 @@ for (const width of [1440, 390, 320]) {
     assert.equal(await el(".club-directory-toolbar").count(), 0);
     assert.deepEqual(errors, []);
     console.log("PASS club directory", width, club);
-  } finally {
-    await browser.close();
-  }
-}
+  },
+);

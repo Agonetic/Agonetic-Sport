@@ -1,13 +1,8 @@
 // node tests/e2e/nations-directory.e2e.mjs [origin] [screenshots directory]
 // Exercise the national-team directory, its ranking and the route into a profile.
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { reviewScreens } from "./three-screens.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium, webkit, devices } = require(
-  process.env.PLAYWRIGHT_CORE || "playwright-core",
-);
 const [
   ,
   ,
@@ -15,31 +10,11 @@ const [
   dir = "dashboard/outputs/nations14/e2e",
 ] = process.argv;
 const url = new URL("/nations?season=2026%2F2027&focus=europe", root);
-await mkdir(dir, { recursive: true });
 
-for (const width of [1440, 390, 320]) {
-  const mobile = width < 600;
-  const browser = await (mobile ? webkit : chromium).launch();
-  try {
-    const page = await browser.newPage({
-      ...(mobile ? devices["iPhone 13"] : {}),
-      viewport: { width, height: mobile ? 844 : 960 },
-      locale: "fr",
-      colorScheme: mobile ? "light" : "dark",
-    });
-    const errors = [];
-    page.on("pageerror", (error) => errors.push(error.message));
-    await page
-      .context()
-      .addCookies([{ name: "vega.lang", value: "fr", url: root }]);
-    await page.addInitScript(() =>
-      localStorage.setItem(
-        "vega.consent.v1",
-        JSON.stringify({ measurement: false, at: new Date().toISOString() }),
-      ),
-    );
-
-    const click = (node) => (mobile ? node.tap() : node.click());
+await reviewScreens(
+  root,
+  dir,
+  async ({ page, width, mobile, click, pageErrors: errors, saveDirectory }) => {
     const board = page.locator(".rb.nations-board");
     const table = board.locator(".rb-table").first();
     // Only the current page has rows: the other nations are links, in a noscript of the server HTML.
@@ -52,24 +27,12 @@ for (const width of [1440, 390, 320]) {
       const range = await pager.locator("span").innerText();
       return Number(range.split("/").at(-1).replace(/\D/g, ""));
     };
-    const save = async (name) => {
-      const overflow = await page
-        .locator(
-          "html,main,.nations-board,.rb-panel,.rb-table,.rb-detail,.rb-pager,.power-tabs,.nations-heading-bar,.nations-toolbar .segmented-control button",
-        )
-        .evaluateAll((nodes) =>
-          nodes
-            .filter((n) => n.scrollWidth > n.clientWidth + 1)
-            .map((n) => n.className || n.tagName),
-        );
-      assert.deepEqual(overflow, [], name + " at " + width + "px");
-      await page.screenshot({
-        path: dir + "/" + width + "-" + name + ".png",
-        scale: "css",
-        animations: "disabled",
-      });
-    };
-
+    const save = (name) =>
+      saveDirectory(
+        name,
+        "html,main,.nations-board,.rb-panel,.rb-table,.rb-detail,.rb-pager,.power-tabs,.nations-heading-bar,.nations-toolbar .segmented-control button",
+        name + " at " + width + "px",
+      );
     await page.goto(url.href, { waitUntil: "domcontentloaded" });
     await rows.nth(1).waitFor();
     await profile.waitFor();
@@ -202,7 +165,5 @@ for (const width of [1440, 390, 320]) {
     await save("historical");
     assert.deepEqual(errors, []);
     console.log("PASS national teams", width, id);
-  } finally {
-    await browser.close();
-  }
-}
+  },
+);

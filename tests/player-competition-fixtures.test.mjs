@@ -2,22 +2,28 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { loadPlayerCompetitionFixtures } from "../dashboard/frontend/src/services/player-competition-fixtures.js";
 
-test("loads exact team competition, deduplicates fixtures, and reads only missing finished lineups", async () => {
+function entriesFor(leagueId, extra) {
+  const appearance = {
+    playerId: "p_000001",
+    teamId: "t_000001",
+    leagueId,
+    ...extra,
+  };
+  return [{ season: "2026/2027", data: { appearances: [appearance] } }];
+}
+
+test("loads exact team competition, deduplicates fixtures, and reads only missing finished lineups", () =>
+  checkFixtures({}));
+test("an explicit null for minutes still identifies the player's team in a supported competition", () =>
+  checkFixtures({ minutes: null }));
+
+async function checkFixtures(appearance) {
   const manifest = {
     storage: "aws-relational",
     publicationVersion: "g1",
     capabilities: { compactReads: { club: true } },
   };
-  const entries = [
-    {
-      season: "2026/2027",
-      data: {
-        appearances: [
-          { playerId: "p_000001", teamId: "t_000001", leagueId: "l_000001" },
-        ],
-      },
-    },
-  ];
+  const entries = entriesFor("l_000001", appearance);
   const calls = [];
   const fetcher = async (url) => {
     const q = new URL(url, "https://test").searchParams;
@@ -81,29 +87,15 @@ test("loads exact team competition, deduplicates fixtures, and reads only missin
     subs: ["p_000001"],
   });
   assert.equal(rows.find((x) => x.match.id === "m_000003").lineup, null);
-});
+}
 
-test("unsupported UEFA scope makes no request and raw unknown-minute appearances establish scope", async () => {
+test("unsupported UEFA scope makes no request", async () => {
   const manifest = {
     storage: "aws-relational",
     capabilities: { compactReads: { club: true } },
   };
   let called = 0;
-  const entries = [
-    {
-      season: "2026/2027",
-      data: {
-        appearances: [
-          {
-            playerId: "p_000001",
-            teamId: "t_000001",
-            leagueId: "uefa:2014",
-            minutes: null,
-          },
-        ],
-      },
-    },
-  ];
+  const entries = entriesFor("uefa:2014", { minutes: null });
   assert.deepEqual(
     await loadPlayerCompetitionFixtures(
       manifest,

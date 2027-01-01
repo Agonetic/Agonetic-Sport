@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-import vm from "node:vm";
-import { compileSource, requireLocal as local, root } from "./support/compile.mjs";
+import { evaluateSource, requireLocal as local, root } from "./support/compile.mjs";
+import { createDomHost } from "./support/dom-host.mjs";
 import { pathToFileURL } from "node:url";
 import { resolveI18nStub, resolvePlanStub } from "./support/render-component.mjs";
 
@@ -18,24 +18,6 @@ const preferenceKey = "orion.preferences.v1";
 const pageKey = "statarena:page-seasons:v1";
 const researchKey = "statarena.research.v1";
 
-function events() {
-  const listeners = new Map();
-  return {
-    addEventListener(name, listener) {
-      if (!listeners.has(name)) listeners.set(name, new Set());
-      listeners.get(name).add(listener);
-    },
-    removeEventListener(name, listener) {
-      listeners.get(name)?.delete(listener);
-    },
-    emit(name, event) {
-      for (const listener of [...(listeners.get(name) || [])]) listener(event);
-    },
-    listenerCount(name) {
-      return listeners.get(name)?.size || 0;
-    },
-  };
-}
 function storage() {
   const values = new Map();
   return {
@@ -69,35 +51,8 @@ async function withBrowser(run) {
     document: globalThis.document,
     act: globalThis.IS_REACT_ACT_ENVIRONMENT,
   };
-  const doc = {
-    ...events(),
-    nodeType: 9,
-    activeElement: null,
-    visibilityState: "visible",
-  };
-  const element = (name) => ({
-    ...events(),
-    nodeType: 1,
-    nodeName: name.toUpperCase(),
-    tagName: name.toUpperCase(),
-    ownerDocument: doc,
-    namespaceURI: "http://www.w3.org/1999/xhtml",
-    style: {},
-    dataset: {},
-    textContent: "",
-    firstChild: null,
-    setAttribute() {},
-    removeAttribute() {},
-    getRootNode: () => doc,
-  });
-  doc.createElement = element;
-  doc.documentElement = element("html");
-  doc.body = element("body");
-  const view = {
-    ...events(),
-    document: doc,
-    HTMLIFrameElement: class {},
-    HTMLElement: class {},
+  const { doc, view } = createDomHost();
+  Object.assign(view, {
     localStorage: storage(),
     sessionStorage: storage(),
     location: new URL("https://statarena.invalid/?season=" + season),
@@ -106,13 +61,12 @@ async function withBrowser(run) {
         view.location = new URL(href, view.location);
       },
     },
-  };
-  doc.defaultView = view;
+  });
   globalThis.window = view;
   globalThis.document = doc;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const { createRoot, hydrateRoot } = local("react-dom/client");
-  const container = element("div");
+  const container = doc.createElement("div");
   let renderer;
   const act = (operation) =>
     React.act(async () => {
@@ -126,7 +80,6 @@ async function withBrowser(run) {
   try {
     await run({
       view,
-      doc,
       act,
       local: view.localStorage,
       session: view.sessionStorage,
@@ -350,22 +303,21 @@ test("failed storage writes retain edits across remounts and retry without losin
   });
 });
 
+function suspended(Probe, count) {
+  return h(
+    React.Suspense,
+    { fallback: null },
+    h(Probe, { serverValue: { count }, suspend: new Promise(() => {}) }),
+  );
+}
+
 test("StrictMode and an abandoned render do not persist a bootstrap or leak listeners", async () => {
   await withBrowser(async (f) => {
     const w = witness(exampleStore());
     f.local.external("example", { count: 3 });
     await f.render(h(React.StrictMode, null, h(w.Probe)));
     assert.equal(f.view.listenerCount("storage"), 1);
-    await f.render(
-      h(
-        React.Suspense,
-        { fallback: null },
-        h(w.Probe, {
-          serverValue: { count: 999 },
-          suspend: new Promise(() => {}),
-        }),
-      ),
-    );
+    await f.render(suspended(w.Probe, 999));
     assert.equal(f.local.writes.length, 0);
     await f.unmount();
     assert.equal(f.view.listenerCount("storage"), 0);
@@ -379,16 +331,7 @@ test("an unavailable first read can retain a committed request fallback but not 
     const store = exampleStore({ preserveRequestFallback: true });
     const w = witness(store);
     f.local.failRead = true;
-    await f.render(
-      h(
-        React.Suspense,
-        { fallback: null },
-        h(w.Probe, {
-          serverValue: { count: 99 },
-          suspend: new Promise(() => {}),
-        }),
-      ),
-    );
+    await f.render(suspended(w.Probe, 99));
     assert.equal(w.commits.length, 0);
     await f.render(h(w.Probe, { serverValue: { count: 7 } }));
     assert.equal(w.value.data.count, 7);
@@ -471,23 +414,16 @@ async function providers({ pinnedManifest, currentManifest } = {}) {
           pathToFileURL(path.resolve(path.dirname(filename), name)).href
         );
     }
-    const code = compileSource(source, filename);
-    const mod = { exports: {} };
-    vm.runInThisContext(`(function(require,module,exports){${code}\n})`, {
+    return evaluateSource(
       filename,
-    })(
       (name) => {
         if (name in stubs) return stubs[name];
-        const i18n = resolveI18nStub(name);
-        if (i18n) return i18n;
-        const plan = resolvePlanStub(name);
-        if (plan) return plan;
+        const stub = resolveI18nStub(name) || resolvePlanStub(name);
+        if (stub) return stub;
         throw Error("Unexpected import " + name);
       },
-      mod,
-      mod.exports,
+      source,
     );
-    return mod.exports;
   }
   const football = await compile("hooks/FootballContext.jsx", {
     "next/navigation": {
@@ -525,6 +461,32 @@ async function providers({ pinnedManifest, currentManifest } = {}) {
   return { ...football, ...(await compile("hooks/ResearchContext.jsx", { "../components/UI.jsx": { Skeleton: () => null } })) };
 }
 
+function observeProviders(p) {
+  const commits = [];
+  function Probe() {
+    const football = p.useFootball(),
+      research = p.useResearch();
+    React.useLayoutEffect(() => {
+      commits.push({ football, research });
+    });
+    return null;
+  }
+  return {
+    commits,
+    get current() {
+      return commits.at(-1);
+    },
+    tree(seed) {
+      const props = seed === undefined ? null : { initialState: seed };
+      return h(
+        p.FootballProvider,
+        { ...props, loadData: false },
+        h(p.ResearchProvider, props, h(Probe)),
+      );
+    },
+  };
+}
+
 test("actual Football and Research providers commit once on a warm Home remount", async () => {
   const p = await providers();
   await withBrowser(async (f) => {
@@ -546,46 +508,30 @@ test("actual Football and Research providers commit once on a warm Home remount"
         },
       ],
     });
-    const commits = [];
-    let current;
-    function Probe() {
-      const football = p.useFootball(),
-        research = p.useResearch();
-      React.useLayoutEffect(() => {
-        current = { football, research };
-        commits.push(current);
-      });
-      return null;
-    }
-    const tree = () =>
-      h(
-        p.FootballProvider,
-        { loadData: false },
-        h(p.ResearchProvider, null, h(Probe)),
-      );
-    await f.render(tree());
-    assert.equal(commits.length, 1);
-    assert.equal(current.football.preferencesReady, true);
-    assert.equal(current.research.ready, true);
-    const firstPreferences = current.football.preferences;
-    const firstResearch = current.research.data;
+    const pair = observeProviders(p);
+    await f.render(pair.tree());
+    assert.equal(pair.commits.length, 1);
+    assert.equal(pair.current.football.preferencesReady, true);
+    assert.equal(pair.current.research.ready, true);
+    const firstPreferences = pair.current.football.preferences;
+    const firstResearch = pair.current.research.data;
     await f.unmount();
-    await f.render(tree());
+    await f.render(pair.tree());
     assert.equal(
-      commits.length,
+      pair.commits.length,
       2,
       "no passive preference/research hydration replay",
     );
-    assert.equal(current.football.preferences, firstPreferences);
-    assert.equal(current.research.data, firstResearch);
+    assert.equal(pair.current.football.preferences, firstPreferences);
+    assert.equal(pair.current.research.data, firstResearch);
     assert.equal(f.local.writes.length, 0);
     assert.equal(f.session.writes.length, 0);
-    await f.act(() => current.football.savePreferences({ focus: "europe" }));
-    assert.equal(current.football.preferences.focus, "europe");
+    await f.act(() => pair.current.football.savePreferences({ focus: "europe" }));
+    assert.equal(pair.current.football.preferences.focus, "europe");
     assert.equal(f.local.writes.length, 1);
     await f.unmount();
-    await f.render(tree());
-    assert.equal(current.football.preferences.focus, "europe");
+    await f.render(pair.tree());
+    assert.equal(pair.current.football.preferences.focus, "europe");
     assert.equal(f.local.writes.length, 1);
   });
 });
@@ -618,51 +564,35 @@ test("actual Football keeps its request preferences and season on a failed first
       }
       f.local.failWrite = true;
       f.session.failWrite = true;
-      const commits = [];
-      let current;
-      function Probe() {
-        const football = p.useFootball(),
-          research = p.useResearch();
-        React.useLayoutEffect(() => {
-          current = { football, research };
-          commits.push(current);
-        });
-        return null;
-      }
-      const tree = (seed) =>
-        h(
-          p.FootballProvider,
-          { initialState: seed, loadData: false },
-          h(p.ResearchProvider, { initialState: seed }, h(Probe)),
-        );
-      await f.render(tree(initialState));
-      assert.equal(current.football.preferences.focus, "all", failure);
+      const pair = observeProviders(p);
+      await f.render(pair.tree(initialState));
+      assert.equal(pair.current.football.preferences.focus, "all", failure);
       assert.deepEqual(
-        current.football.preferences.favoriteLeagueIds,
+        pair.current.football.preferences.favoriteLeagueIds,
         ["l_3FJFUl"],
         failure,
       );
-      assert.equal(current.football.season, "2025/2026", failure);
-      assert.equal(commits.length, 1, failure);
-      assert.equal(current.football.preferencesReady, true);
+      assert.equal(pair.current.football.season, "2025/2026", failure);
+      assert.equal(pair.commits.length, 1, failure);
+      assert.equal(pair.current.football.preferencesReady, true);
       assert.equal(
-        current.research.data.lists[0].entries.length,
+        pair.current.research.data.lists[0].entries.length,
         0,
         "Research keeps its existing EMPTY fallback",
       );
       await f.act(() =>
-        current.football.savePreferences({ favoriteLeagueIds: ["l_4WFCIZ"] }),
+        pair.current.football.savePreferences({ favoriteLeagueIds: ["l_4WFCIZ"] }),
       );
       await f.unmount();
       await f.render(
-        tree({
+        pair.tree({
           ...initialState,
           preferences: { ...initialState.preferences, focus: "europe" },
         }),
       );
-      assert.equal(current.football.preferences.focus, "all", failure);
+      assert.equal(pair.current.football.preferences.focus, "all", failure);
       assert.deepEqual(
-        current.football.preferences.favoriteLeagueIds,
+        pair.current.football.preferences.favoriteLeagueIds,
         ["l_4WFCIZ"],
         failure,
       );

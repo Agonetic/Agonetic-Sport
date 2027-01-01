@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { openPage } from "./support/drive-component.mjs";
-import { React, renderToStaticMarkup } from "./support/render-component.mjs";
+import {
+  React,
+  defaultI18nContext,
+  renderToStaticMarkup,
+} from "./support/render-component.mjs";
 import { tree } from "./support/render-tree.mjs";
 import * as forecasts from "../dashboard/frontend/src/services/forecasts.js";
 import * as preview from "../dashboard/frontend/src/services/match-preview.js";
@@ -50,7 +54,10 @@ const clubs = {
     },
   },
 };
-const text = (key, vars) => vars?.said ?? vars?.count ?? key;
+const text = (key, vars) =>
+  key.startsWith("match.preview.last6")
+    ? defaultI18nContext.td(key, vars)
+    : (vars?.said ?? vars?.count ?? key);
 const empty = () => null;
 const children = ({ children }) => children;
 const state = {};
@@ -235,6 +242,56 @@ async function verdict(t, forecast) {
   const screen = await page.mount(Preview, { match });
   return child(page, screen, (el) => el.props.reading?.forecast === forecast);
 }
+
+test("the verdict counts each completed fixture once, including a previous meeting", () => {
+  const team = (...ids) => ({
+    matches: ids.length,
+    forms: ids.map((id) => ({ match: { id } })),
+  });
+  const count = (home, away) =>
+    insights.verdictSummary({ forecast: state.forecast }, "North", "South", {
+      home,
+      away,
+    }).sampleMatches;
+  assert.equal(count(team("first-leg"), team("first-leg")), 1);
+  assert.equal(count(team("h", "first-leg"), team("first-leg", "a")), 3);
+  assert.equal(count(team("h"), team("a")), 2);
+});
+
+test("the finishing badge shows paired games within the latest six, not six games with xG", async (t) => {
+  const form = (n, missing = 0) => ({
+    forms: Array.from({ length: n }, (_, i) => ({
+      match: {
+        id: String(i),
+        stats: [{ key: "expected_goals", home: 1 }],
+        coverage: { teamStatsReliable: i >= missing },
+      },
+      side: "home",
+      scoreFor: i < missing ? 10 : 2,
+    })),
+  });
+  const page = openPage(t);
+  const screen = await page.mount(Preview, { match });
+  const card = screen.find((el) => el.props.congestion);
+  const props = (home, away) => ({ ...card.props, clubs: { home, away } });
+  const rows = await page.mount(card.type, props(form(3), form(8, 2)));
+  const badges = () => rows.all((el) => el.props.className === "clinicalBadge");
+  assert.equal(badges().length, 2);
+  for (const [i, covered, matches] of [
+    [0, 3, 3],
+    [1, 4, 6],
+  ]) {
+    const badge = badges()[i];
+    assert.ok(
+      badge.props.children[0].includes(covered + "/" + matches),
+      badge.props.children[0],
+    );
+    assert.match(badge.props.title, new RegExp(covered + ".*" + matches));
+    assert.equal(badge.props.children[0].split(" · ")[1], covered * 2 + " b");
+  }
+  await rows.render(props(form(6, 3), form(2)));
+  assert.equal(badges().length, 0);
+});
 
 for (const [home, away, score] of [
   [5.2, 0.3, [5, 0]],

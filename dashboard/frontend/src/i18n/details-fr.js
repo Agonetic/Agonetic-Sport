@@ -3066,7 +3066,7 @@ const detailsFr = {
     "Ce pronostic n’intègre pas encore les absents. Absent notable : {names}.",
   "match.preview.caveatMissingCounted":
     "Le onze probable compte déjà en partie dans ce pronostic. Absent notable : {names}.",
-  "match.preview.sampleMatches": "Basé sur {count} matchs joués cette saison.",
+  "match.preview.sampleMatches": "Matchs joués cette saison · {count}",
   "match.preview.usefulPrompt": "Utile ?",
   "match.preview.usefulYes": "Marquer comme utile",
   "match.preview.usefulNo": "Marquer comme peu utile",
@@ -3074,9 +3074,9 @@ const detailsFr = {
   "match.preview.projectedXgTitle": "xG projetés",
   "match.preview.keyDynamics": "Dynamiques clés",
   "match.preview.topClubPlayer": "Leader · {team}",
-  "match.preview.last6Short": "6 derniers : {goals} b · {xg} xG",
+  "match.preview.last6Short": "{covered}/{matches} · {goals} b · {xg} xG",
   "match.preview.last6Tooltip":
-    "Écart buts marqués moins xG sur les 6 derniers matchs couverts",
+    "Buts marqués moins xG sur les {covered} matchs avec xG parmi les {matches} derniers",
   "match.preview.congestionLabel": "Calendrier proche :",
   "match.preview.daysBefore": "{days} j avant",
   "match.preview.daysAfter": "{days} j après",

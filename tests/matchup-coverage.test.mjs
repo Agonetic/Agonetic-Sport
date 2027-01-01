@@ -23,6 +23,12 @@ test("the tactical footnote follows the selected metric and defending club", asy
     defensive: { home: defence(8), away: defence(6) },
   };
   const screen = await openPage(t).mount(Card, { match: {}, matchup });
+  assert.doesNotMatch(screen.html(), /matchupFlaw/);
+  const positive = { ...matchup, defensive: { ...matchup.defensive, away: { ...matchup.defensive.away, gi: { CF: 0.3 } } } };
+  await screen.render({ match: {}, matchup: positive });
+  assert.match(screen.html(), /matchupFlawReal/);
+  assert.deepEqual(computeMatchupModel(positive).top3.map(({slot}) => slot), ["CF"]);
+  await screen.render({ match: {}, matchup });
   const count = () => screen.find((el) => el.props?.className === "footnote").props.children;
   const select = (value) => React.act(() => {
     const buttons = screen.find((el) => el.props?.action).props.action.props.children;

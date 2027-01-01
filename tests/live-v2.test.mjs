@@ -32,6 +32,44 @@ test("clearing scores during transport keeps the old answer out of the next read
   assert.equal(count, 2);
 });
 
+test("live detail alone asks to retry a busy response", async (t) => {
+  liveClient.clearLiveScoresCache();
+  t.after(() => liveClient.clearLiveScoresCache());
+  for (const status of [404, 429, 503]) {
+    const fetcher = async () => ({ status, ok: false, headers: new Headers({ "Retry-After": "3" }) });
+    for (const detail of [false, true]) {
+      const read = detail ? liveClient.readLive("m_bat001", { fetcher }) : liveClient.readLiveScores({ fetcher });
+      if (status === 404) assert.equal(await read, null);
+      else await assert.rejects(read, (e) => {
+        assert.equal(e.status, status);
+        assert.equal(e.retryable, detail && status === 503 ? true : undefined);
+        assert.equal(e.retryAfterMs, detail && status === 503 ? 3000 : undefined);
+        return true;
+      });
+    }
+  }
+});
+
+test("live event names and red-card fallbacks agree with the match view", () => {
+  const initial = { match: "m_bat001", revision: 1, homeTeam: 1, awayTeam: 2 };
+  const events = [
+    { seq: 1, event_type: "red_card", team_id: 1, player_name: " T.B.D. ", related_player_name: " Mara " },
+    { seq: 2, event_type: "red_card", team_id: 2, is_cancelled: true },
+    { seq: 3, event_type: "red_card", team_id: 2, period: "penalties" },
+  ];
+  for (const [state, expected] of [
+    [undefined, [1, 0]],
+    [{ home_red_cards: null }, [1, 0]],
+    [{ away_red_cards: 2 }, [0, 2]],
+    [{ home_red_cards: -1 }, [0, 0]],
+  ]) {
+    const result = liveClient.applyLive(initial, { match: initial.match, revision: 2, state, events });
+    assert.deepEqual(result.reds, { home: expected[0], away: expected[1] });
+    assert.equal(result.events[0].playerName, null);
+    assert.equal(result.events[0].relatedPlayerName, "Mara");
+  }
+});
+
 const makeT = (dict) => (key, params = {}) =>
   String(dict[key] || key).replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? ""));
 

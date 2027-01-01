@@ -767,8 +767,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         "SELECT competition_season_id, name, id FROM core.rounds WHERE competition_season_id = ANY(%s)", (known_ids,)).fetchall()}
     stored = goals_stored = events_stored = columns = None
     paired_goals = archive_goal_pairs.protected_keys()
-    sequences = archive_repeated_goals.protected_keys()
     linked = archive_goal_gaps.book()
+    sequences = archive_repeated_goals.protected_keys() | linked.keys()
     displaced = archive_repeated_goals.displaced_keys(start, matches, linked=linked)
     blocked_clubs = archive_repeated_goals.missing_club_claims(loader, matches)
     grouped, moved = {}, set()
@@ -800,8 +800,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         stage = known and archive_stages.book()["sheets"].get(key)
         round_id = None
         if (match.get("round") and (key not in paired_goals or key in grouped)
-                and key not in sequences and key not in displaced and key not in moved and key not in blocked_clubs
-                and not (key in linked and known)):
+                and key not in sequences and key not in displaced and key not in moved and key not in blocked_clubs):
             round_id = rounds.get((edition_id, match["round"]))
             if round_id is None:
                 if write and not stage and not cup_final and not leg:
@@ -836,7 +835,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             reason = "reviewed_goal_pair"
         if not reason and key in moved:
             reason = "displaced_reviewed_group"
-        if not reason and (key in displaced or key in linked and known):
+        if not reason and key in displaced:
             reason = "reviewed_goal_sequence"
         if not reason and key in sequences:
             # A replay must never replace a reviewed sequence. On a first
@@ -844,7 +843,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             first = None
             if not stored and not stored_editions and not removed and not editions_out:
                 comp = next(c for c in competitions if c["id"] == match["competitionId"])
-                first = archive_repeated_goals.first_import(loader, start, comp, match, row, provider_of(match), write)
+                first = archive_repeated_goals.first_import(
+                    loader, start, comp, match, row, provider_of(match), write, linked=linked.get(key))
             if first is None:
                 reason = "reviewed_goal_sequence"
             else:

@@ -230,20 +230,24 @@ def clear_owners(loader, season, keys, aliases, lock):
     return True
 
 
-def first_import(loader, season, edition, match, row, provider, lock):
+def first_import(loader, season, edition, match, row, provider, lock, *, linked=None):
     """Project a verified raw sheet only into an empty archive season.
 
     The seal includes the edition, original header, club order, every goal
     and its source coordinates. IDs from an existing database are not
     portable. Check any local bindings before the normal loader creates sides.
     """
-    sheet = _book()[match["key"]]
+    sheet = linked if linked is not None else _book()[match["key"]]
     if (season != sheet["season"] or provider != sheet["source"]
             or sides._digest([edition, match]) != sheet["input_sha256"]):
         return
     aliases = {sides._alias(sheet["country"], label): (label, name) for _, label, name, _ in sheet["clubs"]}
     if len(aliases) != 2 or not clear_owners(loader, season, [match["key"]], aliases, lock):
         return
+    if linked is not None:
+        # A fresh database has no independently verified provider references.
+        # It may import the sealed raw sheet but cannot add its missing goal.
+        return match, row
     goals = [match["goals"][i] | dict(score=score, scoreDisagreement=False) for i, score in _retained(sheet)]
     return match | dict(goals=goals, score=sheet["final"].copy()), row | _result(sheet)
 

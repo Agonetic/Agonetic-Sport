@@ -6,6 +6,7 @@ import { legalPageCopy } from "../dashboard/frontend/src/i18n/legal-server.js";
 import * as identity from "../dashboard/frontend/src/content/legal-identity.js";
 import * as changes from "../dashboard/frontend/src/content/legal-plan-changes.js";
 import { saleTermsRegion } from "../dashboard/frontend/src/content/legal-regions.js";
+import * as accountSwitch from "../dashboard/frontend/src/services/account-switch.js";
 import { accessTo, levelNow } from "../dashboard/frontend/src/services/plan-access.js";
 
 const legal = await compile("components/Legal.jsx", { "../content/legal-identity.js": identity });
@@ -17,6 +18,7 @@ test.beforeEach(t => {
 async function notice(file, key) {
   return (await compile("content/legal-" + file + ".jsx", {
     "../components/Legal.jsx": legal,
+    "../services/account-switch.js": accountSwitch,
     "next/link": ({ children }) => children,
     "./legal-plan-changes.js": changes,
   }))[key];

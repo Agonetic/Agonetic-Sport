@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import available, required
+from read_http import read_http
 from template_base import fresh, is_disposable_local_dsn
 
 HAS_PSYCOPG = available("psycopg")
@@ -914,10 +915,7 @@ class ServedHistoryTest(Base):
         return f"/api/players/{self.db.execute('SELECT api.public_id(%s, %s)', ('player', pid)).fetchone()[0]}/transfers"
 
     def http(self, *requests):
-        done = subprocess.run([NODE, str(ROOT / "tests" / "read_http.mjs"), DSN, json.dumps(list(requests))],
-                              capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        out = json.loads(done.stdout.strip().splitlines()[-1])
+        out = read_http(self, NODE, DSN, requests)
         self.entry["states"].append({"after": "GET " + ", ".join(r["path"] for r in requests), "http": out})
         return out
 

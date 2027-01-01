@@ -844,6 +844,29 @@ class TwoSources(Base):
             self.assertEqual(self.x("""SELECT period, xgot, minute_added FROM core.shots WHERE season_id=%s AND match_id=%s""",
                                     SEASON, match).fetchall(), [(None, None, None)] * 2)
 
+    def test_a_stored_shot_version_is_not_a_change_in_the_file(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import shots_file, SAVED
+        from vega.panna import ingest
+        match, account, home, person, _ = self.reloaded()
+        with TemporaryDirectory() as root:
+            path = Path(root) / "shots.parquet"
+            shots_file(path, [(account, 51, 52, 6, home, person, SAVED)])
+            ingest.load_shot_events(self.db, path)
+            # Exercise the collector before and after the database starts stamping shots.
+            self.x("ALTER TABLE core.shots ADD COLUMN IF NOT EXISTS shot_version uuid")
+            self.x("""UPDATE core.shots SET shot_version=gen_random_uuid()
+                      WHERE season_id=%s AND match_id=%s AND shot_version IS NULL""", SEASON, match)
+            state = "SELECT xmin::text,shot_version,updated_at FROM core.shots WHERE season_id=%s AND match_id=%s"
+            before, = self.x(state, SEASON, match).fetchall()
+            self.assertIsNotNone(before[1])
+            self.assertEqual(ingest.load_shot_events(self.db, path)[1], 0)
+            self.assertEqual(self.x(state, SEASON, match).fetchone(), before)
+            self.assertReloaded(match)
+            shots_file(path, [(account, 51, 53, 6, home, person, SAVED)])
+            self.assertEqual(ingest.load_shot_events(self.db, path)[1], 1)
+            self.assertEqual(self.one("SELECT minute FROM core.shots WHERE season_id=%s AND match_id=%s", SEASON, match), 53)
+
     def test_a_raw_shot_missing_its_period_keeps_the_independent_match_report(self):
         from tempfile import TemporaryDirectory
         from test_panna_halves_e2e import shots_file, SAVED

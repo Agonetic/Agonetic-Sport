@@ -256,7 +256,7 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
     """Give each (season, match) of `rows` exactly these rows, and leave alone a match that has them already.
 
     `cols` begins with season_id, match_id and the number of the row in the match. Returns the rows written and the
-    matches changed. Every column but `updated_at` is compared, those that `rows` do not give (NULL) included."""
+    matches changed. Compare even omitted (NULL) facts, excluding database-maintained metadata."""
     cols, rows = joined_details.supplement(conn, target_table, cols, rows, rejects_joined_shot=rejects_joined_shot)
     if target_table == "shots" and "is_blocked" in cols:
         # A missing flag can be filled from the joined feed before applying
@@ -266,7 +266,10 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
             if row[flag] is None:
                 rows[i] = (*row[:flag], False, *row[flag + 1:])
     table, stage = sql.Identifier("core", target_table), sql.Identifier("pg_temp", "_panna_matches")
-    compared = [c for c in _table_columns(conn, "core", target_table) if c != "updated_at"]
+    # The temporary copy has no trigger to stamp shots. Comparing its empty
+    # version would rewrite unchanged attempts and prevent label-only updates.
+    metadata = ("updated_at", "shot_version") if target_table == "shots" else ("updated_at",)
+    compared = [c for c in _table_columns(conn, "core", target_table) if c not in metadata]
     names = dict(t=table, s=stage, cols=sql.SQL(", ").join(map(sql.Identifier, cols)), no=sql.Identifier(cols[2]),
                  stored=sql.SQL(", ").join(sql.Identifier("t", c) for c in compared),
                  given=sql.SQL(", ").join(sql.Identifier("s", c) for c in compared))

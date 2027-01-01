@@ -298,6 +298,68 @@ class FreshArchiveGroups(unittest.TestCase):
             self.load(1978, [a, b], "partial")
             self.assertEqual(self.x("SELECT count(*) FROM core.matches").fetchone()[0], 0)
 
+    def test_shifted_and_reversed_rows_cannot_escape_by_using_the_club_display_name(self):
+        a, b = self.pair()
+        cup, = self.legs(2019)
+        for year, games, changed in (
+            (1978, [a, b], b | dict(key=TARGET.rsplit(":", 1)[0]+":306", team1="Düsseldorfer TuS Fortuna 1895")),
+            (2019, [cup], cup | dict(key=cup["key"]+"1", team1="Real Valladolid CF",
+                                      team2=cup["team1"], goals=None)),
+        ):
+            for others in (games, []):
+                with self.subTest(year=year, copies=len(others)), self.db.transaction(force_rollback=True):
+                    self.load(year, [changed, *others], "partial")
+                    for table in ("matches", "rounds", "teams"):
+                        self.assertEqual(self.x(f"SELECT count(*) FROM core.{table}").fetchone()[0], 0)
+
+    def test_no_binding_does_not_make_an_alias_free_of_a_conflict(self):
+        for year, games, key in (
+            (1978, self.pair(), "archive:allemagne:fortuna dusseldorf"),
+            (1971, self.legs(1971), "archive:allemagne:fc schalke 04"),
+            (2019, self.legs(2019), "archive:espagne:marbella fc"),
+        ):
+            with self.subTest(year=year), self.db.transaction(force_rollback=True):
+                self.x("""INSERT INTO ops.provider_link_conflicts(entity_type,provider,provider_key,entity_id,reason)
+                          VALUES ('team','vega',%s,99999,'disputed')""", (key,))
+                self.load(year, games, "partial")
+                self.assertEqual(self.x("SELECT count(*) FROM core.matches").fetchone()[0], 0)
+                self.assertEqual(self.x("SELECT count(*) FROM core.teams").fetchone()[0], 0)
+
+    def test_a_different_fixture_cannot_recreate_a_retired_club(self):
+        cup, = self.legs(2019)
+        other = cup | dict(key="g:esp-copa-del-rey:2019-12-17:1374", date="2019-12-17",
+                           team2="Different opponent", score=[1, 0], notes=[], goals=None, round="1")
+        for rows in ([other], [other, cup], [cup, other]):
+            with self.subTest(rows=len(rows)), self.db.transaction(force_rollback=True):
+                self.x("""INSERT INTO ops.identity_baseline_keys
+                          VALUES ('team','vega','archive:espagne:marbella fc',4468,true,false,false)""")
+                self.load(2019, rows, "partial")
+                for table in ("matches", "teams", "rounds"):
+                    self.assertEqual(self.x(f"SELECT count(*) FROM core.{table}").fetchone()[0], 0)
+
+    def test_relocated_goals_never_return_as_a_second_fixture(self):
+        a, b = self.pair()
+        for year, shift, key in ((1978, 0, "40"), (1978, 520, "286"), (1979, 520, "300")):
+            day = f"{year}-09-11"
+            moved = b | dict(key=f"g:bundesliga:{day}:{key}", date=day, source=None,
+                             goals=[g | dict(date=day, sourceRow=g["sourceRow"]+shift,
+                                             sourceSeason=f"{year}-{year+1}") for g in a["goals"]])
+            with self.subTest(year=year, shift=shift), self.db.transaction(force_rollback=True):
+                self.load(year, ([a, b] if year == 1978 else []) + [moved], "partial")
+                self.assertEqual(self.x("SELECT count(*) FROM core.matches").fetchone()[0], 0)
+                self.assertEqual(self.x("SELECT count(*) FROM core.teams").fetchone()[0], 0)
+
+    def test_same_scorer_same_minute_different_score_is_a_distinct_goal(self):
+        _, template = self.pair()
+        host, away = "1. FSV Mainz 05", "Bayern München"
+        goal = dict(date="2016-12-02", player="Robert Lewandowski", team=away, minute="8", score=[1, 1],
+                    match=f"{host} vs. {away} 1:3", sourceSeason="2016-2017", sourceFile="bundesliga.csv.gz",
+                    sourceRow=49826, side="away")
+        match = template | dict(key="g:bundesliga:2016-12-02:99", date=goal["date"], competitionId="g:bundesliga",
+                                team1=host, team2=away, score=[1, 3], goals=[goal], source=None)
+        self.load(2016, [match], "applied")
+        self.assertEqual(self.x("SELECT count(*) FROM core.match_events").fetchone()[0], 1)
+
     def test_both_legs_are_required_and_a_printed_zero_is_not_the_shootout(self):
         second, first = self.legs(1971)
         for rows in ([second], [first], [second, first | dict(score=[3, 1])]):

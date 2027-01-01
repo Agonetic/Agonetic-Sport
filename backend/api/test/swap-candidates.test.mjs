@@ -58,7 +58,7 @@ test("Recruter keeps the simulator's order, repeats, gaps and reasons, and the s
   assert.ok(!roles.statements.some((sql) => sql.includes("api.team_league_matches")));
 });
 
-test("swaps resolve retired ids once per player but keep every requested id and reject self-swaps", { skip }, async (t) => {
+test("swaps resolve retired ids without dropping peers when a candidate resolves to the outgoing player", { skip }, async (t) => {
   const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
   await db.connect();
   try {
@@ -78,8 +78,17 @@ test("swaps resolve retired ids once per player but keep every requested id and 
       assert.deepEqual(swaps[1].estimate, { pointsPerSeason: live.estimate.pointsPerSeason });
       assert.deepEqual(swaps[3], swaps[1]);
     });
-    for (const arg of ["in=p_aaaab2", "candidates=p_aaaab1,p_aaaab2"])
-      await t.test(arg, async () => assert.equal((await ask(alias + arg)).status, 400));
+    for (const [path, retired] of [[swap, "p_old52b"], [alias, "p_aaaab2"]]) {
+      await t.test("same player via " + retired, async () => {
+        const reply = await ask(path + "candidates=p_aaaab1," + retired);
+        assert.equal(reply.status, 200);
+        assert.equal(reply.body.swaps.length, 2);
+        assert.deepEqual(reply.body.swaps[0].estimate, { pointsPerSeason: live.estimate.pointsPerSeason });
+        assert.equal(reply.body.swaps[1], null);
+        assert.equal((await ask(path + "in=" + retired)).status, 404);
+      });
+    }
+    assert.equal((await ask(swap + "in=p_aaaab2")).status, 400);
   } finally { await db.end(); }
 });
 

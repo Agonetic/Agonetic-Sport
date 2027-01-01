@@ -790,7 +790,6 @@ async function swapAnswers(read, season, out, ids, players) {
                ) o) p), '[]'::json) AS rows FROM s`,
     players ? [players[0].season_id, players.map((p) => p.player_key)] : [season, out, ids[0]],
   );
-  if (keys[0] !== null && keys.slice(1).includes(keys[0])) reject(400, "Paramètre invalide.");
   const player = (id, key) => {
     const own = rows.filter((r) => r.player_key === key && r.own_total !== null), now = own.find((r) => r.present);
     if (!now) return null;
@@ -800,7 +799,8 @@ async function swapAnswers(read, season, out, ids, players) {
   };
   const leaving = player(out, keys[0]);
   if (!forecast || !model || !leaving || leaving.team_key === null) return ids.map(() => null);
-  const incoming = ids.map((id, i) => player(id, keys[i + 1]));
+  // A retired ID for the outgoing player has no estimate. Keep the rest of the shortlist in order.
+  const incoming = ids.map((id, i) => keys[i + 1] === keys[0] ? null : player(id, keys[i + 1]));
   const needsClub = incoming.some((p) => p && !swapReason(leaving, p));
   const clubInfo = needsClub ? await swapClub(read, leaving) : null;
   return incoming.map((coming) => coming && swapAnswer(season, forecast, model, leaving, coming, clubInfo));

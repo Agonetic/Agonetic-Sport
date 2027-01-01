@@ -1,6 +1,7 @@
 // Match display only. Keep the underlying result and collection state intact.
 // These adaptations of Wikipedia are CC BY-SA 4.0, with revision and author
 // histories for every field in /data/league-goals-credits.txt.
+import { validScorers } from "./historical-matches.js";
 import { siteFile } from "./again.js";
 
 const ids = new Set(
@@ -30,7 +31,8 @@ export function withReviewedSheet(match, file) {
     match.home?.id !== sheet.home ||
     match.away?.id !== sheet.away ||
     match.home.score !== sheet.score[0] ||
-    match.away.score !== sheet.score[1]
+    match.away.score !== sheet.score[1] ||
+    !validScorers(sheet)
   )
     return match;
   return { ...match, archive: { ...sheet, goals: reviewedGoals(sheet) } };

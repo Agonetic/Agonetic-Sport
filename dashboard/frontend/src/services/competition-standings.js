@@ -1,9 +1,15 @@
+import { historicalTables } from "./historical-matches.js";
 import {
   ARMENIAN_PREMIER,
   FEATURED_EUROPE_IDS,
 } from "./competition-selector.js";
 import { withoutResult } from "./fixtures.js";
-import { seasonStartYear } from "./standings-zones.js";
+
+/** First year of a season label: "2026/2027" → 2026, "2026" → 2026. */
+export function seasonStartYear(season) {
+  const year = Number(String(season || "").slice(0, 4));
+  return Number.isInteger(year) && year > 1900 ? year : null;
+}
 // Preferred first divisions in the available PitchAPI catalogue.
 export const COUNTRY_LEAGUES = {
   FR: "l_3FJFUl",
@@ -400,7 +406,7 @@ export function wholeSeasonTable(competition, tables) {
 
 /** A published table a league page can show, in the same order on a club's fallback profile. */
 export function publishedTables(competition, season, standing, current) {
-  const tables = standing?.tables;
+  const tables = historicalTables(standing?.tables, competition.id, season);
   if (!tables?.length || !resultDerived(standing)) return tables;
   if (!current) {
     const overall = wholeSeasonTable(competition, tables);

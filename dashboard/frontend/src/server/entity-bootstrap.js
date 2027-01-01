@@ -1,3 +1,4 @@
+import { historicalFixture } from "../services/historical-matches.js";
 import {
   compactGeneration,
   compactQuery,
@@ -440,7 +441,7 @@ export async function prepareEntityBootstrap(
             }),
           ]);
           if (!manifest || manifest.storage !== "aws-relational") return null;
-          const match = summary?.data?.match;
+          const match = historicalFixture(summary?.data?.match);
           if (!match) return null;
           const seo = summarizeMatch(match);
           if (!seo) return null;

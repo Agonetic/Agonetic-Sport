@@ -1,3 +1,4 @@
+import { historicalFixture } from "./historical-matches.js";
 import { publicApiFetch } from "./public-api-fetch.js";
 import { notifyPublicationChanged } from "./publication-change.js";
 import { apiUrl } from "../data-url.js";
@@ -78,5 +79,8 @@ export async function readFixtureBody(filters, cursor, { signal, fetcher }) {
     )
   )
     throw new Error("Page de rencontres invalide.");
-  return body;
+  const matches = body.data.matches.map((fixture) =>
+    historicalFixture(fixture, filters.league, filters.season),
+  );
+  return { ...body, data: { ...body.data, matches } };
 }

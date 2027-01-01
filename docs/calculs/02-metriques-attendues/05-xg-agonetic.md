@@ -53,11 +53,15 @@ Sur la fiche d'un match, seulement quand la source n'a pas chiffré tous les tir
 
 Jusqu'au 24 décembre 2026, le résumé et les analyses d'un match utilisaient le xG d'Agonetic dès qu'il couvrait tous les tirs. Sur 8 731 tirs de 300 matchs de 2026/2027, celui de la source prévoit mieux les buts (perte logarithmique 0,249 contre 0,279).
 
-## Évaluation datée et prudence (version 2)
+## Évaluation datée et prudence
 
-[evaluate_xg.py](../../../backend/tools/evaluate_xg.py) ajuste les deux modèles, libre (version 1) et contraint (version 2), sur les tirs datés d'avant une date de coupure et les lit sur ceux d'après, à partir d'un fichier d'entrée versionné et immuable (`vega-xg-evaluation-input/1`, son empreinte sha256 dans le rapport) ; le rapport donne la perte logarithmique, le score de Brier, la calibration par distance et par situation, et les contraintes que viole chaque modèle. Sans heure de disponibilité des tirs, c'est une évaluation rétrospective au temps de l'événement, pas une rejouée de ce qui était connu. Le rapport dit si la comparaison est complète (`complete`, `status`, `failed_fits`) : si l'un des deux ajustements n'a pas convergé, ses chiffres restent comme diagnostics de la dernière itération, jamais comme ceux d'un optimum, et l'outil sort avec le code 3 après avoir écrit le rapport (`--iterations N` règle le plafond des pas de Newton).
+[evaluate_xg.py](../../backend/tools/evaluate_xg.py) ajuste deux fois les mêmes variables de la version courante (`xg-v3`, dont la distance logarithmique). Le rapport indique la version des variables et précise pour chaque ajustement si les contraintes sont actives (`constrained`). Le tirage des tirs synthétiques conserve les coefficients historiques de la version 1.
 
-Aucune amélioration prédictive n'est revendiquée : les contraintes sont une propriété du modèle. Elles réduisent sa souplesse. Sur une entrée synthétique tirée d'un modèle qui remonte loin du but (graine 7, coupure au 1ᵉʳ janvier 2025), la perte du modèle contraint sur les tirs d'après est 0,31192 contre 0,31113 pour le modèle libre. La version 2 n'a pas été évaluée sur les tirs réels (validation sur données réelles indisponible).
+L’ajustement utilise les tirs strictement antérieurs à la coupure. La perte logarithmique, le score de Brier et la calibration par distance et par situation portent sur les tirs à partir de cette date. Sans heure de disponibilité des tirs, ces mesures restent rétrospectives. Une comparaison incomplète (`complete`, `status`, `failed_fits`) fournit les diagnostics de la dernière itération. Dans ce cas, l’outil écrit le rapport et renvoie le code 3. L’option `--iterations N` règle le nombre maximal de pas de Newton.
+
+Les fichiers `vega-xg-evaluation-input/1` restent lisibles avec leurs mesures globales. La commande `--from-db` écrit la version 2 du format, avec le fournisseur des tirs de chaque match. Le rapport ajoute les effectifs, les buts, la perte et le score de Brier par fournisseur sur les tirs de test. Une origine absente est classée `unknown`. Si le compte ne peut pas lire les origines, `provider_source` vaut `unavailable`. Le fournisseur du calendrier ne permet pas de déduire celui des tirs. Les fichiers d’entrée et les rapports gardent une empreinte SHA-256.
+
+Lors de la comparaison historique des versions 1 et 2 sur des données synthétiques (graine 7, coupure au 1ᵉʳ janvier 2025), la perte du modèle contraint était de 0,31192 contre 0,31113 pour le modèle libre. Ces chiffres ne mesurent ni la version 3 ni un gain sur les tirs réels.
 
 ## Limites
 

@@ -2574,6 +2574,41 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual(self.one("SELECT count(*) FROM agg.power_runs WHERE status='published' AND finished_at <= started_at")[0], 0)
         self.assertEqual(self.one("SELECT count(*) FROM agg.calc_runs WHERE status='published' AND finished_at <= started_at")[0], 0)
 
+    def test_dated_xg_export_uses_the_shot_provider_and_fit_defaults(self):
+        from tools import evaluate_xg as ev
+        from vega import xg
+
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            first, second, third = [r[0] for r in x("SELECT id FROM core.matches WHERE season_id=2025 AND status='finished' ORDER BY id LIMIT 3")]
+            x("SET LOCAL TIME ZONE 'America/Los_Angeles'")
+            x("UPDATE core.matches SET match_date=NULL, kickoff_at='2026-03-10 00:01Z' WHERE id=%s", (first,))
+            x("UPDATE core.matches SET match_date='2026-03-12' WHERE id IN (%s,%s)", (second, third))
+            x("INSERT INTO ops.family_provenance (match_id,family,provider) VALUES (%s,'shots','opta'),(%s,'shots','pitchapi')",
+              (first, second))
+            x("""INSERT INTO core.shots(season_id, match_id, shot_no, x, y, outcome, body_part, period) VALUES
+                 (2025,%s,701,90,34,'goal',NULL,'first_half'), (2025,%s,702,90,34,'miss','other','second_half'),
+                 (2025,%s,703,90,34,'goal','header','second_half'), (2025,%s,704,0,0,'goal',NULL,NULL),
+                 (2025,%s,705,90,34,'goal',NULL,'penalties')""", (first, second, third, first, second))
+            plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + ev.DB_SHOTS_SQL).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            data = ev.from_db(self.db)
+            self.assertEqual(ev.from_db(self.db), data)
+            shots = ev.validate(data)
+            self.assertEqual([(s["date"], s["provider"], s["body"]) for s in shots], [
+                ("2026-03-10", "opta", "right_foot"), ("2026-03-12", "pitchapi", "other"), ("2026-03-12", "unknown", "header")])
+            worker = x(xg.BINS).fetchall()
+            self.assertCountEqual([(r[0], r[1], r[4], r[5]) for r in worker],
+                                  [(s["situation"], s["body"], 1, int(s["outcome"] == "goal")) for s in shots])
+            x("SET LOCAL ROLE vega_calc")
+            restricted = ev.from_db(self.db)
+            self.assertEqual(restricted["provenance"]["provider_source"], "unavailable")
+            self.assertEqual(ev.validate(restricted), [dict(s, provider="unknown") for s in shots])
+            x("RESET ROLE")
+            x("UPDATE core.matches SET kickoff_at=NULL WHERE id=%s", (first,))
+            with self.assertRaisesRegex(ev.Rejected, "date"):
+                ev.from_db(self.db)
+
     def test_zzzzz_every_shot_is_given_vega_expected_goals(self):
         # 080: xg.refresh, on shots written here (the seed has too few to fit a model).
         from vega import xg

@@ -334,6 +334,98 @@ class ReplacedTies(Base):
         self.assertEqual(result["removed"], 0)
         self.assertEqual(self.ids(ed), {wrong, played})
 
+    def test_only_the_draws_own_native_registration_can_follow_a_withdrawal(self):
+        from vega.panna.identity_guard import IdentityChanged, baseline_report, check_snapshot, require_preserved
+        from vega.panna.replaced_ties import settle_replaced_ties
+
+        ed, teams, day, wrong, played = self.draw()
+        baseline_report(self.db, create=True)
+        self.x("SET ROLE vega_collect")
+        try:
+            require_preserved(self.db)
+            drawn = self.match(ed, teams[0], teams[3], day, "not_started", by="opta")
+            canceled = self.match(ed, teams[0], teams[4], day, "canceled", by="opta")
+            self.x("RESET vega.native_identity_batch")
+            registered = "SELECT provider_key, entity_id, batch, retired_at FROM ops.native_identity_additions ORDER BY provider_key"
+            before = self.x(registered).fetchall()
+            self.assertEqual({row[1] for row in before}, {drawn, canceled})
+            dispute = """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason)
+                         VALUES ('match','opta',%s,'Draw','{}','MATCH_LINK_CONFLICT')"""
+            with self.subTest(stage="pending"), self.db.transaction(force_rollback=True):
+                self.x(dispute, before[0][0])
+                held = settle_replaced_ties(self.db)["held"]
+                self.assertEqual([r["match"] for r in held], [before[0][1]])
+            dry = settle_replaced_ties(self.db, dry_run=True)
+            self.assertEqual(self.ids(ed), {drawn, canceled, wrong, played})
+            done = settle_replaced_ties(self.db)
+            self.assertEqual((dry["held"], done["held"], done["removed"]), ([], [], 3))
+            self.assertEqual(self.ids(ed), {played})
+            self.assertEqual(self.x(registered).fetchall(), before)
+            self.assertEqual(self.one("""SELECT count(*) FROM ops.identity_corrections
+                                         WHERE entity_type='match' AND provider='opta' AND actor='replaced-ties'
+                                           AND entity_id IS NULL AND is_current IS NULL"""), 3)
+            self.assertEqual(settle_replaced_ties(self.db)["removed"], 0)
+            report = require_preserved(self.db)
+            self.assertEqual((report["batch_keys_lost"], report["batch_losses"], report["drift"]), (0, 0, False))
+        finally:
+            self.x("RESET ROLE")
+
+        # A later approval changes what is expected. Losing the key without approval also remains an error.
+        self.x("RESET vega.native_identity_batch")
+        with self.subTest(stage="later dispute"), self.db.transaction(force_rollback=True):
+            self.x(dispute, before[0][0])
+            self.assertEqual(check_snapshot(self.db)["batch_losses"], 1)
+        for superseded in (True, False):
+            with self.subTest(superseded=superseded):
+                if superseded:
+                    self.x("""INSERT INTO ops.identity_corrections(entity_type,provider,provider_key,entity_id,is_current,actor)
+                              VALUES ('match','opta',%s,%s,true,'review')""", before[0][0], played)
+                else:
+                    self.x("DELETE FROM ops.identity_corrections WHERE provider_key=%s", before[0][0])
+                with self.assertRaises(IdentityChanged) as stopped:
+                    require_preserved(self.db)
+                lost = stopped.exception.report
+                self.assertEqual((lost["batch_keys_lost"], lost["batch_losses"]), (1, 1))
+
+    def test_a_retired_moved_or_unrelated_registration_still_protects_the_draw(self):
+        from vega.panna.replaced_ties import settle_replaced_ties
+
+        ed, teams, day, wrong, played = self.draw()
+        key = self.one("SELECT provider_key FROM core.provider_ids WHERE entity_type='match' AND entity_id=%s", wrong)
+        for owner, provider, name, retired in ((wrong, "opta", key, True), (played, "opta", key, False),
+                                                (wrong, "opta", "other", False), (wrong, "pitchapi", key, False)):
+            with self.subTest(owner=owner, provider=provider, name=name), self.db.transaction(force_rollback=True):
+                self.x("""INSERT INTO ops.native_identity_additions(entity_type,provider,provider_key,entity_id,batch,retired_at)
+                          VALUES ('match',%s,%s,%s,gen_random_uuid(),CASE WHEN %s THEN now() END)""", provider, name, owner, retired)
+                self.x("SET LOCAL ROLE vega_collect")
+                result = settle_replaced_ties(self.db)
+                self.assertEqual(result["removed"], 0)
+                self.assertEqual([x["match"] for x in result["held"]], [wrong])
+                self.assertEqual(self.ids(ed), {wrong, played})
+
+    def test_the_reverse_result_cannot_move_into_the_draw_after_the_final_check(self):
+        from vega.panna import replaced_ties
+
+        ed, teams, day, wrong, played = self.draw()
+        reverse = self.match(ed, teams[2], teams[0], day + timedelta(days=1))
+        remove = replaced_ties.snapshot.remove
+        moves = []
+        with psycopg.connect(DSN, autocommit=True) as writer:
+            writer.execute("SET ROLE vega_collect")
+            def correct(*args, **kwargs):
+                with writer.transaction():
+                    if writer.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{ed}",)).fetchone()[0]:
+                        writer.execute("UPDATE core.matches SET match_date=%s WHERE id=%s", (day, reverse))
+                        moves.append(reverse)
+                return remove(*args, **kwargs)
+
+            with patch.object(replaced_ties.snapshot, "remove", correct):
+                done = replaced_ties.settle_replaced_ties(self.db)
+            self.assertEqual(moves, [])
+            self.assertTrue(writer.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{ed}",)).fetchone()[0])
+        self.assertEqual(done["removed"], 1)
+        self.assertEqual(self.ids(ed), {played, reverse})
+
 
 class ExternalHolds(Base):
     """A second source may confirm a result without resolving another source's dispute."""

@@ -88,6 +88,28 @@ def _found(conn, *, check=None):
     return rows
 
 
+def _registration_holds(conn, rows):
+    """Only a live registration for the draw's own current Opta key is its import receipt."""
+    if not rows:
+        return set()
+    # snapshot.remove checks all these keys again under lock, including the former aliases it deletes.
+    owners = {key: row["id"] for row in rows.values() for provider, key, _ in row["keys"] if provider == "opta"}
+    held = set()
+    for mid, provider, key, active in conn.execute(
+        """SELECT n.entity_id, n.provider, n.provider_key, n.retired_at IS NULL AND k.is_current AND NOT k.withheld
+           FROM ops.native_identity_additions n
+           LEFT JOIN ops.identity_live_keys k USING (entity_type, provider, provider_key, entity_id)
+           WHERE n.entity_type='match' AND (n.entity_id=ANY(%s) OR (n.provider='opta' AND n.provider_key=ANY(%s)))""",
+        (sorted(set(owners.values())), sorted(owners)),
+    ):
+        if provider == "opta" and active and key in rows and rows[key]["id"] == mid:
+            continue
+        held.add(mid)
+        if provider == "opta" and key in owners:
+            held.add(owners[key])
+    return held
+
+
 def settle_replaced_ties(conn, *, dry_run=False):
     """Remove them. `held`: those another source or another fact keeps, and which. More than AT_MOST: `too_many`, nothing goes."""
     if not dry_run and not conn.execute(f"SELECT pg_try_advisory_lock({_LOCK})").fetchone()[0]:
@@ -103,6 +125,9 @@ def settle_replaced_ties(conn, *, dry_run=False):
             # key that is gone (identity_guard.require_preserved).
             rows, held = snapshot.of_matches(conn, "opta", done["matches"]), {}
             if not dry_run:
+                # The same-pair veto can change on a third match. Serialize the recheck with both fixture writers.
+                for edition in sorted({row[1] for row in found}):
+                    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{edition}",))
                 conn.execute("SELECT set_config('vega.identity_correction', 'replaced-ties', true)")
                 live = set(_found(conn, check=done["matches"]))
                 eligible = {row[0] for row in found if row in live}
@@ -112,12 +137,16 @@ def settle_replaced_ties(conn, *, dry_run=False):
             other = {mid for mid, in conn.execute(
                 """SELECT DISTINCT match_id FROM ops.match_observations WHERE match_id=ANY(%s)
                    AND (provider<>'opta' OR family<>'summary')""", (done["matches"],))}
+            registered = _registration_holds(conn, rows)
             for key, row in rows.items():
                 if row["id"] in other:
                     held[key] = ("MATCH_HAS_DEPENDENTS", "another observation")
+                elif row["id"] in registered:
+                    held[key] = ("MATCH_HAS_DEPENDENTS", "ops.native_identity_additions.entity_id")
             done["removed"] = snapshot.remove(
                 conn, "opta", {key:row for key,row in rows.items() if key not in held}, (), held=held,
-                follows=(*OURS, "ops.match_observations.match_id"), own_fields=True, dry_run=dry_run)
+                follows=(*OURS, "ops.match_observations.match_id", "ops.native_identity_additions.entity_id"),
+                own_fields=True, dry_run=dry_run)
 
             done["held"] = [{"match": rows[key]["id"], "why": why[0], "by": why[1].rsplit(" is held by ", 1)[-1]} for key, why in sorted(held.items())]
             unseen = set(done["matches"]) - {m["id"] for m in rows.values()}

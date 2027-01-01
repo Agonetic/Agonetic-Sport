@@ -28,3 +28,4 @@ export * as seasonRead from "./services/season-read.js";
 export * as toolLink from "./components/ToolLink.jsx";
 export { default as hoverCard } from "./components/UI.module.css";
 export { default as IfOld } from "./components/IfOld.jsx";
+export * as visitorCountry from "./services/visitor-country.js";

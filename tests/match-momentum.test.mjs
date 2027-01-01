@@ -96,6 +96,19 @@ test("added time after the first extra half never borrows a fractional slot from
   assert.equal(slot([105,105.5,106,120,120.5]),105.5);
 });
 
+test("the pressure panel places identical stoppage goals together in every period", () => {
+  const trace = pts([45,45.5,46,90,90.5,91,105,105.5,106,107,120,120.5].map(m=>[m,1]));
+  for (const [phase, end] of [["FirstHalf",45], ["SecondHalf",90], ["ExtraFirstHalf",105], ["ExtraSecondHalf",120]]) {
+    for (const event of [goal(end + 2, phase, HOME), goal(end, phase, HOME, { minute_added: 2 }), goal(end, phase, HOME, { minuteAdded: 2 })]) {
+      const { slot, label } = momentumPanels(trace, [event], { homeId: HOME }).goals[0];
+      assert.deepEqual([slot, label], [end + 0.5, end + "+2′"]);
+    }
+  }
+  // An unsplit extra-time report gives no evidence that 107 means 105+2.
+  const regular = momentumPanels(trace, [goal(107,"ExtraTime",HOME)], { homeId: HOME }).goals[0];
+  assert.deepEqual([regular.slot, regular.label], [107, "107′"]);
+});
+
 test("the pressure trace survives when old goal events cannot give the final score", () => {
   const match={home:{id:HOME,score:1},away:{id:AWAY,score:1}};
   const view = other => momentumPanels(pts(range(0,90)),[goal(12,"FirstHalf",HOME),goal(60,"SecondHalf",HOME,other)],{match});

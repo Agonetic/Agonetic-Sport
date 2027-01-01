@@ -156,6 +156,19 @@ class OpenMatchdayTest(unittest.TestCase):
                 "SELECT count(DISTINCT archive_position) FROM core.matches WHERE id=ANY(%s)",
                 ([final[0], kept[0], new[0]],)).fetchone(), (3,))
 
+    def test_undated_fixtures_use_only_renames_established_by_the_dated_rows(self):
+        with self.db.transaction(force_rollback=True):
+            final = "2027-01-15,Cambridge Utd,Arsenal,1,1,3"
+            self.calendar("2027-02-28,Cambridge Utd,Bradford City,2", "2027-03-10,Cambridge City,Bradford City,3",
+                          results=(final,))
+            played, kept, _ = self.scheduled()
+            outcome = self.calendar("2027-02-29,Cambridge United,Bradford City,2", "2027-03-15,Cambridge United,Everton,4",
+                                    results=(final.replace("Utd", "United"),))
+            found = self.scheduled()
+            self.assertEqual(found[-1][1:4], ("2027-03-15", "Cambridge Utd", "Everton"))
+            self.assertEqual(found[:-1], [played, kept])
+            self.assertEqual(outcome, (3, 1))
+
     def test_a_valid_reschedule_then_a_result_win_over_an_invalid_copy(self):
         folder = "BUL_1_efbet-liga"  # the path for leagues also covered by Opta
         with self.db.transaction(force_rollback=True):

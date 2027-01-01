@@ -244,11 +244,18 @@ def _shared_fixtures(conn, rows, book, lock):
         (sorted(claims),)):
         families[mid].add(family)
     periods = defaultdict(set)
+    unconfirmed = set()
     for sid, mids in sorted(seasons.items()):
-        for mid, period in conn.execute(
-            """SELECT DISTINCT match_id,period_code FROM core.match_actions
-               WHERE season_id=%s::smallint AND match_id=ANY(%s) AND period_code BETWEEN 1 AND 5""", (sid, mids)):
+        # A conflicting period still blocks the decision. For an expected
+        # period at least one action must survive the provider's review.
+        for mid, period, played in conn.execute(
+            f"""SELECT a.match_id,a.period_code,bool_or({halves.ACTIVE_ACTION})
+                FROM core.match_actions a
+                WHERE a.season_id=%s::smallint AND a.match_id=ANY(%s) AND a.period_code BETWEEN 1 AND 5
+                GROUP BY a.match_id,a.period_code""", (sid, mids)):
             periods[mid].add(period)
+            if not played:
+                unconfirmed.add(mid)
     retired = defaultdict(list)
     for mid, old, result in conn.execute(
         """SELECT match_id,old_match_id,retired_result FROM core.match_redirects
@@ -271,7 +278,7 @@ def _shared_fixtures(conn, rows, book, lock):
         expected = {1, 2} if extra == _NONE else {1, 2, 3, 4}
         if penalties != _NONE:
             expected.add(5)
-        if (all(owners.get(k) == entity for k, entity in claims[mid].items())
+        if (mid not in unconfirmed and all(owners.get(k) == entity for k, entity in claims[mid].items())
                 and families[mid] == {"summary", "events", "shots"} and periods[mid] == expected):
             valid[mid] = retired[mid]
     return valid

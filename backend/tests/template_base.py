@@ -80,6 +80,14 @@ def repair_env(dsn, *, dry_run):
                 V2_CALC_DATABASE_URL=role_dsn(dsn, "vega_calc", dry_run=dry_run))
 
 
+def other_connection(case, dsn):
+    from vega.store import connect_local
+
+    conn = connect_local(dsn)
+    case.addCleanup(conn.close)
+    return conn
+
+
 def migrations_key(directory=SQL):
     """The files `store.migrate` applies, by name and bytes: another key as soon as one is added, renamed or edited."""
     seen = hashlib.sha256()

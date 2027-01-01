@@ -21,7 +21,7 @@ import os
 import unittest
 from unittest import mock
 
-from template_base import fresh, is_disposable_local_dsn
+from template_base import fresh, is_disposable_local_dsn, other_connection
 
 
 DSN = os.getenv("VEGA_V2_AGG_TEST_DSN")
@@ -153,10 +153,8 @@ class DatedPlayers(unittest.TestCase):
 
     def test_late_commit_survives_refresh_and_idle_calculator_drain(self):
         from vega import calculator
-        from vega.store import connect_local
 
-        late = connect_local(DSN)
-        self.addCleanup(late.close)
+        late = other_connection(self, DSN)
         late.execute("SET ROLE vega_collect")
         late.execute("SET statement_timeout='2s'")
         self.x("DELETE FROM ops.dated_player_pending")
@@ -240,11 +238,8 @@ class DatedPlayers(unittest.TestCase):
         self.assertEqual((self.ready(), self.marks()), ([2, 3], [1, 4]))
 
     def test_RG3_a_calculator_on_the_season_the_matches_wait(self):
-        from vega.store import connect_local
-
         self.regrade()
-        other = connect_local(DSN)
-        self.addCleanup(other.close)
+        other = other_connection(self, DSN)
         other.execute("SET lock_timeout='5s'")
         with other.transaction():
             other.execute("SELECT pg_advisory_xact_lock(92249, 2025)")
@@ -609,11 +604,8 @@ class DatedPlayers(unittest.TestCase):
         self.assertEqual(self.drain()[0], 64)
 
     def test_another_calculator_on_the_season_the_page_waits(self):
-        from vega.store import connect_local
-
         self.unqueued()
-        other = connect_local(DSN)
-        self.addCleanup(other.close)
+        other = other_connection(self, DSN)
         with other.transaction():
             other.execute("SELECT pg_advisory_xact_lock(92249, 2025)")
             self.assertEqual(self.drain(limit=2), (0, ""))

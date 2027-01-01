@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import fresh, other_connection  # noqa: E402
 
 try:
     import psycopg
@@ -23,8 +23,6 @@ DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN")
 @required(psycopg and DSN, "psycopg, VEGA_V2_AGG_TEST_DSN")
 class DirtyPublicationTest(unittest.TestCase):
     def setUp(self):
-        from vega.store import connect_local
-
         self.db = fresh(DSN)
         self.addCleanup(self.db.close)
         self.db.execute("""
@@ -40,8 +38,7 @@ class DirtyPublicationTest(unittest.TestCase):
             INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played,goals)
                 VALUES (2030,1,1,1,90,1),(2030,2,1,1,90,2);
         """)
-        self.calc = connect_local(DSN)
-        self.addCleanup(self.calc.close)
+        self.calc = other_connection(self, DSN)
         self.calc.execute("SET ROLE vega_calc")
 
     def queue(self, edition, players):

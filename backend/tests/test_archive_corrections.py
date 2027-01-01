@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from vega import archives  # noqa: E402
 from archive_fixtures import GOALS, PREMIER_LEAGUE, make_sources  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import fresh, other_connection  # noqa: E402
 
 try:
     import psycopg
@@ -988,15 +988,12 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
         self.assertEqual(self.x("SELECT home_team_name FROM core.matches WHERE id = %s", (match,)).fetchone()[0], "Arsenal FC")
 
     def test_22u_a_stored_plan_is_applied_by_its_digest_once(self):
-        from vega.store import connect_local
-
         self.fresh(self.sources())
         self.x("UPDATE core.matches SET home_team_name = 'Arsenal' WHERE archive_key = %s", (ARSENAL,))  # §23: a stored score is a published observation (held); a renamed side is a plain restore
         source = self.sources()
         digest = archives.store_plan(self.db, archives.plan(self.db, source, {SEASON}))
         self.assertEqual(archives._stored(self.db, digest)[0]["seasons"][SEASON]["counts"]["changed"], 1)
-        other = connect_local(DSN)
-        self.addCleanup(other.close)
+        other = other_connection(self, DSN)
         report = archives.apply_stored(other, source, digest)
         self.assertEqual(report["status"], "complete")
         receipt = self.x("SELECT applied_at IS NOT NULL, receipt->>'status' FROM ops.archive_plans WHERE sha256 = %s", (digest,)).fetchone()

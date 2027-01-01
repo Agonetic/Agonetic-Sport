@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import available, required
 from read_http import read_http
-from template_base import fresh, is_disposable_local_dsn
+from template_base import fresh, is_disposable_local_dsn, other_connection
 
 HAS_PSYCOPG = available("psycopg")
 if HAS_PSYCOPG:
@@ -903,11 +903,8 @@ class ServedHistoryTest(Base):
     the trace of its absence; a fee of 0 confused with an unknown one; the curve changing with the list's new field."""
 
     def setUp(self):
-        from vega.store import connect_local
-
         super().setUp()
-        self.collect = connect_local(DSN)
-        self.addCleanup(self.collect.close)
+        self.collect = other_connection(self, DSN)
         self.collect.execute("SET ROLE vega_collect")
         self.collector = self.make_reader(self.collect)
 

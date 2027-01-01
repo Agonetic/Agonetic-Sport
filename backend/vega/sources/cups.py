@@ -419,6 +419,9 @@ def save(conn, kind, competition, season, body, now):
     # unchanged are those this import writes against, for every cup and its first edition (FAILURE_MODES.md §35).
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (cup_key,))
     source_rows = match_rows(kind, competition, season, body)
+    if kind == "nations-results":
+        from . import international_decisions
+        international_decisions.check_source(cup_key, body.get("matches") or [], source_rows)
     rows = unique_rows(source_rows)
     if typed_dfb and len(source_rows) != len(rows):
         raise SourceError("INVALID_PERIODS", f"{cup_key}: duplicate match keys")
@@ -499,6 +502,8 @@ def save(conn, kind, competition, season, body, now):
     if stored is not None and stored[1] == digest:
         return 0  # the same rows: nothing written again
     elsewhere = snapshot.elsewhere(conn, provider, edition, [key for key, _ in rows if key not in before])
+    if kind == "nations-results":
+        new_decisions = international_decisions.preserve(conn, cup_key, before, rows, season_id, elsewhere)
     if (typed_dfb or review) and elsewhere:
         raise SourceError("PERIODS_CONFLICT", f"match keys already bound to another edition: {', '.join(sorted(elsewhere))}")
     snapshot.guard(provider, elsewhere, {key: m["status"] for key, m in rows}, cup_key)
@@ -510,13 +515,13 @@ def save(conn, kind, competition, season, body, now):
     # Reserve both already bound dates before processing a new listing.
     # An alternative spelling or reversed sides can resolve to the same clubs.
     shared = {}
-    if kind == "open-cups" and before:
+    if kind in ("open-cups", "nations-results") and before:
         for key, row in rows:
             old = before.get(key)
             if (old and old["status"] == "finished" and old["source"] == "opta"
                     and any(owner == "opta" and active for owner, _, active in old["keys"])):
                 sides = frozenset((old["home_team_id"], old["away_team_id"]))
-                for day in (old["match_date"], row["date"]):
+                for day in (old["match_date"], row.get("source_date", row["date"])):
                     if shared.setdefault((day, sides), key) != key:
                         raise SourceError("SHARED_MATCH", f"{key}: overlapping shared fixtures")
     changes, keep = 0, set()
@@ -551,6 +556,8 @@ def save(conn, kind, competition, season, body, now):
         changes += outcome in ("inserted", "updated")
         keep.add(key)
     changes += snapshot.remove(conn, provider, before, keep)
+    if kind == "nations-results":
+        international_decisions.verify_new(conn, new_decisions)
     renamed = stored is not None and stored[2] != body.get("name")
     conn.execute(
         "UPDATE core.competition_seasons SET cup_digest=%s, cup_updated_at=CASE WHEN %s THEN %s ELSE cup_updated_at END WHERE id=%s",

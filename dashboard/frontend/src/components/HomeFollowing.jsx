@@ -37,13 +37,16 @@ export function FollowPlayer({ player }) {
         { name: player.name },
       )}
       onClick={() =>
-        research.toggleFavorite({
-          kind: "players",
-          id,
-          name: player.name,
-          imageUrl: player.imageUrl,
-          season: player.season,
-        })
+        research.toggleFavorite(
+          {
+            kind: "players",
+            id,
+            name: player.name,
+            imageUrl: player.imageUrl,
+            season: player.season,
+          },
+          { selected },
+        )
       }
     >
       <Star />

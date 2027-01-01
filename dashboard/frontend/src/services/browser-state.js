@@ -131,13 +131,18 @@ export function createBrowserStateStore({
     set(action, requestFallback) {
       const state = context();
       if (!state) return false;
+      const shown = state.snapshot;
       read(state);
       const previous = select(state, requestFallback);
       const value = normalize(
         typeof action === "function" ? action(previous.value) : action,
       );
       const serialized = JSON.stringify(value);
-      if (serialized === state.serialized && !state.failedWrite) return true;
+      if (serialized === state.serialized && !state.failedWrite) {
+        // A no-op can still discover another tab's edit before its storage event.
+        if (state.snapshot !== shown) notify(state);
+        return true;
+      }
       let persisted = true;
       try {
         if (serialized !== state.raw)

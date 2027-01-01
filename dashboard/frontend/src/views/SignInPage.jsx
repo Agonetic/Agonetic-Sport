@@ -101,7 +101,8 @@ function SignInSteps({ params }) {
       list.entries.some((e) => e.kind === "clubs" && e.id === club?.id),
     );
     // Chosen while the account is made: the visitor's limits are not theirs any more.
-    if (club && !followed) research?.toggleFavorite(club, { own: false });
+    if (club && !followed)
+      research?.toggleFavorite(club, { own: false, selected: false });
   };
   const form = useRef(null);
   const title = useRef(null);

@@ -13,6 +13,8 @@
 //     part that is missing or a 404 is left to the hook.
 //  PR-10 The HTML waits a second at most for the one answer, and is made without it when it is late, refused or cut.
 //  PR-8 Nothing the page puts in the script can close it; on « back » the browser's copy is checked first.
+//  PR-11 An already stale HTML prefetch is checked once at first use, even for simultaneous readers. Never extend its life.
+//  PR-12 A private or uncacheable answer, a back navigation, and an answer already in use never trigger the extra page read.
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
@@ -24,6 +26,7 @@ import { prepareEntityBootstrap } from "../dashboard/frontend/src/server/entity-
 import { askMatchPage, expectMatchPage, matchPageParts, matchPageUrl } from "../dashboard/frontend/src/services/match-page-reads.js";
 import { matchResourceKey } from "../dashboard/frontend/src/services/match-resources.js";
 import { fetchAhead } from "../dashboard/frontend/src/services/reads-ahead.js";
+import { PUBLIC_API_CONCURRENCY, publicApiFetch } from "../dashboard/frontend/src/services/public-api-fetch.js";
 
 const manifest = { publicationVersion: "p1", capabilities: { matchPage: true } };
 const MATCH = { id: "m_up0001", status: "finished" },
@@ -142,6 +145,165 @@ test("PR-6 a part is used as long as a browser would keep it", () =>
     assert.deepEqual((await read(parts[3])).body, { data: "own" });
     assert.deepEqual(asked, [PAGE, parts[3]]);
   }));
+
+const archived = "public, max-age=300, s-maxage=3600, stale-while-revalidate=18000";
+async function openAhead(clock) {
+  vm.runInNewContext(matchPageScript(PAGE), { window, fetch, performance, AbortController, Date, Math, setTimeout, clearTimeout });
+  await window.__vegaMatchPage.answer;
+  clock.ms += 200;
+  expectMatchPage(manifest, MATCH);
+}
+
+test("PR-11 one validation replaces an expired prefetch before the blocks first open", async () => {
+  const updated = whole();
+  updated.data.parts[parts[2]].body = { data: "corrected" };
+  updated.data.parts[parts.find((part) => part.endsWith("/absences"))] = { status: 200, body: { data: "newly available" } };
+  await browser(async ({ asked, options, clock }) => {
+    await openAhead(clock);
+    const answers = await Promise.all(parts.map((part) => read(part)));
+    assert.deepEqual(asked, [PAGE, PAGE]);
+    assert.deepEqual(options.map((r) => r.cache), ["default", "no-cache"]);
+    for (const [i, part] of parts.entries()) assert.deepEqual(answers[i], updated.data.parts[part]);
+    // Nothing is retained after use, even if the validation returned another aged response.
+    clock.ms += 100;
+    assert.deepEqual((await read(parts[2])).body, { data: "own" });
+    assert.deepEqual(asked, [PAGE, PAGE, parts[2]]);
+  }, { page: ({ cache }) => Response.json(cache === "no-cache" ? updated : whole(), { headers: { "cache-control": archived, age: "699" } }) });
+});
+
+for (const [age, elapsed] of [[699, 0], [699, 200], [299, 1100]]) {
+  test(`PR-11 the whole transport queue shares the validation at Age ${age} + ${elapsed}ms`, async () => {
+    assert.ok(parts.length > PUBLIC_API_CONCURRENCY);
+    await browser(async ({ asked, clock }) => {
+      const start = Date.now();
+      Date.now = () => start + clock.ms;
+      await openAhead(clock);
+      clock.ms = elapsed;
+      const opening = window.__vegaMatchPage;
+      const answers = await Promise.all(parts.map((part) => publicApiFetch(part)));
+      assert.deepEqual(asked, [PAGE, PAGE], "two reads for the whole opening at " + elapsed);
+      for (const [i, response] of answers.entries()) {
+        assert.deepEqual(await response.json(), whole().data.parts[parts[i]].body);
+      }
+      assert.deepEqual(Object.keys((await opening.answer).parts), [], "no second copy of the full page left behind");
+      clock.ms += 1;
+      await publicApiFetch(parts[0]);
+      assert.deepEqual(asked, [PAGE, PAGE, parts[0]]);
+    }, { page: ({ cache }) => Response.json(whole(), { headers: { "cache-control": archived, age: String(cache === "no-cache" ? 699 : age) } }) });
+  });
+}
+
+test("PR-11 the whole transport queue already waiting for the HTML shares its answer without revalidation", async () => {
+  const pending = Promise.withResolvers();
+  await browser(async ({ asked, clock }) => {
+    vm.runInNewContext(matchPageScript(PAGE), { window, fetch, performance, AbortController, Date, Math, setTimeout, clearTimeout });
+    expectMatchPage(manifest, MATCH);
+    const answers = Promise.all(parts.map((part) => publicApiFetch(part)));
+    await new Promise((resolve) => setImmediate(resolve));
+    clock.ms += 100;
+    pending.resolve(Response.json(whole(), { headers: { "cache-control": archived, age: "699" } }));
+    for (const [i, response] of (await answers).entries()) assert.deepEqual(await response.json(), whole().data.parts[parts[i]].body);
+    assert.deepEqual(asked, [PAGE]);
+  }, { page: () => pending.promise });
+});
+
+test("PR-11 navigation within the site also shares the one answer with already queued readers", () =>
+  browser(async ({ asked, clock }) => {
+    expectMatchPage(manifest, MATCH);
+    const answers = await Promise.all(parts.map((part) => publicApiFetch(part)));
+    assert.deepEqual(asked, [PAGE]);
+    for (const [i, response] of answers.entries()) assert.deepEqual(await response.json(), whole().data.parts[parts[i]].body);
+    clock.ms += 1;
+    await publicApiFetch(parts[3]);
+    assert.deepEqual(asked, [PAGE, parts[3]]);
+  }, { page: () => Response.json(whole(), { headers: { "cache-control": archived, age: "699" } }) }));
+
+// Occupy seven slots, leave just one for the match, then hold the last slot
+// too. The second section was already queued before the answer arrived.
+for (const [control, elapsed] of [["private, no-store", 10], ["public, no-cache", 10], ["public, max-age=0", 10], [archived, 400_000]]) {
+  test("PR-12 a queued read cannot extend " + control, () =>
+    browser(async ({ asked, clock }) => {
+      const release = Promise.withResolvers();
+      const block = () => publicApiFetch("/other", {}, async () => { await release.promise; return new Response(""); });
+      const held = Array.from({ length: PUBLIC_API_CONCURRENCY - 1 }, block);
+      expectMatchPage(manifest, MATCH);
+      const first = publicApiFetch(parts[1]);
+      held.push(block());
+      const queued = publicApiFetch(parts[2]);
+      try {
+        await first;
+        clock.ms += elapsed;
+      } finally {
+        release.resolve();
+        await Promise.all(held);
+      }
+      assert.deepEqual(await (await queued).json(), { data: "own" });
+      assert.deepEqual(asked, [PAGE, parts[2]]);
+    }, { page: () => Response.json(whole(), { headers: { "cache-control": control, age: "699" } }) }));
+}
+
+test("PR-11 a validation that stalls yields to the normal readers within the first second", () =>
+  browser(async ({ asked, clock }) => {
+    await openAhead(clock);
+    const timer = globalThis.setTimeout;
+    const waits = [];
+    globalThis.setTimeout = (cb, ms) => { waits.push(ms); return timer(cb, 0); };
+    try {
+      assert.deepEqual((await read(parts[0])).body, { data: "own" });
+      assert.deepEqual(asked, [PAGE, PAGE, parts[0]]);
+      assert.equal(waits.length, 1);
+      assert.ok(waits[0] > 0 && waits[0] <= 1000, String(waits[0]));
+    } finally { globalThis.setTimeout = timer; }
+  }, { page: ({ cache, signal }) => cache === "no-cache"
+    ? new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))
+    : Response.json(whole(), { headers: { "cache-control": archived, age: "699" } }) }));
+
+test("PR-11 a failed validation falls back to the addresses, not to the stale body or a retry loop", () =>
+  browser(async ({ asked, clock }) => {
+    await openAhead(clock);
+    assert.deepEqual((await Promise.all(parts.slice(0, 3).map((part) => read(part)))).map((r) => r.body.data), ["own", "own", "own"]);
+    assert.deepEqual(asked, [PAGE, PAGE, ...parts.slice(0, 3)]);
+  }, { page: ({ cache }) => cache === "no-cache" ? new Response("", { status: 503 }) : Response.json(whole(), { headers: { "cache-control": archived, age: "300" } }) }));
+
+test("PR-11 one reader can leave during validation without cancelling the rest", async () => {
+  const pending = Promise.withResolvers();
+  await browser(async ({ asked, clock }) => {
+    await openAhead(clock);
+    const stop = new AbortController();
+    const abandoned = read(parts[0], { signal: stop.signal });
+    const remaining = read(parts[1]);
+    await new Promise((resolve) => setImmediate(resolve));
+    stop.abort();
+    pending.resolve(Response.json(whole(), { headers: { "cache-control": archived } }));
+    await assert.rejects(abandoned, { name: "AbortError" });
+    assert.deepEqual((await remaining).body, { data: parts[1] });
+    assert.deepEqual((await read(parts[0])).body, { data: parts[0] });
+    assert.deepEqual(asked, [PAGE, PAGE]);
+  }, { page: ({ cache }) => cache === "no-cache" ? pending.promise : Response.json(whole(), { headers: { "cache-control": archived, age: "699" } }) });
+});
+
+test("PR-12 validate only a public, already stale opening once", async () => {
+  for (const [control, type] of [
+    ["public, no-store, max-age=300", "navigate"],
+    ["public, no-cache, max-age=300", "navigate"],
+    ["private, max-age=300", "navigate"],
+    ["public, max-age=0, s-maxage=15", "navigate"],
+    [archived, "back_forward"],
+  ]) await browser(async ({ asked, clock }) => {
+    const now = Date.now();
+    Date.now = () => now;
+    await openAhead(clock);
+    assert.deepEqual((await read(parts[1])).body, { data: "own" }, control);
+    assert.deepEqual(asked, [PAGE, parts[1]], control);
+  }, { type, page: () => Response.json(whole(), { headers: { "cache-control": control, age: "699" } }) });
+  await browser(async ({ asked, clock }) => {
+    expectMatchPage(manifest, MATCH);
+    assert.deepEqual((await read(parts[1])).body, { data: parts[1] });
+    clock.ms += 1;
+    await read(parts[2]);
+    assert.deepEqual(asked, [PAGE, parts[2]]);
+  }, { page: () => Response.json(whole(), { headers: { "cache-control": archived, age: "699" } }) });
+});
 
 test("PR-7 a reader that leaves leaves its part", () => {
   const started = Promise.withResolvers(), answer = Promise.withResolvers();

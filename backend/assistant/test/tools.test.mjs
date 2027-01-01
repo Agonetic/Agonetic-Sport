@@ -582,8 +582,12 @@ test("lineup forecasts replace every field and both open score intervals stay ou
     assert.deepEqual(value.scores_probables[0], { score: "3-0", pourcent: percent(selected.grid[3][0]) });
     assert.equal(value.score_le_plus_probable, "3-0");
     assert.ok(value.scores_probables.every((r) => /^[0-4]-[0-4]$/.test(r.score)));
-    for (const [label, h, a] of [["5+-0", 5, 0], ["0-5+", 0, 5], ["5+-5+", 5, 5]])
-      assert.equal(value.scores_groupes.find((r) => r.score === label)?.pourcent, percent(selected.grid[h][a]));
+    for (const [label, h, a] of [["5+-0", 5, 0], ["0-5+", 0, 5], ["5+-5+", 5, 5]]) {
+      const chance = selected.grid[h][a];
+      const reported = value.scores_groupes.find((r) => r.score === label)?.pourcent;
+      assert.ok(reported > 0, `${label} is possible even if it is rare`);
+      assert.equal(reported, percent(chance) || chance * 100);
+    }
   });
 });
 

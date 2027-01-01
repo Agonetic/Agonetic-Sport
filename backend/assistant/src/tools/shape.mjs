@@ -21,7 +21,12 @@ export function clean(object) {
   );
 }
 export const round = (value, digits = 1) => (Number.isFinite(value) ? Math.round(value * 10 ** digits) / 10 ** digits : null);
-export const percent = (share) => (Number.isFinite(share) ? Math.round(share * 1000) / 10 : null);
+/** Keep a numeric probability, with extra precision only when rounding would invent a zero or a certainty. */
+export function percent(share) {
+  if (!Number.isFinite(share)) return null;
+  const rounded = Math.round(share * 1000) / 10;
+  return share > 0 && share < 1 && (rounded === 0 || rounded === 100) ? share * 100 : rounded;
+}
 export const sum = (rows, key) => {
   const known = rows.map((r) => r[key]).filter(Number.isFinite);
   return known.length ? known.reduce((a, b) => a + b, 0) : null;

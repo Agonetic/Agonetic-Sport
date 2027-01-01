@@ -2411,36 +2411,18 @@ def rounds_due(calc_conn, now, *, blocked=None, schedule_windows=False):
             by_edition = {e: v for e, v in by_edition.items() if e in allowed}
         if not by_edition:
             continue
-        runs = rounds.ranked_at(calc_conn, season)
+        rankings = rounds.match_rankings(calc_conn, season, raw_rows)
         known = rounds.known_rounds(calc_conn, season, allowed)
         if rounds.vacated_open_rounds(known, by_edition):
             due.append(season)
             continue
         closed_keys = {ek for ek, row in known.items() if row[0] != "open"}
         pending_by_round = rounds.pending_round_matches(raw_rows, by_edition, closed_keys=closed_keys)
-        known_matches = {
-            (e, k): tuple(ids or ())
-            for e, k, ids in calc_conn.execute(
-                """SELECT m.competition_season_id, m.round_key, array_agg(m.match_id ORDER BY m.match_id)
-                     FROM agg.league_round_matches m
-                     JOIN agg.league_rounds r
-                       ON r.competition_season_id = m.competition_season_id AND r.round_key = m.round_key
-                    WHERE r.season_id = %s AND r.status = 'open'
-                    GROUP BY 1, 2""",
-                (season,),
-            ).fetchall()
-        }
+        known_matches = rounds.open_memberships(calc_conn, season)
         needs_work = False
         for edition, by_key in by_edition.items():
             for key, (_round_id, label, matches) in by_key.items():
-                last_end = max((k for _, s, k in matches if s == "finished" and k), default=None)
-                ran = runs.get(rounds.award_season_of(last_end)) if last_end else None
-                state = rounds.round_state(
-                    [(s, k) for _, s, k in matches],
-                    now,
-                    ran,
-                    pending=pending_by_round.get((edition, key), ()),
-                )
+                state = rounds.closure(matches, now, rankings, pending_by_round.get((edition, key), ()))
                 if state is None:
                     continue
                 status, played, excused, end = state

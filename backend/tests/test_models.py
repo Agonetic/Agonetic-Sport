@@ -3450,6 +3450,49 @@ class LeagueRoundsTest(unittest.TestCase):
         self.x("RESET ROLE")
         return changed
 
+    def test_a_replacement_with_the_same_home_and_away_clubs_holds_the_round(self):
+        from vega import worker
+
+        self.match(1, 1, 2, "2026-05-09")
+        self.play(1, 0.5)
+        self.name_rounds(1)
+        self.match(2, 4, 5, "2026-05-10")
+        self.match(3, 4, 5, "2026-05-11")
+        self.x("UPDATE core.matches SET status='postponed' WHERE id=2")
+        self.refresh("2026-05-10 01:00")
+        old = self.rows()
+        now = datetime(2026, 5, 10, 8, tzinfo=timezone.utc)
+        self.assertEqual(worker.rounds_due(self.db, now), [])
+        self.assertEqual(self.refresh("2026-05-10 08:00"), set())
+        self.assertEqual(self.rows(), old)
+        self.assertEqual(self.rounds(), {"r501": "open"})
+        self.x("UPDATE core.matches SET status='canceled' WHERE id=3")
+        self.assertEqual(worker.rounds_due(self.db, now), [2026])
+        self.assertEqual(self.refresh("2026-05-10 08:00"), {1})
+        self.assertEqual(self.rounds(), {"r501": "closed"})
+
+    def test_closure_waits_for_the_grade_year_of_the_recorded_match_date(self):
+        from vega import worker
+
+        self.match(1, 1, 2, "2026-07-31")
+        self.play(1, 0.5)
+        self.name_rounds(1)
+        self.x("UPDATE agg.power_runs SET started_at='2026-07-31 09:00Z' WHERE season_id=2025")
+        self.x("UPDATE agg.power_runs SET started_at='2026-08-01 03:00Z' WHERE season_id=2026")
+        now = datetime(2026, 8, 1, 10, tzinfo=timezone.utc)
+        for zone, kickoff in (("Europe/Paris", "2026-07-31 22:30Z"), ("UTC", "2026-08-01 00:30Z")):
+            with self.subTest(zone=zone), self.db.transaction(force_rollback=True):
+                self.x("SELECT set_config('TimeZone', %s, true)", (zone,))
+                self.x("UPDATE core.matches SET kickoff_at=%s WHERE id=1", (kickoff,))
+                self.refresh("2026-08-01 03:00")
+                self.assertEqual(worker.rounds_due(self.db, now), [])
+                self.assertEqual(self.refresh("2026-08-01 10:00"), set())
+                self.assertEqual(self.rounds(), {"r501": "open"})
+                self.x("UPDATE agg.power_runs SET started_at='2026-08-01 04:00Z' WHERE season_id=2025")
+                self.assertEqual(worker.rounds_due(self.db, now), [2026])
+                self.assertEqual(self.refresh("2026-08-01 10:00"), {1})
+                self.assertEqual(self.rounds(), {"r501": "closed"})
+
     def test_a_result_moved_from_an_open_round_counts_in_the_projection(self):
         from vega import forecast
 

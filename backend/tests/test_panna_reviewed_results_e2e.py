@@ -157,6 +157,34 @@ raise SystemExit(__main__.main(sys.argv[2:]))
         self.assertEqual(self.snapshot()[1:4], before[1:4])
         self.assertEqual(self.command("--dry-run")["matches"], 0)
 
+    def test_international_results_held_by_opta_use_their_own_keys_and_stored_day(self):
+        cases = [
+            ("47fglt6dgwbe8e0j40aj3s7x0", "ctp7ovvf34m7fzshua9ogbr6i", "4njsfszcgd9m765d6suktsz2a",
+             2023, "2024-03-23", (0, 0), (0, 0, 0, 0, None, None, 4, 5)),
+            ("8whi9e2hacmol6tp9oaim6psk", "75wey07xf5dwm5t76drg6k4k9", "cc0hi2guykoqjj15atvrsmgs5",
+             2025, "2025-08-14", (1, 1), (1, 1, 1, 1, None, None, 5, 4)),
+            ("1rmowvnllzenvx67whnyd2zo4", "dxkrra8pxq7wy09y0hxfpeead", "f0344s2niojuif82uraklztg5",
+             2025, "2025-11-23", (1, 1), (2, 2, 1, 1, 2, 2, 4, 5)),
+        ]
+        editions, expected = {}, {}
+        for key, home, away, sid, day, final, wanted in cases:
+            mid, eid, _, _ = self.game((key, home, away, sid, day, (*final, *(None,) * 6)))
+            if sid in editions:
+                self.x("UPDATE core.matches SET competition_season_id=%s WHERE id=%s", (editions[sid], mid))
+            else:
+                self.x("UPDATE core.competition_seasons SET cup_key=%s WHERE id=%s",
+                       (f"nations-results:internationals:{sid}/{sid+1}", eid))
+                editions[sid] = eid
+            expected[mid] = wanted
+        before = self.snapshot()
+        plan = self.command("--dry-run")
+        self.assertEqual((plan["matches"], plan["events"]), (3, 0))
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(self.apply(plan)["updated"], 3)
+        self.assertEqual({mid: self.read(mid) for mid in expected}, expected)
+        self.assertEqual(before[1:4], self.snapshot()[1:4])
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+
     def dual(self, case):
         mid, ed, h, a = self.game(case)
         comp, = self.x("SELECT competition_id FROM core.competition_seasons WHERE id=%s", (ed,)).fetchone()

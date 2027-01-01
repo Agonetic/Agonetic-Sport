@@ -211,9 +211,10 @@ const config = {
     // Balance entry requests and shared chunks against the site-wide gzip
     // budget. Check both the home page and lazy match and scouting panels.
     turbopackChunking: {
-      requestCost: 12_000,
+      firstPageLoadPriority: 0.1,
+      requestCost: 11_000,
       minChunkSize: 7_000,
-      maxMergeChunkSize: 5_500,
+      maxMergeChunkSize: 4_200,
     },
   },
   devIndicators: false,

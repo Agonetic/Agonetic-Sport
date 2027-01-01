@@ -188,13 +188,8 @@ class SportScoreWriterQualificationTest(SportScoreDatabase):
     def test_impossible_complete_and_partial_counts_keep_the_published_table(self):
         self.assertIsNone(self.write(without(START, 0, "l")))
         for step, changes in enumerate(({"w": 17}, {"w": 1}, {"w": 3, "d": 2, "l": None}), 1):
-            with self.subTest(changes=changes):
-                try:
-                    with self.db.transaction():
-                        self.assert_refused(replace(START, 0, **changes), step * 3, "INVALID_ROW")
-                        raise psycopg.Rollback()
-                except psycopg.Rollback:
-                    pass
+            with self.subTest(changes=changes), self.db.transaction(force_rollback=True):
+                self.assert_refused(replace(START, 0, **changes), step * 3, "INVALID_ROW")
         # The corrected outcomes now balance. This makes the unbalanced goals visible.
         self.assertEqual(self.write(replace(START, 0, w=2, d=2, pts=9), 12), "INCONSISTENT_GOALS")
         corrected = replace(START, 0, w=2, d=2, ga=4, pts=9)
@@ -240,17 +235,15 @@ class SportScoreWriterQualificationTest(SportScoreDatabase):
             ("t_2UPrdj", "Heart of Midlothian", "Heart of Midlothian F.C.", None),
         )
         for key, canonical, spelling, first in cases:
-            with self.subTest(spelling=spelling):
-                with self.db.transaction():
-                    self.db.execute("UPDATE core.teams SET name=%s WHERE id=101", (canonical,))
-                    self.db.execute("UPDATE core.provider_ids SET provider_key=%s WHERE entity_type='team' AND provider='pitchapi' AND entity_id=101",
-                                    (key,))
-                    self.assertIsNone(self.write(replace(START, 0, team=spelling)))
-                    self.assertEqual(self.read()[0][:2], (101, canonical))
-                    self.assertIn((101, spelling), self.aliases())
-                    if first:
-                        self.assert_refused(replace(START, 0, team=first, pts=9), 3, "UNMATCHED_TEAMS")
-                    raise psycopg.Rollback()
+            with self.subTest(spelling=spelling), self.db.transaction(force_rollback=True):
+                self.db.execute("UPDATE core.teams SET name=%s WHERE id=101", (canonical,))
+                self.db.execute("UPDATE core.provider_ids SET provider_key=%s WHERE entity_type='team' AND provider='pitchapi' AND entity_id=101",
+                                (key,))
+                self.assertIsNone(self.write(replace(START, 0, team=spelling)))
+                self.assertEqual(self.read()[0][:2], (101, canonical))
+                self.assertIn((101, spelling), self.aliases())
+                if first:
+                    self.assert_refused(replace(START, 0, team=first, pts=9), 3, "UNMATCHED_TEAMS")
 
     def test_a_reviewed_spelling_does_not_belong_to_an_unrelated_homonym(self):
         self.db.execute("UPDATE core.teams SET name='Gent U23' WHERE id=101")

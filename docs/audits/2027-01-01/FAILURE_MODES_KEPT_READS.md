@@ -54,15 +54,15 @@ for 8,200; with the players' pages alone made light, 19 % of them still had one,
 
 The times below are those of a calculator with little else to do: one step of each keeper a second. See « What is not covered » for the others.
 
-- **D1.** One answer every two seconds, 0.1 to 0.15 s of the base each: under a tenth of one processor. All 132 clubs are ready five minutes after a start, the 528 lists
-  some twenty minutes later (KR-E1).
+- **D1.** One answer every two seconds, 0.1 to 0.15 s of the base each: under a tenth of one processor. The 132 clubs are ready five minutes after a start, the
+  244 lists eight minutes later (KR-E1, with twice as many lists; several clubs of one level share theirs).
 - **D2.** A goal while the lists are read: both clubs are read again within a minute (KR-E2). Forty clubs that move together: two minutes (KR-E3).
 - **D3.** The comparison of all the clubs: 20 ms every 30 seconds (a base of 103,636 matches). Of the 3,000 players: 300 every 20 seconds, 0.4 s each, a turn in
   three and a half minutes.
 - **D4.** The API fails: two minutes without a question, then four, up to thirty; four refusals in fifteen minutes at most, of the 25 that raise the alarm (KR-E5).
   The keepers of the homes, the matches and the players count theirs beside.
 - **D5.** July: the season before is kept until a main competition of the new one has players (KR-E9).
-- **D6.** The room: about 660 rows, 30 MB at most. Off without the worker's two settings (KR-E12). To stop it: `TRUNCATE agg.kept_reads` after the worker is off.
+- **D6.** The room: 376 rows, some 10 MB (on 1 January: 9 to 15 KB for a club, 10 to 45 KB for a list, where the table takes 512). Off without the worker's two settings (KR-E12). To stop it: `TRUNCATE agg.kept_reads` after the worker is off.
 - **D7.** The migration is applied while the worker runs (`-- vega:online`): three new tables, no table that exists is altered. The worker before the API in a Deploy: the address is unknown, a pause, then all is asked. The API before the worker: no row, the reads are made.
 - **D8.** What the worker asks must reach the API: `season` is the one parameter the distribution hands on, and the two routes are named in its list
   (`test_api_cache_behaviors.py`, `edge-logs.test.mjs`).

@@ -948,7 +948,9 @@ export default {
     "L’espace client ne s’est pas ouvert. Réessayez dans un instant.",
   "account.plan.upgrade": "Passer à {plan}",
   "account.plan.month": "{price} / mois",
-  "account.plan.only": "Réservé à l’offre {plan}",
+  "account.plan.only": "Dès {plan}",
+  "account.plan.weekly":
+    "Dès {plan} ou un match gratuit par semaine avec un compte",
   "account.plan.failed": "Votre offre n’a pas pu être lue.",
   "account.unsavedWarning":
     "Vos derniers changements n’ont pas pu être enregistrés sur le compte.",

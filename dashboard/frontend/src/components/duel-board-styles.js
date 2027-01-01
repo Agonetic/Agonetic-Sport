@@ -1,7 +1,7 @@
 import { peerPlotStyles } from "./DuelPeerPlot.jsx";
 // Only loaded with the comparison, like directory-board-styles on the players list.
 export const duelStyles = `
-.pc-duel {--home:light-dark(#155ca2, #8ac0ff);--away:light-dark(#925410, #f4c274);color:var(--ink);font-variant-numeric:tabular-nums;min-width:0}
+.pc-duel {color:var(--ink);font-variant-numeric:tabular-nums;min-width:0}
 .pc-top,
 .pc-board header,
 .pc-note,
@@ -43,9 +43,7 @@ export const duelStyles = `
 .pc-board section {border-top:1px solid var(--border);min-width:0}
 .pc-board header {justify-content:space-between;min-height:56px;padding:8px 0}
 .pc-board h3 {margin:0;display:flex;align-items:center;gap:9px;font-size:15px;letter-spacing:-0.018em;font-weight:550;color:var(--ink-strong);min-width:0}
-.pc-board h3::before,
 .pc-legend b::before {content:"";width:7px;height:7px;border-radius:50%;background:var(--home);flex:none}
-.pc-board > div h3::before {background:var(--away)}
 .pc-switcher {display:flex;gap:1px;flex-wrap:wrap;padding:3px;border-radius:18px;background:var(--surface-subtle);max-width:100%}
 .pc-switcher button {padding:0 12px;min-height:30px;font-weight:500;border-radius:999px;color:var(--muted);font-size:12px}
 .pc-switcher button:hover {color:var(--ink-strong)}
@@ -109,7 +107,6 @@ export const duelStyles = `
 .pc-pair b {text-align:right;font-weight:550}
 .pc-tech .pc-pair {border-bottom:1px solid var(--border)}
 .pc-tech header.pc-pair {padding-left:0}
-.pc-tech + .pc-tech h3::before {background:var(--away)}
 .pc-tech header b {font-weight:500;font-size:12px}
 .pc-tech small {display:block;color:var(--muted);font-weight:400;font-size:11px;margin-top:1px}
 .pc-detail {scroll-margin-block:110px 76px;background:var(--surface-subtle);border-bottom:1px solid var(--border);font-size:12px;padding:4px 2px}
@@ -294,7 +291,6 @@ export const duelStyles = `
 .pc-sheet [data-duel-settings] article .home-settings-segment>svg:first-child{display:none}
 .pc-sheet [data-duel-settings] article .home-settings-segment span{white-space:normal;line-height:1.25}
 .pc-impact {margin-bottom:20px}
-.pc-impact section+section h3::before {background:var(--away)}
 .pc-impact-controls {display:flex;align-items:center;gap:4px;max-width:100%;margin-left:auto}
 .pc-impact-controls label {position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:36px;font-size:12px;font-weight:500;min-width:0;padding:3px 14px;border-radius:20px;background:var(--surface-subtle);color:var(--ink-strong);line-height:1.25}
 .pc-impact-controls label::after {content:"";flex:none;width:6px;height:6px;transform:translateY(-2px) rotate(45deg);border:solid var(--muted);border-width:0 1px 1px 0}

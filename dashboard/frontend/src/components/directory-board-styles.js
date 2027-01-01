@@ -53,7 +53,7 @@ ${between(noWord, oneWord + 60)}{
 // `:placeholder-shown`: empty, the search has no cross to clear it, and its words take that room (« Spieler oder Verein »).
 export const directoryStyles = `
 .pd-root{
- --pd-blue:light-dark(#2262aa,#8bbdff);--pd-green:light-dark(#087250,#6bd5b5);--pd-red:light-dark(#af3924,#fa8d7e);
+ --pd-blue:var(--club);--pd-green:var(--win);--pd-red:var(--danger);
  --pd-line:color-mix(in srgb,var(--ink) 13%,transparent);--pd-shade:color-mix(in srgb,var(--ink) 5%,transparent);
  color:var(--ink-strong);font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums
 }
@@ -71,7 +71,6 @@ export const directoryStyles = `
 .pd-tools>.pd-mobile-basis{display:none}
 .pd-tools>.segmented-control,.pd-tools>.settings-picker:last-child{flex:none}
 .pd-root #player-ranking-filter{font-size:15px;letter-spacing:-.02em;color:var(--ink-strong);font-weight:550;padding-left:0}
-.pd-root #player-ranking-filter::before{content:"";width:6px;height:6px;flex:none;border-radius:50%;background:var(--pd-blue);margin-right:2px}
 .pd-root .pd-more{display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--ink)}
 .pd-more span{display:flex}
 .pd-more:is(:hover,[aria-expanded=true]),.pd-secondary>.button:hover{background:var(--pill-quiet)}
@@ -90,7 +89,6 @@ export const directoryStyles = `
 .pd-grid>*{min-width:0}
 .pd-heading{border-top:1px solid var(--pd-line);min-height:54px;color:var(--muted);justify-content:flex-end}
 .pd-heading h2{color:var(--ink-strong);display:flex;align-items:center;font-size:15px;letter-spacing:-.02em;line-height:1.24;font-weight:550;margin:0 auto 0 0}
-.pd-heading h2::before{content:"";width:6px;height:6px;margin-right:10px;border-radius:50%;background:var(--pd-blue);flex:none}
 
 .pd-root .home-settings-segment{min-width:0;max-width:100%}
 .pd-scroll{overflow:auto;scrollbar-width:thin}
@@ -119,8 +117,7 @@ export const directoryStyles = `
 .pd-root .pd-foot>button{color:var(--ink-strong);min-height:38px}
 .pd-foot>button:hover,.pd-banner a:hover b,.pd-table th button:hover{text-decoration:underline}
 .pd-root .pd-report{outline:none;scroll-margin-top:76px}
-.pd-report .pd-heading h2::before{background:var(--pd-green)}
-.pd-banner,.pd-root .pd-compact{position:relative;overflow:hidden;isolation:isolate;border-radius:12px;background:linear-gradient(112deg,light-dark(#d5ede6,#213e38),light-dark(#f9fafc,#18191c) 72%);box-shadow:inset 0 0 0 1px var(--veil-line);padding:0 13px}
+.pd-report .pd-banner,.pd-root .pd-compact{position:relative;overflow:hidden;isolation:isolate;border-radius:12px;background:linear-gradient(112deg,color-mix(in srgb,var(--ink) 10%,transparent),color-mix(in srgb,var(--ink) 4%,transparent));box-shadow:inset 0 0 0 1px var(--veil-line);padding:0 13px}
 .pd-root .pd-banner a{flex:1;min-height:110px}
 .pd-root .pd-banner b{font-size:clamp(17px,1.6vw,22px);font-weight:550;letter-spacing:-.035em;line-height:1.15}
 .pd-root .pd-banner small{margin-top:7px;gap:4px;font-size:12px;color:var(--ink)}
@@ -133,12 +130,10 @@ export const directoryStyles = `
 .pd-summary span{flex:1;color:var(--muted)}
 .pd-summary span+span{border-left:1px solid var(--pd-line);padding-left:14px}
 .pd-summary b{display:block;font-size:22px;font-weight:530;letter-spacing:-.035em;color:var(--ink-strong)}
-.pd-summary span:last-child b{color:var(--pd-green)}
 .pd-rate{display:grid;grid-template-columns:1.2fr 1fr 30px;align-items:center;gap:8px;min-height:40px;border-bottom:1px solid var(--pd-line)}
 .pd-rate b{text-align:right;font-weight:550}
 .pd-rate>i,.pd-rate i i{background:var(--pd-line);border-radius:3px;height:4px;display:block}
 .pd-rate i i{background:var(--pd-blue)}
-.pd-rate i[data-high=true]{background:var(--pd-green)}
 .pd-empty{color:var(--muted)}
 .pd-comparison{margin-top:24px}
 .pd-root .pd-chips{margin:4px 0 16px}
@@ -232,7 +227,7 @@ ${playersBar}
 @media(max-width:1040px){
  .pd-grid{grid-template-columns:100%;gap:16px}
  .pd-root .pd-return{display:grid;place-items:center;transform:rotate(180deg);width:32px;height:32px;background:var(--pd-shade);border-radius:50%}
- .pd-root button.pd-compact{display:grid;background:linear-gradient(112deg,light-dark(#dce9f7,#203446),light-dark(#ecf7f0,#162b26));padding:12px;border-radius:12px;grid-template-columns:32px minmax(0,1fr) auto auto;gap:10px;text-align:left;width:100%;padding:12px;margin:0 0 12px;align-items:center}
+ .pd-root button.pd-compact{display:grid;background:linear-gradient(112deg,color-mix(in srgb,var(--ink) 10%,transparent),color-mix(in srgb,var(--ink) 4%,transparent));padding:12px;border-radius:12px;grid-template-columns:32px minmax(0,1fr) auto auto;gap:10px;text-align:left;width:100%;padding:12px;margin:0 0 12px;align-items:center}
  .pd-root .pd-compact small{display:block}
  .pd-compact>span:nth-last-child(-n+2){text-align:right}
 }
@@ -245,8 +240,7 @@ ${playersBar}
  .pd-root .pd-heading h2{font-size:14px}
 .pd-root .pd-heading{gap:5px}
  .pd-root .pd-heading>span{font-size:11px}
- .pd-root .pd-heading h2::before{margin-right:6px}
- .pd-root :is(td,th){padding:0 4px}
+ .pd-root  .pd-root :is(td,th){padding:0 4px}
 
  .pd-root .pd-comparison .pd-heading{flex-wrap:wrap;padding:6px 0}
  .pd-root .pd-compact{margin-top:0}

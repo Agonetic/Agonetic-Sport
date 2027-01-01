@@ -224,7 +224,6 @@ try {
       for (const i of [0, 1]) {
         const team = names[i],
           share = shares[i * 2];
-        assert.notEqual(team.color, share.color);
         assert.equal(share.color, colors[i * 2]);
         assert(
           share.top >= team.bottom && Math.abs(share.x - team.x) < 2,
@@ -263,7 +262,8 @@ try {
         headings.map((heading) => getComputedStyle(heading).color),
       );
     assert.equal(new Set(headingColors).size, 1);
-    assert(!headingColors.some((color) => colors.includes(color)));
+    // Ink, as the home share is: never the grey of the draw or of the visitors.
+    assert(!headingColors.some((color) => colors.slice(1).includes(color)));
     // Home and away must stay on the same side in the banner and every comparison row.
     const orientation = await centre.evaluate((el) => {
       const left = (n) => n.getBoundingClientRect().left;

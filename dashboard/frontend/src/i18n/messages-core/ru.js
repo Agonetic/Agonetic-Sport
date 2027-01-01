@@ -956,7 +956,9 @@ export default {
     "Личный кабинет не открылся. Попробуйте ещё раз чуть позже.",
   "account.plan.upgrade": "Перейти на {plan}",
   "account.plan.month": "{price} / мес.",
-  "account.plan.only": "Только на тарифе {plan}",
+  "account.plan.only": "Тариф {plan} и выше",
+  "account.plan.weekly":
+    "Тариф {plan} и выше или один бесплатный матч в неделю с учётной записью",
   "account.plan.failed": "Не удалось определить ваш тариф.",
   "account.unsavedWarning":
     "Не удалось сохранить последние изменения в аккаунте.",

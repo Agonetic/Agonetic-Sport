@@ -1,5 +1,10 @@
-import json, unittest
+from functools import partial
+import json
+import unittest
+
 from vega.pitchapi import PitchClient, PitchError
+
+_client = partial(PitchClient, key="pk_test_secret", interval=0, sleep=lambda _: None)
 
 
 class TransportTest(unittest.TestCase):
@@ -15,24 +20,14 @@ class TransportTest(unittest.TestCase):
                 (404, {}, b'{"error":{"code":"RESOURCE_NOT_FOUND"}}'),
             ]
         )
-        c = PitchClient(
-            "pk_test_dummy",
-            interval=0,
-            transport=lambda *args: next(results),
-            sleep=lambda x: None,
-        )
+        c = _client(key="pk_test_dummy", transport=lambda *args: next(results))
         self.assertEqual(c.fetch("/matches/m_123456/shots").data, {"periods": []})
         self.assertEqual(c.fetch("/matches/m_123456/advanced").coverage, "unavailable")
         with self.assertRaisesRegex(PitchError, "RESOURCE_NOT_FOUND"):
             c.fetch("/matches/m_123456")
 
     def test_block_unknown_paths_and_heatmap_frame(self):
-        c = PitchClient(
-            "pk_test_dummy",
-            interval=0,
-            transport=lambda req, t: (200, {}, b'{"data":[]}'),
-            sleep=lambda x: None,
-        )
+        c = _client(key="pk_test_dummy", transport=lambda req, t: (200, {}, b'{"data":[]}'))
         with self.assertRaises(PitchError):
             c.fetch("/matches/m_123456/players/p_123456")
         with self.assertRaises(PitchError):
@@ -66,19 +61,11 @@ class TransportTest(unittest.TestCase):
                 (200, {}, b'{"data":[]}'),
             ]
         )
-        c = PitchClient(
-            "pk_test_secret",
-            interval=0,
-            transport=lambda *x: next(records),
-            sleep=delays.append,
-        )
+        c = _client(transport=lambda *x: next(records), sleep=delays.append)
         self.assertEqual(c.fetch("/leagues").data, [])
         self.assertIn(2, delays)
-        c = PitchClient(
-            "pk_test_secret",
-            interval=0,
+        c = _client(
             transport=lambda *x: (500, {}, b'{"error":{"code":"pk_test_secret"}}'),
-            sleep=lambda x: None,
             retries=0,
         )
         with self.assertRaises(PitchError) as e:
@@ -97,13 +84,7 @@ class TransportTest(unittest.TestCase):
                 (200, {}, b'{"data":[]}'),
             ]
         )
-        c = PitchClient(
-            "pk_test_secret",
-            interval=0,
-            transport=lambda *x: next(responses),
-            sleep=lambda _: None,
-            on_attempt=calls.append,
-        )
+        c = _client(transport=lambda *x: next(responses), on_attempt=calls.append)
         c.fetch("/leagues")
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0]["error_code"], "RATE_LIMIT_EXCEEDED")
@@ -120,25 +101,14 @@ class TransportTest(unittest.TestCase):
         def bad(*a):
             raise OSError("secret")
 
-        c = PitchClient(
-            "pk_test_secret",
-            interval=0,
-            transport=bad,
-            sleep=lambda _: None,
-            on_attempt=calls.append,
-        )
+        c = _client(transport=bad, on_attempt=calls.append)
         with self.assertRaises(PitchError):
             c.fetch("/leagues")
         self.assertEqual(calls[0]["error_code"], "TRANSPORT_ERROR")
         self.assertNotIn("secret", str(calls))
 
     def test_null_error_success_and_sanitized_shape(self):
-        c = PitchClient(
-            "pk_test_secret",
-            interval=0,
-            transport=lambda *x: (200, {}, b'{"data":{"leagues":[]},"error":null}'),
-            sleep=lambda x: None,
-        )
+        c = _client(transport=lambda *x: (200, {}, b'{"data":{"leagues":[]},"error":null}'))
         self.assertEqual(c.fetch("/leagues").data, {"leagues": []})
         for payload, shape in [
             (b"[]", "root_array"),
@@ -148,12 +118,7 @@ class TransportTest(unittest.TestCase):
             (b'{"secret":"payload"}', "object_neither"),
             (b'{"data":[],"error":{"code":"x"}}', "object_both"),
         ]:
-            c = PitchClient(
-                "pk_test_secret",
-                interval=0,
-                transport=lambda *x: (200, {}, payload),
-                sleep=lambda x: None,
-            )
+            c = _client(transport=lambda *x: (200, {}, payload))
             with self.assertRaises(PitchError) as caught:
                 c.fetch("/leagues")
             self.assertEqual(caught.exception.status, 200)
@@ -168,13 +133,7 @@ class TransportTest(unittest.TestCase):
             captured.append(request.get_header("User-agent"))
             return (403, {}, b'{"message":"API key expired, private detail"}')
 
-        c = PitchClient(
-            "pk_test_secret",
-            interval=0,
-            transport=transport,
-            sleep=lambda x: None,
-            on_attempt=events.append,
-        )
+        c = _client(transport=transport, on_attempt=events.append)
         with self.assertRaises(PitchError) as e:
             c.fetch("/leagues")
         self.assertEqual(captured, ["VegaSport-V2Pilot/1.0"])
@@ -185,12 +144,7 @@ class TransportTest(unittest.TestCase):
         self.assertEqual(events[0]["error_code"], "HTTP_ACCESS_DENIED")
 
     def test_403_does_not_discard_documented_error(self):
-        c = PitchClient(
-            "pk_test_secret",
-            interval=0,
-            transport=lambda *a: (403, {}, b'{"error":{"code":"UNAUTHORIZED"}}'),
-            sleep=lambda x: None,
-        )
+        c = _client(transport=lambda *a: (403, {}, b'{"error":{"code":"UNAUTHORIZED"}}'))
         with self.assertRaises(PitchError) as e:
             c.fetch("/leagues")
         self.assertEqual(e.exception.code, "UNAUTHORIZED")
@@ -203,9 +157,7 @@ class TransportTest(unittest.TestCase):
                 (200, {}, b'{"data":[]}'),
             ]
         )
-        client = PitchClient(
-            "pk_test_secret",
-            interval=0,
+        client = _client(
             transport=lambda *_: next(responses),
             sleep=waits.append,
             on_attempt=events.append,
@@ -218,12 +170,9 @@ class TransportTest(unittest.TestCase):
 
         # Exhausting retries preserves the distinct 521 error and all attempts.
         events = []
-        exhausted = PitchClient(
-            "pk_test_secret",
-            interval=0,
+        exhausted = _client(
             retries=3,
             transport=lambda *_: (521, {}, b"<html>private</html>"),
-            sleep=lambda _: None,
             on_attempt=events.append,
         )
         with self.assertRaises(PitchError) as error:
@@ -233,12 +182,9 @@ class TransportTest(unittest.TestCase):
         )
         self.assertEqual(exhausted.requests, 4)
         self.assertEqual(len(events), 4)
-        no_retry = PitchClient(
-            "pk_test_secret",
-            interval=0,
+        no_retry = _client(
             retries=3,
             transport=lambda *_: (404, {}, b'{"error":{"code":"RESOURCE_NOT_FOUND"}}'),
-            sleep=lambda _: None,
         )
         with self.assertRaises(PitchError):
             no_retry.fetch("/leagues")
@@ -258,13 +204,7 @@ class TransportTest(unittest.TestCase):
                 raise item
             return item
 
-        client = PitchClient(
-            "pk_test_secret",
-            interval=0,
-            transport=transport,
-            sleep=lambda _: None,
-            on_attempt=events.append,
-        )
+        client = _client(transport=transport, on_attempt=events.append)
         self.assertEqual(client.fetch("/leagues").data, [])
         self.assertEqual(client.requests, 3)
         self.assertEqual(
@@ -276,13 +216,7 @@ class TransportTest(unittest.TestCase):
         def broken(*_):
             raise OSError("private")
 
-        client = PitchClient(
-            "pk_test_secret",
-            interval=0,
-            retries=3,
-            transport=broken,
-            sleep=lambda _: None,
-        )
+        client = _client(retries=3, transport=broken)
         with self.assertRaises(PitchError) as error:
             client.fetch("/leagues")
         self.assertEqual(error.exception.code, "TRANSPORT_ERROR")
@@ -296,21 +230,17 @@ class TransportTest(unittest.TestCase):
                 (200, {}, b'{"data":[]}'),
             ]
         )
-        client = PitchClient(
-            "pk_test_secret",
+        client = _client(
             interval=0.25,
             transport=lambda *_: next(responses),
-            sleep=lambda _: None,
             monotonic=lambda: 0.0,
         )
         client.fetch("/leagues")
         self.assertEqual(client.interval, 1.0)
-        client = PitchClient(
-            "pk_test_secret",
+        client = _client(
             interval=2.0,
             retries=0,
             transport=lambda *_: (429, {}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}'),
-            sleep=lambda _: None,
         )
         with self.assertRaises(PitchError):
             client.fetch("/leagues")
@@ -319,11 +249,9 @@ class TransportTest(unittest.TestCase):
     def test_the_interval_returns_after_ten_minutes_without_a_429(self):
         now = [0.0]
         responses = []
-        client = PitchClient(
-            "pk_test_secret",
+        client = _client(
             interval=0.5,
             transport=lambda *_: responses.pop(0),
-            sleep=lambda _: None,
             monotonic=lambda: now[0],
         )
         limited, ok = (429, {}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}'), (200, {}, b'{"data":[]}')

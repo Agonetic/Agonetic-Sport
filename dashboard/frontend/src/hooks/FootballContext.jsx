@@ -57,6 +57,7 @@ import {
 } from "../services/season-version.js";
 import { ManifestContext } from "./manifest-context.js";
 import { useAccess, useDepth } from "./useAccess.js";
+import { loadActor } from "./useActorRead.js";
 import { usePlayerSeason } from "./usePlayerSeason.js";
 import {
   manifestReads,
@@ -72,9 +73,7 @@ import {
   compactCatalogue,
   compactScope,
   directoryScopeIds,
-  mergeActorPages,
   readCompact,
-  readCompactPages,
   supportsCompactRead,
 } from "../services/compact-reads.js";
 import { t as translateActive } from "../i18n/engine.js";
@@ -163,7 +162,6 @@ import {
   routeEntitySegment,
   routeHomeSegment,
 } from "../services/route-data.js";
-const seasonPage = (path) => publicPathname(path);
 const metricBasis = (value) =>
   value === "per90" || value === "total" ? value : "perMatch";
 const FILTER_QUERY_KEYS = [
@@ -219,8 +217,7 @@ export function FootballProvider({
   const entitySeg = routeEntitySegment(rawPathname);
   const homeSeg = routeHomeSegment(rawPathname);
   const urlId = initial.get("id") || entitySeg?.id || null;
-  const currentPage = seasonPage(pathname);
-  const playerDirectory = currentPage === "/joueurs" && !urlId;
+  const playerDirectory = pathname === "/joueurs" && !urlId;
   const directoryTable =
     playerDirectory &&
     playerDirectoryView(initial.get("playersView")) === "table";
@@ -268,7 +265,7 @@ export function FootballProvider({
   // in the URL across pages but only narrow the data there.
   const playerScope = pathname.startsWith("/joueurs"),
     // The home page has no list filter: the navbar search navigates instead.
-    homeScope = pathname === "/" || pathname === "";
+    homeScope = pathname === "/";
   // Isolate filter-relevant URL keys so local view/tab params (playerView, clubView, view, tab,
   // forme, day, performanceCompetition, performanceSeason, etc.) never rebuild urlFilters,
   // while keeping ADVANCED_QUERY_KEYS preserved in urlFilters so href() carries them across routes.
@@ -450,7 +447,7 @@ export function FootballProvider({
   const openPlayer = playerScope ? urlId : null;
   const opened = pageSeason(manifest.value, {
     asked: season,
-    remembered: pageSeasons[currentPage],
+    remembered: pageSeasons[pathname],
     club: openClub,
   });
   // A player's page whose address names no season finds his own: null, and the page waits, until his reads say it.
@@ -551,14 +548,11 @@ export function FootballProvider({
     leagues: actorScope,
     include: actorInclude,
   });
-  const versions = useMemo(
-    () => ({
-      all: seasonVersion(manifest.value, chosen),
-      europe: seasonVersion(manifest.value, chosen, EUROPE_FOCUS_IDS),
-    }),
-    [manifest.value, chosen, EUROPE_FOCUS_IDS],
+  const scopedLeagues = dataFocus === "europe" ? EUROPE_FOCUS_IDS : null;
+  const scopeVersion = useMemo(
+    () => seasonVersion(manifest.value, chosen, scopedLeagues),
+    [manifest.value, chosen, scopedLeagues],
   );
-  const scopeVersion = dataFocus === "europe" ? versions.europe : versions.all;
   const previousDataset = useRef(null);
   // The user intent excludes the digest, but includes every filter and the
   // actual competition membership. A changed intent never inherits stale data.
@@ -583,7 +577,7 @@ export function FootballProvider({
   const seasonKey = readsActor
     ? actorReadKey(compactKind, actorParams)
     : compactMode
-      ? `compact-catalogue:${chosen}:${compactKind}:${compactGeneration(manifest.value)}`
+      ? `compact-catalogue:${chosen}:${compactKind}:${actorGeneration}`
       : pagedMatches
         ? `match-catalogue:${chosen}:${scopeVersion}`
         : `season:${chosen}:catalog:${scopeVersion}`;
@@ -601,7 +595,6 @@ export function FootballProvider({
         : null;
   }, [detailId, requestedVersion, stableMatchManifest]);
   const emptySeasonManifest = detailId ? stableMatchManifest : manifest.value;
-  const emptyCatalogue = detailId ? stableMatchManifest : catalogueManifest;
   const emptySeason = useMemo(
     () =>
       !emptySeasonManifest || !chosen
@@ -613,27 +606,21 @@ export function FootballProvider({
             },
             competitions:
               emptySeasonManifest.storage === "aws-relational"
-                ? compactCatalogue(emptyCatalogue, chosen)
-                : emptyCatalogue?.competitions || [],
+                ? compactCatalogue(emptySeasonManifest, chosen)
+                : emptySeasonManifest.competitions || [],
             teams: [],
             matches: [],
             appearances: [],
             fixtures: [],
             metrics: [],
           },
-    [emptySeasonManifest, emptyCatalogue, chosen, compactMode],
+    [emptySeasonManifest, chosen, compactMode],
   );
   function readActor(params, { signal } = {}) {
-    return readCompactPages(compactKind, params, { signal })
-      .then((value) => {
-        const data = mergeActorPages(value, manifest.value, params.season);
-        data.meta.actorScope = actorScope;
-        return data;
-      })
-      .catch((error) => {
-        if (error.status === 409) void refreshManifest().catch(() => {});
-        throw error;
-      });
+    return loadActor(manifest.value, compactKind, params, {
+      signal,
+      refreshManifest,
+    });
   }
   const dataset = useResource(
     seasonKey,
@@ -1065,7 +1052,7 @@ export function FootballProvider({
   const seasonFor = (page, id) =>
     linkSeason(manifest.value, {
       season: chosen,
-      page: seasonPage(page),
+      page: publicPathname(page),
       id,
       club: openClub,
       player: openPlayer,
@@ -1080,7 +1067,7 @@ export function FootballProvider({
         ? { minutes: String(urlFilters.minutes) }
         : {}),
       ...(urlFilters.basis !== "perMatch" ? { basis: urlFilters.basis } : {}),
-      ...(seasonPage(page) === "/joueurs"
+      ...(publicPathname(page) === "/joueurs"
         ? {
             ranking: urlFilters.ranking,
             minTotalMinutes: urlFilters.minTotalMinutes || "",
@@ -1098,9 +1085,9 @@ export function FootballProvider({
   // Site navigation restores the destination page's selection. Links to a
   // specific match, player or club keep using href with their source context.
   const navigationHref = (page, params = {}) => {
-    const destination = seasonPage(page);
+    const destination = publicPathname(page);
     const saved =
-      destination === currentPage
+      destination === pathname
         ? seasonFor(page, params.id)
         : pageSeasons[destination];
     const enteringPlayers = destination === "/joueurs" && !playerDirectory;
@@ -1181,9 +1168,9 @@ export function FootballProvider({
       })
     )
       setPageSeasons((previous) =>
-        previous[currentPage] === chosen
+        previous[pathname] === chosen
           ? previous
-          : { ...previous, [currentPage]: chosen },
+          : { ...previous, [pathname]: chosen },
       );
     // Avoid mount replaceState storm when URL omits ?season= and chosen is already the default season.
     if (
@@ -1192,7 +1179,7 @@ export function FootballProvider({
     ) {
       updateQuery({ season: chosen });
     }
-  }, [preferencesReady, chosen, urlSeason, defaultSeason, currentPage]);
+  }, [preferencesReady, chosen, urlSeason, defaultSeason, pathname]);
   const dataValue = useMemo(
     () => ({
       data,
@@ -1260,7 +1247,7 @@ export function FootballProvider({
       performanceSummary,
       detailPlayer,
       pageSeasons,
-      currentPage,
+      pathname,
       urlId,
     ],
   );

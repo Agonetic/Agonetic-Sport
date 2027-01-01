@@ -16,13 +16,15 @@ Three consequences:
 | --- | --- |
 | Ground | The page itself. No card, tint or frame of the chart's own, no gradient under a line. |
 | Two teams | Their crests' colours: `--chart-home` and `--chart-away`, set by `useCrestColours`. |
-| One player or club | The colour of its club's crest. What it is compared with (opponent, past matches, average, second measure) is grey. |
-| Nobody in particular | A ranking of many, a market, a model: ink, `--ink-strong`. The line being read may be ink and the others grey. |
-| Better or worse | Green and red only for a gap with a sign, or a result (won, lost). Never for a series, a grade or a title. |
+| One player or club | The colour of its club's crest: `--club`, set by `useCrestColours` called with one club. What it is compared with (opponent, past matches, average, second measure) is `--chart-other`; the crowd behind it is `--chart-rest`. |
+| Two players | The colours of their two clubs, as for two teams. |
+| Nobody in particular | A ranking of many, a market, a model, a nation: ink, `--ink-strong`, which is also what `--club` gives when nobody sets it. The line being read may be ink and the others grey. |
+| Better or worse | One green, `--win`, and one red, `--danger`, only for a gap with a sign, or a result (won, lost). Never for a series, a grade or a title. |
+| A grade | A pill without colour: a high one is filled with ink, an ordinary one is quiet, a low one has muted figures. |
 | A level among players | The one scale in five steps, `--mq-pos-2` to `--mq-neg-2`. It is used for nothing else. |
 | Figures | Ink. A figure takes a colour only as the key of its own series, or for a gap with a sign. |
 | Real or expected | Filled: it happened (a goal). Hollow: expected, or a shot without a goal. |
-| Pitch | Thin lines on the page's ground. No green, no blue, no mown stripes. The same pitch everywhere. |
+| Pitch | Thin lines (`--pitch-line`) on the page's ground (`--pitch`). No green, no blue, no mown stripes. The same pitch everywhere. |
 | Bars | 8 px thick, straight at zero, 3 px round at the end of the value only, no track behind. Columns: 18 px at most, unless there are fewer than ten. |
 | Lines | 2 px, straight between two points. A dot only where there is a value. |
 | Grid | Thin horizontal lines in `--grid`, the zero a little stronger. No vertical lines, no frame. |
@@ -67,4 +69,4 @@ Answer each with yes or no, on the real result, light and dark, on a phone and a
 
 ## Not there yet
 
-Charts that still have another style, to redraw with the owner's approval: the home page (player of the week, title race, pitch), the form before a match, a player's page (creation, shots, scouting), the board of a match and the summary's pitch, the season boards. Delete a name from this line once its chart follows the rule.
+What still has another style, to redraw with the owner's approval: the two-pixel bars of a match's statistics, the track left behind some bars out of a hundred (player list, percentiles, squad), the pages of a nation. Delete a name from this line once it follows the rule.

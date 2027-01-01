@@ -14,22 +14,30 @@ if (typeof window !== "undefined") load().catch(() => {});
  * `--home` / `--away` for a block's style; {} until the crests are read, or without colour. `charts`: the shared
  * charts' colours too, on the block and on `body` (the match page); the home's « choc de la semaine » draws its own
  * charts and leaves them (FAILURE_MODES § 66).
+ * Called with one club alone: `--club`, the colour of the charts of a page about it or about its player.
  */
 export default function useCrestColours(home, away, { charts = true } = {}) {
   // A provider address resolves to its copy; an address already on the copies' host is kept.
   const homeUrl = directMediaCopy(home?.imageUrl) || home?.imageUrl || "";
   const awayUrl = directMediaCopy(away?.imageUrl) || away?.imageUrl || "";
+  const alone = away === undefined;
   const [vars, setVars] = useState({});
   useEffect(() => {
     let live = true;
     const read = async () => {
-      const { cachedCrestColours, crestTarget, matchColours } = await load();
+      const { cachedCrestColours, clubColour, crestTarget, matchColours } =
+        await load();
       const [h, a] = await Promise.all(
         [homeUrl, awayUrl].map((url) =>
           cachedCrestColours(crestTarget(url)?.direct || ""),
         ),
       );
       if (!live) return;
+      if (alone) {
+        const colour = clubColour(h);
+        setVars(colour ? { "--club": colour } : {});
+        return;
+      }
       const colours = matchColours(h, a);
       // The shared charts (Charts.jsx: shot tooltip, cumulative xG) follow the same colours.
       if (charts && Object.keys(colours).length) {
@@ -43,7 +51,7 @@ export default function useCrestColours(home, away, { charts = true } = {}) {
     return () => {
       live = false;
     };
-  }, [homeUrl, awayUrl, charts]);
+  }, [homeUrl, awayUrl, charts, alone]);
   // A shot's tooltip is drawn in document.body, outside the page (HoverCard.jsx): the charts' two
   // colours go there too while the page is open (Codex, § 64).
   useEffect(() => {

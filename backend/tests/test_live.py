@@ -290,6 +290,22 @@ class IngestorTest(unittest.TestCase):
         cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
         cls.db.close()
 
+    def test_retired_keys_still_resolve_players_and_webhook_notifications(self):
+        from vega.live import link
+        from vega.webhooks import resolve_match_id
+
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""INSERT INTO core.players(id, name, merged_into)
+                               VALUES (8, 'A. Striker alias', 7), (9, 'No public key', NULL)""")
+            self.db.execute("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+                               VALUES ('player','pitchapi','p_alias1',8,false), ('player','pitchapi','p_old009',9,false),
+                                      ('match','pitchapi','m_old010',10,false)""")
+            keys = ["p_alias1", "p_old009", "p_aaaaa1", "p_alias1", "p_absent"]
+            players = link.players_by_keys(self.db, "pitchapi", keys)
+            self.assertEqual(players, {"p_alias1": "p_aaaaa1", "p_old009": "p_v0000009", "p_aaaaa1": "p_aaaaa1"})
+            self.assertEqual(next(iter(players)), "p_aaaaa1")
+            self.assertEqual(resolve_match_id(self.db, "m_old010"), 10)
+
     def test_skipped_events_preserve_the_scorer_until_the_identity_agrees(self):
         execute = self.db.execute
         state = dict(home_score=1, away_score=0, status="finished")

@@ -84,6 +84,7 @@ API_EXACT = {
     "infra/aws/api-index.mjs",
     "infra/aws/waf.yaml",
     "infra/aws/edge-logs.yaml",
+    "infra/aws/probe-get.mjs",
     "infra/aws/verify-deploy.mjs",
     "infra/aws/smoke-public-reads.mjs",
     "infra/aws/smoke-favourites.mjs",
@@ -158,9 +159,8 @@ def worker_patterns(root=Path(".")):
         return patterns
     for raw in ignore.read_text().splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or not line.startswith("!"):
-            continue
-        patterns.append(line[1:])
+        if line.startswith("!"):
+            patterns.append(line[1:])
     return patterns
 
 
@@ -309,11 +309,9 @@ def decide(args):
             if "all" in cats:
                 return "all", f"full-Deploy file changed ({path})"
             if comp in cats:
-                needed.add(comp)
-                reasons.setdefault(comp, path)
-            # A file shared across two components (e.g. dashboard/shared copied into worker image) triggers both.
-            if len(cats) > 1 and comp in cats:
+                # A shared file triggers all its components even when their deployed baselines differ.
                 needed.update(cats)
+                reasons.setdefault(comp, path)
 
     # Published, but its checks have not passed: never "nothing to deploy". Deployed again, it is checked again.
     if args.api_unchecked:
@@ -431,14 +429,6 @@ def main(argv):
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("sql-digest")
     ld = sub.add_parser("live-digest")
-    ld.add_argument("--live-provider", default="")
-    ld.add_argument("--live-exposure", default="")
-    ld.add_argument("--live-poll-interval", default="")
-    ld.add_argument("--live-max-rpm", default="")
-    ld.add_argument("--live-daily-budget", default="")
-    ld.add_argument("--live-quota-reserve", default="")
-    ld.add_argument("--live-stream", default="")
-    ld.add_argument("--live-spare-share", default="")
     dec = sub.add_parser("decide")
     dec.add_argument("--git-dir", default="")
     dec.add_argument("--target", required=True)
@@ -453,14 +443,9 @@ def main(argv):
     dec.add_argument("--backfill-count", default="")
     dec.add_argument("--import-archives", default="false")
     dec.add_argument("--deploy-grants", default="")
-    dec.add_argument("--live-provider", default="")
-    dec.add_argument("--live-exposure", default="")
-    dec.add_argument("--live-poll-interval", default="")
-    dec.add_argument("--live-max-rpm", default="")
-    dec.add_argument("--live-daily-budget", default="")
-    dec.add_argument("--live-quota-reserve", default="")
-    dec.add_argument("--live-stream", default="")
-    dec.add_argument("--live-spare-share", default="")
+    for live_parser in (ld, dec):
+        for flag, _, _ in LIVE_DEFAULTS:
+            live_parser.add_argument("--" + flag.replace("_", "-"), default="")
     dec.add_argument("--inherited", action="store_true")
     dec.add_argument("--api-unchecked", action="store_true")
     mp = sub.add_parser("migrate-plan")

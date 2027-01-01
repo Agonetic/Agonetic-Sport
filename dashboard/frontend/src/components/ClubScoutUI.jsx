@@ -243,7 +243,7 @@ function NeutralBar({ value }) {
     <div
       style={{
         height: 6,
-        background: "var(--surface-subtle)",
+        background: "var(--mq-track)",
         overflow: "hidden",
       }}
       aria-hidden="true"
@@ -252,7 +252,7 @@ function NeutralBar({ value }) {
         style={{
           width: `${value}%`,
           height: "100%",
-          background: "var(--muted-light)",
+          background: "var(--chart-other)",
         }}
       />
     </div>
@@ -274,13 +274,13 @@ export function MetricTable({ dossier, keys, club = dossier.self, caption }) {
             </th>
             <th scope="col">{club.name}</th>
             <th scope="col">
-              <Term label="Médiane">{td("club.col.median")}</Term>
+              <Term label="Médiane des clubs">{td("club.col.median")}</Term>
             </th>
             <th scope="col">
               <Term label="Rang">{td("club.col.rank")}</Term>
             </th>
             <th scope="col">
-              <Term label="Centile">{td("club.col.centile")}</Term>
+              <Term label="Centile du club">{td("club.col.centile")}</Term>
             </th>
           </tr>
         </thead>
@@ -300,7 +300,15 @@ export function MetricTable({ dossier, keys, club = dossier.self, caption }) {
                     {label}
                     {metric.better === -1 ? " ↓" : ""}
                   </RankingTrigger>
-                  <Info text={info} label={metric.label} name={label} />
+                  <Info
+                    text={info}
+                    label={
+                      metric.family === "physical"
+                        ? "Suivi du club"
+                        : metric.label
+                    }
+                    name={label}
+                  />
                 </th>
                 <td>{format(club.values[key])}</td>
                 <td className={s.muted}>
@@ -362,7 +370,13 @@ export function PhaseBars({
               <RankingTrigger target={{ type: "phase", key: phase.key, base }}>
                 {name}
               </RankingTrigger>
-              <Hint text={explain(phase.label, glossary)} label={name} />
+              <Hint
+                text={explain(
+                  phase.key === "defence" ? "Défense du club" : phase.label,
+                  glossary,
+                )}
+                label={name}
+              />
               <small>
                 <PhaseRank clubs={dossier.clubs} phase={phase} value={value} />
               </small>
@@ -911,8 +925,8 @@ export function XgTrend({ rows, previous, window = 5 }) {
   const usable = rows.filter(bothXg);
   if (!usable.length)
     return <p className={s.muted}>{td("club.xg.notSpecified")}</p>;
-  const FOR = "var(--accent)",
-    AGAINST = "var(--mq-series-2)";
+  const FOR = "var(--club)",
+    AGAINST = "var(--chart-other)";
   const phone = width < 560;
   const height = phone ? 220 : 260;
   const m = { t: 12, r: phone ? 8 : 104, b: 26, l: 30 };
@@ -1248,11 +1262,10 @@ export function GoalPeriods({ times }) {
     <>
       <div className={s.trendLegend}>
         <span>
-          <i style={{ background: "var(--accent)" }} />{" "}
-          {td("club.goals.scored")}
+          <i style={{ background: "var(--club)" }} /> {td("club.goals.scored")}
         </span>
         <span>
-          <i style={{ background: "var(--mq-series-2)" }} />{" "}
+          <i style={{ background: "var(--chart-other)" }} />{" "}
           {td("club.goals.conceded")}
         </span>
       </div>
@@ -1465,7 +1478,7 @@ function TeamShotMap({ side, title, shots, goalColor, depth }) {
   };
   const line = {
     fill: "none",
-    stroke: "var(--mq-pitch-line)",
+    stroke: "var(--pitch-line)",
     strokeWidth: 1.25,
   };
   const figures = [
@@ -1540,7 +1553,7 @@ function TeamShotMap({ side, title, shots, goalColor, depth }) {
             y={top}
             width={w}
             height={depth * k}
-            fill="var(--mq-pitch)"
+            fill="var(--pitch)"
           />
           <line x1="0" x2={w} y1={top} y2={top} {...line} />
           <rect
@@ -1561,7 +1574,7 @@ function TeamShotMap({ side, title, shots, goalColor, depth }) {
             d={`M${X(34 - 7.3)} ${Y(16.5)}A${9.15 * k} ${9.15 * k} 0 0 0 ${X(34 + 7.3)} ${Y(16.5)}`}
             {...line}
           />
-          <circle cx={X(34)} cy={Y(11)} r="1.6" fill="var(--mq-pitch-line)" />
+          <circle cx={X(34)} cy={Y(11)} r="1.6" fill="var(--pitch-line)" />
           <rect
             x={X(30.34)}
             y={top - 2.2 * k}
@@ -1630,7 +1643,7 @@ function TeamShotMap({ side, title, shots, goalColor, depth }) {
                       : "none"
                 }
                 fillOpacity={mark === "saved" ? 0.45 : undefined}
-                stroke={mark === "miss" ? "var(--muted)" : "var(--mq-pitch)"}
+                stroke={mark === "miss" ? "var(--muted)" : "var(--pitch)"}
                 strokeOpacity={mark === "miss" ? 0.6 : undefined}
                 strokeWidth={mark === "goal" ? 1.5 : 1}
                 strokeDasharray={dash}
@@ -1741,26 +1754,26 @@ export function ShotPair({ profile, own, against }) {
           side="for"
           title={ownTitle}
           shots={profile.mapFor}
-          goalColor="var(--accent)"
+          goalColor="var(--club)"
           depth={depth}
         />
         <TeamShotMap
           side="against"
           title={againstTitle}
           shots={profile.mapAgainst}
-          goalColor="var(--mq-series-2)"
+          goalColor="var(--chart-other)"
           depth={depth}
         />
       </div>
       <div className={s.trendLegend}>
         <span>
-          <i className={s.legendDot} style={{ background: "var(--accent)" }} />{" "}
+          <i className={s.legendDot} style={{ background: "var(--club)" }} />{" "}
           {td("club.shots.legendGoalFor")}
         </span>
         <span>
           <i
             className={s.legendDot}
-            style={{ background: "var(--mq-series-2)" }}
+            style={{ background: "var(--chart-other)" }}
           />{" "}
           {td("club.shots.legendGoalAgainst")}
         </span>

@@ -53,7 +53,7 @@ function Half({ team, club, rows, focus, choose, measure }) {
         role="group"
         aria-label={club.name}
       >
-        <g fill="none" stroke="var(--ms-pitch-line)" strokeWidth=".14">
+        <g fill="none" stroke="var(--pitch-line)" strokeWidth=".14">
           <path d="M0 0H68V51H0ZM24.85 51A9.15 9.15 0 0 1 43.15 51M13.84 0V16.5H54.16V0M24.84 0V5.5H43.16V0M30.34 0V1.25H37.66V0M26.69 16.5A9.15 9.15 0 0 0 41.31 16.5" />
           <circle cx="34" cy="11" r=".2" />
         </g>

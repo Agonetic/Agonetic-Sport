@@ -1,10 +1,10 @@
 // The site's stylesheet budget is full: React loads these rules with an analysis view only.
 export const analysisStyles = `
 .an{
-  --an-a:light-dark(#2262aa,#4f97ee);--an-b:light-dark(#975906,#c98423);
-  --an-plus:light-dark(#096c50,#70dbad);--an-minus:light-dark(#aa342d,#ff8980);
+  --an-a:var(--club);--an-b:var(--chart-other);
+  --an-plus:var(--win);--an-minus:var(--danger);
   --an-line:color-mix(in srgb,var(--ink) 13%,transparent);--an-tint:color-mix(in srgb,var(--ink) 5%,var(--bg));
-  --an-soft:color-mix(in srgb,var(--muted) 42%,transparent);
+  --an-soft:var(--chart-rest);
   font-size:12px;line-height:1.4;color:var(--ink);font-variant-numeric:tabular-nums;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:22px
 }
 .an[data-sides=teams]{--an-a:var(--home);--an-b:var(--away)}
@@ -107,9 +107,9 @@ export const analysisStyles = `
 .an-window>span{position:absolute;top:-3px;bottom:0;border-radius:8px;background:color-mix(in srgb,var(--ink-strong) 5%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--ink-strong) 42%,transparent);pointer-events:none}
 .an-handle{position:absolute;top:50%;width:18px;height:48px;margin:-24px -9px;cursor:ew-resize;display:grid;place-items:center;touch-action:none;pointer-events:auto}
 .an-handle:before{content:"";width:8px;height:34px;border-radius:6px;background:var(--ink-strong);box-shadow:0 0 0 2px var(--bg)}
-.an-pitch{position:relative;border-radius:12px;background:var(--an-tint);overflow:hidden}
+.an-pitch{position:relative}
 .an-pitch svg{display:block;width:100%;height:auto}
-.an-pitch .ln{fill:none;stroke:color-mix(in srgb,var(--ink) 20%,transparent);stroke-width:.22}
+.an-pitch .ln{fill:none;stroke:var(--pitch-line);stroke-width:.22}
 .an-pitch g:hover path{fill:var(--ink-strong)}
 .an-ratio{display:grid;grid-template-columns:54px minmax(0,1fr) 54px;gap:14px;align-items:center;min-height:58px;border-bottom:1px solid var(--an-line)}
 .an-ratio>b{font-size:20px;letter-spacing:-.03em;font-weight:500;color:var(--muted)}
@@ -151,9 +151,9 @@ a.an-card:hover{background:color-mix(in srgb,var(--ink) 9%,var(--bg))}
 .an-a{color:var(--an-a)}.an-b{color:var(--an-b)}
 .an-faces a{display:flex;align-items:center;gap:4px;color:inherit;text-decoration:none}
 .an-faces a b{font-weight:500}
-.an-eleven{position:relative;aspect-ratio:1/1.12;max-height:520px;width:100%;border-radius:12px;background:var(--an-tint);overflow:hidden;--side:var(--an-a)}
+.an-eleven{position:relative;aspect-ratio:1/1.12;max-height:520px;width:100%;--side:var(--an-a)}
 .an-eleven[data-side=b]{--side:var(--an-b)}
-.an-eleven>i{position:absolute;border:1px solid color-mix(in srgb,var(--ink) 16%,transparent)}
+.an-eleven>i{position:absolute;border:1px solid var(--pitch-line)}
 .an-eleven>i:nth-child(1){left:26%;right:26%;top:-1px;height:13%}.an-eleven>i:nth-child(2){left:26%;right:26%;bottom:-1px;height:13%}.an-eleven>i:nth-child(3){left:0;right:0;top:50%;border-width:1px 0 0}
 .an-eleven a{position:absolute;transform:translate(-50%,-50%);display:grid;justify-items:center;width:92px;color:var(--ink-strong);text-decoration:none;line-height:1.25}
 .an-eleven .face{width:38px;height:38px;box-shadow:0 0 0 2px var(--side);background:var(--bg)}

@@ -951,7 +951,9 @@ export default {
     "Het klantenportaal ging niet open. Probeer het zo opnieuw.",
   "account.plan.upgrade": "Naar {plan}",
   "account.plan.month": "{price} / maand",
-  "account.plan.only": "Alleen met {plan}",
+  "account.plan.only": "Vanaf {plan}",
+  "account.plan.weekly":
+    "Vanaf {plan} of één gratis wedstrijd per week met een account",
   "account.plan.failed": "Je abonnement kon niet worden gelezen.",
   "account.unsavedWarning":
     "Je laatste wijzigingen konden niet worden opgeslagen op je account.",

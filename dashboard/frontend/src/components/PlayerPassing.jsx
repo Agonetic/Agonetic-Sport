@@ -25,11 +25,6 @@ function Lines() {
   return (
     <>
       <rect className={s.grass} width="105" height="68" />
-      <path
-        className={s.mown}
-        d="M5.25 0V68M26.25 0V68M47.25 0V68M68.25 0V68M89.25 0V68"
-        strokeWidth="10.5"
-      />
       <g className={s.lines}>
         <path d="M.1.1H104.9V67.9H.1ZM52.5 0V68M0 13.84H16.5V54.16H0M0 24.84H5.5V43.16H0M105 13.84H88.5V54.16H105M105 24.84H99.5V43.16H105M16.5 26.69A9.15 9.15 0 0 1 16.5 41.31M88.5 26.69A9.15 9.15 0 0 0 88.5 41.31M43.35 34A9.15 9.15 0 0 0 61.65 34A9.15 9.15 0 0 0 43.35 34" />
       </g>

@@ -3,9 +3,7 @@
   --tile: color-mix(in srgb, var(--ink-strong) 5%, var(--bg));
   --well: color-mix(in srgb, var(--ink-strong) 8%, var(--bg));
   --rule: color-mix(in srgb, var(--ink-strong) 11%, var(--bg));
-  --pitch: light-dark(#dbe7ee, #14222c);
-  --pitch-line: light-dark(#8ba0ad, #56697a);
-  --tone: light-dark(#0f5fc2, #6fb1ff);
+  --tone: var(--club);
   display: grid;
   grid-template-columns: minmax(0, 5fr) minmax(0, 4fr) minmax(0, 3.2fr);
   gap: 10px;
@@ -212,14 +210,14 @@
   gap: 16px;
 }
 .headline strong {
-  color: var(--tone);
+  color: var(--ink-strong);
   font-size: clamp(40px, 4.4vw, 60px);
   font-weight: 640;
   letter-spacing: -0.045em;
   line-height: 0.95;
 }
 .headline strong[data-down] {
-  color: light-dark(#b0432f, #ff9a85);
+  color: var(--danger);
 }
 .headline > span {
   display: grid;
@@ -275,10 +273,6 @@
 }
 .grass {
   fill: var(--pitch);
-}
-.mown {
-  fill: none;
-  stroke: light-dark(rgb(255 255 255 / 0.3), rgb(255 255 255 / 0.025));
 }
 .lines path {
   fill: none;

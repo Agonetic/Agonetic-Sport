@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
+import { POOL_METRICS } from "../dashboard/shared/europe-pool.js";
 import {
   WIKI_CATEGORY_ORDER,
   WIKI_ENTRIES,
@@ -51,6 +52,15 @@ test("WIKI-1: catalog has unique IDs, valid categories, valid related links, and
   }
   for (const lang of ["fr", "en"]) {
     assert.ok(WIKI_QUICK_QUERIES[lang].length >= 6, `Missing quick queries for ${lang}`);
+  }
+});
+
+test("the field tilt guide describes the club indicator's opposition-half passes", () => {
+  assert.equal(POOL_METRICS.fieldTilt.get([{ own: { oppHalfPasses: 250 }, opp: { oppHalfPasses: 150 } }]), 62.5);
+  for (const [lang, zone] of [["fr", /moitié de terrain adverse/], ["en", /opposition half/]]) {
+    const entry = buildWikiData(lang).entries.find(item => item.id === "field-tilt");
+    assert.match(entry.summary, zone);
+    assert.doesNotMatch([entry.summary, entry.howToRead, ...entry.aliases].join(" "), /tiers|third/i);
   }
 });
 
@@ -158,11 +168,11 @@ test("WIKI-5: links and searches from before the brand's new name still find the
 
 /** The wiki page in a browser at `address`: its state is kept from one drawing to the next, and its effects run. */
 async function openWiki(t, address, writeText, data = buildWikiData("fr")) {
-  const { hash, search, origin } = new URL(address, "https://site.example");
+  const { hash, search, origin, pathname } = new URL(address, "https://site.example");
   const quiet = { addEventListener() {}, removeEventListener() {} };
   const visited = [];
   const own = {
-    window: { ...quiet, location: { hash, search, origin }, history: { replaceState: (_state, _title, to) => visited.push(to) }, requestAnimationFrame() {} },
+    window: { ...quiet, location: { hash, search, origin, pathname }, history: { replaceState: (_state, _title, to) => visited.push(to) }, requestAnimationFrame() {} },
     document: { ...quiet, getElementById: () => null, querySelectorAll: () => [] },
     navigator: { clipboard: writeText && { writeText } },
   };
@@ -184,6 +194,7 @@ async function openWiki(t, address, writeText, data = buildWikiData("fr")) {
     useEffect: (run) => effects.push(run),
     createElement(type, props, ...children) {
       if (props?.onCopyLink) react.copy = props.onCopyLink;
+      if (props?.onJumpToTerm) react.jump = props.onJumpToTerm;
       return React.createElement(type, props, ...children);
     },
   };
@@ -197,7 +208,7 @@ async function openWiki(t, address, writeText, data = buildWikiData("fr")) {
   const draw = () => renderToStaticMarkup(React.createElement(Page));
   draw();
   for (const run of effects.splice(0)) run();
-  return { draw, visited, copied: () => draw().includes(`title="${copy.copied}"`), copyLink: (id) => react.copy(id) };
+  return { draw, visited, copied: () => draw().includes(`title="${copy.copied}"`), jump: (id) => react.jump(id), copyLink: (id) => react.copy(id) };
 }
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -275,7 +286,36 @@ test("WIKI-10: highlighting keeps original offsets across accents, expanded lett
     return segments.filter((s) => s.match).map((s) => s.text);
   };
   assert.deepEqual(marked("Buts e\u0301vite\u0301s et œuvres", "evites oeuvres"), ["e\u0301vite\u0301s", "œuvres"]);
+  assert.deepEqual(marked("🏟️ xG et œuvres", "xg oeuvres"), ["xG", "œuvres"]);
   assert.deepEqual(marked("Être et être", "etre"), ["Être", "être"]);
   assert.deepEqual(marked("ΟΔΥΣΣΕΥΣ", "ευσ"), ["ΕΥΣ"]);
   assert.deepEqual(marked("xG + xA ⚽ 🥅", "xg + xa"), ["xG", "xA"]);
 });
+
+test("the club index guide lists the six weights including defence", () => {
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const { summary } = buildWikiData(lang).entries.find(entry => entry.id === "indice-agonetic-club");
+    assert.match(summary, /(?:défense|defence)\s*\(?30\s*%/i, lang);
+    assert.deepEqual([...summary.matchAll(/(\d+)\s*%/g)].map(match => Number(match[1])), [30, 30, 15, 10, 5, 10], lang);
+  }
+});
+
+test("searching the former brand highlights the same glossary result as the current name", () => {
+  const { entries } = buildWikiData("fr");
+  const [first] = filterWikiEntries(entries, { query: "vega" });
+  assert.equal(first.id, "xg-agonetic");
+  const current = splitHighlightSegments(first.title, "Agonetic");
+  assert.ok(current.some(s => s.match));
+  assert.deepEqual(splitHighlightSegments(first.title, "VEGA"), current);
+});
+
+for (const action of ["jump", "copyLink"])
+  test(`a term address from ${action} drops only the old search`, async (t) => {
+    const address = "/wiki?lang=fr&q=ppda&via=help&q=old";
+    const page = await openWiki(t, address, null);
+    assert.doesNotMatch(page.draw(), /id="pressing-haut-5s"/);
+    page[action]("pressing-haut-5s");
+    const saved = new URL(page.visited.at(-1), "https://site.example" + address);
+    assert.equal(saved.pathname + saved.search + saved.hash, "/wiki?lang=fr&via=help#pressing-haut-5s");
+    if (action === "jump") assert.match(page.draw(), /id="pressing-haut-5s"/);
+  });

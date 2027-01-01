@@ -1,6 +1,7 @@
 // « Prévu et réel »: what a played match's forecast said, and what happened (docs/FAILURE_MODES_TOOLS.md section 13).
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { forecastCheck, odds10 } from "../dashboard/frontend/src/services/forecast-check.js";
 import { marketGap, readOn } from "../dashboard/frontend/src/services/market.js";
 
@@ -201,4 +202,14 @@ test("CK-10 incomplete model chances leave the real prices and prevention text a
   assert.doesNotMatch(html, /tool-market|market.agree/);
   assert.match(html, /One/);
   assert.match(html, /market.warning/);
+});
+
+test("the French helpline has no premium surcharge without promising a free call", () => {
+  for (const [lang, wording] of [["en", /no premium.rate surcharge/i], ["de", /ohne Aufpreis/]]) {
+    const file = new URL(`../dashboard/frontend/public/i18n/tools/${lang}.json`, import.meta.url);
+    const warning = JSON.parse(readFileSync(file, "utf8"))["market.warning"];
+    assert.match(warning, /09 74 75 13 13/);
+    assert.match(warning, wording);
+    assert.doesNotMatch(warning, /toll.free|gebührenfrei/i);
+  }
 });

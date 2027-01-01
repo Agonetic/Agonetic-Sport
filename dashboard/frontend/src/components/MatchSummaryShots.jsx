@@ -1,5 +1,5 @@
 "use client";
-import React, { useId } from "react";
+import React from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { number } from "../services/format.js";
 import { pluralKey } from "../i18n/engine.js";
@@ -72,7 +72,6 @@ export function scoringSide(row) {
 const across = (py) => 68 - py;
 function ShotLens({ review, active, windowed, pick }) {
   const { t, td } = useI18n();
-  const marker = useId();
   const shots = windowed.rows.filter((r) => r.side === active.side && r.point);
   if (!active.point)
     return <p className="ms-empty">{td("match.shotCoordsUnavailable")}</p>;
@@ -106,30 +105,14 @@ function ShotLens({ review, active, windowed, pick }) {
       role="group"
       aria-label={t("home.shotMapAria", { count: shots.length })}
     >
-      <defs>
-        <pattern
-          id={marker}
-          width="12"
-          height={depth}
-          patternUnits="userSpaceOnUse"
-        >
-          <rect width="6" height={depth} fill="currentColor" opacity=".025" />
-        </pattern>
-      </defs>
-      <g fill="none" stroke="var(--ms-pitch-line)" strokeWidth=".15">
-        <rect
-          width="68"
-          height={depth}
-          fill={`url(#${marker})`}
-          stroke="none"
-        />
+      <g fill="none" stroke="var(--pitch-line)" strokeWidth=".15">
         <path d="M0 0H68 M13.84 0V16.5H54.16V0 M24.84 0V5.5H43.16V0 M26.69 16.5A9.15 9.15 0 0 0 41.31 16.5" />
         <path
           d="M30.34 0V-1.6H37.66V0"
           stroke="var(--ink-strong)"
           strokeWidth=".22"
         />
-        <circle cx="34" cy="11" r=".2" fill="var(--ms-pitch-line)" />
+        <circle cx="34" cy="11" r=".2" fill="var(--pitch-line)" />
       </g>
       {shots
         .filter((r) => r !== active)
@@ -154,7 +137,7 @@ function ShotLens({ review, active, windowed, pick }) {
             <circle r="1.25" fill="transparent" />
             <circle
               r={r.goal ? 0.65 : 0.47}
-              fill={r.goal ? "var(--side)" : "var(--ms-pitch)"}
+              fill={r.goal ? "var(--side)" : "var(--pitch)"}
               stroke="var(--side)"
               strokeWidth=".18"
               opacity=".7"

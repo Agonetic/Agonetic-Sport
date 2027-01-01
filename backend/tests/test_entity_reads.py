@@ -6,7 +6,6 @@ crooked: a nation merged into another, matches held twice, a day or a kick-off m
 club or with two on the same day, a player given to a club in a match of two others.
 """
 
-import json
 import os
 from pathlib import Path
 import re
@@ -28,7 +27,6 @@ DSN = os.environ.get("VEGA_V2_CLASSEMENTS_TEST_DSN")
 FORMER = {"nation_players": "254", "nation_matches": "200", "match_preview_bundle": "224", "club_squad": "208",
           "team_absence_players": "243", "match_absence_players": "243"}
 VIEWS = ("team_absence_players", "match_absence_players")
-CLUBS, NATIONS = range(1, 21), range(101, 105)
 
 WORLD = """
 SET LOCAL session_replication_role = replica;

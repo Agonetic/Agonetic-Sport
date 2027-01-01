@@ -38,12 +38,9 @@
   font-size: var(--text-sm);
 }
 .reading b {
-  color: var(--accent);
+  color: var(--ink-strong);
   font-weight: 650;
   font-variant-numeric: tabular-nums;
-}
-.reading div:last-child b {
-  color: light-dark(#b0561a, #f0915a);
 }
 
 /* ------------------------------------------------------------ squad */
@@ -68,13 +65,13 @@
   height: 10px;
   overflow: hidden;
   border-radius: 0;
-  background: var(--surface-subtle);
+  background: var(--mq-track);
 }
 .contribBar i:first-child {
-  background: var(--accent);
+  background: var(--club);
 }
 .contribBar i:last-child {
-  background: var(--mq-series-3);
+  background: var(--chart-other);
 }
 .ages {
   display: grid;
@@ -94,7 +91,7 @@
   width: 100%;
   max-width: 34px;
   border-radius: 0;
-  background: var(--accent);
+  background: var(--club);
 }
 .ages b {
   color: var(--ink);
@@ -113,12 +110,12 @@
   gap: 12px;
   padding: 14px 16px;
   border: 1px solid var(--border);
-  border-left: 4px solid var(--mq-series-1);
+  border-left: 4px solid var(--club);
   border-radius: var(--radius-lg);
   background: var(--surface);
 }
 .versus > div[data-side="rival"] {
-  border-left-color: var(--mq-series-2);
+  border-left-color: var(--chart-other);
 }
 .versus :global(.crest) {
   width: var(--media-40);
@@ -167,7 +164,7 @@
   font-size: var(--text-xs);
 }
 .similarHead b {
-  color: var(--accent);
+  color: var(--ink-strong);
   font-size: 22px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;

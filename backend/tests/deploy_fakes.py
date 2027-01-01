@@ -696,6 +696,16 @@ def aws(argv):
                 fail("ValidationError", "ExecuteChangeSet", f"the change set is in {made['region']}, not {region}")
             opts, op, name = made["opts"], "deploy", made["name"]
             stack = stacks.get(name)
+
+        def save_change():
+            save(state)
+            if faults.get(op, {}).get(name) == "applied-lost":
+                # CloudFormation applied it; the CLI never got the answer (once).
+                faults[op].pop(name)
+                save(state)
+                log("applied-lost", [name])
+                timeout("cloudformation")
+
         if op == "deploy":
             refuse(f"cloudformation:Deploy:{name}", "CreateChangeSet")
             template = value(opts, "template-file")
@@ -759,13 +769,7 @@ def aws(argv):
                 stack["outputs"]["BackfillTaskDefinition"] = (
                     f"arn:aws:ecs:us-east-2:{state['account']}:task-definition/vega-v2-backfill:{state['services']['backfill']['revision']}")
                 migrate_revision(state, stack)
-            save(state)
-            if fault == "applied-lost":
-                # CloudFormation applied it; the CLI never got the answer (once).
-                faults["deploy"].pop(name)
-                save(state)
-                log("applied-lost", [name])
-                timeout("cloudformation")
+            save_change()
             if name == "vega-v2-worker" and stack["parameters"].get("DesiredCount") == "0" and before_params.get("DesiredCount") != "0":
                 hang = faults.get("hang_after_stop")
                 if hang:
@@ -813,13 +817,7 @@ def aws(argv):
                     stack["outputs"][output] = (f"arn:aws:ecs:us-east-2:{state['account']}:task-definition/vega-v2-{service}:"
                                                 f"{state['services'][service]['revision']}")
                 migrate_revision(state, stack)
-            save(state)
-            if faults.get("update-stack", {}).get(name) == "applied-lost":
-                # CloudFormation applied it; the CLI never got the answer (once).
-                faults["update-stack"].pop(name)
-                save(state)
-                log("applied-lost", [name])
-                timeout("cloudformation")
+            save_change()
             hang = faults.get("hang_after_stop")
             if hang and name == "vega-v2-worker" and new.get("DesiredCount") == "0":
                 log("hang", [name], seconds=hang)

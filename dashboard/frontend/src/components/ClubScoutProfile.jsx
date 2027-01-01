@@ -23,6 +23,7 @@ import { useFootballData } from "../hooks/FootballContext.jsx";
 import { Media, Segments, Skeleton } from "./UI.jsx";
 import { ResearchTabs } from "./ResearchUI.jsx";
 import { chartTokens, RadarChart } from "./PlayerScoutCharts.jsx";
+import useCrestColours from "../hooks/useCrestColours.js";
 import { primeTeamAbsences } from "../services/team-absences.js";
 import {
   CLUB_CORE,
@@ -189,10 +190,11 @@ export default function ClubScoutProfile({ clubId, backHref, club }) {
       ? null
       : first;
   const shown = dossier && !dossier.coverage.empty ? dossier : early?.base;
+  const colour = useCrestColours(shown || club);
   const backAbove =
     backHref && !shown && (state.status === "error" || dossier?.coverage.empty);
   return (
-    <div className={`${chartTokens} ${c.shell}`}>
+    <div className={`${chartTokens} ${c.shell}`} style={colour}>
       {backAbove && (
         <BackLink
           className="inline-link competition-back"
@@ -1119,7 +1121,7 @@ function Comparison({ dossier, chosen, onRival }) {
                   }))}
                   series={[self, other.self].map((club, i) => ({
                     name: club.name,
-                    color: i ? "var(--mq-series-2)" : "var(--mq-series-1)",
+                    color: i ? "var(--chart-other)" : "var(--club)",
                     values: club.centiles,
                   }))}
                 />

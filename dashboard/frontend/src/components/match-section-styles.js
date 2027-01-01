@@ -35,7 +35,7 @@ export const sectionStyles = /* css */ `
 .ms-lineup-metrics button {padding:5px 12px; min-height:30px; border-radius:5px; font-size:12px}
 .ms-lineup-metrics button[aria-pressed=true] {color:var(--ink-strong); background:var(--ms-fill)}
 .match-detail[data-summary] [data-player-metric] {
-  background:var(--bg); color:var(--ink-strong); border:1px solid var(--ms-pitch-line);
+  background:var(--bg); color:var(--ink-strong); border:1px solid var(--pitch-line);
   border-radius:4px; padding:1px 4px; font-variant-numeric:tabular-nums;
 }
 .match-detail[data-summary] .match-lineups-view .card {border-top:none}
@@ -69,7 +69,7 @@ export const sectionStyles = /* css */ `
 .ma-impact [data-style-row] > span:not(:nth-child(3)),.ma-impact [data-value-player] > span:nth-child(3) {height:5px}
 .ma-zone {min-width:0; --ma-side:var(--home)}
 .ma-zone[data-side=away] {--ma-side:var(--away)}
-.ma-zone > svg :is(path,line,rect:not([fill]),circle) {stroke:var(--ms-pitch-line);stroke-width:1.2}
+.ma-zone > svg :is(path,line,rect:not([fill]),circle) {stroke:var(--pitch-line);stroke-width:1.2}
 .ma-zone > div:first-child > :last-child {max-width:62%}
 .ma-territory {font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums}
 .ma-territory > div {display:flex; align-items:baseline; gap:4px 10px; justify-content:space-between; margin-top:12px; flex-wrap:wrap}

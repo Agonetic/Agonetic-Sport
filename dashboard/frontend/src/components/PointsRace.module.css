@@ -18,24 +18,24 @@
   font-variant-numeric: tabular-nums;
 }
 .ahead {
-  fill: color-mix(in srgb, var(--accent) 16%, transparent);
+  fill: color-mix(in srgb, var(--win) 16%, transparent);
 }
 .behind {
   fill: color-mix(in srgb, var(--danger) 18%, transparent);
 }
 .pointsLine {
   fill: none;
-  stroke: var(--accent);
+  stroke: var(--club);
   stroke-width: 2;
 }
 .xptsLine {
   fill: none;
-  stroke: var(--mq-series-3);
+  stroke: var(--chart-other);
   stroke-width: 1.6;
   stroke-dasharray: 5 4;
 }
 .dot {
-  fill: var(--accent);
+  fill: var(--club);
   stroke: var(--bg, #0b0d10);
   stroke-width: 1.5;
 }
@@ -52,13 +52,13 @@
   font-variant-numeric: tabular-nums;
 }
 .endPoints {
-  fill: var(--accent);
+  fill: var(--club);
 }
 .endXpts {
-  fill: var(--mq-series-3);
+  fill: var(--chart-other);
 }
 .endGapUp {
-  fill: var(--accent);
+  fill: var(--win);
   font-size: 13px;
 }
 .endGapDown {
@@ -94,18 +94,18 @@
   vertical-align: middle;
 }
 .keyPoints::before {
-  background: var(--accent);
+  background: var(--club);
 }
 .keyXpts::before {
   background: repeating-linear-gradient(
     90deg,
-    var(--mq-series-3) 0 5px,
+    var(--chart-other) 0 5px,
     transparent 5px 8px
   );
 }
 .keyFill::before {
   height: 8px;
-  background: var(--accent);
+  background: var(--club);
   opacity: 0.85;
 }
 .keyTick::before {
@@ -198,8 +198,8 @@
   color: var(--muted);
 }
 .result[data-r="V"] {
-  background: color-mix(in srgb, var(--positive, #34d399) 22%, transparent);
-  color: var(--positive, #34d399);
+  background: color-mix(in srgb, var(--win) 22%, transparent);
+  color: var(--win);
 }
 .result[data-r="D"] {
   background: color-mix(in srgb, var(--danger) 22%, transparent);
@@ -214,7 +214,7 @@
 .gauge > span {
   position: absolute;
   inset: 0 auto 0 0;
-  background: var(--accent);
+  background: var(--club);
   opacity: 0.85;
 }
 .gauge > i {
@@ -226,7 +226,7 @@
   background: var(--ink-strong);
 }
 .gap {
-  color: var(--accent);
+  color: var(--win);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }

@@ -37,46 +37,32 @@ class RankingCalibrationUnitTest(unittest.TestCase):
         # Under exposure-based shrinkage priced at q0, the leaky-defense keeper MUST NOT get 2x rating.
         # And in a biased league (+0.15 GP/shot for everyone), bias centering removes the league inflation.
         rows = []
-        # League A (unbiased): 20 keepers, average gp=0
-        for i in range(20):
-            for m_idx in range(15):
-                q = 4.0
-                gp = (0.20 if i == 0 else (-0.20 if i == 1 else 0.0))
+
+        def keeper(pid, first_match, count, shots, prevented, *, competition=1, elo=1650.0):
+            for m_idx in range(count):
                 rows.append({
-                    "match_id": 1000 + i * 20 + m_idx, "player_id": 100 + i, "team_id": 100 + i,
-                    "edition": 2025, "competition_id": 1, "competition_season_id": 10,
+                    "match_id": first_match + m_idx, "player_id": pid, "team_id": pid,
+                    "edition": 2025, "competition_id": competition, "competition_season_id": 10 * competition,
                     "minutes_played": 90.0, "position_id": 11, "is_starter": True, "formation": "4-3-3",
                     "measured": True, "national": False, "in_match": True,
-                    "own_elo": 1650.0, "opponent_elo": 1650.0, "delta": 0.0, "role": "goalkeeper",
-                    "saves": max(0.0, q - 1.0), "goals_conceded": 1.0, "goals_prevented": gp,
+                    "own_elo": elo, "opponent_elo": elo, "delta": 0.0, "role": "goalkeeper",
+                    "saves": shots - 1.0, "goals_conceded": 1.0, "goals_prevented": prevented,
                 })
+
+        # League A (unbiased): 20 keepers, average gp=0
+        for i in range(20):
+            gp = 0.20 if i == 0 else (-0.20 if i == 1 else 0.0)
+            keeper(100 + i, 1000 + i * 20, 15, 4.0, gp)
         # Keeper 200 (strong defense, 3 shots/90, +0.05/shot = +0.15/90)
         # Keeper 201 (leaky defense, 6 shots/90, +0.05/shot = +0.30/90)
         # Plus symmetric -0.05/shot keepers (202, 203) so League A remains truly mean-zero.
         # Over 60 matches (2-season exposure), the old minute-based formula gave ratio = 2.00 forever;
         # exposure shrinkage priced at q0 strictly compresses this below 1.65 (and -> 1.0 asymptotically).
         for pid, q, skill in ((200, 3.0, 0.05), (201, 6.0, 0.05), (202, 3.0, -0.05), (203, 6.0, -0.05)):
-            for m_idx in range(60):
-                rows.append({
-                    "match_id": 5000 + pid * 70 + m_idx, "player_id": pid, "team_id": pid,
-                    "edition": 2025, "competition_id": 1, "competition_season_id": 10,
-                    "minutes_played": 90.0, "position_id": 11, "is_starter": True, "formation": "4-3-3",
-                    "measured": True, "national": False, "in_match": True,
-                    "own_elo": 1650.0, "opponent_elo": 1650.0, "delta": 0.0, "role": "goalkeeper",
-                    "saves": q - 1.0, "goals_conceded": 1.0, "goals_prevented": skill * q,
-                })
+            keeper(pid, 5000 + pid * 70, 60, q, skill * q)
         # League B (systematically biased +0.15 GP/shot for EVERY keeper!)
         for i in range(15):
-            for m_idx in range(25):
-                q = 4.0
-                rows.append({
-                    "match_id": 9000 + i * 30 + m_idx, "player_id": 300 + i, "team_id": 300 + i,
-                    "edition": 2025, "competition_id": 2, "competition_season_id": 20,
-                    "minutes_played": 90.0, "position_id": 11, "is_starter": True, "formation": "4-3-3",
-                    "measured": True, "national": False, "in_match": True,
-                    "own_elo": 1500.0, "opponent_elo": 1500.0, "delta": 0.0, "role": "goalkeeper",
-                    "saves": 3.0, "goals_conceded": 1.0, "goals_prevented": 0.15 * q,
-                })
+            keeper(300 + i, 9000 + i * 30, 25, 4.0, 0.15 * 4.0, competition=2, elo=1500.0)
         reading = level.read(rows, league_elos={1: 1650.0, 2: 1500.0})
         scored = {r["player_id"]: {"universe": "men", "eligible": True, "linked": True} for r in rows}
         out, _ = level.season(reading, {}, None, scored)

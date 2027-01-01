@@ -949,7 +949,9 @@ export default {
     "Das Kundenportal ließ sich nicht öffnen. Versuche es gleich noch einmal.",
   "account.plan.upgrade": "Zu {plan} wechseln",
   "account.plan.month": "{price} / Monat",
-  "account.plan.only": "Nur im Tarif {plan}",
+  "account.plan.only": "Ab {plan}",
+  "account.plan.weekly":
+    "Ab {plan} oder mit Konto ein kostenloses Spiel pro Woche",
   "account.plan.failed": "Dein Tarif konnte nicht geladen werden.",
   "account.unsavedWarning":
     "Deine letzten Änderungen konnten nicht im Konto gespeichert werden.",

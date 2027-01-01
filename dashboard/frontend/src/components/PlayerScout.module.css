@@ -1003,7 +1003,7 @@
 .quickPicks button {
   background: none;
   padding: 2px 0;
-  color: var(--ps-blue);
+  color: var(--ink-strong);
   font: inherit;
   border: 0;
 }

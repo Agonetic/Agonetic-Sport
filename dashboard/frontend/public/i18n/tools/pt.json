@@ -485,7 +485,7 @@
   "lock.exact": "Os placares mais prováveis e os gols esperados de cada equipe",
   "lock.season": "As chances de cada clube de terminar em cada posição",
   "lock.level": "E sua nota conforme a força do adversário",
-  "lock.scouting": "Finalização, criação, passes e jogo sem bola, no campo",
+  "lock.scouting": "Finalização, criação e jogo sem bola. Os mapas de passes exigem Pro.",
   "lock.advanced": "Todos os seus números diante dos jogadores da mesma posição",
   "lock.contexts": "Seus números por período, competição e descanso",
   "lock.fit": "Os clubes em que ele teria nível",

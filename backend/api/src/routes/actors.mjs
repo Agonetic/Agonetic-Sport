@@ -353,7 +353,6 @@ export function createActorRoute(read, { clock = Date.now } = {}) {
       .map((m) => {
         // As on main: a summary or preview keeps a club's team statistics and its reliability flag only.
         if (detail === "summary" || detail === "preview") {
-          if (kind === "player") m.stats = [];
           m.coverage = kind === "player" ? {} : { teamStatsReliable: m.coverage.teamStatsReliable };
         }
         m.players = ids.get(m.id) || [];

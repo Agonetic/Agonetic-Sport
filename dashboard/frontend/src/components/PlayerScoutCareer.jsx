@@ -176,7 +176,7 @@ function SeasonComparison({ seasons, current }) {
     .ps-career-compare .ps-heading{flex-wrap:wrap;margin-bottom:6px}
     .ps-career-compare .ps-table{font-size:13px;table-layout:fixed;overflow-wrap:anywhere}
     .ps-career-compare .ps-table th:first-child{width:42%}
-    .ps-career-compare .ps-table td:last-child{color:var(--ps-blue)}
+    .ps-career-compare .ps-table td:last-child{color:var(--ink-strong)}
     .ps-career-compare .ps-pair{display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap}
     .ps-career-compare .ps-pair>*{min-width:0;max-width:100%}
     .ps-career-compare .ps-pair>div{max-width:min(310px,100%)}
@@ -484,7 +484,9 @@ export default function PlayerScoutCareer({
                           <Term label="PD">{td("player.games.colAst")}</Term>
                         </th>
                         <th className={s.num}>
-                          <Term label="Note /10">{t("common.matchGrade")}</Term>
+                          <Term label="Note / match">
+                            {t("common.matchGrade")}
+                          </Term>
                         </th>
                       </tr>
                     </thead>

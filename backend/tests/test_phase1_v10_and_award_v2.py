@@ -3,10 +3,7 @@
 Written BEFORE implementation against docs/FAILURE_MODES_GH125_SCORE_V10_AND_AWARD_V2.md.
 """
 
-import json
-from math import exp, isfinite
 from pathlib import Path
-import random
 import sys
 import unittest
 
@@ -14,7 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 
-from vega import award, level, power  # noqa: E402
+from vega import award, level  # noqa: E402
+if __package__:
+    from .test_level import cell, references
+else:
+    from test_level import cell, references
 
 
 class ScoreVegaV10Test(unittest.TestCase):
@@ -51,9 +52,8 @@ class ScoreVegaV10Test(unittest.TestCase):
 
     def test_v10_3_two_index_prior_and_viking_vs_real_madrid_start_share(self):
         # Uniform PSI across all 9 positions in v10.1 (no defensive additive bias over attackers).
-        self.assertEqual(level.PSI_BY_POSITION[level.CENTRE_BACK], level.PSI_BY_POSITION[level.CENTRE_FORWARD])
-        self.assertEqual(level.PSI_BY_POSITION[level.DEFENSIVE_MIDFIELDER], level.PSI_BY_POSITION[level.WINGER])
-        self.assertEqual(level.PSI_BY_POSITION[level.GOALKEEPER], level.PSI_BY_POSITION[level.CENTRE_FORWARD])
+        self.assertEqual(len(level.PSI_BY_POSITION), 9)
+        self.assertEqual(level.PSI_BY_POSITION, dict.fromkeys(level.POSITIONS, level.PSI))
 
         # Weak-league dominance cannot earn full elite-league Elo credit.
         # Red Star (league=1200, club=1650 -> league_c=-0.75, dom_c=+1.125) vs mid-table PL (league=1750, club=1650 -> league_c=+0.625, dom_c=-0.25)
@@ -62,53 +62,23 @@ class ScoreVegaV10Test(unittest.TestCase):
         self.assertGreater(mid_pl, red_star, "Mid-table PL must sit above dominant weak-league club at same club Elo")
 
         # Viking FK 100% starter (league=1200, dom=0) vs Real Madrid 65% starter (league=1800, dom=+0.625)
-        viking_starter = (
-            level.club_prior(level.CENTRE_FORWARD, league_c=-0.75, dom_c=0.0)
-            + level.start_share_prior(1.0, league_c=-0.75)
-        )
-        viking_bench = (
-            level.club_prior(level.CENTRE_FORWARD, league_c=-0.75, dom_c=0.0)
-            + level.start_share_prior(0.15, league_c=-0.75)
-        )
-        madrid_rot = (
-            level.club_prior(level.CENTRE_FORWARD, league_c=0.75, dom_c=0.625)
-            + level.start_share_prior(0.65, league_c=0.75)
-        )
-        madrid_starter = (
-            level.club_prior(level.CENTRE_FORWARD, league_c=0.75, dom_c=0.625)
-            + level.start_share_prior(0.95, league_c=0.75)
-        )
+        def prior(share, league_c, dom_c):
+            return (level.club_prior(level.CENTRE_FORWARD, league_c=league_c, dom_c=dom_c)
+                    + level.start_share_prior(share, league_c=league_c))
+
+        viking_starter = prior(1.0, -0.75, 0.0)
+        viking_bench = prior(0.15, -0.75, 0.0)
+        madrid_rot = prior(0.65, 0.75, 0.625)
+        madrid_starter = prior(0.95, 0.75, 0.625)
         self.assertGreater(madrid_rot, viking_starter, "Real Madrid 65% starter must beat Viking FK 100% starter")
         self.assertGreater(viking_starter, viking_bench, "Viking FK starter must still beat Viking FK benchwarmer")
         self.assertGreater(madrid_starter, madrid_rot, "Real Madrid 95% starter must beat Real Madrid 65% starter")
 
     def test_v10_4_fixed_score_anchor_invariant_to_adding_weak_leagues(self):
         # Adding 30 weak-league players must NOT inflate an existing elite player's /100 score!
-        refs = {
-            "lam": {(p, b): 1000.0 for p in level.OUTFIELD for b in range(level.NB)},
-            "sd": {(p, b): 1.0 for p in level.OUTFIELD for b in range(level.NB)},
-            "rho": {(a, b): 0.6 for a in (True, False) for b in range(level.NB)},
-            "delta": {(a, b): 0.0 for a in (True, False) for b in range(level.NB)},
-            "prices": {p: [level.E * w for w in level.announced(p)] for p in level.OUTFIELD},
-        }
-        c_elite = level.empty_cell()
-        c_elite[level.MINUTES] = 1800.0
-        for b in range(level.NB):
-            c_elite[level.BLOCK_MINUTES + b] = 1800.0
-            c_elite[level.BLOCK_SUMS + b] = 20.0
-        c_plain = level.empty_cell()
-        c_plain[level.MINUTES] = 1800.0
-        for b in range(level.NB):
-            c_plain[level.BLOCK_MINUTES + b] = 1800.0
-            c_plain[level.BLOCK_SUMS + b] = 0.0
-
-        c_below = level.empty_cell()
-        c_below[level.MINUTES] = 1800.0
-        for b in range(level.NB):
-            c_below[level.BLOCK_MINUTES + b] = 1800.0
-            c_below[level.BLOCK_SUMS + b] = -20.0
-
-        base_cells = {(1, level.CENTRE_FORWARD, 1): c_elite, (2, level.CENTRE_FORWARD, 2): c_plain, (3, level.CENTRE_FORWARD, 3): c_below}
+        refs = references(rho=0.6)
+        base_cells = {(p, level.CENTRE_FORWARD, p): cell(1800.0, [value] * level.NB)
+                      for p, value in ((1, 20.0), (2, 0.0), (3, -20.0))}
         base_people = {
             1: {"share": 0.9, "club": 0.75, "league_level": 0.6, "dominance": 0.15, "universe": "men", "reference": True, "eligible": True, "linked": True},
             2: {"share": 0.9, "club": 0.0, "league_level": 0.0, "dominance": 0.0, "universe": "men", "reference": True, "eligible": True, "linked": True},
@@ -120,7 +90,7 @@ class ScoreVegaV10Test(unittest.TestCase):
         expanded_cells = dict(base_cells)
         expanded_people = dict(base_people)
         for p in range(10, 40):
-            expanded_cells[(p, level.CENTRE_FORWARD, p)] = list(c_plain)
+            expanded_cells[(p, level.CENTRE_FORWARD, p)] = cell(1800.0)
             expanded_people[p] = {"share": 0.9, "club": -1.0, "league_level": -1.0, "dominance": 0.0, "universe": "men", "reference": True, "eligible": True, "linked": True}
         out_exp = level.levels(expanded_cells, {}, refs, expanded_people)
 

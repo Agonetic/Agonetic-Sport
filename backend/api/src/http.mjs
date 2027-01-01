@@ -17,6 +17,11 @@ export function reject(status, message, code, options) {
   throw new ApiError(status, message, code, options);
 }
 
+export const LEAGUE_ID = /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/;
+// Accept canonical seasons (2025, 2025/2026) and bounded native edition labels emitted by the API
+// (e.g. "2025 Morocco", "2023 Cote d'Ivoire", "Intl_Friendlies_2026", "2026-2027") while rejecting truncated years like "2025-26" — GH #417 R1.
+export const NATIVE_SEASON = /^(?:\d{4}(?:[/-]\d{4})?(?: +[A-Za-z][A-Za-z0-9'/ -]{0,60})?|[A-Za-z][A-Za-z0-9_' -]{0,40}\d{4}(?:[/-]\d{4})?)$/;
+
 /** Unknown, repeated or oversized parameters are refused (legacy validateParams), and a NUL byte, which no text of
  * PostgreSQL holds: bound, it failed in the base and the answer was a 503, as an outage's. */
 export function validateParams(params, allowed) {

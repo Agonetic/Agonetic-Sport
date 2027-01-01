@@ -2,7 +2,7 @@ export const lensStyles = /*css*/ `
 .vx-replay,.vx-links,.vx-tools,.vx-native,.vx-attacks,.vx-pairs,.vx-chart,.vx-log,.vx-shot-list,.vx-rewind {
   min-width:0;font:inherit;font-size:13px;font-variant-numeric:tabular-nums;color:var(--ink-strong)
 }
-.vx-replay {--ms-fill:color-mix(in srgb,var(--ink-strong) 6%,var(--bg));--ms-line:color-mix(in srgb,var(--ink-strong) 12%,var(--bg));--ms-blue:light-dark(#2264a9,#91c3fa)}
+.vx-replay {--ms-fill:color-mix(in srgb,var(--ink-strong) 6%,var(--bg));--ms-line:color-mix(in srgb,var(--ink-strong) 12%,var(--bg));--ms-blue:var(--ink-strong)}
 .vx-tools,.vx-modes,.vx-clock,.vx-native,.vx-pairs header,.vx-attacks,.vx-loss,.vx-shot-list,.vx-shot-list button,.vx-icons,.vx-transport,.vx-readout,.vx-key,.vx-moment {
   display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap
 }
@@ -67,13 +67,13 @@ export const lensStyles = /*css*/ `
 .vx-zgrid[data-solo=true] {grid-template-columns:minmax(0,1.6fr) minmax(320px,1fr)}
 .vx-zgrid h3 {display:flex;align-items:center;justify-content:space-between;margin:0;font-weight:550;font-size:14px;height:37px}
 .vx-zgrid h3 span {border-left:3px solid var(--mx-team);padding-left:9px}
-.vx-half {display:block;width:100%;background:var(--ms-pitch);border:1px solid var(--ms-pitch-line)}
+.vx-half {display:block;width:100%;background:var(--pitch);border:1px solid var(--pitch-line)}
 .vx-half g[role] {cursor:pointer;fill:var(--mx-team);stroke:transparent;stroke-width:.2}
 .vx-half g[role]:is(:hover,:focus-visible,[aria-pressed=true]) {stroke:var(--ink-strong)}
 .vx-half text {font-size:2.3px;text-anchor:middle;font-weight:650;fill:var(--ink-strong);stroke:none;pointer-events:none}
 .vx-half .vx-xg {font-size:1.56px;font-weight:500}
 .vx-zone-table td[data-diff=up] {color:var(--ms-green)}
-.vx-zone-table td[data-diff=down] {color:var(--ms-gold)}
+.vx-zone-table td[data-diff=down] {color:var(--muted)}
 .vx-zone-table {max-height:clamp(330px,27vw,465px);overflow:auto;scrollbar-width:thin}
 .vx-zone-table :is(td,th) {padding:7px 5px}
 .vx-zone-table td:nth-child(3) {color:var(--muted)}

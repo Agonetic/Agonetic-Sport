@@ -33,12 +33,12 @@ const AccountKeys = lazy(() => import("./AccountKeys.jsx"));
 const AccountAlerts = lazy(() => import("./AccountAlerts.jsx"));
 
 const PARTS = [
-  ["parametres", "account.display"],
-  ["notifications", "account.tab.notifications"],
-  ["securite", "account.tab.security"],
-  ["abonnement", "account.plan"],
-  ["assistants", "account.tab.assistants"],
-  ["donnees", "account.data"],
+  ["parametres", "account.display", Display],
+  ["notifications", "account.tab.notifications", Alerts],
+  ["securite", "account.tab.security", Security],
+  ["abonnement", "account.plan", Plan],
+  ["assistants", "account.tab.assistants", Assistants],
+  ["donnees", "account.data", Data],
 ];
 const DEVICES = { mobile: Smartphone, tablet: Tablet, desktop: Laptop };
 
@@ -321,7 +321,8 @@ function Plan({ page }) {
   const manage =
     billing.hasActiveSubscription || kind === "past_due"
       ? t("account.plan.manage")
-      : billing.portalAvailable && tl("sub.invoices");
+      : billing.portalAvailable &&
+        (tl("sub.invoices") || t("account.plan.manage"));
   return (
     <>
       {page.billingState === "read" ? (
@@ -486,15 +487,6 @@ function Data({ page }) {
   );
 }
 
-const VIEWS = {
-  parametres: Display,
-  notifications: Alerts,
-  securite: Security,
-  abonnement: Plan,
-  assistants: Assistants,
-  donnees: Data,
-};
-
 /** The part being read, for the menu beside it. */
 function useReading(root) {
   const [reading, setReading] = useState(PARTS[0][0]);
@@ -543,15 +535,12 @@ export default function AccountSettingsTab({ page }) {
         ))}
       </nav>
       <div ref={root}>
-        {PARTS.map(([id, key]) => {
-          const View = VIEWS[id];
-          return (
-            <section key={id} id={id} aria-labelledby={`${id}-title`}>
-              <h2 id={`${id}-title`}>{t(key)}</h2>
-              <View page={page} />
-            </section>
-          );
-        })}
+        {PARTS.map(([id, key, View]) => (
+          <section key={id} id={id} aria-labelledby={`${id}-title`}>
+            <h2 id={`${id}-title`}>{t(key)}</h2>
+            <View page={page} />
+          </section>
+        ))}
       </div>
     </div>
   );

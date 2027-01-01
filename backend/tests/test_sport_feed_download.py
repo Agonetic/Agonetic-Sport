@@ -33,9 +33,7 @@ class BrokenStream(BytesIO):
 
 class RefreshDownloads(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.current = self.root / "current.json"
         self.last = b'{"summary":{"generation":"previous"}}'
         self.current.write_bytes(self.last)
@@ -51,9 +49,7 @@ class RefreshDownloads(unittest.TestCase):
             ],
         }
         self.faults = {}
-        self.open = self.enterContext(
-            patch.object(feed, "urlopen", side_effect=self.download)
-        )
+        self.enterContext(patch.object(feed, "urlopen", side_effect=self.download))
         self.sleep = self.enterContext(patch("time.sleep"))
         self.prepare = self.enterContext(
             patch.object(feed, "prepare", side_effect=self.prepared)
@@ -96,15 +92,15 @@ class RefreshDownloads(unittest.TestCase):
         self.prepare.assert_called_once()
 
     def test_snapshot_without_a_roster_is_rebuilt_once(self):
-        feed.refresh(self.root)
         inventory = feed.pins(self.manifest, feed.datetime.now(feed.UTC), None)
         digest = feed.sha256(feed.encode([feed.VERSION, inventory])).hexdigest()
         summary = dict(digest=digest, generation="release")
-        for state, builds in ((dict(summary=summary), 2), (dict(summary=summary, roster={}), 2)):
+        for state in (dict(summary=summary), dict(summary=summary, roster={})):
             self.last = json.dumps(state).encode()
             self.current.write_bytes(self.last)
             feed.refresh(self.root)
-            self.assertEqual(self.prepare.call_count, builds)
+            self.prepare.assert_called_once()
+        self.assertEqual(self.current.read_bytes(), self.last, "the cached roster survives the second refresh")
 
     def test_connection_closed_early(self):
         self.faults[TARGET, 1] = BytesIO(TARGET.encode()[:3])

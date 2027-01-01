@@ -1455,7 +1455,7 @@ export function PlayerGames({
                   </th>
                 )}
                 <th className={s.num}>
-                  <Term label="Note /10">{t("common.matchGrade")}</Term>
+                  <Term label="Note / match">{t("common.matchGrade")}</Term>
                 </th>
               </tr>
             </thead>
@@ -1931,11 +1931,7 @@ export function PlayerScoutStats({ profile, cohorts, mode, ready }) {
   );
 }
 
-const SERIES = [
-  "var(--mq-series-1)",
-  "var(--mq-series-2)",
-  "var(--mq-series-3)",
-];
+const SERIES = ["var(--club)", "var(--chart-other)", "var(--chart-other)"];
 const COMPARE_VIEW_KEYS = [
   ["radar", "player.scompare.radar"],
   ["table", "player.scompare.sideBySide"],

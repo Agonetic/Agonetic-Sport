@@ -20,15 +20,13 @@
  * PitchAPI tables (main: the retired cup worker's files). The cup worker index and the
  * open-matchday tables (/api/cup-index, /api/cup-table, /api/supplemental) stay on main.
  */
-import { reject, validateParams } from "../http.mjs";
+import { LEAGUE_ID as LEAGUE, NATIVE_SEASON as YEAR, reject, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
 import { fixture, forecastOf } from "./matches.mjs";
 import { referenceResponse, standingsBody } from "./reference.mjs";
 import { editionArtworkFields } from "../edition-artwork.mjs";
 import { scorersBy, withScorers } from "../international-goals.mjs";
 
-const LEAGUE = /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/,
-  YEAR = /^(?:\d{4}(?:[/-]\d{4})?(?: +[A-Za-z][A-Za-z0-9'/ -]{0,60})?|[A-Za-z][A-Za-z0-9_' -]{0,40}\d{4}(?:[/-]\d{4})?)$/;
 const iso = (v) => (v instanceof Date ? v.toISOString() : v ?? null);
 const isoTs = (v) => (v == null ? null : v instanceof Date ? v.toISOString() : new Date(v).toISOString());
 const pair = (a, b) => (a != null && b != null ? [a, b] : null);

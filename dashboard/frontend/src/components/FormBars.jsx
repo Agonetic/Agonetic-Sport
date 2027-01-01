@@ -3,7 +3,7 @@ import Link from "next/link";
 import React, { useEffect, useRef, useState } from "react";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { Media } from "./UI.jsx";
-import { gradeTone, matchGrade10 } from "../services/grades.js";
+import { matchGrade10 } from "../services/grades.js";
 import s from "./FormBars.module.css";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import {
@@ -12,15 +12,11 @@ import {
   localizeResultWord,
 } from "../i18n/details-client.js";
 
-/* A player's recent form: one thin bar per rated match on a faint 0–100 rail, a curve over
-   the bars' tops, the period's average as a dotted hairline, and under each bar the match
-   it stands for. Each column links to its match; hover or focus opens a short tip, a first
+/* A player's recent form: one column per rated match, the one being read in the club's colour (the
+   last by default) and the others grey, the period's average as a dotted hairline, and under each the
+   match it stands for. Each column links to its match; hover or focus opens a short tip, a first
    tap on a touch screen opens the match's line under the chart instead. */
 
-const TONES = ["neg-2", "neg-1", "mid", "pos-1", "pos-2"];
-/** The tone of the figure shown: 59.5 is displayed 60, so it takes the 60-and-over tone. */
-const toneOf = (grade) =>
-  `var(--mq-${TONES[gradeTone(Math.round(grade)) - 1]})`;
 const resultLower = (code, t) =>
   code === "V"
     ? t("common.win")
@@ -77,34 +73,9 @@ function useWidth(fallback) {
   return [ref, width];
 }
 
-/** Monotone cubic through the tops (Fritsch–Carlson): the curve never overshoots a grade. */
-function curve(points) {
-  const n = points.length;
-  const dx = [],
-    slope = [],
-    tangent = [];
-  for (let i = 0; i < n - 1; i++) {
-    dx[i] = points[i + 1][0] - points[i][0];
-    slope[i] = (points[i + 1][1] - points[i][1]) / dx[i];
-  }
-  tangent[0] = slope[0];
-  tangent[n - 1] = slope[n - 2];
-  for (let i = 1; i < n - 1; i++)
-    tangent[i] =
-      slope[i - 1] * slope[i] <= 0
-        ? 0
-        : (3 * (dx[i - 1] + dx[i])) /
-          ((2 * dx[i] + dx[i - 1]) / slope[i - 1] +
-            (dx[i] + 2 * dx[i - 1]) / slope[i]);
-  let path = `M${points[0][0]} ${points[0][1]}`;
-  for (let i = 0; i < n - 1; i++) {
-    const h = dx[i] / 3;
-    path += `C${points[i][0] + h} ${points[i][1] + h * tangent[i]} ${points[i + 1][0] - h} ${
-      points[i + 1][1] - h * tangent[i + 1]
-    } ${points[i + 1][0]} ${points[i + 1][1]}`;
-  }
-  return path;
-}
+/** A column: straight at zero, rounded at the grade's end. */
+const columnPath = (x, top, width, foot) =>
+  `M${x} ${foot}V${top + 3}q0-3 3-3h${width - 6}q3 0 3 3V${foot}z`;
 
 export default function FormBars({ items, average, ariaLabel }) {
   const f = useFootballData();
@@ -121,7 +92,8 @@ export default function FormBars({ items, average, ariaLabel }) {
   const gutter = narrow ? 28 : 36; // the average's figure
   const plot = Math.max(1, width - gutter);
   const column = plot / Math.max(1, n);
-  const bar = narrow ? 6 : 8;
+  const bar = Math.min(18, column * 0.5);
+  const lit = active ?? n - 1;
   const x = (i) => column * (i + 0.5);
   const y = (value) =>
     top + inner - (Math.max(0, Math.min(100, value)) / 100) * inner;
@@ -181,52 +153,23 @@ export default function FormBars({ items, average, ariaLabel }) {
             </text>
           </g>
         )}
-        {items.map((item, i) => {
-          const shown = formatGrade10(item.grade, locale);
-          return (
-            <g
-              key={item.key}
-              opacity={active == null || active === i ? 1 : 0.45}
-            >
-              <rect
-                className={s.rail}
-                x={x(i) - bar / 2}
-                y={top}
-                width={bar}
-                height={inner}
-                rx={bar / 2}
-              />
-              <rect
-                data-bar={shown}
-                fill={toneOf(item.grade)}
-                x={x(i) - bar / 2}
-                y={y(item.grade)}
-                width={bar}
-                height={Math.max(bar, y(0) - y(item.grade))}
-                rx={bar / 2}
-              />
-            </g>
-          );
-        })}
-        {n >= 2 && (
+        {items.map((item, i) => (
           <path
-            data-curve=""
-            className={s.curve}
-            d={curve(items.map((item, i) => [x(i), y(item.grade)]))}
+            key={item.key}
+            data-bar={formatGrade10(item.grade, locale)}
+            fill={i === lit ? "var(--club)" : "var(--chart-rest)"}
+            d={columnPath(
+              x(i) - bar / 2,
+              Math.min(y(item.grade), y(0) - 3),
+              bar,
+              y(0),
+            )}
           />
-        )}
+        ))}
         {items.map((item, i) => (
           <g key={item.key}>
-            {n >= 2 && (
-              <circle
-                className={s.dot}
-                cx={x(i)}
-                cy={y(item.grade)}
-                r={active === i ? 4 : 3}
-              />
-            )}
             <text
-              className={`${s.value} ${active != null && active !== i ? s.dim : ""}`}
+              className={`${s.value} ${i === lit ? "" : s.dim}`}
               x={x(i)}
               y={y(item.grade) - 10}
               textAnchor="middle"

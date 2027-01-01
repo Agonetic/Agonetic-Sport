@@ -190,3 +190,75 @@ test("a same-day loan return followed by a transfer puts the injured player at h
   assert.equal(absent(changed.body.data.away, ids.p105), false);
   assert.equal(absent(changed.body.data.away, ids.p107), true);
 });
+
+test("one match does not rescan all disputed links for every squad member", { skip }, async () => {
+  const { createHandler } = await import("../src/handler.mjs");
+  const { context } = await import("./context.mjs");
+  const path = `/api/matches/${ids.m1}/absences`;
+  // Give every injury an end date for this plan check. The open-ended case legitimately
+  // looks for appearances in other seasons between the injury and the current match.
+  await owner.query("UPDATE core.player_injuries SET end_date=start_date + 60 WHERE end_date IS NULL");
+  const { season_id: season } = (await owner.query("SELECT season_id FROM core.matches WHERE id=1")).rows[0];
+  const expected = (await get(path)).body.data;
+  // Populate both ledgers. A dispute can refer to the current key of a different owner
+  // or to a retired key of the current owner. Neither side may lend its identity.
+  await owner.query(`
+    INSERT INTO core.players(id,name) SELECT n, 'Reserve '||n FROM generate_series(20001,30000) n;
+    INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+      SELECT 'player','transfermarkt',n::text,n FROM generate_series(20001,30000) n;
+    INSERT INTO core.provider_squads(provider,club_key,season_year,player_key,read_on)
+      SELECT 'transfermarkt',CASE WHEN n<=20025 THEN '583' ELSE '584' END,
+        m.season_id - (n>20025)::int,n::text,current_date FROM generate_series(20001,20050) n, core.matches m WHERE m.id=1;
+    INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at,quarantine_reason)
+      SELECT 'player','transfermarkt',n::text,n-1,'snapshot',now(),'manual' FROM generate_series(20010,30000,25) n;
+    INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                              release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+      SELECT 'player','transfermarkt',n::text,n-1,'r'||n,'s',repeat('0',64),'forward','tier0a','opta','k'||n,'quarantined'
+      FROM generate_series(20020,30000,25) n;
+    ANALYZE core.players; ANALYZE core.provider_ids; ANALYZE core.provider_squads;
+    ANALYZE ops.provider_links; ANALYZE ops.reep_links;`);
+  // Check all current links in both directions against the independent dispute ledger.
+  const diff = await owner.query(`
+    WITH expected AS (
+      SELECT i.entity_type,i.entity_id,i.provider_key FROM core.provider_ids i
+      WHERE i.is_current AND i.provider='transfermarkt'
+        AND NOT EXISTS (SELECT FROM core.disputed_transfermarkt_entities d
+                        WHERE d.entity_type=i.entity_type AND d.entity_id=i.entity_id)
+    )
+    (TABLE expected EXCEPT ALL TABLE core.undisputed_transfermarkt_ids)
+    UNION ALL (TABLE core.undisputed_transfermarkt_ids EXCEPT ALL TABLE expected)`);
+  assert.equal(diff.rowCount, 0);
+  // Even an unknown squad member is counted. None of the new players has an injury report.
+  for (const side of [expected.home, expected.away]) side.squad.players += 25;
+  let captured;
+  const handle = createHandler({
+    clock: () => context.now,
+    read(sql, values, options) {
+      if (sql.includes("FROM api.match_absence_players")) captured = { sql, values, options };
+      return context.reader.read(sql, values, options);
+    },
+  });
+  const fingerprint = async () => (await owner.query(`
+    SELECT id,xmin::text,updated_at FROM core.matches WHERE id=1`)).rows;
+  const beforeRead = await fingerprint();
+  for (let i = 0; i < 2; i++) {
+    const response = await handle(new Request("https://api.test" + path));
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).data, expected);
+  }
+  assert.deepEqual(await fingerprint(), beforeRead);
+  const { sql, values, options } = captured;
+  const [detail] = await context.reader.read("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, values, options);
+  const [{ Plan: plan }] = detail["QUERY PLAN"];
+  assert.equal(plan["Temp Written Blocks"], 0);
+  const nodes = (n) => [n, ...(n.Plans || []).flatMap(nodes)];
+  const reads = nodes(plan).filter((n) => n["Actual Loops"] > 0);
+  for (const n of reads) {
+    const part = n["Relation Name"]?.match(/^(?:player_match_stats|lineup_players)_s(\d{4})$/);
+    if (part) assert.equal(Number(part[1]), Number(season), n["Relation Name"]);
+  }
+  const links = reads.filter((n) => ["provider_ids", "provider_links", "reep_links"].includes(n["Relation Name"]));
+  assert.ok(links.length);
+  const visits = links.reduce((sum, n) => sum + n["Actual Loops"] * (n["Actual Rows"] + (n["Rows Removed by Filter"] || 0)), 0);
+  assert.ok(visits < 10000, `one match visited ${visits} identity rows for two squads`);
+});

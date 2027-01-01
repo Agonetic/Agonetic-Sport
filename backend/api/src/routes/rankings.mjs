@@ -1619,7 +1619,8 @@ export function createRankingRoute(read, { versioned = createDataVersions(read),
     if (path === "/api/forecasts/match") return serve(matchForecast);
     if (path === "/api/forecasts/odds") {
       const now = new Date(clock());
-      const versionGuard = req.headers.has("if-none-match") && {
+      // A partial list must not receive a version tag that will still match when the next price becomes visible.
+      const versionGuard = {
         sql: `(SELECT max(fetched_at) <= $4 AND min(kickoff_at) > $4
                  FROM api.match_odds WHERE match_key=(SELECT api.internal_id('match', $3)))`,
         values: [params.get("match"), now],

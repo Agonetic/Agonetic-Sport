@@ -226,6 +226,10 @@ test("MT-6: a framed shot without xGOT is judged on its xG", () => {
     shot("away", 40, 0.2),
   ]);
   const [bare, provider, wide] = play(game, 0).rows;
+  const keeper = weights(play(game, 0), 0).faced[1];
+  assert.equal(keeper.shots, 2);
+  assert.equal(keeper.xgot, null);
+  near(keeper.value, -bare.keeper - provider.keeper);
   assert.equal(bare.xgot, null);
   near(bare.strike, 0);
   near(bare.keeper, bare.stake * 0.7);
@@ -236,6 +240,13 @@ test("MT-6: a framed shot without xGOT is judged on its xG", () => {
   assert.equal(turned.xgot, null, "a wide shot that goes in was not wide");
   near(turned.strike, 0);
   near(turned.keeper, turned.stake * 0.8);
+});
+
+test("a genuine zero xGOT on target stays in the keeper's faced total", () => {
+  const game = read([shot("home", 30, 0.15, { type: "AttemptSaved", isOnTarget: true, xgot: 0 })]);
+  const keeper = weights(play(game, 0), 0).faced[1];
+  assert.equal(keeper.shots, 1);
+  assert.equal(keeper.xgot, 0);
 });
 
 test("MT-7: a match the model cannot explain is not offered", () => {

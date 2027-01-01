@@ -275,7 +275,7 @@ export function weights({ rows }, side) {
     shooters: [...people.values()],
     faced: [0, 1].map((k) => {
       const against = shots.filter(
-        (e) => e.k !== k && e.xgot !== 0 && e.keeper != null,
+        (e) => e.k !== k && (e.goal || e.row.onTarget) && e.keeper != null,
       );
       return {
         k,
@@ -285,7 +285,9 @@ export function weights({ rows }, side) {
         ),
         shots: against.length,
         goals: against.filter((e) => e.goal).length,
-        xgot: sum(against, (e) => e.xgot ?? e.xg),
+        xgot: against.some((e) => e.xgot == null)
+          ? null
+          : sum(against, (e) => e.xgot),
       };
     }),
   };

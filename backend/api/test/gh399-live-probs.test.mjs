@@ -4,9 +4,9 @@
 // - LP-05: /api/fixtures, /api/fixtures/season, /api/read/home (billboard), and /api/read/home-local expose sibling
 //          rates: { home, away }, prefer confirmed api.match_lineup_forecasts, and retain forecast+rates during in_play
 //          without mutating forecast: { home, draw, away }.
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
+import { registerOwner } from "./owner.mjs";
 import { createLiveHandler } from "../src/live.mjs";
 import { SCORE_PROJECTION } from "../../../infra/aws/live-index.mjs";
 import { fixture, forecastOf, ratesOf } from "../src/routes/matches.mjs";
@@ -96,12 +96,7 @@ test("LP-05 pure helpers: forecastOf keeps strict 3-key shape, ratesOf extracts 
 });
 
 let owner;
-before(async () => {
-  if (skip) return;
-  owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-});
-after(() => owner?.end());
+registerOwner(skip, (client) => { owner = client; });
 
 test("LP-04: /api/dashboard/manifest exposes liveForecastRates capability and inplayModel", { skip }, async () => {
   const { response, body } = await get("/api/dashboard/manifest");

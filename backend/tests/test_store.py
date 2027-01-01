@@ -112,6 +112,7 @@ class StoreTest(unittest.TestCase):
         self._opta_calendar()
         match = self._away_first("m_001039", "2026-03-19", (0, 0))
         mid, = self.store.save_matches(self.normalize("summary", match), self.edition)
+        x("UPDATE core.matches SET kickoff_at = now() - interval '1 day' WHERE id = %s", (mid,))
         near = dict(id="s_111111", team_id=self.b["id"], minute=11, event_type="Miss", x=99, y=34)
         far = dict(id="s_222222", team_id=self.a["id"], minute=19, event_type="Miss", x=51, y=34)
         terms = ", ".join("-0.1" if name == "distance" else "0" for name in xg.TERMS)

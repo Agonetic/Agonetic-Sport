@@ -574,6 +574,7 @@ class Worker:
         self._highlights = None  # when official YouTube highlights were last polled (highlights.refresh)
         self._highlights_look = None  # when the matches just played may next be looked at in between
         self._highlights_looked = {}  # when each channel last was
+        self._highlights_rechecked = set()  # confirmed uploads while a channel spans multiple batches
         self._highlights_room = 0  # requests the day's whole passes have spared, that these looks may make
         self._highlights_lock = threading.Lock()
         self._highlights_day = None  # of YouTube's daily allowance
@@ -1327,7 +1328,8 @@ class Worker:
             ok, counts = self._daily_step(
                 ("match highlights",),
                 instant,
-                lambda: highlights.refresh(self.conn, self.source_get, instant, stop=stop, whole_at=self._highlights),
+                lambda: highlights.refresh(self.conn, self.source_get, instant, stop=stop, whole_at=self._highlights,
+                                           rechecked=self._highlights_rechecked),
                 persist_success=True,
             )
             if ok:

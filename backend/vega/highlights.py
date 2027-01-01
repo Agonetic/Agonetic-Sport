@@ -144,7 +144,7 @@ _QUOTE_INTERVIEW_RE = re.compile(r'["“”«»]')
 _SHORT_TAG_RE = re.compile(r"(?:^|\s)#shorts?\b", re.IGNORECASE)
 _MATCHUP_SEP_RE = re.compile(r"\s+(?:vs?\.?|x)\s+|\s*[-–—|/×対]\s*", re.IGNORECASE)
 _SCORE_RE = re.compile(r"(?<![A-Za-z0-9/])(\d{1,2})\s*[-–—:]\s*(\d{1,2})(?![A-Za-z0-9/])")
-_SEASON_PAIR_RE = re.compile(r"^(?:19|20)?(\d{2})\s*[-–—/]\s*(\d{2})$")
+_RESERVE_SUFFIX = re.compile(r"\s*(?:(?:cp|fc|cf|sc|ac|ud|cd|sd)\s+)?b(?:\s|$)")
 _FORMATION_RE = re.compile(r"\b\d-\d-\d(?:-\d)?\b")
 _CALENDAR_DATE_RE = re.compile(
     r"\b(?:(?:19|20)\d{2}[-–—/.]\d{1,2}[-–—/.]\d{1,2}|\d{1,2}[-–—/.]\d{1,2}[-–—/.](?:19|20)?\d{2})\b"
@@ -494,6 +494,14 @@ def _strip_affixes(raw):
     return cur
 
 
+def _alias_keys(raw, stripped):
+    for key in (normalize_text(raw), normalize_text(stripped)):
+        yield key
+        _, _, shortened = key.partition(" ")
+        if shortened:
+            yield shortened
+
+
 def team_aliases(name, extra_names=()):
     """Build deterministic normalized aliases for a club or national team."""
     aliases = set()
@@ -511,18 +519,11 @@ def team_aliases(name, extra_names=()):
         if stripped_norm:
             aliases.add(stripped_norm)
         # Check curated shorthand table on both full and iteratively stripped forms.
-        for key in (normalize_text(raw), normalize_text(stripped)):
+        for key in _alias_keys(raw, stripped):
             for shorthand in _CLUB_SHORTHANDS.get(key, ()):
                 cand = _safe_alias(shorthand, allow_short=True, allow_country=is_national_team)
                 if cand:
                     aliases.add(cand)
-            parts = key.split()
-            if len(parts) >= 2:
-                without_first = " ".join(parts[1:])
-                for shorthand in _CLUB_SHORTHANDS.get(without_first, ()):
-                    cand = _safe_alias(shorthand, allow_short=True, allow_country=is_national_team)
-                    if cand:
-                        aliases.add(cand)
     return tuple(sorted(aliases, key=lambda s: (-len(s), s)))
 
 
@@ -534,22 +535,15 @@ def non_latin_team_aliases(name, extra_names=()):
         if not raw:
             continue
         stripped = _strip_affixes(raw)
-        for key in (normalize_text(raw), normalize_text(stripped)):
+        for key in _alias_keys(raw, stripped):
             for alias in NON_LATIN_CLUB_ALIASES.get(key, ()):
                 norm = normalize_unicode_text(alias)
                 if norm:
                     aliases.add(norm)
-            parts = key.split()
-            if len(parts) >= 2:
-                without_first = " ".join(parts[1:])
-                for alias in NON_LATIN_CLUB_ALIASES.get(without_first, ()):
-                    norm = normalize_unicode_text(alias)
-                    if norm:
-                        aliases.add(norm)
     return tuple(sorted(aliases, key=lambda s: (-len(s), s)))
 
 
-def _find_unicode_alias_spans(unicode_title, aliases):
+def _find_unicode_alias_spans(unicode_title, aliases, *, allow_b_team=False):
     """Find non-Latin (and mixed-script) alias spans on `unicode_title` with script-appropriate boundaries."""
     if not unicode_title or not aliases:
         return []
@@ -592,7 +586,7 @@ def _find_unicode_alias_spans(unicode_title, aliases):
                     continue
                 found.append((idx, idx + len(alias), alias))
                 start = idx + 1
-    return found
+    return found if allow_b_team else [span for span in found if not _RESERVE_SUFFIX.match(unicode_title, span[1])]
 
 
 def _find_alias_spans(norm_title, aliases, *, allow_b_team=False):
@@ -611,8 +605,7 @@ def _find_alias_spans(norm_title, aliases, *, allow_b_team=False):
                 start = idx + 1
                 continue
             # Never match a reserve/B-team ("Sporting CP B", "Benfica B", "Real Sociedad B") for a senior club.
-            after = padded[idx + len(needle):idx + len(needle) + 12]
-            if not allow_b_team and re.match(r"^(?:(?:cp|fc|cf|sc|ac|ud|cd|sd)\s+)?b\s", after):
+            if not allow_b_team and _RESERVE_SUFFIX.match(norm_title, idx + len(alias)):
                 start = idx + 1
                 continue
             found.append((idx, idx + len(alias), alias))
@@ -642,17 +635,9 @@ def extract_scores(title):
     masked = _FORMATION_RE.sub(" ", _CALENDAR_DATE_RE.sub(" ", str(title)))
     scores = []
     for m in _SCORE_RE.finditer(masked):
-        raw = m.group(0).strip()
         a, b = int(m.group(1)), int(m.group(2))
         # Ignore years / seasons like 2025-26, 25-26, 26-27, or out-of-range numbers.
         if a > 15 or b > 15:
-            continue
-        sm = _SEASON_PAIR_RE.fullmatch(raw)
-        if sm and int(sm.group(1)) >= 18 and int(sm.group(2)) == (int(sm.group(1)) + 1) % 100:
-            continue
-        # Ignore U-19 / U-21 style prefixes immediately before the match.
-        prefix = masked[max(0, m.start() - 3):m.start()].lower()
-        if prefix.endswith("u") or prefix.endswith("md") or prefix.endswith("j"):
             continue
         scores.append((a, b))
     return scores
@@ -720,8 +705,8 @@ def score_match(video, fixture, titles=None):
         away_u = fixture.away_unicode_aliases or non_latin_team_aliases(fixture.away_name)
         h_all = tuple(dict.fromkeys((*home_u, *home_aliases)))
         a_all = tuple(dict.fromkeys((*away_u, *away_aliases)))
-        u_home = _find_unicode_alias_spans(unicode_title, h_all)
-        u_away = _find_unicode_alias_spans(unicode_title, a_all)
+        u_home = _find_unicode_alias_spans(unicode_title, h_all, allow_b_team=home_b)
+        u_away = _find_unicode_alias_spans(unicode_title, a_all, allow_b_team=away_b)
         pair = _best_non_overlapping_pair(u_home, u_away) if (u_home and u_away) else None
         matched_unicode = pair is not None
 
@@ -845,13 +830,16 @@ def _best_thumbnail(video_id, thumbnails):
     return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
 
 
-def fetch_channel_videos_api(get, channel_id, api_key, *, since, max_results=50, worth=None, verify=()):
+YOUTUBE_BATCH = 50
+
+
+def fetch_channel_videos_api(get, channel_id, api_key, *, since, max_results=YOUTUBE_BATCH, worth=None, verify=()):
     """Fetch recent channel uploads using 1-unit playlistItems.list + 1-unit batched videos.list, the second only if the
     videos as listed, without their length, are `worth` it."""
     if not CHANNEL_ID_RE.fullmatch(channel_id or ""):
         return []
     uploads_playlist = "UU" + channel_id[2:]
-    list_url = f"{YOUTUBE_API_BASE}/playlistItems?{urlencode({'part': 'snippet,contentDetails', 'playlistId': uploads_playlist, 'maxResults': min(50, max_results), 'key': api_key})}"
+    list_url = f"{YOUTUBE_API_BASE}/playlistItems?{urlencode({'part': 'snippet,contentDetails', 'playlistId': uploads_playlist, 'maxResults': min(YOUTUBE_BATCH, max_results), 'key': api_key})}"
     listing = get(list_url)
     items = listing.get("items") if isinstance(listing, dict) else None
     if not isinstance(items, list):
@@ -894,46 +882,46 @@ def fetch_channel_videos_api(get, channel_id, api_key, *, since, max_results=50,
         return []
 
     videos = []
-    for i in range(0, len(recent_ids), 50):
-        batch = recent_ids[i:i + 50]
-        detail_url = f"{YOUTUBE_API_BASE}/videos?{urlencode({'part': 'snippet,contentDetails,status', 'id': ','.join(batch), 'key': api_key})}"
-        detail_body = get(detail_url)
-        details = detail_body.get("items") if isinstance(detail_body, dict) else None
-        if verify and (not isinstance(details, list) or any(
-                not isinstance(item, dict) or item.get("id") not in batch for item in details)):
+    # Pending IDs take precedence over the tail of the listing. Every pass has one detail request.
+    batch = recent_ids[:YOUTUBE_BATCH]
+    detail_url = f"{YOUTUBE_API_BASE}/videos?{urlencode({'part': 'snippet,contentDetails,status', 'id': ','.join(batch), 'key': api_key})}"
+    detail_body = get(detail_url)
+    details = detail_body.get("items") if isinstance(detail_body, dict) else None
+    if verify and (not isinstance(details, list) or any(
+            not isinstance(item, dict) or item.get("id") not in batch for item in details)):
+        raise SourceError("INVALID_DETAILS")
+    for item in details or []:
+        vid = item.get("id")
+        snippet = item.get("snippet") or {}
+        content = item.get("contentDetails") or {}
+        status = item.get("status") or {}
+        if not (isinstance(vid, str) and VIDEO_ID_RE.fullmatch(vid)):
+            continue
+        if status.get("privacyStatus") not in (None, "public"):
+            continue
+        if snippet.get("liveBroadcastContent") in ("live", "upcoming"):
+            continue
+        pub = _parse_iso_datetime(snippet.get("publishedAt"))
+        if vid in verify and (pub is None or not snippet.get("title")):
             raise SourceError("INVALID_DETAILS")
-        for item in details or []:
-            vid = item.get("id")
-            snippet = item.get("snippet") or {}
-            content = item.get("contentDetails") or {}
-            status = item.get("status") or {}
-            if not (isinstance(vid, str) and VIDEO_ID_RE.fullmatch(vid)):
-                continue
-            if status.get("privacyStatus") not in (None, "public"):
-                continue
-            if snippet.get("liveBroadcastContent") in ("live", "upcoming"):
-                continue
-            pub = _parse_iso_datetime(snippet.get("publishedAt"))
-            if vid in verify and (pub is None or not snippet.get("title")):
-                raise SourceError("INVALID_DETAILS")
-            if pub is None or pub < since:
-                continue
-            restriction = content.get("regionRestriction") or {}
-            videos.append(
-                VideoCandidate(
-                    video_id=vid,
-                    title=str(snippet.get("title") or "").strip(),
-                    description=str(snippet.get("description") or "").strip(),
-                    published_at=pub,
-                    duration_seconds=parse_iso8601_duration(content.get("duration")),
-                    embeddable=bool(status.get("embeddable", True)),
-                    thumbnail_url=_best_thumbnail(vid, snippet.get("thumbnails")),
-                    region_allowed=_clean_regions(restriction.get("allowed")),
-                    region_blocked=_clean_regions(restriction.get("blocked")),
-                    source="youtube_api",
-                    is_short=False,
-                )
+        if pub is None or pub < since:
+            continue
+        restriction = content.get("regionRestriction") or {}
+        videos.append(
+            VideoCandidate(
+                video_id=vid,
+                title=str(snippet.get("title") or "").strip(),
+                description=str(snippet.get("description") or "").strip(),
+                published_at=pub,
+                duration_seconds=parse_iso8601_duration(content.get("duration")),
+                embeddable=bool(status.get("embeddable", True)),
+                thumbnail_url=_best_thumbnail(vid, snippet.get("thumbnails")),
+                region_allowed=_clean_regions(restriction.get("allowed")),
+                region_blocked=_clean_regions(restriction.get("blocked")),
+                source="youtube_api",
+                is_short=False,
             )
+        )
     return videos
 
 
@@ -1268,6 +1256,7 @@ def refresh(
     max_seconds=DEFAULT_REFRESH_BUDGET_SECONDS,
     monotonic=time.monotonic,
     whole_at=None,
+    rechecked=None,
     looked=None,
     room=0,
 ):
@@ -1291,6 +1280,15 @@ def refresh(
     channel_state = sync_catalog(conn, instant) if looked is None else held_channels(conn)
     pending = {}
     fixtures, existing = load_recent_fixtures(conn, instant, whole_at, pending=pending if looked is None else None)
+    if rechecked is not None:
+        # A partial batch leaves the channel clock behind. Skip only the exact
+        # versions already confirmed, even when many uploads share a timestamp.
+        rechecked.intersection_update(
+            (key, mid, vid, at) for key, rows in pending.items() for mid, (vid, at) in rows.items()
+        )
+        for key, mid, _, _ in rechecked:
+            del pending[key][mid]
+            existing.setdefault(mid, set()).add(f"{key}:youtube_api")
     if not fixtures:
         return {"channels": 0, "fetched": 0, "written": 0, "errors": 0, "incomplete": False, "asked": 0, "saved": 0}
 
@@ -1361,6 +1359,12 @@ def refresh(
         needed_ids = {f.match_id for f in target_fixtures}
 
         verify = {mid: row for mid, row in pending.get(ch.channel_key, {}).items() if mid in needed_ids}
+        # Recheck the oldest uploads first. Never remove an ID we could not ask about,
+        # or advance the channel timestamp past a deferred upload.
+        deferred = sorted(verify, key=lambda mid: verify[mid][1])[YOUTUBE_BATCH:]
+        for mid in deferred:
+            del verify[mid]
+            needed_ids.remove(mid)
         confirmed = False
 
         def worth(listed):
@@ -1420,7 +1424,7 @@ def refresh(
                            last_error_code = %s,
                            updated_at = %s
                        WHERE channel_key = %s""",
-                    (channel_id, instant if not verify or confirmed else None, error_code, instant, ch.channel_key),
+                    (channel_id, instant if not deferred and (not verify or confirmed) else None, error_code, instant, ch.channel_key),
                 )
                 if confirmed:
                     for mid, (vid, fetched) in verify.items():
@@ -1478,6 +1482,9 @@ def refresh(
                          source = EXCLUDED.source,
                          fetched_at = EXCLUDED.fetched_at
                        WHERE EXCLUDED.match_score >= core.match_highlights.match_score
+                          -- Revoking embedding can lower the score of the very upload we rechecked.
+                          OR (core.match_highlights.video_id = EXCLUDED.video_id
+                              AND core.match_highlights.fetched_at = %s)
                           OR (core.match_highlights.source = 'youtube_rss' AND EXCLUDED.source = 'youtube_api')""",
                     (
                         match_id,
@@ -1500,10 +1507,13 @@ def refresh(
                         mscore,
                         video.source,
                         instant,
+                        verify[match_id][1] if confirmed and match_id in verify else None,
                     ),
                 )
                 if cur.rowcount:
                     written += 1
+                    if confirmed and deferred and rechecked is not None:
+                        rechecked.add((ch.channel_key, match_id, video.video_id, instant))
 
     return {"channels": channels_checked, "fetched": videos_fetched, "written": written, "errors": errors, "incomplete": incomplete,
             "refused": api_quota_exhausted, "asked": asked, "saved": saved}

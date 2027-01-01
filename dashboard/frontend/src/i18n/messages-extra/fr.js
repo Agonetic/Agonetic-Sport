@@ -371,7 +371,7 @@ export default {
   "fantasyClub.colAvgMin": "Min/m",
   "fantasyClub.ruleset.fpl_standard.title": "Barème standard (FPL / Pulselive)",
   "fantasyClub.ruleset.fpl_standard.primaryKpi": "Projection XI / journée",
-  "fantasyClub.ruleset.mpg_notes.title": "Barème MPG (Notes & buts réels)",
+  "fantasyClub.ruleset.mpg_notes.title": "MPG · Estimations Agonetic",
   "fantasyClub.ruleset.mpg_notes.primaryKpi": "Note moyenne du XI",
   "fantasyClub.ruleset.laliga_stats.title": "Barème LaLiga Fantasy / Biwenger",
   "fantasyClub.ruleset.laliga_stats.primaryKpi": "Projection XI / journée",
@@ -393,10 +393,11 @@ export default {
   "fantasyClub.criteria.saves3": "3 arrêts (+1)",
   "fantasyClub.criteria.gradeBonus": "Bonus note ≥ 6,7 (+0,4 à +2,2)",
   "fantasyClub.criteria.captain2x": "Capitaine ×2",
-  "fantasyClub.criteria.mpgGrade": "Note /10 (seuil 5.0 · but MPG ≥ 6.5)",
-  "fantasyClub.criteria.mpgRealGoal": "But réel = +1 but MPG",
-  "fantasyClub.criteria.mpgAssist": "Passe D. (bonus note)",
-  "fantasyClub.criteria.mpgMinutes": "Titularité (évite Rotaldo 2.5)",
+  "fantasyClub.criteria.mpgGrade": "Note sur 10 (5,5 si absente)",
+  "fantasyClub.criteria.mpgRealGoal": "+ 0,45 × (xG − buts) par match",
+  "fantasyClub.criteria.mpgAssist":
+    "+ 0,20 × (xA − passes décisives) par match",
+  "fantasyClub.criteria.mpgMinutes": "Seule la note attendue varie (3 à 9,5)",
   "fantasyClub.criteria.shotsOnTarget": "Tir cadré (+0,5)",
   "fantasyClub.criteria.chances": "Occasion créée (+0,45)",
   "fantasyClub.criteria.recoveries": "Récupérations & duels",
@@ -422,7 +423,7 @@ export default {
   "fantasyClub.criteria.carFSFC": "FS (+0,5) / FC (-0,3)",
   "fantasyClub.rank.title": "Classement & mini-ligues",
   "fantasyClub.rank.privateNotice":
-    "{league} ne publie pas de classement externe sans connexion privée : Agonetic évalue directement les performances de votre effectif selon le barème officiel.",
+    "Le classement de {league} nécessite une connexion. Agonetic estime les notes de votre équipe.",
   "fantasyClub.rank.lastRound": "Dernière journée : {pts} pts",
   "fantasyClub.rank.refreshHint":
     "Actualisez votre équipe pour charger votre classement général et vos mini-ligues.",

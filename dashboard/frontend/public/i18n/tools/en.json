@@ -527,5 +527,6 @@
   "agon.quiet": "Nothing new yet",
   "agon.paused": "Paused, without a Plus or Pro plan",
   "agon.delete": "Delete",
-  "agon.failed": "The server did not answer."
+  "agon.failed": "The server did not answer.",
+  "scout.passesUnknown": "Pass maps require Pro. We don’t know whether passes were recorded for this player."
 }

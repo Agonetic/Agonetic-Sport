@@ -629,7 +629,9 @@
   padding-top: 7px;
   border-radius: 7px 7px 3px 3px;
   background: var(--tr-off);
-  font: 600 12px/1 inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
   font-style: normal;
   text-align: center;
   color: var(--ink-strong);

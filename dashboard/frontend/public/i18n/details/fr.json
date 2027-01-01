@@ -3156,5 +3156,6 @@
   "match.goalTimesMissing": "Les minutes des buts sont indisponibles.",
   "analysis.player.unclassifiedShots": "Certains tirs ont été comptés sans indication de la situation de jeu. Il peut s’agir de penalties.",
   "player.peers.A": "attaquants",
-  "player.proj.roleGap": "Indice de rôle du joueur étudié moins celui du joueur de cette ligne. Les deux indices sont arrondis avant la soustraction."
+  "player.proj.roleGap": "Indice de rôle du joueur étudié moins celui du joueur de cette ligne. Les deux indices sont arrondis avant la soustraction.",
+  "cup.seriesAria": "Scores de la série au meilleur des trois matchs dans l’ordre des équipes affichées"
 }

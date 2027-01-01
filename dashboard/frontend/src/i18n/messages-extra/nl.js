@@ -371,7 +371,7 @@ export default {
   "fantasyClub.ruleset.fpl_standard.title":
     "Standaard puntentelling (FPL / Pulselive)",
   "fantasyClub.ruleset.fpl_standard.primaryKpi": "Basiself-projectie / ronde",
-  "fantasyClub.ruleset.mpg_notes.title": "MPG-telling (Cijfers & echte goals)",
+  "fantasyClub.ruleset.mpg_notes.title": "MPG · Schattingen van Agonetic",
   "fantasyClub.ruleset.mpg_notes.primaryKpi": "Gemiddeld cijfer basiself",
   "fantasyClub.ruleset.laliga_stats.title": "LaLiga Fantasy / Biwenger telling",
   "fantasyClub.ruleset.laliga_stats.primaryKpi": "Basiself-projectie / ronde",
@@ -394,10 +394,11 @@ export default {
   "fantasyClub.criteria.saves3": "3 reddingen (+1)",
   "fantasyClub.criteria.gradeBonus": "Cijferbonus ≥ 6,7 (+0,4 tot +2,2)",
   "fantasyClub.criteria.captain2x": "Aanvoerder ×2",
-  "fantasyClub.criteria.mpgGrade": "Cijfer /10 (5.0 basis · MPG-goal ≥ 6.5)",
-  "fantasyClub.criteria.mpgRealGoal": "Echte goal = +1 MPG-goal",
-  "fantasyClub.criteria.mpgAssist": "Assist (cijferbonus)",
-  "fantasyClub.criteria.mpgMinutes": "Basisplek (voorkomt Rotaldo 2.5)",
+  "fantasyClub.criteria.mpgGrade": "Cijfer op 10 (anders 5,5)",
+  "fantasyClub.criteria.mpgRealGoal": "+ 0,45 × (xG − goals) per duel",
+  "fantasyClub.criteria.mpgAssist": "+ 0,20 × (xA − assists) per duel",
+  "fantasyClub.criteria.mpgMinutes":
+    "Alleen het verwachte cijfer wijzigt (3–9,5)",
   "fantasyClub.criteria.shotsOnTarget": "Schot op doel (+0,5)",
   "fantasyClub.criteria.chances": "Kans gecreëerd (+0,45)",
   "fantasyClub.criteria.recoveries": "Heroveringen & duels",
@@ -423,7 +424,7 @@ export default {
   "fantasyClub.criteria.carFSFC": "FS (+0,5) / FC (-0,3)",
   "fantasyClub.rank.title": "Ranglijst & subleagues",
   "fantasyClub.rank.privateNotice":
-    "{league} houdt ranglijsten achter een privé-login: Agonetic beoordeelt je selectie direct op basis van de officiële puntentelling.",
+    "Je ziet de stand van {league} na het inloggen. Agonetic schat de scores van je team.",
   "fantasyClub.rank.lastRound": "Laatste ronde: {pts} ptn",
   "fantasyClub.rank.refreshHint":
     "Vernieuw je team om je algemene rang en subleagues te laden.",

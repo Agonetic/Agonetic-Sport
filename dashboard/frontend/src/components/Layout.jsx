@@ -20,7 +20,6 @@ export default function Layout({
   title,
   showTitle = false,
   hideHeading = false,
-  actions,
   className = "",
   subnav,
   performanceComparison = true,
@@ -51,10 +50,9 @@ export default function Layout({
         <PageWorkspace key={path} className={className} loader={loader}>
           {!hideHeading && !showTitle && <h1 className="sr-only">{title}</h1>}
           <SectionSegments path={path} href={f.navigationHref || f.href} />
-          {!hideHeading && (showTitle || actions) && (
+          {!hideHeading && showTitle && (
             <div className="page-heading">
-              {showTitle && <h1 className="page-title">{title}</h1>}
-              {actions && <div className="heading-actions">{actions}</div>}
+              <h1 className="page-title">{title}</h1>
             </div>
           )}
           {subnav}

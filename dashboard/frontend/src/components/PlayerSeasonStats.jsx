@@ -9,6 +9,8 @@ import { useFootball } from "../hooks/FootballContext.jsx";
 import { cachedResource, useResource } from "../services/resources.js";
 import {
   loadPlayerHistory,
+  historyRead,
+  historyReadiness,
   playerHistoryKey,
   playerHistorySeasons,
   playerRoutes,
@@ -338,21 +340,11 @@ function SeasonTable({
 export default function PlayerSeasonStats({ id, season }) {
   const f = useFootball();
   const { td } = useI18n();
-  const playerMeta = f.data?.meta;
-  const currentComplete =
-    playerMeta?.complete === true &&
-    playerMeta.actor?.kind === "player" &&
-    playerMeta.actor.id === id &&
-    playerMeta.currentSeason === season &&
-    playerMeta.generation === compactGeneration(f.manifest);
   const seasonReady = Boolean(
     f.manifest &&
     id &&
     season &&
-    (season !== f.season ||
-      currentComplete ||
-      !supportsCompactRead(f.manifest, "player") ||
-      (!f.loading && Boolean(f.data || f.error))),
+    (season !== f.season || historyReadiness(f, id, season).ready),
   );
   const history = useResource(
     playerHistoryKey(f.manifest, id, season),
@@ -363,10 +355,7 @@ export default function PlayerSeasonStats({ id, season }) {
         cachedSeason: (value) => currentPlayerSeason(f, id, value),
       }),
     seasonReady,
-    {
-      publication: compactGeneration(f.manifest),
-      subject: ["player-history", id, season],
-    },
+    historyRead(f.manifest, id, season),
   );
   const groups = useMemo(
     () =>
@@ -439,8 +428,7 @@ function PerformanceRows({ id, history, season, competition, hasSeasons }) {
       }),
     fixtureEnabled && !waitingForHistory,
     {
-      publication: compactGeneration(f.manifest),
-      subject: ["player-history", id, season, competition, "team-fixtures"],
+      ...historyRead(f.manifest, id, season, competition, "team-fixtures"),
       whileOff: fixtureEnabled,
     },
   );
@@ -502,8 +490,7 @@ function PerformanceRows({ id, history, season, competition, hasSeasons }) {
       loadDisciplineByMatch(f.client, nativeMatches, id, { signal }),
     disciplineEnabled,
     {
-      publication: compactGeneration(f.manifest),
-      subject: ["player-history", id, season, competition, "cards", fixtureIds],
+      ...historyRead(f.manifest, id, season, competition, "cards", fixtureIds),
       whileOff: needsCards,
     },
   );
@@ -597,10 +584,7 @@ export function PlayerPerformanceStats({ id }) {
       return { index };
     },
     Boolean(f.manifest && id),
-    {
-      publication: compactGeneration(f.manifest),
-      subject: ["player-history", id, "routes"],
-    },
+    historyRead(f.manifest, id, "routes"),
   );
   const competition = params.get("performanceCompetition") || "all";
   const nationsLeagueLabel = td("nation.comp.nationsLeague");
@@ -674,10 +658,7 @@ export function PlayerPerformanceStats({ id }) {
           ),
       }),
     Boolean(validCompetition && season && (season !== "all" || routing.value)),
-    {
-      publication: compactGeneration(f.manifest),
-      subject: ["player-history", id, season, competition],
-    },
+    historyRead(f.manifest, id, season, competition),
   );
   const selectSeason = (value) => {
     const url = new URL(window.location.href);

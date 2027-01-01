@@ -543,11 +543,8 @@ export default function PlayerSeasonProfile({
     const signal = localizeBreakoutSignal(power?.breakout, td, locale);
     return signal ? { signal } : null;
   }, [power, td, locale]);
-  const performanceSeason = params?.get("performanceSeason");
-  const showCurrentShots =
-    view === "stats" &&
-    statsPane === "maps" &&
-    (performanceSeason == null || performanceSeason === f.season);
+  // performanceSeason belongs to the history selector. This map uses the profile's rows.
+  const showCurrentShots = view === "stats" && statsPane === "maps";
   const [comparisonRef, comparisonVisible] = useVisibleIntent(
     `${id}:${f.season}:${view}`,
     view === "overview" || (view === "stats" && !splitStats),
@@ -956,20 +953,22 @@ export default function PlayerSeasonProfile({
                   says="scouting"
                   art="network"
                 >
-                  <PlayerScouting
-                    key={`${id}:${f.season}`}
-                    id={id}
-                    profile={profile}
-                    cohorts={cohorts}
-                    ready={comparisonsReady}
-                    matches={shotMatches}
-                    pending={
-                      deferredShots && !shotDetails.value && !shotDetails.error
-                    }
-                    zones={(row) => (
-                      <PlayerPresenceCard id={id} rows={row ? [row] : rows} />
-                    )}
-                  />
+                  {deferredShots && !shotDetails.value && shotDetails.error ? (
+                    <Missing read={shotDetails} />
+                  ) : (
+                    <PlayerScouting
+                      key={`${id}:${f.season}`}
+                      id={id}
+                      profile={profile}
+                      cohorts={cohorts}
+                      ready={comparisonsReady}
+                      matches={shotMatches}
+                      pending={deferredShots && !shotDetails.value}
+                      zones={(row) => (
+                        <PlayerPresenceCard id={id} rows={row ? [row] : rows} />
+                      )}
+                    />
+                  )}
                 </PlanGate>
               )}
               {view === "advanced" && (

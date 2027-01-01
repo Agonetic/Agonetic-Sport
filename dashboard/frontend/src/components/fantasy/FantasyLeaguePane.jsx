@@ -322,9 +322,7 @@ export default function FantasyLeaguePane({
               >
                 <span className="fantasy-mini-league-top">
                   <strong>{lg.name}</strong>
-                  <span
-                    className={`fantasy-mini-scope ${lg.scope === "private" ? "is-private" : ""}`}
-                  >
+                  <span className="fantasy-mini-scope">
                     {lg.kind === "h2h"
                       ? "H2H"
                       : lg.scope === "private"

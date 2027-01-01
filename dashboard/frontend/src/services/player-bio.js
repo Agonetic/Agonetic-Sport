@@ -44,6 +44,7 @@ export function playerContractFact(record) {
     label: "Fin de contrat",
     value,
     note,
+    observed: true,
     summary: `${value} · ${note}`,
   };
 }

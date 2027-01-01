@@ -61,7 +61,6 @@ html[data-theme="dark"] {
   --surface-raised: #1a1c21;
   --surface-subtle: #1d2025;
   --surface-hover: #1b1e23;
-  --segment-on: #2c3038;
   --ink: #e4e7ec;
   --ink-strong: #f8f9fb;
   --muted: #9aa1ad;
@@ -74,7 +73,7 @@ html[data-theme="dark"] {
   --accent-soft: #14233a;
   --accent-pale: #101b2c;
   --accent-line: #264a77;
-  --on-accent: #ffffff;
+  --on-accent: var(--statarena-ink);
   --home: #7fb0ff;
   --away: #b9a8f0;
   /* The theme's home blue, kept when a match page gives --home a crest's colour (§ 64). */
@@ -95,7 +94,6 @@ html[data-theme="light"] {
   --surface-raised: #ffffff;
   --surface-subtle: #eff2f6;
   --surface-hover: #f5f7fa;
-  --segment-on: #ffffff;
   --ink: #121517;
   --ink-strong: #081726;
   --muted: #55677b;

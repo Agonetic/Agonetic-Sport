@@ -362,7 +362,7 @@ export default {
   "fantasyClub.ruleset.fpl_standard.title":
     "Standard scoring (FPL / Pulselive)",
   "fantasyClub.ruleset.fpl_standard.primaryKpi": "XI projection / GW",
-  "fantasyClub.ruleset.mpg_notes.title": "MPG scoring (Ratings & real goals)",
+  "fantasyClub.ruleset.mpg_notes.title": "MPG · Agonetic estimates",
   "fantasyClub.ruleset.mpg_notes.primaryKpi": "XI average rating",
   "fantasyClub.ruleset.laliga_stats.title": "LaLiga Fantasy / Biwenger scoring",
   "fantasyClub.ruleset.laliga_stats.primaryKpi": "XI projection / matchday",
@@ -383,10 +383,10 @@ export default {
   "fantasyClub.criteria.saves3": "3 saves (+1)",
   "fantasyClub.criteria.gradeBonus": "Grade bonus ≥ 6.7 (+0.4 to +2.2)",
   "fantasyClub.criteria.captain2x": "Captain ×2",
-  "fantasyClub.criteria.mpgGrade": "Rating /10 (5.0 floor · MPG goal ≥ 6.5)",
-  "fantasyClub.criteria.mpgRealGoal": "Real goal = +1 MPG goal",
-  "fantasyClub.criteria.mpgAssist": "Assist (rating boost)",
-  "fantasyClub.criteria.mpgMinutes": "Starts (avoids Rotaldo 2.5)",
+  "fantasyClub.criteria.mpgGrade": "Rating /10 (5.5 if missing)",
+  "fantasyClub.criteria.mpgRealGoal": "+ 0.45 × (xG − goals) per match",
+  "fantasyClub.criteria.mpgAssist": "+ 0.20 × (xA − assists) per match",
+  "fantasyClub.criteria.mpgMinutes": "Only the expected rating adjusts (3–9.5)",
   "fantasyClub.criteria.shotsOnTarget": "Shot on target (+0.5)",
   "fantasyClub.criteria.chances": "Chance created (+0.45)",
   "fantasyClub.criteria.recoveries": "Recoveries & duels",
@@ -412,7 +412,7 @@ export default {
   "fantasyClub.criteria.carFSFC": "FS (+0.5) / FC (-0.3)",
   "fantasyClub.rank.title": "Rankings & mini-leagues",
   "fantasyClub.rank.privateNotice":
-    "{league} keeps league tables behind private login: Agonetic evaluates your squad directly using the official scoring rules.",
+    "The {league} standings require a login. Agonetic estimates your squad’s scores.",
   "fantasyClub.rank.lastRound": "Latest round: {pts} pts",
   "fantasyClub.rank.refreshHint":
     "Refresh your team to load your overall rank and mini-league standings.",

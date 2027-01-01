@@ -6,37 +6,6 @@
    Every rule starts with `:root .ranking-page`, `:root .power-ranking-page` or `:root .players-page` (or `:is()` of
    them), so it does not depend on the order in which the sheets load. */
 
-/* Ranking and directory controls */
-:root :is(.ranking-page, .power-ranking-page, .players-page) > .page-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 20px;
-  margin: 4px 0 18px;
-  text-align: left;
-}
-:root
-  :is(.ranking-page, .power-ranking-page, .players-page)
-  > .page-heading
-  > .heading-actions {
-  flex-wrap: nowrap;
-  max-width: 100%;
-}
-:root
-  :is(.ranking-page, .power-ranking-page, .players-page)
-  .heading-actions
-  .home-settings {
-  max-width: 100%;
-}
-:root
-  :is(.ranking-page, .power-ranking-page, .players-page)
-  .heading-actions
-  .home-settings
-  > .settings-picker {
-  min-width: 0;
-}
-
 /* Cards of the veil (vercel.com/design.md monochrome restraint + crisp hairlines). */
 :root :is(.ranking-page, .power-ranking-page, .players-page) .card {
   margin: 0 0 14px;
@@ -95,24 +64,6 @@
 }
 :root :is(.power-ranking-page, .players-page) .data-table tbody tr:hover > * {
   background-color: var(--pill-track);
-}
-
-/* Grades: a pill, green from 70 as on the home and in the line-ups. */
-:root .players-page .rating-pill {
-  min-width: 42px;
-  height: 26px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--pill-quiet);
-  color: var(--ink-strong);
-  font-size: 13.5px;
-  font-weight: 750;
-  font-variant-numeric: tabular-nums;
-}
-:root .players-page .rating-pill.rating-high {
-  background: light-dark(#0f8a5f, #34d399);
-  color: light-dark(#fff, #052e1f);
 }
 
 /* Ballon d’Or score and its detailed breakdown. */
@@ -241,18 +192,6 @@
 }
 
 /* ----------------------------------------------------------------- Power Ranking */
-:root .power-ranking-page .power-tabs {
-  margin: 0 0 14px;
-}
-@media (min-width: 641px) {
-  :root .power-ranking-page .power-tabs {
-    display: flex;
-    justify-content: center;
-    width: fit-content;
-    max-width: 100%;
-    margin: 0 auto 14px;
-  }
-}
 :root .power-ranking-page .power-top3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -529,16 +468,6 @@
   }
 }
 @media (max-width: 640px) {
-  :root
-    :is(.ranking-page, .power-ranking-page, .players-page)
-    > .page-heading
-    > .heading-actions {
-    width: 100%;
-    margin-left: 0;
-  }
-  :root .power-ranking-page .power-tabs .segmented-control {
-    width: 100%;
-  }
   :root .power-ranking-page .power-tabs .segmented-control button {
     flex: 1 0 auto;
     height: 36px;
@@ -570,32 +499,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  :root
-    :is(.ranking-page, .power-ranking-page, .players-page)
-    .heading-actions
-    .home-settings {
-    display: flex;
-    width: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  :root
-    :is(.ranking-page, .power-ranking-page, .players-page)
-    .heading-actions
-    .home-settings
-    > :is(.settings-picker, .home-settings-segment) {
-    /* Grown to share the width, never shrunk under their words: a bar too long for the phone scrolls. */
-    flex: 1 0 auto;
-  }
-  :root
-    :is(.ranking-page, .power-ranking-page, .players-page)
-    .heading-actions
-    .home-settings
-    > .settings-picker
-    .home-settings-segment {
-    width: 100%;
-    justify-content: center;
   }
   :root .power-ranking-page .card,
   :root .players-page .card {
@@ -674,8 +577,6 @@
   :root .players-page .players-tabs-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    align-items: center;
-    gap: 10px 14px;
   }
   :root .players-page .players-tabs-row .research-tabs {
     grid-column: 2;

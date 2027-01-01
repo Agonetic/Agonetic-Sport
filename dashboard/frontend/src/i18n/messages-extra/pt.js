@@ -366,7 +366,7 @@ export default {
   "fantasyClub.ruleset.fpl_standard.title":
     "Pontuação padrão (FPL / Pulselive)",
   "fantasyClub.ruleset.fpl_standard.primaryKpi": "Projeção XI / rodada",
-  "fantasyClub.ruleset.mpg_notes.title": "Pontuação MPG (Notas e gols reais)",
+  "fantasyClub.ruleset.mpg_notes.title": "MPG · Estimativas da Agonetic",
   "fantasyClub.ruleset.mpg_notes.primaryKpi": "Nota média do XI",
   "fantasyClub.ruleset.laliga_stats.title":
     "Pontuação LaLiga Fantasy / Biwenger",
@@ -390,10 +390,10 @@ export default {
   "fantasyClub.criteria.saves3": "3 defesas (+1)",
   "fantasyClub.criteria.gradeBonus": "Bônus nota ≥ 6,7 (+0,4 a +2,2)",
   "fantasyClub.criteria.captain2x": "Capitão ×2",
-  "fantasyClub.criteria.mpgGrade": "Nota /10 (base 5.0 · gol MPG ≥ 6.5)",
-  "fantasyClub.criteria.mpgRealGoal": "Gol real = +1 gol MPG",
-  "fantasyClub.criteria.mpgAssist": "Assistência (bônus nota)",
-  "fantasyClub.criteria.mpgMinutes": "Titularidade (evita Rotaldo 2.5)",
+  "fantasyClub.criteria.mpgGrade": "Nota de 0 a 10 (5,5 se ausente)",
+  "fantasyClub.criteria.mpgRealGoal": "+ 0,45 × (xG − gols) por jogo",
+  "fantasyClub.criteria.mpgAssist": "+ 0,20 × (xA − assistências) por jogo",
+  "fantasyClub.criteria.mpgMinutes": "Só a nota esperada é ajustada (3–9,5)",
   "fantasyClub.criteria.shotsOnTarget": "Finalização certa (+0,5)",
   "fantasyClub.criteria.chances": "Chance criada (+0,45)",
   "fantasyClub.criteria.recoveries": "Recuperações e duelos",
@@ -419,7 +419,7 @@ export default {
   "fantasyClub.criteria.carFSFC": "FS (+0,5) / FC (-0,3)",
   "fantasyClub.rank.title": "Classificação e mini-ligas",
   "fantasyClub.rank.privateNotice":
-    "{league} mantém as classificações sob login privado: o Agonetic avalia seu elenco diretamente com as regras oficiais.",
+    "A classificação de {league} exige login. A Agonetic estima a pontuação do seu time.",
   "fantasyClub.rank.lastRound": "Última rodada: {pts} pts",
   "fantasyClub.rank.refreshHint":
     "Atualize seu time para carregar o ranking geral e as mini-ligas.",

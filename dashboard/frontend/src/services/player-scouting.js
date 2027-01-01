@@ -118,9 +118,10 @@ export const SHOT_FILTERS = {
   left: (s) => s.body === "left",
   right: (s) => s.body === "right",
   head: (s) => s.body === "head",
-  open: (s) => ["regularPlay", "individual", "throwIn"].includes(s.situation),
+  open: (s) => ["regularPlay", "individual"].includes(s.situation),
   counter: (s) => s.situation === "fastBreak",
-  dead: (s) => ["corner", "setPiece", "freeKick"].includes(s.situation),
+  dead: (s) =>
+    ["corner", "setPiece", "freeKick", "throwIn"].includes(s.situation),
   six: (s) => s.zone === "six",
   box: (s) => s.zone === "box",
   out: (s) => s.zone === "out",
@@ -191,13 +192,15 @@ export function finishingRun(shots) {
     if (shot.goal) scored++;
     expected += shot.xg;
     chances = withShot(chances, shot.xg);
+    // Keep an inclusive decile inclusive after repeated floating-point additions.
+    const tolerance = chances.length * Number.EPSILON;
     let sum = 0,
       low = null,
       high = chances.length - 1;
     for (let goals = 0; goals < chances.length; goals++) {
       sum += chances[goals];
-      if (low === null && sum >= 0.1) low = goals;
-      if (sum >= 0.9) {
+      if (low === null && sum >= 0.1 - tolerance) low = goals;
+      if (sum >= 0.9 - tolerance) {
         high = goals;
         break;
       }

@@ -527,5 +527,6 @@
   "agon.quiet": "Nichts Neues",
   "agon.paused": "Pausiert, ohne Plus oder Pro",
   "agon.delete": "Löschen",
-  "agon.failed": "Der Server hat nicht geantwortet."
+  "agon.failed": "Der Server hat nicht geantwortet.",
+  "scout.passesUnknown": "Passkarten erfordern Pro. Es ist unklar, ob für diesen Spieler Pässe erfasst wurden."
 }

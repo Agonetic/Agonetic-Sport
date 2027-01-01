@@ -371,7 +371,7 @@ export default {
   "fantasyClub.ruleset.fpl_standard.title":
     "Punteggio standard (FPL / Pulselive)",
   "fantasyClub.ruleset.fpl_standard.primaryKpi": "Proiezione XI / giornata",
-  "fantasyClub.ruleset.mpg_notes.title": "Punteggio MPG (Voti e gol reali)",
+  "fantasyClub.ruleset.mpg_notes.title": "MPG · Stime di Agonetic",
   "fantasyClub.ruleset.mpg_notes.primaryKpi": "Media voto dell'XI",
   "fantasyClub.ruleset.laliga_stats.title":
     "Punteggio LaLiga Fantasy / Biwenger",
@@ -395,10 +395,10 @@ export default {
   "fantasyClub.criteria.saves3": "3 parate (+1)",
   "fantasyClub.criteria.gradeBonus": "Bonus voto ≥ 6,7 (+0,4 a +2,2)",
   "fantasyClub.criteria.captain2x": "Capitano ×2",
-  "fantasyClub.criteria.mpgGrade": "Voto /10 (soglia 5.0 · gol MPG ≥ 6.5)",
-  "fantasyClub.criteria.mpgRealGoal": "Gol reale = +1 gol MPG",
-  "fantasyClub.criteria.mpgAssist": "Assist (bonus voto)",
-  "fantasyClub.criteria.mpgMinutes": "Titolari (evita Rotaldo 2.5)",
+  "fantasyClub.criteria.mpgGrade": "Voto su 10 (5,5 se manca)",
+  "fantasyClub.criteria.mpgRealGoal": "+ 0,45 × (xG − gol) a partita",
+  "fantasyClub.criteria.mpgAssist": "+ 0,20 × (xA − assist) a partita",
+  "fantasyClub.criteria.mpgMinutes": "Varia solo il voto atteso (3–9,5)",
   "fantasyClub.criteria.shotsOnTarget": "Tiro in porta (+0,5)",
   "fantasyClub.criteria.chances": "Occasione creata (+0,45)",
   "fantasyClub.criteria.recoveries": "Recuperi e duelli",
@@ -424,7 +424,7 @@ export default {
   "fantasyClub.criteria.carFSFC": "FS (+0,5) / FC (-0,3)",
   "fantasyClub.rank.title": "Classifica e mini-leghe",
   "fantasyClub.rank.privateNotice":
-    "{league} protegge le classifiche con accesso privato: Agonetic valuta la tua rosa direttamente secondo il regolamento ufficiale.",
+    "La classifica di {league} richiede l’accesso. Agonetic stima il punteggio della tua squadra.",
   "fantasyClub.rank.lastRound": "Ultima giornata: {pts} pt",
   "fantasyClub.rank.refreshHint":
     "Aggiorna la squadra per caricare classifica generale e mini-leghe.",

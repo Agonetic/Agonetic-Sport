@@ -162,34 +162,24 @@ def displaced_keys(season, matches):
     return held
 
 
-def first_import(loader, season, edition, match, row, provider, lock):
-    """Project a verified raw sheet only into an empty archive season.
-
-    The seal includes the edition, original header, club order, every goal
-    and its source coordinates. IDs from an existing database are not
-    portable. Check any local bindings before the normal loader creates sides.
-    """
+def clear_owners(loader, season, keys, aliases, lock):
+    """Local aliases must be distinct, usable and free from retired or disputed claims."""
     from .archive_club_proof import _REGISTRY
 
-    sheet = _book()[match["key"]]
-    if (season != sheet["season"] or provider != sheet["source"]
-            or sides._digest([edition, match]) != sheet["input_sha256"]):
-        return
     if loader.conn.execute("""
-            SELECT 1 FROM ops.archive_removals WHERE season_id=%s AND kind='match' AND archive_key=%s LIMIT 1""",
-            (season, match["key"])).fetchone():
-        return
-    aliases = {sides._alias(sheet["country"], label): (label, name) for _, label, name, _ in sheet["clubs"]}
+            SELECT 1 FROM ops.archive_removals WHERE season_id=%s AND kind='match'
+            AND archive_key=ANY(%s::text[]) LIMIT 1""", (season, list(keys))).fetchone():
+        return False
     existing = {k: owner for k in aliases if (owner := loader._key("team", k)) is not None}
-    if len(aliases) != 2 or len(set(existing.values())) != len(existing):
-        return
+    if len(set(existing.values())) != len(existing):
+        return False
     # Missing is not synonymous with new. A removed alias can retain a
     # baseline, a correction or a disputed claim without a live binding.
     for _, key, owner, current, correction, _, _, blocked, linked in loader.conn.execute(
             _REGISTRY, (["vega"] * len(aliases), sorted(aliases))):
         if (correction or blocked or linked is not None
                 or owner is not None and (not current or owner != existing.get(key))):
-            return
+            return False
     if existing:
         links = loader.conn.execute(sides._LINKS + (" FOR SHARE OF p,t" if lock else ""),
                                     (sorted(existing.values()),))
@@ -197,7 +187,24 @@ def first_import(loader, season, edition, match, row, provider, lock):
                  if source == "vega" and current and not blocked and existing.get(key) == owner
                  and name in aliases[key]}
         if valid != existing.keys():
-            return
+            return False
+    return True
+
+
+def first_import(loader, season, edition, match, row, provider, lock):
+    """Project a verified raw sheet only into an empty archive season.
+
+    The seal includes the edition, original header, club order, every goal
+    and its source coordinates. IDs from an existing database are not
+    portable. Check any local bindings before the normal loader creates sides.
+    """
+    sheet = _book()[match["key"]]
+    if (season != sheet["season"] or provider != sheet["source"]
+            or sides._digest([edition, match]) != sheet["input_sha256"]):
+        return
+    aliases = {sides._alias(sheet["country"], label): (label, name) for _, label, name, _ in sheet["clubs"]}
+    if len(aliases) != 2 or not clear_owners(loader, season, [match["key"]], aliases, lock):
+        return
     goals = [match["goals"][i] | dict(score=score, scoreDisagreement=False) for i, score in _retained(sheet)]
     return match | dict(goals=goals, score=sheet["final"].copy()), row | _result(sheet)
 

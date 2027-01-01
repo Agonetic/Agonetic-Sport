@@ -146,15 +146,27 @@ export async function loadCrestColours(
   const target = crestTarget(resolved);
   if (!target) return [];
 
-  // Reuse a score mark already requested by the document. On any failure
-  // keep the usual direct, CORS retry and same-origin recovery path.
-  const onPage = documentImpl?.querySelector?.(`img[src="${target.fallback}"]`);
-  if (onPage) {
-    const sampled = await loadImageColours(target.fallback, {
-      crossOrigin: "anonymous",
-      ImageImpl,
-      documentImpl,
-    });
+  // If the score has already painted, read its own decoded pixels. A
+  // second Image's load event can otherwise block on a busy drawing surface.
+  const marks = documentImpl?.querySelectorAll?.(
+    `img[src="${target.fallback}"]`,
+  );
+  if (marks?.length) {
+    const ready = Array.from(marks).find(
+      (img) => img.complete && img.naturalWidth && img.currentSrc === img.src,
+    );
+    const sampled = ready
+      ? extractCanvasColours(
+          ready,
+          ready.naturalWidth,
+          ready.naturalHeight,
+          documentImpl,
+        )
+      : await loadImageColours(target.fallback, {
+          crossOrigin: "anonymous",
+          ImageImpl,
+          documentImpl,
+        });
     if (sampled.ok) return sampled.colours;
   }
 

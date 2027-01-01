@@ -113,3 +113,43 @@ for (const width of [390, 1350]) {
     }
   });
 }
+
+test("ready score marks supply their own pixels without constructing another image", async (t) => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  t.after(() => page.close());
+  await page.addInitScript(() => {
+    window.samples = [];
+    const canvas = OffscreenCanvasRenderingContext2D.prototype;
+    const draw = canvas.drawImage;
+    canvas.drawImage = function (source, ...args) {
+      if (
+        source instanceof HTMLImageElement &&
+        source.src.includes("/api/crest/")
+      )
+        window.samples.push({ url: source.src, attached: source.isConnected });
+      return draw.call(this, source, ...args);
+    };
+  });
+  const scripts = Promise.withResolvers();
+  await page.route("**/_next/static/chunks/*.js*", async (route) => {
+    await scripts.promise;
+    await route.continue();
+  });
+  await page.goto(home, { waitUntil: "commit" });
+  const marks = page.locator(".home-motw .score-marks img");
+  await marks.nth(1).waitFor({ state: "attached" });
+  const urls = await marks.evaluateAll(async (images) => {
+    await Promise.all(images.map((i) => i.decode()));
+    return images.map((i) => i.currentSrc);
+  });
+  scripts.resolve();
+  await page.waitForFunction(() =>
+    document.querySelector(".home-motw")?.style.getPropertyValue("--home"),
+  );
+  const samples = await page.evaluate(() => window.samples);
+  for (const url of urls)
+    assert.ok(
+      samples.some((s) => s.url === url && s.attached),
+      "sample the visible mark",
+    );
+});

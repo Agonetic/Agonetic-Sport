@@ -1,3 +1,4 @@
+import { seasonTotal } from "./duel-coverage.js";
 import { median } from "./scouting.js";
 
 export const MIN_GAME_MINUTES = 60;
@@ -134,16 +135,6 @@ export function impactComparison(data, key, context, medians) {
   return { sides, effects: effectsOf(sides, key) };
 }
 
-function total(profile, key) {
-  const stat = profile.stats?.[key];
-  return profile.matches > 0 &&
-    profile.minutes > 0 &&
-    stat?.count === profile.matches &&
-    stat.minutes === profile.minutes
-    ? stat.sum
-    : null;
-}
-
 export function impactPeers(players, cohorts, key, sameScope = false) {
   const [first, second] = metrics[key];
   const groups = players.map(
@@ -153,8 +144,8 @@ export function impactPeers(players, cohorts, key, sameScope = false) {
   // cloud only for identical underlying populations and a joint sample.
   const medians = groups.map((group, i) => {
     const rates = group.flatMap((profile) => {
-      const output = total(profile, first);
-      const other = key === "threat" ? total(profile, second) : 0;
+      const output = seasonTotal(profile, first);
+      const other = key === "threat" ? seasonTotal(profile, second) : 0;
       return valid(output) && valid(other)
         ? [((output + other) * 90) / profile.minutes]
         : [];
@@ -176,7 +167,11 @@ export function impactPeers(players, cohorts, key, sameScope = false) {
     samePopulation();
   const peers = comparable
     ? groups[0].flatMap((p) => {
-        const values = components(key, total(p, first), total(p, second));
+        const values = components(
+          key,
+          seasonTotal(p, first),
+          seasonTotal(p, second),
+        );
         if (!values) return [];
         const {
           axes: [x, y],

@@ -1,8 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { frontendSources } from "./support/frontend-sources.mjs";
 
 import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
 import { POOL_METRICS } from "../dashboard/shared/europe-pool.js";
@@ -22,8 +20,6 @@ import {
 } from "../dashboard/frontend/src/services/wiki-search.js";
 
 import { React, compile, renderToStaticMarkup } from "./support/render-component.mjs";
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 test("WIKI-1: catalog has unique IDs, valid categories, valid related links, and complete FR/EN content", () => {
   assert.ok(WIKI_ENTRIES.length >= 50, `Expected comprehensive catalog, got ${WIKI_ENTRIES.length}`);
@@ -136,21 +132,9 @@ test("WIKI-4: all 8 locales have complete chrome, categories, metadata, and stri
   }
 
   // Server-only modules must never be imported by "use client" files.
-  const walk = (dir) =>
-    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) return walk(full);
-      return /\.(js|jsx|mjs)$/.test(entry.name) ? [full] : [];
-    });
   const badImports = [];
-  for (const file of [
-    ...walk(path.join(ROOT, "dashboard/frontend/src")),
-    ...walk(path.join(ROOT, "dashboard/frontend/app")),
-  ]) {
-    const src = readFileSync(file, "utf8");
-    if (/^["']use client["']/.test(src.trimStart()) && /(?:wiki-server|wiki-entries)/.test(src)) {
-      badImports.push(path.relative(ROOT, file));
-    }
+  for (const { rel, src, client } of frontendSources()) {
+    if (client && /(?:wiki-server|wiki-entries)/.test(src)) badImports.push(rel);
   }
   assert.deepEqual(badImports, [], `Client files must not import wiki-server/wiki-entries: ${badImports}`);
 });

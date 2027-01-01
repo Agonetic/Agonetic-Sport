@@ -42,6 +42,21 @@ try {
         .isVisible(),
       "the existing team statistics heading stays above the card totals",
     );
+    const clubs = page.locator(".stats-board-head .stats-team strong");
+    assert.equal(await clubs.count(), 2);
+    assert.deepEqual(
+      await clubs.evaluateAll((names) =>
+        names
+          .filter(
+            (n) =>
+              n.scrollWidth > n.clientWidth + 1 ||
+              n.scrollHeight > n.clientHeight + 1,
+          )
+          .map((n) => n.textContent),
+      ),
+      [],
+      "each card total is headed by its full club name",
+    );
     return page.locator(".stats-section").allInnerTexts();
   };
 
@@ -78,7 +93,7 @@ try {
   assert.match(await xi.innerText(), /Sam Mason-Smith/);
   assert.equal(await xi.locator("a, button, [data-lineup-pitch]").count(), 0);
 
-  const honved = await open("m_v0817635", 1280);
+  const honved = await open("m_v0817635", 320);
   assert.match(honved, /Lukács Bőle/);
   assert.doesNotMatch(honved, /′/);
   await tab("Compositions");

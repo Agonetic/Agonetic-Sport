@@ -121,9 +121,14 @@ _ALONE = """m.source = 'opta' AND NOT EXISTS (
 # The 90-minute score alone does not establish who supplied the shoot-out (PN-192).
 _TO_READ = f"""SELECT m.id, m.home_score, m.away_score, m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et,
      m.home_penalty_score, m.away_penalty_score,
-     m.computed_shootout = ARRAY[m.home_penalty_score, m.away_penalty_score] AS still_computed
+     m.computed_shootout = ARRAY[m.home_penalty_score, m.away_penalty_score] AS still_computed, raw.extra
    FROM core.matches m
    JOIN ops.family_provenance p ON p.match_id = m.id AND p.family = 'events' AND p.provider = 'opta'
+   LEFT JOIN LATERAL (
+     SELECT true AS extra FROM core.match_actions a
+     WHERE m.home_score = m.away_score AND a.season_id = %(sid)s AND a.match_id = m.id AND a.period_code IN (3, 4)
+     LIMIT 1
+   ) raw ON true
    WHERE m.id = ANY(%(mids)s) AND m.season_id = %(sid)s AND m.status = 'finished' AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
      AND NOT EXISTS (SELECT 1 FROM ops.family_provenance s WHERE s.match_id = m.id AND s.family = 'summary' AND s.provider <> 'opta')
      AND NOT EXISTS (SELECT 1 FROM core.archive_match_attestations a WHERE a.match_id = m.id)
@@ -131,7 +136,7 @@ _TO_READ = f"""SELECT m.id, m.home_score, m.away_score, m.home_score_90, m.away_
            (SELECT count(*) FROM core.match_events e WHERE e.season_id = %(sid)s AND e.match_id = m.id AND e.event_type = 'goal'
               AND e.period IS DISTINCT FROM 'penalties') > m.home_score + m.away_score
            OR (num_nulls(m.home_penalty_score, m.away_penalty_score) = 2 AND {_ALONE} AND (
-             EXISTS (SELECT 1 FROM core.shots s WHERE s.season_id = %(sid)s AND s.match_id = m.id
+             raw.extra OR EXISTS (SELECT 1 FROM core.shots s WHERE s.season_id = %(sid)s AND s.match_id = m.id
                        AND (s.period = 'penalties' OR (m.home_score = m.away_score AND (s.period = 'extra_time' OR s.minute >= {LATE_PLAY}))))
              OR (m.home_score = m.away_score AND EXISTS (
                SELECT 1 FROM core.match_events e WHERE e.season_id = %(sid)s AND e.match_id = m.id AND (e.period = 'extra_time' OR e.minute >= {LATE_PLAY})))))
@@ -173,7 +178,8 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
     for sid, mids in _by_season(pairs).items():
         read = conn.execute(_TO_READ, {"sid": sid, "mids": mids}).fetchall()
         stored = {mid: (tuple(row[:2]), tuple(row[2:4]), tuple(row[4:6]), tuple(row[6:8])) for mid, *row in read}
-        supplied = {mid for mid, *_, same in read if not same and stored[mid][3] != (None, None)}
+        supplied = {mid for mid, *_, same, _ in read if not same and stored[mid][3] != (None, None)}
+        raw_extra = {mid for mid, *_, played in read if played}
         if not stored:
             continue
         ids = list(stored)
@@ -187,13 +193,14 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
                         None if mid in bare and e.period != "penalties" else e.period, own=bool(e.own)) for e in events[mid]]
             kicks = shoot_outs[mid]
             minutes = [row.minute for row in rows if row.period != "penalties" and (row.player, row.minute) not in kicks.kicks]
-            went = any(row.period == "extra_time" for row in rows) or went_to_extra_time(
+            event_extra = any(row.period == "extra_time" for row in rows)
+            went = event_extra or went_to_extra_time(
                 [*([] if kicks.held else [last.get(mid)]), *minutes], facts[mid])
             score = after_extra_time(rows, facts[mid], evidence[mid], kicks, went)
             regular, none, before = tuple(facts[mid].at_90), (None, None), stored[mid]
             if score is None and goalless_extra_time(
                     rows, facts[mid], evidence[mid], kicks, max((m for m in (last.get(mid), *minutes) if m is not None), default=0),
-                    any(row.period == "extra_time" for row in rows)):
+                    event_extra or mid in raw_extra):
                 score = regular
             home, away = facts[mid].home, facts[mid].away
             if score and (evidence[mid].side_total(home, away) > score[0] or evidence[mid].side_total(away, home) > score[1]):
@@ -222,6 +229,8 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
             found["goalless"] += score != none and score == regular and stored[mid][2] != regular
             found["shoot_outs"] += new[3] not in (none, stored[mid][3])
         found["matches"] += len(changed)
+        if dry_run and changed_out is not None:
+            changed_out.update((sid, mid) for mid in changed)
         if not changed or dry_run:
             continue
         conn.execute(

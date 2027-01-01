@@ -681,7 +681,8 @@ class KeptHalves:
 
     def event(self, mid, kind, minute, second, player) -> str | None:
         """The half of one event rewritten among the stored ones; `seat_events` then settles the goals."""
-        return (self._stored(mid, kind, minute, player) or self._stored(mid, kind, minute)
+        # A partial rewrite can leave another player's event at this minute in place.
+        return (self._stored(mid, kind, minute, player)
                 or clock_half(Row(kind, minute, second), self._extra(mid, [Row(kind, minute)])))
 
     def events(self, mid, rows: list[Row]) -> list[tuple] | None:
@@ -1047,12 +1048,14 @@ def order_halves(clocks: list[tuple]) -> dict:
 
 def settle_shots_by_order(conn, path: Path) -> dict[str, int]:
     """Give the shots of unknown half the one that the order of the whole `opta_shot_events.parquet` proves (PN-182)."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
     import pyarrow.dataset as ds
 
-    from .ingest import _bump_matches_tx, _opta_match_map_with_status, _opta_player_map, _opta_team_map
+    from .ingest import _bump_matches_tx, _opta_effective_match_map, _opta_player_map, _opta_team_map
     from .reconcile import _run_tx_with_retry
 
-    match_map, retired = _opta_match_map_with_status(conn)
+    match_map = _opta_effective_match_map(conn)
     clocks = defaultdict(list)
     data = ds.dataset(path, format="parquet")
     clock_columns = ["match_id", "event_id", "minute", "second"]
@@ -1060,7 +1063,8 @@ def settle_shots_by_order(conn, path: Path) -> dict[str, int]:
                                  filter=(ds.field("minute") >= 45) & (ds.field("minute") <= 57)):
         values = batch.to_pydict()
         for match, event, minute, second in zip(*(values[c] if c in values else [None] * batch.num_rows for c in clock_columns)):
-            if match in match_map and match not in retired:
+            match = safe_str(match)
+            if match in match_map:
                 clocks[match].append((safe_bigint(event, strict_exact=True), safe_smallint(minute), safe_smallint(second)))
     total: Counter = Counter(matches=0, shots=0)
     # Most matches already have periods. Only inspect the full file for a still-missing
@@ -1083,11 +1087,13 @@ def settle_shots_by_order(conn, path: Path) -> dict[str, int]:
         return dict(total)
     columns = [*clock_columns, "team_id", "player_id", "type_id", "is_goal"]
     attempts = {}
-    for batch in data.to_batches(columns=[c for c in columns if c in data.schema.names], filter=ds.field("match_id").isin(list(pending))):
+    match_key = pc.utf8_trim_whitespace(ds.field("match_id").cast(pa.string()))
+    for batch in data.to_batches(columns=[c for c in columns if c in data.schema.names], filter=match_key.isin(list(pending))):
         values = batch.to_pydict()
         for match, event, minute, second, team, player, kind, goal in zip(*(values[c] if c in values else [None] * batch.num_rows for c in columns)):
+            match = safe_str(match)
             key = safe_bigint(event, strict_exact=True)
-            if key in pending[match]:
+            if key in pending.get(match, ()):
                 attempts[match, key] = (None if (match, key) in attempts
                                         else (safe_smallint(minute), safe_smallint(second), team, player, shot_outcome(goal, safe_smallint(kind))))
     teams, players = _opta_team_map(conn), _opta_player_map(conn)
@@ -1218,7 +1224,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
                     period = reviewed_goal_period(reviewed[mid], key, shot, raw, anchored=_review)
             taken.append(shot._replace(period=period))
         rows = _with_report(rows, reports.get(mid), facts[mid])
-        extra = raw.extra
+        # An action file may cover only the opening minutes.
+        extra = True if facts[mid].extra else raw.extra
         if extra is None and any(r.period == "extra_time" for r in rows):
             extra = True
         if extra is None:
@@ -1281,7 +1288,19 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
                    FROM unnest(%s::integer[], %s::smallint[], %s::text[], %s::text[]) AS n(mid, shot_no, period, name)
                    WHERE s.season_id = %s AND s.match_id = n.mid AND s.shot_no = n.shot_no""",
                 (*map(list, zip(*shot_writes)), sid))
-    return set(event_writes) | {w[0] for w in shot_writes}, calculate | kicks, kicks, players
+    changed = set(event_writes) | {w[0] for w in shot_writes}
+    if not reviewed_only:
+        # The action file arrives after events and shots. Even a pass can prove
+        # that a level match went to extra time without another goal (PN-194).
+        from .extra_time import settle_extra_time
+
+        tied = [(sid, mid) for mid, f in facts.items() if f.final[0] is not None and f.final[0] == f.final[1]
+                and not f.extra and not f.shoot_out and mid not in own_reviews and mid not in confirmed and mid not in kicks]
+        scores = set()
+        settle_extra_time(conn, tied, dry_run=dry_run, changed_out=scores)
+        changed.update(mid for _, mid in scores)
+        calculate.update(mid for _, mid in scores)
+    return changed, calculate | kicks, kicks, players
 
 
 def recheck_replayed_goals(conn, sid, mid):
@@ -1359,6 +1378,8 @@ def _changes_at_the_break(path: Path, match_map: dict, player_map: dict, team_ma
     """The half-time substitutions of `pairs`: the database holds no second, which is what tells them (PN-134)."""
     import pyarrow.dataset as ds
 
+    from .ingest import _map_event_type
+
     found, seconds = defaultdict(list), defaultdict(bool)
     columns = ["match_id", "event_type", "minute", "second", "team_id", "player_off_id"]
     for batch in ds.dataset(path, format="parquet").to_batches(columns=columns):
@@ -1368,7 +1389,7 @@ def _changes_at_the_break(path: Path, match_map: dict, player_map: dict, team_ma
                 continue
             pair, second = (target[1], target[0]), safe_smallint(second) or 0
             seconds[pair] |= second != 0
-            if "sub" in (kind or "") and second == 0 and minute in (45, 46):
+            if second == 0 and minute in (45, 46) and _map_event_type(safe_str(kind))[0] == "substitution":
                 found[pair].append((int(minute), team_map.get(safe_str(team)), player_map.get(safe_str(player))))
     out: dict[tuple[int, int], RawHalves] = {}
     for pair, changes in found.items():
@@ -1389,7 +1410,7 @@ def repair_opta_halves(conn, paths: list[Path] | None = None, *, events_path: Pa
     from tempfile import TemporaryDirectory
 
     from .catalog import classify_asset, discover_github_assets
-    from .ingest import _opta_match_map_with_status, _opta_player_map, _opta_team_map
+    from .ingest import _opta_effective_match_map, _opta_player_map, _opta_team_map
     from .missing_shot_periods import _pending
     from .sync import _materialize_ephemeral
 
@@ -1401,8 +1422,7 @@ def repair_opta_halves(conn, paths: list[Path] | None = None, *, events_path: Pa
     try:
         if _pending(conn, periods_only=True):
             return {"status": "pending_calculations", "dry_run": dry_run}
-        match_map, retired = _opta_match_map_with_status(conn)
-        match_map = {key: pair for key, pair in match_map.items() if key not in retired}
+        match_map = _opta_effective_match_map(conn)
         teams, players = _opta_team_map(conn), _opta_player_map(conn)
         total: Counter = Counter()
         read: set[tuple[int, int]] = set()
@@ -1433,7 +1453,12 @@ def repair_opta_halves(conn, paths: list[Path] | None = None, *, events_path: Pa
             lost = _by_season(pair for pair in rest if pair[1] not in bare)
             for sid, mids in lost.items():
                 for start in range(0, len(mids), 100):
-                    settle(_stored_actions(conn, sid, mids[start:start + 100]))
+                    chunk = mids[start:start + 100]
+                    raw = _stored_actions(conn, sid, chunk)
+                    for mid in chunk:
+                        if (sid, mid) not in raw:
+                            raw[sid, mid] = RawHalves(whole=False)
+                    settle(raw)
             pairs = {pair for pair in rest if pair[1] in bare}
             changes = _changes_at_the_break(Path(events_path), match_map, players, teams, pairs) if events_path and pairs else {}
             settle({pair: changes.get(pair) or RawHalves(whole=False) for pair in pairs})

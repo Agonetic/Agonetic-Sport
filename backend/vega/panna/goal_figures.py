@@ -65,7 +65,8 @@ def _read(path: Path, match_map: dict, teams: dict, players: dict) -> tuple[list
     names = [name for name in ("match_id", "player_id", "team_id", "goals", "ownGoals") if name in data.schema.names]
     rows, matches = [], set()
     for batch in data.to_batches(columns=names):
-        matches.update(match_map[key] for key in pc.unique(batch.column("match_id")).to_pylist() if key in match_map)
+        matches.update(pair for raw in pc.unique(batch.column("match_id")).to_pylist()
+                       if (pair := match_map.get(safe_str(raw))))
         scored = None
         for name in ("goals", "ownGoals"):
             if name in names:

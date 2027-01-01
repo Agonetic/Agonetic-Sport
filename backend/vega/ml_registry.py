@@ -544,13 +544,24 @@ def _register_input_snapshot(conn, spec: InputSnapshotSpec) -> dict[str, Any]:
             csha,
         )
 
-    existing = conn.execute(
-        """SELECT as_of, observation_cutoff, identity_map_sha256, source_manifest_sha256, source_manifest_uri
-           FROM ml_shadow.input_snapshots
-           WHERE snapshot_id = %s""",
-        (sid,),
+    inserted = conn.execute(
+        """INSERT INTO ml_shadow.input_snapshots (
+             snapshot_id, as_of, observation_cutoff, identity_map_sha256,
+             source_manifest_sha256, source_manifest_uri
+           ) VALUES (%s, %s, %s, %s, %s, %s)
+           ON CONFLICT (snapshot_id) DO NOTHING RETURNING snapshot_id""",
+        (sid, as_of, cutoff, id_sha, manifest_sha, manifest_uri),
     ).fetchone()
-    if existing is not None:
+    if inserted is None:
+        # Read the winning transaction in a new statement, including its sources.
+        existing = conn.execute(
+            """SELECT as_of, observation_cutoff, identity_map_sha256, source_manifest_sha256, source_manifest_uri
+               FROM ml_shadow.input_snapshots
+               WHERE snapshot_id = %s""",
+            (sid,),
+        ).fetchone()
+        if existing is None:
+            raise ReleaseConflictError(f"Missing immutable input_snapshot for snapshot_id={sid}")
         stored_hdr = (
             existing[0].astimezone(timezone.utc),
             existing[1].astimezone(timezone.utc),
@@ -582,13 +593,6 @@ def _register_input_snapshot(conn, spec: InputSnapshotSpec) -> dict[str, Any]:
             raise ReleaseConflictError(f"Conflicting snapshot_sources for snapshot_id={sid}")
         return {"status": "already_registered", "snapshot_id": sid}
 
-    conn.execute(
-        """INSERT INTO ml_shadow.input_snapshots (
-             snapshot_id, as_of, observation_cutoff, identity_map_sha256,
-             source_manifest_sha256, source_manifest_uri
-           ) VALUES (%s, %s, %s, %s, %s, %s)""",
-        (sid, as_of, cutoff, id_sha, manifest_sha, manifest_uri),
-    )
     for kind, vals in norm_sources.items():
         conn.execute(
             """INSERT INTO ml_shadow.snapshot_sources (

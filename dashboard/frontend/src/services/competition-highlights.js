@@ -1,4 +1,4 @@
-import { isFinished } from "./fixture-result.js";
+import { isFinished } from "./fixtures.js";
 import {
   orderCompetitionMatches,
   upcomingCompetitionMatches,

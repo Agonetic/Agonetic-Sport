@@ -1,4 +1,4 @@
-import { fixtureSides, isFinished } from "./fixture-result.js";
+import { fixtureSides, isFinished } from "./fixtures.js";
 
 function normalizedMatch(match) {
   if (match.home && match.away) return match;

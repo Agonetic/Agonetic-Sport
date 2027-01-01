@@ -1,4 +1,4 @@
-import { isFinished } from "./fixture-result.js";
+import { isFinished } from "./fixtures.js";
 import { clubMatchHistory } from "./club-matches.js";
 
 /** Use the scoped player rows and the team's recorded calendar. */

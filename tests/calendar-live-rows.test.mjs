@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { defaultI18nContext, React } from "./support/render-component.mjs";
+import { rowDraws } from "./support/row-draws.mjs";
 import { mount, tree } from "./support/render-tree.mjs";
 
 const h = React.createElement;
@@ -32,18 +33,9 @@ const live = (match, revision, home = 0) => ({
 /** The calendar over `matches`. `change({...})` hands it new live scores, favourites, squads, language or data, and
  * returns the matches whose row was drawn again. */
 async function calendar(t, matches, { partialWeek } = {}) {
-  t.mock.timers.enable({
-    apis: ["Date", "setTimeout", "setInterval"],
-    now: Date.parse(NOW),
-  });
-  // As on the site, each of them wakes its own readers only.
-  const contexts = Object.fromEntries(
-    ["i18n", "football", "favourites", "squads", "scores"].map((name) => [name, React.createContext(null)]),
-  );
-  const read = (name) => () => React.useContext(contexts[name]);
+  const { read, note, watch } = rowDraws(t, Date.parse(NOW), ["i18n", "football", "favourites", "squads", "scores"]);
   const links = new Map(),
     asked = {};
-  let drawn = [];
   let week = { matches, complete: true };
   const load = tree({
     "next/link": byDefault((props) => {
@@ -83,7 +75,7 @@ async function calendar(t, matches, { partialWeek } = {}) {
     },
     "components/FantasyBadge.jsx": {
       FixtureFantasyBadges: ({ badges, liveData }) => (
-        drawn.push([badges.home.slice(2), liveData?.score?.home]), null
+        note(badges.home.slice(2), liveData?.score?.home), null
       ),
     },
   });
@@ -92,7 +84,7 @@ async function calendar(t, matches, { partialWeek } = {}) {
     badgesForFixture: (home) => ({ home }),
     playerIds: new Set(),
   });
-  let state = {
+  const initial = {
     i18n: defaultI18nContext,
     football: {
       manifest: { seasons: [{ id: "2026/2027" }] },
@@ -110,39 +102,25 @@ async function calendar(t, matches, { partialWeek } = {}) {
   const events = new EventTarget();
   document.addEventListener = events.addEventListener.bind(events);
   document.removeEventListener = events.removeEventListener.bind(events);
-  // One element for the whole visit: the page draws again for what it reads, not because the test does.
-  const shown = h(CalendarPage);
-  const change = async (next) => {
-    drawn = [];
-    state = { ...state, ...next };
-    await page.render(
-      Object.entries(state).reduce((inner, [name, value]) => h(contexts[name].Provider, { value }, inner), shown),
-    );
-    return drawn;
-  };
+  const { change, act, state, tick } = watch(page, h(CalendarPage), initial);
   await change({});
   return {
     asked,
     change,
     replaceWeek: (matches) => {
       week = { matches, complete: true };
-      return change({ football: { ...state.football } });
+      return change({ football: { ...state().football } });
     },
     squads,
-    state: () => state,
-    tick: async (ms) => ((drawn = []), await page.act(() => t.mock.timers.tick(ms)), drawn),
-    visibility: async (state) => {
-      drawn = [];
-      document.visibilityState = state;
-      await page.act(() => events.dispatchEvent(new Event("visibilitychange")));
-      return drawn;
+    state,
+    tick,
+    visibility: (value) => {
+      document.visibilityState = value;
+      return act(() => events.dispatchEvent(new Event("visibilitychange")));
     },
     click: async (id) => {
-      drawn = [];
       asked.open = null;
-      await page.act(() =>
-        links.get(id).onClick({ button: 0, preventDefault() {} }),
-      );
+      const drawn = await act(() => links.get(id).onClick({ button: 0, preventDefault() {} }));
       return drawn.map(([match]) => match).sort();
     },
   };

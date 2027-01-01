@@ -57,41 +57,7 @@ export function tree(stubs = {}, { from, fallback } = {}) {
 
 /** Draws on a real React root, for effects and clicks: a document that takes what React writes and keeps nothing. */
 export async function mount(t) {
-  const deaf = { addEventListener() {}, removeEventListener() {} };
-  const document = { ...deaf, nodeType: 9, activeElement: null };
-  const element = (name) => ({
-    ...deaf,
-    nodeType: 1,
-    nodeName: name.toUpperCase(),
-    tagName: name.toUpperCase(),
-    ownerDocument: document,
-    namespaceURI: "http://www.w3.org/1999/xhtml",
-    style: {},
-    setAttribute() {},
-    removeAttribute() {},
-    appendChild() {},
-    insertBefore() {},
-    removeChild() {},
-    getRootNode: () => document,
-    querySelector: () => null,
-  });
-  document.createElement = element;
-  document.createElementNS = (_, name) => element(name);
-  document.createTextNode = () => ({ ...element("#text"), nodeType: 3 });
-  document.documentElement = element("html");
-  document.body = element("body");
-  const window = {
-    ...deaf,
-    document,
-    HTMLIFrameElement: class {},
-    HTMLElement: class {},
-    location: new URL("https://site.test/"),
-    setTimeout: (...args) => setTimeout(...args),
-    clearTimeout: (...args) => clearTimeout(...args),
-    setInterval: (...args) => setInterval(...args),
-    clearInterval: (...args) => clearInterval(...args),
-  };
-  document.defaultView = window;
+  const { window, document, element } = renderHost();
   const before = ["window", "document", "IS_REACT_ACT_ENVIRONMENT"].map(
     (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)],
   );
@@ -110,4 +76,46 @@ export async function mount(t) {
         : delete globalThis[name];
   });
   return { act, render: (drawing) => act(() => page.render(drawing)) };
+}
+
+/** The tab tests exercise a browser without selectors, namespaced elements or window timers. */
+export function renderHost({ minimal = false } = {}) {
+  const deaf = { addEventListener() {}, removeEventListener() {} };
+  const document = { ...deaf, nodeType: 9, activeElement: null };
+  const element = (name) => ({
+    ...deaf,
+    nodeType: 1,
+    nodeName: name.toUpperCase(),
+    tagName: name.toUpperCase(),
+    ownerDocument: document,
+    namespaceURI: "http://www.w3.org/1999/xhtml",
+    style: {},
+    setAttribute() {},
+    removeAttribute() {},
+    appendChild() {},
+    insertBefore() {},
+    removeChild() {},
+    getRootNode: () => document,
+    ...(!minimal && { querySelector: () => null }),
+  });
+  document.createElement = element;
+  if (!minimal) document.createElementNS = (_, name) => element(name);
+  document.createTextNode = () => ({ ...element("#text"), nodeType: 3 });
+  document.documentElement = element("html");
+  document.body = element("body");
+  const window = {
+    ...deaf,
+    document,
+    HTMLIFrameElement: class {},
+    HTMLElement: class {},
+    location: new URL("https://site.test/"),
+  };
+  if (!minimal) Object.assign(window, {
+    setTimeout: (...args) => setTimeout(...args),
+    clearTimeout: (...args) => clearTimeout(...args),
+    setInterval: (...args) => setInterval(...args),
+    clearInterval: (...args) => clearInterval(...args),
+  });
+  document.defaultView = window;
+  return { window, document, element };
 }

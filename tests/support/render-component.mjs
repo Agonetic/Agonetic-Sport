@@ -84,6 +84,16 @@ export function resolveI18nStub(name) {
 
 const children = ({ children }) => children ?? null,
   nothing = () => null;
+/** Only for tests isolating tab transitions. Unnamed modules are inert, except for translations. */
+export { nothing };
+export const stub = (own = {}) =>
+  new Proxy({ __esModule: true, default: nothing, ...own }, { get: (all, key) => all[key] ?? nothing });
+export const others = (named) =>
+  new Proxy({ react: React, ...named }, {
+    has: (all, name) => name in all || !/\/i18n\//.test(name),
+    get: (all, name) => all[name] ?? stub(),
+  });
+
 /** The plans with the paywall off: every block open, no lock drawn (hooks/useAccess.js, components/PlanGate.jsx). */
 export function resolvePlanStub(name) {
   if (/(^|\/)useAccess\.js$/.test(name))

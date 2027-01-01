@@ -40,6 +40,7 @@ test("the player filter describes the selected basis for counts and keeps ratios
 });
 
 const reads = [];
+let sortKeys;
 let near = false,
   answer = { loading: false };
 const { default: PlayerDirectory } = await compile(
@@ -50,6 +51,7 @@ const { default: PlayerDirectory } = await compile(
       default: ({ children }) => React.createElement("a", null, children),
     },
     "next/navigation": { useSearchParams: () => new URLSearchParams() },
+    "../hooks/useEntryState.js": { keptState: () => null },
     "../services/public-half.js": await import("../dashboard/frontend/src/services/public-half.js"),
     "../hooks/FootballContext.jsx": {
       useFootball: () => ({
@@ -107,10 +109,13 @@ const { default: PlayerDirectory } = await compile(
     "./HomeCommon.jsx": { clubLabel: String },
     "./ToolLink.jsx": { ToolLink: Nothing },
     "./Icon.jsx": { __esModule: true, default: Nothing },
-    "./SelectPill.jsx": { __esModule: true, default: Nothing },
+    "./SelectPill.jsx": { __esModule: true, default: ({ controlId, options }) => {
+      if (controlId === "pd-sort") sortKeys = options.map(({ value }) => value);
+      return null;
+    } },
     "../services/player-form.js": { FORM_FILTERS: [], formFilter: () => "all" },
     "lucide-react": { Ellipsis: Nothing },
-    "./SettingsPicker.jsx": { __esModule: true, default: Nothing },
+    "./SettingsPicker.jsx": { __esModule: true, default: ({ children }) => children() },
     "../services/compact-reads.js": {
       compactGeneration: () => "7",
       playerReadParams: (f, params) => params,
@@ -150,6 +155,12 @@ const render = (subject = profile) => {
   );
   return { html, asked: reads.some((read) => read.enabled) };
 };
+
+test("the player report keeps its sort menu order and blank measurements", () => {
+  const { html } = render();
+  assert.deepEqual(sortKeys, ["goals", "xg", "assists", "xa", "grade", "score", "finishingDelta"]);
+  assert.match(html, /<td[^>]*>—<\/td>/);
+});
 
 test("far from the screen, the report keeps its place and reads nothing", () => {
   near = false;

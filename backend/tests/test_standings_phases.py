@@ -188,11 +188,15 @@ class VeikkausliigaPhases(unittest.TestCase):
             with self.db.transaction():
                 self.db.execute("DELETE FROM agg.standings WHERE competition_season_id = %s", (EDITION,))
 
-    def _with(self, sql, args=()):
-        """Run `sql` over the stored rows, read the route, then put the production rows back."""
+    def _ranked(self, assignment, *, by_points=True):
+        """Apply one ranking to the stored rows for the route, then restore the captured standings."""
+        order = "points DESC, team_id" if by_points else "team_id"
         try:
             with self.db.transaction():
-                self.db.execute(sql, args)
+                self.db.execute(f"""UPDATE core.standings_official o SET {assignment} FROM (
+                                      SELECT team_id, row_number() OVER (ORDER BY {order}) AS n FROM core.standings_official
+                                      WHERE competition_season_id = %s) r WHERE o.competition_season_id = %s AND o.team_id = r.team_id""",
+                                (EDITION, EDITION))
             return http([f"/api/standings?competition={KEY}"])[0], [r[0] for r in self.db.execute(
                 "SELECT competition_season_id FROM api.standings_rank_conflicts()")]
         finally:
@@ -202,62 +206,43 @@ class VeikkausliigaPhases(unittest.TestCase):
                                        WHERE competition_season_id = %s AND team_id = %s""", (r["position"], r["points"], EDITION, BY_KEY[r["id"]]))
 
     def test_43d_the_same_rows_ranked_1_to_12_are_served(self):
-        served, withheld = self._with("""UPDATE core.standings_official o SET position = r.n FROM (
-                                           SELECT team_id, row_number() OVER (ORDER BY points DESC, team_id) AS n FROM core.standings_official
-                                           WHERE competition_season_id = %s) r WHERE o.competition_season_id = %s AND o.team_id = r.team_id""",
-                                      (EDITION, EDITION))
+        served, withheld = self._ranked("position = r.n")
         self.assertEqual(withheld, [])
         self.assertEqual((served["status"], served["body"]["source"], served["body"]["fetchedAt"]), (200, "SportScore", SERVED["fetchedAt"]))
 
     def test_43e_equal_points_sharing_a_rank_and_groups_ranked_from_one_are_served(self):
         # Every club 30 points; ranks 1, 1, 3, 3, ... (equal points share a rank).
-        served, withheld = self._with("""UPDATE core.standings_official o SET points = 30, position = 2 * ((r.n - 1) / 2) + 1 FROM (
-                                           SELECT team_id, row_number() OVER (ORDER BY team_id) AS n FROM core.standings_official
-                                           WHERE competition_season_id = %s) r WHERE o.competition_season_id = %s AND o.team_id = r.team_id""",
-                                      (EDITION, EDITION))
+        served, withheld = self._ranked("points = 30, position = 2 * ((r.n - 1) / 2) + 1", by_points=False)
         self.assertEqual((withheld, served["status"], served["body"]["source"]), ([], 200, "SportScore"))
         # Two groups of six, each ranked 1-6.
-        served, withheld = self._with("""UPDATE core.standings_official o SET group_name = CASE WHEN r.n <= 6 THEN 'A' ELSE 'B' END,
-                                           position = (r.n - 1) %% 6 + 1, points = 40 - r.n FROM (
-                                           SELECT team_id, row_number() OVER (ORDER BY team_id) AS n FROM core.standings_official
-                                           WHERE competition_season_id = %s) r WHERE o.competition_season_id = %s AND o.team_id = r.team_id""",
-                                      (EDITION, EDITION))
+        served, withheld = self._ranked("group_name = CASE WHEN r.n <= 6 THEN 'A' ELSE 'B' END, "
+                                        "position = (r.n - 1) %% 6 + 1, points = 40 - r.n", by_points=False)
         self.assertEqual((withheld, served["status"], [t["name"] for t in served["body"]["tables"]]), ([], 200, ["A", "B"]))
 
     def test_43g_a_single_table_missing_a_rank_is_withheld(self):
-        served, withheld = self._with("""UPDATE core.standings_official o SET position = CASE WHEN r.n = 12 THEN 13 ELSE r.n END FROM (
-                                           SELECT team_id, row_number() OVER (ORDER BY points DESC, team_id) AS n FROM core.standings_official
-                                           WHERE competition_season_id = %s) r WHERE o.competition_season_id = %s AND o.team_id = r.team_id""",
-                                      (EDITION, EDITION))
+        served, withheld = self._ranked("position = CASE WHEN r.n = 12 THEN 13 ELSE r.n END")
         self.assertEqual((withheld, served["status"]), ([EDITION], 404))
 
     def test_43i_the_reader_withholds_only_the_mixed_table_of_the_47(self):
-        try:
-            with self.db.transaction():
-                for n, answer in enumerate(PRODUCTION, 1):
-                    edition, competition = 40000 + n, 4000 + n
-                    self.db.execute("INSERT INTO core.competitions(id, name, kind) VALUES (%s, %s, 'league')", (competition, answer["competition"]))
-                    self.db.execute("""INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current)
-                                       VALUES (%s, %s, 2026, %s, true)""", (edition, competition, answer["season"]))
-                    keep = len(answer["tables"]) > 1
-                    for t, table in enumerate(answer["tables"]):
-                        for r, row in enumerate(table["rows"]):
-                            team = 1000000 + 10000 * n + 100 * t + r
-                            self.db.execute("INSERT INTO core.teams(id, name) VALUES (%s, %s)", (team, row["name"]))
-                            self.db.execute("""INSERT INTO core.standings_official(competition_season_id, stage, group_name, team_id, position, played,
-                                                 won, drawn, lost, goals_for, goals_against, points, source, as_of)
-                                               VALUES (%s, NULL, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'sportscore', %s)""",
-                                            (edition, table["name"] if keep else None, team, row["position"], row["played"], row["wins"],
-                                             row["draws"], row["losses"], row["goalsFor"], row["goalsAgainst"], row["points"], answer["fetchedAt"]))
+        with self.db.transaction(force_rollback=True):
+            for n, answer in enumerate(PRODUCTION, 1):
+                edition, competition = 40000 + n, 4000 + n
+                self.db.execute("INSERT INTO core.competitions(id, name, kind) VALUES (%s, %s, 'league')", (competition, answer["competition"]))
+                self.db.execute("""INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current)
+                                   VALUES (%s, %s, 2026, %s, true)""", (edition, competition, answer["season"]))
+                keep = len(answer["tables"]) > 1
+                for t, table in enumerate(answer["tables"]):
+                    for r, row in enumerate(table["rows"]):
+                        team = 1000000 + 10000 * n + 100 * t + r
+                        self.db.execute("INSERT INTO core.teams(id, name) VALUES (%s, %s)", (team, row["name"]))
+                        self.db.execute("""INSERT INTO core.standings_official(competition_season_id, stage, group_name, team_id, position, played,
+                                             won, drawn, lost, goals_for, goals_against, points, source, as_of)
+                                           VALUES (%s, NULL, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'sportscore', %s)""",
+                                        (edition, table["name"] if keep else None, team, row["position"], row["played"], row["wins"],
+                                         row["draws"], row["losses"], row["goalsFor"], row["goalsAgainst"], row["points"], answer["fetchedAt"]))
             withheld = [r[0] for r in self.db.execute(
                 "SELECT competition_season_id FROM api.standings_rank_conflicts() WHERE competition_season_id > 40000")]
             self.assertEqual(withheld, [40000 + 1 + next(i for i, a in enumerate(PRODUCTION) if a["league"] == KEY)])
-        finally:
-            with self.db.transaction():
-                self.db.execute("DELETE FROM core.standings_official WHERE competition_season_id > 40000")
-                self.db.execute("DELETE FROM core.competition_seasons WHERE id > 40000")
-                self.db.execute("DELETE FROM core.teams WHERE id >= 1000000")
-                self.db.execute("DELETE FROM core.competitions WHERE id > 4000")
 
 
 @required(DSN and psycopg, "requires VEGA_V2_CLASSEMENTS_TEST_DSN and psycopg")

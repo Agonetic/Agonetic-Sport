@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import available, required  # noqa: E402
 from template_base import fresh  # noqa: E402
+from transfermarkt_fixtures import seed_ligue_1  # noqa: E402
 
 HAS_PSYCOPG = available("psycopg")
 if HAS_PSYCOPG:
@@ -122,25 +123,7 @@ class AbsencesBase(unittest.TestCase):
         cls.db = fresh(DSN)
         x = cls.db.execute
         x("INSERT INTO core.countries(code) VALUES ('FRA') ON CONFLICT DO NOTHING")
-        x("INSERT INTO core.seasons(id, label) VALUES (2025, '2025/2026'), (2026, '2026/2027') ON CONFLICT DO NOTHING")
-        x("SELECT core.ensure_season_partitions(2025)")
-        x("SELECT core.ensure_season_partitions(2026)")
-        x("INSERT INTO core.competitions(id, name, country_code, kind) VALUES (30, 'Ligue 1', 'FRA', 'league')")
-        x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('competition', 'pitchapi', 'l_3FJFUl', 30)")
-        x("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current) VALUES (30, 30, 2026, '2026/2027', true)")
-        x("INSERT INTO core.teams(id, name, country_code) VALUES (1, 'Paris Saint-Germain', 'FRA'), (2, 'Olympique Lyonnais', 'FRA')")
-        x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
-             VALUES ('team', 'pitchapi', 't_psg001', 1), ('team', 'pitchapi', 't_ol0002', 2)""")
-        x("""INSERT INTO core.players(id, name, short_name) VALUES (10, 'Kylian Mbappé', 'K. Mbappé'), (11, 'Ousmane Dembélé', 'O. Dembélé'),
-               (12, 'Achraf Hakimi', 'A. Hakimi'), (13, 'Vitinha Ferreira', 'Vitinha')""")
-        x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, kickoff_at, match_date)
-             VALUES (500, 30, 2026, 'pitchapi', 'finished', 1, 2, '2026-09-01T19:00:00Z', '2026-09-01'),
-                    (501, 30, 2026, 'pitchapi', 'finished', 2, 1, '2026-10-01T19:00:00Z', '2026-10-01')""")
-        for match in (500, 501):
-            for p in (10, 11, 12, 13):
-                x("INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played) VALUES (2026, %s, 1, %s, 90)", (match, p))
-        for table in ("teams", "players", "matches", "competitions", "competition_seasons"):
-            x(f"SELECT setval(pg_get_serial_sequence('core.{table}', 'id'), 1000)")
+        seed_ligue_1(cls.db, competition_key="l_3FJFUl")
 
     @classmethod
     def tearDownClass(cls):
@@ -496,11 +479,10 @@ class FocusTest(AbsencesBase):
         after = self.queue()
         self.assertEqual(set(after), set(before))  # 59q: no row added
         self.assertEqual(self.focused(), sorted((k, key) for k in ("injuries", "suspensions") for key in self.expected_players))
-        kickoff = {key: self.x("SELECT kickoff_at FROM core.matches WHERE id = %s", (600 if key.startswith("8") else 601,)).fetchone()[0]
-                   for key in self.expected_players}
+        kickoff = dict(self.x("SELECT id, kickoff_at FROM core.matches WHERE season_id = 2026 AND id IN (600, 601)").fetchall())
         for (kind, key), (priority, due, focus) in after.items():
-            if (kind, key) in set(self.focused()):
-                self.assertEqual((priority, focus), (1, kickoff[key]))
+            if focus is not None:
+                self.assertEqual((priority, focus), (1, kickoff[600 if key.startswith("8") else 601]))
             else:
                 self.assertEqual(after[(kind, key)], before[(kind, key)], (kind, key))
 
@@ -612,12 +594,11 @@ class FocusTest(AbsencesBase):
     def test_59ar_a_calendar_year_club_is_ranked_on_its_own_new_edition(self):
         self.next_season()  # March: club 8 has three matches of 2027 behind it and one to come
         self.match(690, 31, 2026, "finished", 8, 9, "-120 days")
-        last_year = self.squad(2026, 690, 8, 400, [3000] * 18)
+        self.squad(2026, 690, 8, 400, [3000] * 18)
         this_year = self.squad(2027, 700, 8, 430, [90] * 11 + [20] * 3)
         self.match(701, 32, 2027, "not_started", 9, 8, "4 days")
         focused = self.focused_players()
         self.assertEqual(focused, set(self.expected_players) | set(this_year))
-        self.assertFalse(focused & set(last_year))
         self.assertEqual(self.x("SELECT DISTINCT focus_until = now() + interval '4 days' FROM ops.transfermarkt_reads WHERE provider_key = ANY(%s)",
                                 (this_year,)).fetchall(), [(True,)])
 
@@ -824,14 +805,12 @@ class SquadSeasonTest(AbsencesBase):
         self.requests.append(path)
         return 200, {}, body({"squad": []})
 
-    def squads(self):
-        return sorted(k for (k,) in self.x("SELECT provider_key FROM ops.transfermarkt_reads WHERE kind = 'squad'").fetchall())
-
     def test_59am_a_season_before_1900_is_not_queued(self):
         self.reader.enqueue(self.now)
-        self.assertIn("583:1900", self.squads())
-        self.assertIn("583:2026", self.squads())
-        self.assertNotIn("583:1899", self.squads())
+        squads = {k for (k,) in self.x("SELECT provider_key FROM ops.transfermarkt_reads WHERE kind = 'squad'").fetchall()}
+        self.assertIn("583:1900", squads)
+        self.assertIn("583:2026", squads)
+        self.assertNotIn("583:1899", squads)
 
     def test_59am_a_queued_season_out_of_range_fails_without_a_request(self):
         for key in ("583:1894", "583:2101"):

@@ -144,6 +144,14 @@ def fresh(dsn, previous=None):
     return clone(dsn, "migrated", migrations_key(), migrate, previous)
 
 
+class ResetRoleAndDropSchemas:
+    @classmethod
+    def tearDownClass(cls):
+        cls.db.execute("RESET ROLE")
+        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
+        cls.db.close()
+
+
 @atexit.register
 def report():
     if spent["clones"]:

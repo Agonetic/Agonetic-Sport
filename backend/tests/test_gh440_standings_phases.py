@@ -252,11 +252,63 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
                 self.db.execute("DELETE FROM core.provider_ids WHERE entity_type = 'team' AND entity_id = %s", (tid,))
                 self.db.execute("DELETE FROM core.teams WHERE id = %s", (tid,))
 
+    def _league(self, comp, edition, key, name, country, label="2026"):
+        self.db.execute("INSERT INTO core.countries(code) VALUES (%s) ON CONFLICT DO NOTHING", (country,))
+        self.db.execute("INSERT INTO core.competitions(id, name, kind, country_code) VALUES (%s, %s, 'league', %s)", (comp, name, country))
+        self.db.execute("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+                           VALUES ('competition', 'pitchapi', %s, %s, true)""", (key, comp))
+        self.db.execute("""INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current)
+                           VALUES (%s, %s, 2026, %s, true)""", (edition, comp, label))
+
+    def _teams(self, edition, ids, names, country, prefix):
+        for i, (team, name) in enumerate(zip(ids, names, strict=True)):
+            self.db.execute("INSERT INTO core.teams(id, name, country_code) VALUES (%s, %s, %s)", (team, name, country))
+            self.db.execute("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+                               VALUES ('team', 'pitchapi', %s, %s, true)""", (f"{prefix}{i:04d}", team))
+            self.db.execute("INSERT INTO core.team_seasons(competition_season_id, team_id) VALUES (%s, %s)", (edition, team))
+
+    def _finished(self, match, edition, at, home, away, score, round_id=None):
+        self.db.execute(
+            """INSERT INTO core.matches(id, competition_season_id, season_id, round_id, match_date, kickoff_at, status,
+                 home_team_id, away_team_id, home_score, away_score, source)
+               VALUES (%s, %s, 2026, %s, %s, %s, 'finished', %s, %s, %s, %s, 'pitchapi')""",
+            (match, edition, round_id, at.date(), at, home, away, *score),
+        )
+
+    def _finnish_schedule(self, edition, clubs, match, round_ids=(None, None, None)):
+        """Everyone plays 22 matches, then the top six play ten more and the bottom six five more."""
+        kickoff = datetime(2026, 4, 1, 15, tzinfo=timezone.utc)
+        for teams, rounds, offset, step, score, round_id in (
+            (clubs, 22, 0, 5, (1, 0), round_ids[0]),
+            (clubs[:6], 10, 140, 4, (2, 1), round_ids[1]),
+            (clubs[6:], 5, 140, 4, (1, 1), round_ids[2]),
+        ):
+            size = len(teams)
+            for n in range(1, rounds + 1):
+                at = kickoff + timedelta(days=offset + n * step)
+                for i in range(0, size, 2):
+                    match += 1
+                    self._finished(match, edition, at, teams[(i + n) % size], teams[(i + n + 1) % size], score, round_id)
+
+    def _colombian_schedule(self, edition, clubs, match, apertura, clausura=(), playoffs=()):
+        for games, month, day, step in ((apertura, 2, 1, 7), (clausura, 8, 1, 7), (playoffs, 11, 20, 1)):
+            start = datetime(2026, month, day, 20, tzinfo=timezone.utc)
+            for i, (home, away, scored, conceded) in enumerate(games):
+                match += 1
+                self._finished(match, edition, start + timedelta(days=step * i), clubs[home], clubs[away], (scored, conceded))
+
+    def _poll(self, key, at, get):
+        from vega.store import connect_local
+
+        scope = f"standings:{key}"
+        with connect_local(DSN) as collect:
+            collect.execute("SET ROLE vega_collect")
+            with patch.object(sportscore, "scopes", lambda _: {scope: sportscore.PERIOD}):
+                return sources.run_due(collect, get, at, names={"sportscore"})[("sportscore", scope)]
+
     def test_fm_ph_1_4_7_8_veikkausliiga_e2e_ingestion_transition_and_api(self):
         """E2E: Veikkausliiga transitions from stage IS NULL (22J) -> multi-phase split (regular + playoffs)
         and /api/standings serves playoffs first, then regular, staying authoritative over flat agg.standings."""
-        from vega.store import connect_local
-
         comp_id, cs_id = 94401, 944010
         key = "l_3Ci5Cg"
         reg_rows = VEIKKAUS_WIDGET["tables"][0]["rows"]
@@ -264,48 +316,9 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
         self.addCleanup(self._cleanup_comp, comp_id, [cs_id], team_ids)
 
         with self.db.transaction():
-            self.db.execute("INSERT INTO core.countries(code) VALUES ('FIN') ON CONFLICT DO NOTHING")
-            self.db.execute("INSERT INTO core.competitions(id, name, kind, country_code) VALUES (%s, 'Veikkausliiga', 'league', 'FIN')", (comp_id,))
-            self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('competition', 'pitchapi', %s, %s, true)", (key, comp_id))
-            self.db.execute("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current) VALUES (%s, %s, 2026, '2026', true)", (cs_id, comp_id))
-            for idx, (tid, row) in enumerate(zip(team_ids, reg_rows)):
-                self.db.execute("INSERT INTO core.teams(id, name, country_code) VALUES (%s, %s, 'FIN')", (tid, row["team"]))
-                self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('team', 'pitchapi', %s, %s, true)", (f"t_vk{idx:04d}", tid))
-                self.db.execute("INSERT INTO core.team_seasons(competition_season_id, team_id) VALUES (%s, %s)", (cs_id, tid))
-            # Seed finished regular matches (22 per club) + post-regular split matches so kicked_off >= 32/27.
-            kickoff = datetime(2026, 4, 1, 15, 0, tzinfo=timezone.utc)
-            mid = 9440000
-            for rnd in range(1, 23):
-                for i in range(0, 12, 2):
-                    h, a = team_ids[(i + rnd) % 12], team_ids[(i + 1 + rnd) % 12]
-                    mid += 1
-                    self.db.execute(
-                        """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
-                             home_team_id, away_team_id, home_score, away_score, source)
-                           VALUES (%s, %s, 2026, %s, %s, 'finished', %s, %s, 1, 0, 'pitchapi')""",
-                        (mid, cs_id, (kickoff + timedelta(days=rnd * 5)).date(), kickoff + timedelta(days=rnd * 5), h, a),
-                    )
-            # Top 6 play 10 more matches (total 32), bottom 6 play 5 more matches (total 27)
-            for rnd in range(1, 11):
-                for i in range(0, 6, 2):
-                    h, a = team_ids[(i + rnd) % 6], team_ids[(i + 1 + rnd) % 6]
-                    mid += 1
-                    self.db.execute(
-                        """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
-                             home_team_id, away_team_id, home_score, away_score, source)
-                           VALUES (%s, %s, 2026, %s, %s, 'finished', %s, %s, 2, 1, 'pitchapi')""",
-                        (mid, cs_id, (kickoff + timedelta(days=140 + rnd * 4)).date(), kickoff + timedelta(days=140 + rnd * 4), h, a),
-                    )
-            for rnd in range(1, 6):
-                for i in range(0, 6, 2):
-                    h, a = team_ids[6 + ((i + rnd) % 6)], team_ids[6 + ((i + 1 + rnd) % 6)]
-                    mid += 1
-                    self.db.execute(
-                        """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
-                             home_team_id, away_team_id, home_score, away_score, source)
-                           VALUES (%s, %s, 2026, %s, %s, 'finished', %s, %s, 1, 1, 'pitchapi')""",
-                        (mid, cs_id, (kickoff + timedelta(days=140 + rnd * 4)).date(), kickoff + timedelta(days=140 + rnd * 4), h, a),
-                    )
+            self._league(comp_id, cs_id, key, "Veikkausliiga", "FIN")
+            self._teams(cs_id, team_ids, [row["team"] for row in reg_rows], "FIN", "t_vk")
+            self._finnish_schedule(cs_id, team_ids, 9440000)
             # Seed flat agg.standings matching core.table_results (must NOT disqualify multi-phase SportScore!)
             self.db.execute(
                 """INSERT INTO agg.standings(competition_season_id, stage, group_name, team_id, position,
@@ -326,10 +339,7 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
             "tables": [VEIKKAUS_WIDGET["tables"][0]],
         }
         t0 = NOW - timedelta(hours=6)
-        with connect_local(DSN) as collect:
-            collect.execute("SET ROLE vega_collect")
-            with patch.object(sportscore, "scopes", lambda _: {f"standings:{key}": sportscore.PERIOD}):
-                outcome0 = sources.run_due(collect, lambda _: json.loads(json.dumps(regular_only)), t0, names={"sportscore"})[("sportscore", f"standings:{key}")]
+        outcome0 = self._poll(key, t0, lambda _: json.loads(json.dumps(regular_only)))
         self.assertEqual(outcome0, "ok")
 
         # Single-phase API response must NOT emit 'stage' key (FM-PH-8 backwards compatibility!)
@@ -339,10 +349,7 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
         self.assertNotIn("stage", res0["body"]["tables"][0])
 
         # Phase B: now SportScore emits the full 3-table split widget! Transition must succeed cleanly.
-        with connect_local(DSN) as collect:
-            collect.execute("SET ROLE vega_collect")
-            with patch.object(sportscore, "scopes", lambda _: {f"standings:{key}": sportscore.PERIOD}):
-                outcome1 = sources.run_due(collect, lambda _: json.loads(json.dumps(VEIKKAUS_WIDGET)), NOW, names={"sportscore"})[("sportscore", f"standings:{key}")]
+        outcome1 = self._poll(key, NOW, lambda _: json.loads(json.dumps(VEIKKAUS_WIDGET)))
         self.assertEqual(outcome1, "ok")
 
         # API must serve SportScore (NOT Agonetic flat agg!), ordered playoffs first, then regular!
@@ -365,8 +372,6 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
     def test_fm_ph_3_primera_a_chronological_apertura_clausura_and_groups(self):
         """E2E: Primera A 4-table response (2 full unnamed half-season tables + Group 1 & Group 2) is proven
         chronologically against core.matches -> stage='apertura', 'clausura', 'playoffs' (ordered playoffs->clausura->apertura)."""
-        from vega.store import connect_local
-
         comp_id, cs_id = 94402, 944020
         key = "l_1xXulJ"
         # 4-club synthetic Primera A (3 matches Apertura in H1, 3 matches Clausura in H2, 2-club Group 1 + 2-club Group 2)
@@ -375,14 +380,8 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
         self.addCleanup(self._cleanup_comp, comp_id, [cs_id], team_ids)
 
         with self.db.transaction():
-            self.db.execute("INSERT INTO core.countries(code) VALUES ('COL') ON CONFLICT DO NOTHING")
-            self.db.execute("INSERT INTO core.competitions(id, name, kind, country_code) VALUES (%s, 'Primera A', 'league', 'COL')", (comp_id,))
-            self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('competition', 'pitchapi', %s, %s, true)", (key, comp_id))
-            self.db.execute("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current) VALUES (%s, %s, 2026, '2026', true)", (cs_id, comp_id))
-            for idx, (tid, tname) in enumerate(zip(team_ids, team_names)):
-                self.db.execute("INSERT INTO core.teams(id, name, country_code) VALUES (%s, %s, 'COL')", (tid, tname))
-                self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('team', 'pitchapi', %s, %s, true)", (f"t_co{idx:04d}", tid))
-                self.db.execute("INSERT INTO core.team_seasons(competition_season_id, team_id) VALUES (%s, %s)", (cs_id, tid))
+            self._league(comp_id, cs_id, key, "Primera A", "COL")
+            self._teams(cs_id, team_ids, team_names, "COL", "t_co")
 
             # H1 Apertura (Feb-Apr): Nacional beats everyone (9 pts), Junior 6 pts, América 3 pts, Millonarios 0 pts
             h1 = [
@@ -398,34 +397,7 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
             ]
             # Playoffs Cuadrangulares (Nov): 1 game per group
             po = [(3, 0, 1, 0), (1, 2, 2, 2)]
-            mid = 9445000
-            for idx, (h, a, sh, sa) in enumerate(h1):
-                mid += 1
-                dt = datetime(2026, 2, 1, 20, 0, tzinfo=timezone.utc) + timedelta(days=idx * 7)
-                self.db.execute(
-                    """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
-                         home_team_id, away_team_id, home_score, away_score, source)
-                       VALUES (%s, %s, 2026, %s, %s, 'finished', %s, %s, %s, %s, 'pitchapi')""",
-                    (mid, cs_id, dt.date(), dt, team_ids[h], team_ids[a], sh, sa),
-                )
-            for idx, (h, a, sh, sa) in enumerate(h2):
-                mid += 1
-                dt = datetime(2026, 8, 1, 20, 0, tzinfo=timezone.utc) + timedelta(days=idx * 7)
-                self.db.execute(
-                    """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
-                         home_team_id, away_team_id, home_score, away_score, source)
-                       VALUES (%s, %s, 2026, %s, %s, 'finished', %s, %s, %s, %s, 'pitchapi')""",
-                    (mid, cs_id, dt.date(), dt, team_ids[h], team_ids[a], sh, sa),
-                )
-            for idx, (h, a, sh, sa) in enumerate(po):
-                mid += 1
-                dt = datetime(2026, 11, 20, 20, 0, tzinfo=timezone.utc) + timedelta(days=idx)
-                self.db.execute(
-                    """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
-                         home_team_id, away_team_id, home_score, away_score, source)
-                       VALUES (%s, %s, 2026, %s, %s, 'finished', %s, %s, %s, %s, 'pitchapi')""",
-                    (mid, cs_id, dt.date(), dt, team_ids[h], team_ids[a], sh, sa),
-                )
+            self._colombian_schedule(cs_id, team_ids, 9445000, h1, h2, po)
 
         # Notice we intentionally put Clausura FIRST and Apertura SECOND in payload to prove we match chronologically, NOT by array order!
         payload = {
@@ -475,16 +447,10 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
             "competition_slug": "categoria-primera-a",
             "tables": [payload["tables"][1]],
         }
-        with connect_local(DSN) as collect:
-            collect.execute("SET ROLE vega_collect")
-            with patch.object(sportscore, "scopes", lambda _: {f"standings:{key}": sportscore.PERIOD}):
-                outcome0 = sources.run_due(collect, lambda _: json.loads(json.dumps(apertura_only)), NOW - timedelta(hours=6), names={"sportscore"})[("sportscore", f"standings:{key}")]
+        outcome0 = self._poll(key, NOW - timedelta(hours=6), lambda _: json.loads(json.dumps(apertura_only)))
         self.assertEqual(outcome0, "ok")
 
-        with connect_local(DSN) as collect:
-            collect.execute("SET ROLE vega_collect")
-            with patch.object(sportscore, "scopes", lambda _: {f"standings:{key}": sportscore.PERIOD}):
-                outcome = sources.run_due(collect, lambda _: json.loads(json.dumps(payload)), NOW, names={"sportscore"})[("sportscore", f"standings:{key}")]
+        outcome = self._poll(key, NOW, lambda _: json.loads(json.dumps(payload)))
         self.assertEqual(outcome, "ok")
 
         [res] = http(DSN, [f"/api/standings?competition={key}"])
@@ -503,8 +469,6 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
 
     def test_fm_ph_19_liga_mx_refresh_survives_the_play_offs_and_the_clausura(self):
         """E2E: the regular table alone, then with the play-off totals, then with the Clausura's own table."""
-        from vega.store import connect_local
-
         comp, edition, key = 94403, 944030, "l_3v84VE"
         names = ["Cruz Azul", "Toluca", "Atlas", "Pachuca"]
         ids = [944300 + i for i in range(4)]
@@ -538,24 +502,15 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
 
         def observe(tables, at):
             answer = {"sport": "football", "competition": "Mexico Liga MX", "competition_slug": "mexico-liga-mx", "tables": tables}
-            with connect_local(DSN) as collect:
-                collect.execute("SET ROLE vega_collect")
-                with patch.object(sportscore, "scopes", lambda _: {f"standings:{key}": sportscore.PERIOD}):
-                    return sources.run_due(collect, lambda _: json.loads(json.dumps(answer)), at, names={"sportscore"})[("sportscore", f"standings:{key}")]
+            return self._poll(key, at, lambda _: json.loads(json.dumps(answer)))
 
         def stored():
             return self.db.execute("""SELECT coalesce(stage,''),group_name,team_id,position,played,points FROM core.standings_official
                                       WHERE competition_season_id=%s ORDER BY 1,4""", (edition,)).fetchall()
 
         with self.db.transaction():
-            self.db.execute("INSERT INTO core.countries(code) VALUES ('MEX') ON CONFLICT DO NOTHING")
-            self.db.execute("INSERT INTO core.competitions(id,name,kind,country_code) VALUES (%s,'Liga MX','league','MEX')", (comp,))
-            self.db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current) VALUES ('competition','pitchapi',%s,%s,true)", (key, comp))
-            self.db.execute("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label,is_current) VALUES (%s,%s,2026,'2026/2027',true)", (edition, comp))
-            for i, team in enumerate(ids):
-                self.db.execute("INSERT INTO core.teams(id,name,country_code) VALUES (%s,%s,'MEX')", (team, names[i]))
-                self.db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current) VALUES ('team','pitchapi',%s,%s,true)", (f"t_mx{i:04d}", team))
-                self.db.execute("INSERT INTO core.team_seasons(competition_season_id,team_id) VALUES (%s,%s)", (edition, team))
+            self._league(comp, edition, key, "Liga MX", "MEX", label="2026/2027")
+            self._teams(edition, ids, names, "MEX", "t_mx")
             play(apertura, datetime(2026, 9, 1, 20, tzinfo=timezone.utc), "regular", "1")
         regular, places = rows(apertura, places="Play Offs: Final"), "Play Offs: Final"
         self.assertEqual(observe([regular], NOW), "ok")
@@ -604,8 +559,6 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
         self.assertEqual(stored(), both)
 
     def test_fm_ph_9_argentina_repeated_groups_need_independent_results(self):
-        from vega.store import connect_local
-
         comp, edition, key = 94409, 944090, "l_45VZuL"
         ids = list(range(944900, 944930))
         names = [f"Club {i:02}" for i in range(30)]
@@ -661,10 +614,7 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
                   table("Group 1", 16), table("Group 2", 8)]
 
         def run(body, observed_at=NOW):
-            with connect_local(DSN) as collect, collect.transaction():
-                collect.execute("SET LOCAL ROLE vega_collect")
-                return sportscore.run(collect, lambda _: dict(sport="football",
-                    competition_slug=sportscore.LEAGUES[key], tables=body), f"standings:{key}", observed_at)
+            return self._observe(body, observed_at, key)
 
         # A previous cross-club spelling must never be reassigned to fix a table.
         # Supply reviewed identities for this entire synthetic edition.
@@ -948,8 +898,6 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
     def test_adv_3_and_6_clausura_verification_and_zero_played_support(self):
         """Adversarial #3 & #6: Path B rejects fabricated second unnamed full-roster table (DUPLICATE_GROUP),
         while accepting a valid pre-MD1 Clausura (all played == 0)."""
-        from vega.store import connect_local
-
         comp_id, cs_id = 94404, 944040
         key = "l_1xXulJ"
         team_names = ["Club Alpha", "Club Beta", "Club Gamma", "Club Delta"]
@@ -957,26 +905,11 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
         self.addCleanup(self._cleanup_comp, comp_id, [cs_id], team_ids)
 
         with self.db.transaction():
-            self.db.execute("INSERT INTO core.countries(code) VALUES ('COL') ON CONFLICT DO NOTHING")
-            self.db.execute("INSERT INTO core.competitions(id, name, kind, country_code) VALUES (%s, 'Primera A', 'league', 'COL')", (comp_id,))
-            self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('competition', 'pitchapi', %s, %s, true)", (key, comp_id))
-            self.db.execute("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current) VALUES (%s, %s, 2026, '2026', true)", (cs_id, comp_id))
-            for idx, (tid, tname) in enumerate(zip(team_ids, team_names)):
-                self.db.execute("INSERT INTO core.teams(id, name, country_code) VALUES (%s, %s, 'COL')", (tid, tname))
-                self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('team', 'pitchapi', %s, %s, true)", (f"t_ca{idx:04d}", tid))
-                self.db.execute("INSERT INTO core.team_seasons(competition_season_id, team_id) VALUES (%s, %s)", (cs_id, tid))
+            self._league(comp_id, cs_id, key, "Primera A", "COL")
+            self._teams(cs_id, team_ids, team_names, "COL", "t_ca")
             # Only Apertura H1 finished (3 games each): Alpha 9, Beta 6, Gamma 3, Delta 0
             h1 = [(0, 1, 2, 0), (2, 3, 1, 0), (0, 2, 1, 0), (1, 3, 2, 0), (0, 3, 3, 0), (1, 2, 2, 1)]
-            mid = 9448000
-            for idx, (h, a, sh, sa) in enumerate(h1):
-                mid += 1
-                dt = datetime(2026, 2, 1, 20, 0, tzinfo=timezone.utc) + timedelta(days=idx * 7)
-                self.db.execute(
-                    """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
-                         home_team_id, away_team_id, home_score, away_score, source)
-                       VALUES (%s, %s, 2026, %s, %s, 'finished', %s, %s, %s, %s, 'pitchapi')""",
-                    (mid, cs_id, dt.date(), dt, team_ids[h], team_ids[a], sh, sa),
-                )
+            self._colombian_schedule(cs_id, team_ids, 9448000, h1)
 
         ap_rows = [
             {"pos": 1, "team": "Club Alpha", "p": 3, "w": 3, "d": 0, "l": 0, "gf": 6, "ga": 0, "pts": 9},
@@ -997,10 +930,7 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
             "competition_slug": "categoria-primera-a",
             "tables": [{"group": "", "rows": ap_rows}, {"group": "", "rows": bogus_clausura}],
         }
-        with connect_local(DSN) as collect:
-            collect.execute("SET ROLE vega_collect")
-            with patch.object(sportscore, "scopes", lambda _: {f"standings:{key}": sportscore.PERIOD}):
-                outcome_bad = sources.run_due(collect, lambda _: json.loads(json.dumps(bogus_payload)), NOW - timedelta(hours=6), names={"sportscore"})[("sportscore", f"standings:{key}")]
+        outcome_bad = self._poll(key, NOW - timedelta(hours=6), lambda _: json.loads(json.dumps(bogus_payload)))
         self.assertEqual(outcome_bad, "DUPLICATE_GROUP")
         self.assertEqual(
             self.db.execute("SELECT COUNT(*) FROM core.standings_official WHERE competition_season_id = %s", (cs_id,)).fetchone()[0],
@@ -1018,17 +948,12 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
             "competition_slug": "categoria-primera-a",
             "tables": [{"group": "", "rows": ap_rows}, {"group": "", "rows": zero_clausura}],
         }
-        with connect_local(DSN) as collect:
-            collect.execute("SET ROLE vega_collect")
-            with patch.object(sportscore, "scopes", lambda _: {f"standings:{key}": sportscore.PERIOD}):
-                outcome_ok = sources.run_due(collect, lambda _: json.loads(json.dumps(zero_payload)), NOW, names={"sportscore"})[("sportscore", f"standings:{key}")]
+        outcome_ok = self._poll(key, NOW, lambda _: json.loads(json.dumps(zero_payload)))
         self.assertEqual(outcome_ok, "ok")
 
     def test_adv_4_and_5_playoff_and_group_rounds_on_first_observation(self):
         """Adversarial #4 & #5: Split editions whose split matches live in core.rounds(stage='playoff' or 'group')
         must qualify and pass _first_observation without WRONG_EDITION or UNVERIFIED_TABLE."""
-        from vega.store import connect_local
-
         comp_id, cs_id = 94405, 944050
         key = "l_3Ci5Cg"
         reg_rows = VEIKKAUS_WIDGET["tables"][0]["rows"]
@@ -1036,59 +961,17 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
         self.addCleanup(self._cleanup_comp, comp_id, [cs_id], team_ids)
 
         with self.db.transaction():
-            self.db.execute("INSERT INTO core.countries(code) VALUES ('FIN') ON CONFLICT DO NOTHING")
-            self.db.execute("INSERT INTO core.competitions(id, name, kind, country_code) VALUES (%s, 'Veikkausliiga', 'league', 'FIN')", (comp_id,))
-            self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('competition', 'pitchapi', %s, %s, true)", (key, comp_id))
-            self.db.execute("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current) VALUES (%s, %s, 2026, '2026', true)", (cs_id, comp_id))
+            self._league(comp_id, cs_id, key, "Veikkausliiga", "FIN")
             self.db.execute("INSERT INTO core.rounds(id, competition_season_id, name, stage) VALUES (94451, %s, 'Regular', 'regular'), (94452, %s, 'Title', 'playoff'), (94453, %s, 'Relegation', 'group')", (cs_id, cs_id, cs_id))
-            for idx, (tid, row) in enumerate(zip(team_ids, reg_rows)):
-                self.db.execute("INSERT INTO core.teams(id, name, country_code) VALUES (%s, %s, 'FIN')", (tid, row["team"]))
-                self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('team', 'pitchapi', %s, %s, true)", (f"t_v5{idx:04d}", tid))
-                self.db.execute("INSERT INTO core.team_seasons(competition_season_id, team_id) VALUES (%s, %s)", (cs_id, tid))
-            kickoff = datetime(2026, 4, 1, 15, 0, tzinfo=timezone.utc)
-            mid = 9449000
-            for rnd in range(1, 23):
-                for i in range(0, 12, 2):
-                    h, a = team_ids[(i + rnd) % 12], team_ids[(i + 1 + rnd) % 12]
-                    mid += 1
-                    self.db.execute(
-                        """INSERT INTO core.matches(id, competition_season_id, season_id, round_id, match_date, kickoff_at, status,
-                             home_team_id, away_team_id, home_score, away_score, source)
-                           VALUES (%s, %s, 2026, 94451, %s, %s, 'finished', %s, %s, 1, 0, 'pitchapi')""",
-                        (mid, cs_id, (kickoff + timedelta(days=rnd * 5)).date(), kickoff + timedelta(days=rnd * 5), h, a),
-                    )
-            for rnd in range(1, 11):
-                for i in range(0, 6, 2):
-                    h, a = team_ids[(i + rnd) % 6], team_ids[(i + 1 + rnd) % 6]
-                    mid += 1
-                    self.db.execute(
-                        """INSERT INTO core.matches(id, competition_season_id, season_id, round_id, match_date, kickoff_at, status,
-                             home_team_id, away_team_id, home_score, away_score, source)
-                           VALUES (%s, %s, 2026, 94452, %s, %s, 'finished', %s, %s, 2, 1, 'pitchapi')""",
-                        (mid, cs_id, (kickoff + timedelta(days=140 + rnd * 4)).date(), kickoff + timedelta(days=140 + rnd * 4), h, a),
-                    )
-            for rnd in range(1, 6):
-                for i in range(0, 6, 2):
-                    h, a = team_ids[6 + ((i + rnd) % 6)], team_ids[6 + ((i + 1 + rnd) % 6)]
-                    mid += 1
-                    self.db.execute(
-                        """INSERT INTO core.matches(id, competition_season_id, season_id, round_id, match_date, kickoff_at, status,
-                             home_team_id, away_team_id, home_score, away_score, source)
-                           VALUES (%s, %s, 2026, 94453, %s, %s, 'finished', %s, %s, 1, 1, 'pitchapi')""",
-                        (mid, cs_id, (kickoff + timedelta(days=140 + rnd * 4)).date(), kickoff + timedelta(days=140 + rnd * 4), h, a),
-                    )
+            self._teams(cs_id, team_ids, [row["team"] for row in reg_rows], "FIN", "t_v5")
+            self._finnish_schedule(cs_id, team_ids, 9449000, round_ids=(94451, 94452, 94453))
 
-        with connect_local(DSN) as collect:
-            collect.execute("SET ROLE vega_collect")
-            with patch.object(sportscore, "scopes", lambda _: {f"standings:{key}": sportscore.PERIOD}):
-                outcome = sources.run_due(collect, lambda _: json.loads(json.dumps(VEIKKAUS_WIDGET)), NOW, names={"sportscore"})[("sportscore", f"standings:{key}")]
+        outcome = self._poll(key, NOW, lambda _: json.loads(json.dumps(VEIKKAUS_WIDGET)))
         self.assertEqual(outcome, "ok")
 
     def test_adv_7_legacy_rank_conflict_self_heals_and_healthy_decrease_rejected(self):
         """Adversarial #7: Pre-159 corrupted rank-conflicted prod Veikkausliiga rows (stage IS NULL, mixed played=32/27/22)
         self-heal on multi-phase poll; a subsequent decrease on healthy regular rows is STILL refused with PLAYED_DECREASED."""
-        from vega.store import connect_local
-
         comp_id, cs_id = 94406, 944060
         key = "l_3Ci5Cg"
         reg_rows = VEIKKAUS_WIDGET["tables"][0]["rows"]
@@ -1096,46 +979,9 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
         self.addCleanup(self._cleanup_comp, comp_id, [cs_id], team_ids)
 
         with self.db.transaction():
-            self.db.execute("INSERT INTO core.countries(code) VALUES ('FIN') ON CONFLICT DO NOTHING")
-            self.db.execute("INSERT INTO core.competitions(id, name, kind, country_code) VALUES (%s, 'Veikkausliiga', 'league', 'FIN')", (comp_id,))
-            self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('competition', 'pitchapi', %s, %s, true)", (key, comp_id))
-            self.db.execute("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current) VALUES (%s, %s, 2026, '2026', true)", (cs_id, comp_id))
-            for idx, (tid, row) in enumerate(zip(team_ids, reg_rows)):
-                self.db.execute("INSERT INTO core.teams(id, name, country_code) VALUES (%s, %s, 'FIN')", (tid, row["team"]))
-                self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('team', 'pitchapi', %s, %s, true)", (f"t_v6{idx:04d}", tid))
-                self.db.execute("INSERT INTO core.team_seasons(competition_season_id, team_id) VALUES (%s, %s)", (cs_id, tid))
-            kickoff = datetime(2026, 4, 1, 15, 0, tzinfo=timezone.utc)
-            mid = 9449500
-            for rnd in range(1, 23):
-                for i in range(0, 12, 2):
-                    h, a = team_ids[(i + rnd) % 12], team_ids[(i + 1 + rnd) % 12]
-                    mid += 1
-                    self.db.execute(
-                        """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
-                             home_team_id, away_team_id, home_score, away_score, source)
-                           VALUES (%s, %s, 2026, %s, %s, 'finished', %s, %s, 1, 0, 'pitchapi')""",
-                        (mid, cs_id, (kickoff + timedelta(days=rnd * 5)).date(), kickoff + timedelta(days=rnd * 5), h, a),
-                    )
-            for rnd in range(1, 11):
-                for i in range(0, 6, 2):
-                    h, a = team_ids[(i + rnd) % 6], team_ids[(i + 1 + rnd) % 6]
-                    mid += 1
-                    self.db.execute(
-                        """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
-                             home_team_id, away_team_id, home_score, away_score, source)
-                           VALUES (%s, %s, 2026, %s, %s, 'finished', %s, %s, 2, 1, 'pitchapi')""",
-                        (mid, cs_id, (kickoff + timedelta(days=140 + rnd * 4)).date(), kickoff + timedelta(days=140 + rnd * 4), h, a),
-                    )
-            for rnd in range(1, 6):
-                for i in range(0, 6, 2):
-                    h, a = team_ids[6 + ((i + rnd) % 6)], team_ids[6 + ((i + 1 + rnd) % 6)]
-                    mid += 1
-                    self.db.execute(
-                        """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
-                             home_team_id, away_team_id, home_score, away_score, source)
-                           VALUES (%s, %s, 2026, %s, %s, 'finished', %s, %s, 1, 1, 'pitchapi')""",
-                        (mid, cs_id, (kickoff + timedelta(days=140 + rnd * 4)).date(), kickoff + timedelta(days=140 + rnd * 4), h, a),
-                    )
+            self._league(comp_id, cs_id, key, "Veikkausliiga", "FIN")
+            self._teams(cs_id, team_ids, [row["team"] for row in reg_rows], "FIN", "t_v6")
+            self._finnish_schedule(cs_id, team_ids, 9449500)
             # Seed legacy pre-159 rank-conflicted prod rows under stage IS NULL (played=32 for top 6, played=27 for bottom 6, duplicate position=1!)
             for idx, tid in enumerate(team_ids):
                 pos = (idx % 6) + 1
@@ -1149,20 +995,14 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
                 )
 
         # Poll 1: self-heals legacy corrupted rows cleanly!
-        with connect_local(DSN) as collect:
-            collect.execute("SET ROLE vega_collect")
-            with patch.object(sportscore, "scopes", lambda _: {f"standings:{key}": sportscore.PERIOD}):
-                outcome_heal = sources.run_due(collect, lambda _: json.loads(json.dumps(VEIKKAUS_WIDGET)), NOW - timedelta(hours=4), names={"sportscore"})[("sportscore", f"standings:{key}")]
+        outcome_heal = self._poll(key, NOW - timedelta(hours=4), lambda _: json.loads(json.dumps(VEIKKAUS_WIDGET)))
         self.assertEqual(outcome_heal, "ok")
 
         # Poll 2: a regressed played count (22 -> 20) on healthy stored regular rows MUST still fail with PLAYED_DECREASED!
         regressed = json.loads(json.dumps(VEIKKAUS_WIDGET))
         regressed["tables"][0]["rows"][0]["p"] = 20
         regressed["tables"][0]["rows"][0]["l"] = max(0, regressed["tables"][0]["rows"][0]["l"] - 2)
-        with connect_local(DSN) as collect:
-            collect.execute("SET ROLE vega_collect")
-            with patch.object(sportscore, "scopes", lambda _: {f"standings:{key}": sportscore.PERIOD}):
-                outcome_reg = sources.run_due(collect, lambda _: regressed, NOW, names={"sportscore"})[("sportscore", f"standings:{key}")]
+        outcome_reg = self._poll(key, NOW, lambda _: regressed)
         self.assertEqual(outcome_reg, "PLAYED_DECREASED")
         # Healthy stored regular row for the 1st club must still have played=22 (untouched!)
         stored_p = self.db.execute(

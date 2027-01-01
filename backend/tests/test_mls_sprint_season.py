@@ -333,9 +333,7 @@ class SprintTableTest(standings.SeasonChangeBase):
         for clubs in self.conferences.values():
             for club in clubs:
                 self.db.execute("INSERT INTO core.team_seasons(competition_season_id, team_id) VALUES (8902, %s)", (club,))
-            for n, pairs in enumerate(standings.once_each(clubs)):
-                for home, away in pairs:
-                    self.fixture(standings.NEW, home, away, standings.KICKOFF + timedelta(days=7 * n))
+            self.weekly_fixtures(clubs)
 
     def table(self, scope, body, at):
         from vega.sources import sportscore
@@ -407,17 +405,14 @@ class SprintTableTest(standings.SeasonChangeBase):
         self.table(SPRINT, self.single(), end)
         sprint = self.served()
         clubs = [club for members in self.conferences.values() for club in members]
-        self.db.execute("UPDATE core.competition_seasons SET is_current = false WHERE competition_id = 8900")
-        self.db.execute("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current) VALUES (8903, 8900, 2027, '2027/2028', true)")
+        self.edition(8903, 2027, "2027/2028", clubs)
         kickoff = datetime(2027, 7, 17, 20, tzinfo=timezone.utc)
-        for club in clubs:
-            self.db.execute("INSERT INTO core.team_seasons(competition_season_id, team_id) VALUES (8903, %s)", (club,))
         for n, pairs in enumerate(standings.once_each(clubs)):
             for home, away in pairs:
                 self.db.execute(
                     """INSERT INTO core.matches(season_id, competition_season_id, home_team_id, away_team_id, status, kickoff_at, match_date, source)
                        VALUES (2027, 8903, %s, %s, 'not_started', %s, %s, 'pitchapi')""", (home, away, kickoff + timedelta(days=7 * n), (kickoff + timedelta(days=7 * n)).date()))
-        self.play_edition(8903, kickoff + timedelta(days=15))
+        self.play(8903, kickoff + timedelta(days=15))
         body = self.answer(("2027/2028", self.rows(8903, clubs)))
         self.table(MLS, body, kickoff + timedelta(days=15))
         self.assertEqual({(row[0], row[1]) for row in self.served(8903)}, {("sportscore", None)})
@@ -427,9 +422,6 @@ class SprintTableTest(standings.SeasonChangeBase):
         with self.assertRaises(SourceError):
             self.table(SPRINT, body, kickoff + timedelta(days=15))
         self.assertEqual(self.served(), sprint)
-
-    def play_edition(self, edition, until):
-        self.play(edition, until)
 
 
 if __name__ == "__main__":

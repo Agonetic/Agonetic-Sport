@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from vega import transfermarkt as tm
-from template_base import fresh, is_disposable_local_dsn
+from template_base import ResetRoleAndDropSchemas, fresh, is_disposable_local_dsn
 
 try:
     import psycopg
@@ -782,7 +782,7 @@ class CuartoApi:
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
-class ReserveSearchTest(unittest.TestCase):
+class ReserveSearchTest(ResetRoleAndDropSchemas, unittest.TestCase):
     """45h-45j: Reader.read of a search, under vega_collect, for team 604 whose one candidate is a reserve."""
 
     @classmethod
@@ -805,12 +805,6 @@ class ReserveSearchTest(unittest.TestCase):
             x("INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played) VALUES (2026, 900, 604, %s, 90)", (10484 + n,))
         # One of them linked already (the snapshot's way): his values and transfers are read.
         x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('player', 'transfermarkt', '1407001', 10484)")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("RESET ROLE")
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         x = self.db.execute

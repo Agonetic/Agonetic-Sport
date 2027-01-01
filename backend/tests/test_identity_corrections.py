@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prerequisites import required  # noqa: E402
 from vega import power  # noqa: E402
 from vega.sources import cups, curated, identity  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import ResetRoleAndDropSchemas, fresh  # noqa: E402
 
 try:
     import psycopg
@@ -96,7 +96,7 @@ def copa_body():
 
 
 @required(DSN and psycopg, "requires a disposable local identity DB (VEGA_V2_IDENTITY_TEST_DSN) and psycopg")
-class Base(unittest.TestCase):
+class Base(ResetRoleAndDropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from vega.store import connect_local
@@ -105,12 +105,6 @@ class Base(unittest.TestCase):
         if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_identity_test":
             raise RuntimeError("dedicated local identity DB required")
         cls.db = connect_local(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("RESET ROLE")
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         type(self).db = schema(self.db)
@@ -259,7 +253,8 @@ def production_state(db):
          ('team', 707, 'FC Barcelona', 'fcbarcelona', 'alias', 'vega'),
          ('team', 707, 'FC Barcelona', 'fc barcelona', 'source_spelling', 'openfootball'),
          ('team', 707, 'Barcelona SC (ECU)', 'barcelona sc (ecu)', 'source_spelling', 'openfootball')""")
-    for r in fifteen():
+    matches = fifteen()
+    for r in matches:
         edition = int(r["edition_id"])
         season = int(r["season"])
         x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, home_score, away_score,
@@ -277,6 +272,7 @@ def production_state(db):
     # Facts hanging from two of the matches: the final's goal by 707's side, and the Juventus match's statistics.
     x("INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, player_name) VALUES (2024, 2276, 707, 0, 'goal', 116, 'Jules Koundé')")
     x("INSERT INTO core.team_match_stats(season_id, match_id, team_id, period) VALUES (2020, 729828, 707, 'all'), (2020, 729828, 875, 'all')")
+    return matches
 
 
 class ProductionRepairTest(Base):
@@ -284,15 +280,20 @@ class ProductionRepairTest(Base):
 
     def setUp(self):
         super().setUp()
-        production_state(self.db)
-        self.ids = [int(r["match_id"]) for r in fifteen()]
+        self.matches = production_state(self.db)
+        self.ids = [int(r["match_id"]) for r in self.matches]
 
-    def sides(self):
-        out = {}
-        for r in fifteen():
+    def assert_sides(self, club):
+        expected = []
+        for r in self.matches:
             side = r["affected_side"]
-            out[int(r["match_id"])] = self.x(f"SELECT {side}_team_id FROM core.matches WHERE id = %s", (int(r["match_id"]),)).fetchone()[0]
-        return out
+            teams = {"home": int(r["home_id"]), "away": int(r["away_id"])}
+            self.assertEqual(teams[side], 707)
+            teams[side] = club
+            expected.append((int(r["match_id"]), teams["home"], teams["away"], int(r["home_goals"]), int(r["away_goals"]), r["date"]))
+        actual = self.x("""SELECT id, home_team_id, away_team_id, home_score, away_score, match_date::text
+                           FROM core.matches WHERE id = ANY(%s) ORDER BY id""", (self.ids,)).fetchall()
+        self.assertEqual(actual, sorted(expected))
 
     def snapshot(self):
         return (self.x("SELECT id, home_team_id, away_team_id, home_score, away_score, match_date, status::text FROM core.matches ORDER BY id").fetchall(),
@@ -312,17 +313,11 @@ class ProductionRepairTest(Base):
         self.x("RESET ROLE")
 
     def test_39c_39d_the_fifteen_sides_go_to_fc_barcelona_once(self):
-        self.assertEqual(set(self.sides().values()), {707})
+        self.assert_sides(707)
         ecuador = self.x("SELECT id, home_team_id, away_team_id, home_score, away_score FROM core.matches WHERE id IN (90001, 90002, 90003) ORDER BY id").fetchall()
         keys = self.x("SELECT provider_key FROM core.provider_ids WHERE entity_type = 'match' ORDER BY 1").fetchall()
         self.run_pass()
-        self.assertEqual(self.sides(), dict.fromkeys(self.ids, 740))
-        # The opponents, scores, days, match ids and match keys are those stored.
-        for r in fifteen():
-            row = self.x("SELECT home_team_id, away_team_id, home_score, away_score, match_date::text FROM core.matches WHERE id = %s", (int(r["match_id"]),)).fetchone()
-            other = "away" if r["affected_side"] == "home" else "home"
-            self.assertEqual(row[0 if other == "home" else 1], int(r[f"{other}_id"]))
-            self.assertEqual((row[2], row[3], row[4]), (int(r["home_goals"]), int(r["away_goals"]), r["date"]))
+        self.assert_sides(740)
         self.assertEqual(self.x("SELECT provider_key FROM core.provider_ids WHERE entity_type = 'match' ORDER BY 1").fetchall(), keys)
         # The facts of the matches follow the side; the opponent's stay.
         self.assertEqual(self.x("SELECT match_id, team_id FROM core.match_events").fetchall(), [(2276, 740)])
@@ -390,17 +385,15 @@ class AdministrativeResultTest(Base):
 class RankingSpellingTest(Base):
     """39j, 39k: a SportScore spelling names a club for SportScore's table, not for UEFA's linking."""
 
-    def setUp(self):
-        super().setUp()
+    def test_39j_uefa_does_not_read_a_ranking_spelling(self):
+        from vega.sources import uefa
+
         x = self.x
         x("INSERT INTO core.teams(id, name, country_code) VALUES (845, 'FC Andorra', 'ESP'), (12300, 'Andorra CF', NULL)")
         x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team', 'pitchapi', 't_4HU7yw', 845),"
           " ('team', 'vega', 'archive:espagne:andorra cf', 12300)")
         x("""INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
              VALUES ('team', 845, 'Andorra CF', 'andorracf', 'source_spelling', 'sportscore')""")
-
-    def test_39j_uefa_does_not_read_a_ranking_spelling(self):
-        from vega.sources import uefa
 
         self.as_role("vega_collect")
         with self.db.transaction():
@@ -417,9 +410,6 @@ class RankingSpellingTest(Base):
         x = self.x
         with REGISTER.open(newline="", encoding="utf-8") as f:
             register = list(csv.DictReader(f))
-        x("DELETE FROM core.entity_names WHERE entity_type = 'team' AND entity_id IN (845, 12300)")
-        x("DELETE FROM core.provider_ids WHERE entity_type = 'team' AND entity_id IN (845, 12300)")
-        x("DELETE FROM core.teams WHERE id IN (845, 12300)")
         # Each spelling's club, a member of each edition the register names (or of an edition of its own).
         memberships = []
         for n, row in enumerate(register):

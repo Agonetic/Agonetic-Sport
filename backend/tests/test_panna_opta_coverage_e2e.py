@@ -19,6 +19,24 @@ class OptaCoverage(unittest.TestCase):
         self.db = fresh(DSN)
         self.addCleanup(self.db.close)
 
+    def test_native_holds_apply_to_each_end_of_the_link_and_only_that_key(self):
+        from vega.panna.opta_coverage import snapshot
+
+        for i in range(3):
+            pid = self.db.execute("INSERT INTO core.players(name) VALUES ('Test') RETURNING id").fetchone()[0]
+            self.db.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+                               ('player','opta',%s,%s), ('player','pitchapi',%s,%s), ('player','fbref',%s,%s)""",
+                            (f"o{i}", pid, f"p{i}", pid, f"f{i}", pid))
+            if i == 0:
+                self.db.execute("""INSERT INTO ops.native_identity_candidates(entity_type,provider_key,candidate_ids,reason)
+                                   VALUES ('player','o0',ARRAY[%s],'contradictory_lineup')""", (pid,))
+        self.db.execute("""INSERT INTO ops.native_identity_conflicts(entity_type,provider,provider_key,batch,proposal)
+                           VALUES ('player','pitchapi','p1',gen_random_uuid(),'{}'),
+                                  ('player','opta','o2',gen_random_uuid(),'{}')""")
+        providers = snapshot(self.db)["entities"]["player"]["providers"]
+        self.assertEqual(providers["pitchapi"], dict(unattributed_to_reep=0, reep=0, withheld=3, absent=0))
+        self.assertEqual(providers["fbref"], dict(unattributed_to_reep=1, reep=0, withheld=2, absent=0))
+
     def test_operator_snapshot(self):
         ids = [self.db.execute("INSERT INTO core.players(name) VALUES ('Test') RETURNING id").fetchone()[0]
                for _ in range(7)]

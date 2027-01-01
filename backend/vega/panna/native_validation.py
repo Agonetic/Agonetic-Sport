@@ -267,11 +267,11 @@ def _observations(path, matched, pitch, roster):
     total = 0
     for cols in _records(path, ("match_id", "team_id", "player_id", "shirt_number"), ("player_name", "minutes_played")):
         for i, raw in enumerate(cols["match_id"]):
-            fixture = matched.get(raw)
+            fixture = matched.get(safe_str(raw))
             if not fixture:
                 continue
             key = safe_str(cols["player_id"][i])
-            team = fixture[2].get(cols["team_id"][i])
+            team = fixture[2].get(safe_str(cols["team_id"][i]))
             pair = (fixture[1], team)
             if key not in roster or pair not in pitch:
                 continue
@@ -292,7 +292,8 @@ def _observations(path, matched, pitch, roster):
 def _bios(path, samples):
     names = {}
     for cols in _records(path, ("player_id", "player_name"), ("first_name", "last_name")):
-        for i, key in enumerate(cols["player_id"]):
+        for i, raw in enumerate(cols["player_id"]):
+            key = safe_str(raw)
             if key in samples:
                 display = safe_str(cols["player_name"][i])
                 first = safe_str(cols["first_name"][i]) if "first_name" in cols else None

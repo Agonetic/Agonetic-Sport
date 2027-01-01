@@ -42,7 +42,9 @@ export function withWorldCupKeys(matches, index) {
     home: { name: m.home },
     away: { name: m.away },
   }));
-  const attached = attachNativeMatches(matches, pages, sameNationalTeam);
+  const attached = attachNativeMatches(matches, pages, sameNationalTeam, {
+    exactDay: true,
+  });
   return attached.map((row, i) => {
     const existing = matches?.[i]?.id;
     return existing && /^m_/.test(String(existing))

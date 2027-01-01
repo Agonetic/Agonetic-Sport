@@ -43,6 +43,42 @@ const fx = (id, date, home, away, sh, sa, extra = {}) => ({
 // Case 1 — Domestic Playoff Brackets
 // ---------------------------------------------------------------------------
 
+for (const name of ["Round of 16", "Eastern Conference - Round of 16"]) {
+  test("MLS " + name + " requires two wins, including in the shoot-out", () => {
+    const home = team("x", "Orlando"), away = team("y", "Atlanta");
+    const one = fx("one", "2026-11-02", home, away, 3, 0);
+    const two = fx("two", "2026-11-06", away, home, 0, 1);
+    const three = fx("three", "2026-11-10", home, away, null, null);
+    const build = (matches, competitionId = "l_0eg6C9") => {
+      const rounds = Object.fromEntries(matches.map((m) => [m.id, { name }]));
+      return domesticPlayoffBrackets(matches, rounds, {competitionId})[0].matches[0];
+    };
+    const pending = build([one]);
+    assert.equal(pending.seriesFormat, "bo3");
+    assert.equal(pending.status, "scheduled");
+    assert.equal(pending.score, null);
+    assert.deepEqual(pending.legs.map(l => l.id), ["one"]);
+    assert.deepEqual(build([two, one]).score, [2,0]);
+    const sweep = build([three, two, one]);
+    assert.deepEqual(sweep.legs.map(l=>l.id), ["one","two"]);
+    const penalties = {...two, score_home:1,score_penalty_home:5,score_penalty_away:4};
+    assert.equal(build([one,penalties]).score,null);
+    const decider = build([one,penalties,{...three,status:"finished",score_home:0,score_away:1}]);
+    assert.deepEqual(decider.legs[1].penalties,[4,5]);
+    assert.deepEqual(decider.score,[1,2]);
+    assert.deepEqual(build([one,two],"l_other").score,[4,0]);
+    assert.deepEqual(build([{...one,date:"2022-10-15"}]).score,[3,0]);
+  });
+}
+
+test("three listed MLS games do not decide a series with missing shoot-out results", () => {
+  const a = team("a","Miami"), b = team("b","Atlanta");
+  const matches = [1,2,3].map(i=>fx("m"+i,"2026-11-0"+i,a,b,i===1 ? 2 : 1,1,{round_name:"1/8"}));
+  const [tie]=domesticPlayoffBrackets(matches,{}, {competitionId:"l_0eg6C9"})[0].matches;
+  assert.equal(tie.score,null);
+  assert.equal(tie.status,"scheduled");
+});
+
 test("FM-BK-2: Liga MX 2026/27 deduplicates duplicate SF row and attaches unlabelled 2nd SF & return legs", () => {
   const mty = team("t1", "CF Monterrey"), ame = team("t2", "CF América");
   const tol = team("t3", "Deportivo Toluca FC"), atl = team("t4", "Atlas FC");

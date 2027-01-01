@@ -7926,7 +7926,7 @@ _KEYED_MATCH_TABLES: tuple[tuple[str, tuple[str, ...], str | None, bool], ...] =
 _NON_FACTUAL_META_COLS = frozenset({"updated_at", "fetched_at", "as_of", "source"})
 
 # Pre-match planner tables discarded on retired `team_rotation_ghost` losers before keyed merge (PN-110).
-_PRE_MATCH_GHOST_TABLES = frozenset({"lineups", "lineup_players", "match_h2h"})
+_PRE_MATCH_GHOST_TABLES = frozenset({"lineups", "lineup_players", "match_h2h", "match_h2h_meetings"})
 def _league_excess_goals(goals, teams, final, half, normal, penalties):
     """One view of the goals at a time. A partial feed can omit a goal,
     but cannot have more than either side scored in the known intervals."""
@@ -8381,6 +8381,49 @@ def _load_core_match_table_cols(conn) -> dict[str, list[str]]:
     return cols
 
 
+def _meeting_history(cur, sid, source, target, *, team_id_remap=None, lock=False):
+    """The new history in display order, [] when unchanged, None for a disputed result."""
+    query = """SELECT match_id,kickoff_at,home_team_id,away_team_id,home_score,away_score,finished
+               FROM core.match_h2h_meetings
+               WHERE season_id=%s AND match_id IN (%s,%s) ORDER BY match_id,seq"""
+    rows = cur.execute(query + (" FOR UPDATE" if lock else ""), (sid, source, target)).fetchall()
+    if not any(row[0] == source for row in rows):
+        return []
+    teams = team_id_remap or {}
+    meetings = {}
+    occurrences = Counter()
+    kept = []
+    for mid, kickoff, home, away, hs, away_score, finished in rows:
+        teams_and_time = kickoff, teams.get(home, home), teams.get(away, away)
+        row = (*teams_and_time, hs, away_score, finished)
+        if mid == target:
+            kept.append(row)
+        key = teams_and_time
+        if None in key:
+            # Pair like-for-like across reports. Two undated 1–0 wins in one history can both be real.
+            occurrences[mid, row] += 1
+            key = row, occurrences[mid, row]
+        previous = meetings.get(key)
+        if previous is None or previous == row:
+            meetings[key] = row
+            continue
+        # A completed result can replace a preview. Never combine two partial scores.
+        if (previous[5] is True) != (finished is True):
+            final = previous if previous[5] else row
+            preview = row if previous[5] else previous
+            if preview[3:5] == (None, None) and None not in final[3:5]:
+                meetings[key] = final
+                continue
+        if all(a is None or a == b for a, b in zip(previous[3:], row[3:])):
+            meetings[key] = row
+        elif not all(b is None or b == a for a, b in zip(previous[3:], row[3:])):
+            return None
+    if len(meetings) > 32768:  # seq is a nonnegative smallint
+        return None
+    ordered = sorted(meetings.values(), key=lambda row: (row[0] is not None, row[0]), reverse=True)
+    return [] if ordered == kept else ordered
+
+
 def _find_fk_table_conflict(
     cur,
     sid: int,
@@ -8413,6 +8456,11 @@ def _find_fk_table_conflict(
         reports[mid].add((player, (team_id_remap or {}).get(team, team), goals, own))
     if len(reports) == 2 and reports[d_mid] != reports[c_mid]:
         return "opta_goal_figures"
+
+    if "match_h2h_meetings" not in skip_tables and _meeting_history(
+        cur, sid, d_mid, c_mid, team_id_remap=team_id_remap, lock=lock_figures,
+    ) is None:
+        return "match_h2h_meetings"
 
     def _norm_expr(alias: str, col: str) -> sql.Composable:
         col_ref = sql.SQL("{a}.{c}").format(a=sql.SQL(alias), c=sql.Identifier(col))
@@ -9343,10 +9391,11 @@ def _execute_match_merges(
                         d_a = grp[idx_a][0]
                         for idx_b in range(idx_a + 1, len(grp)):
                             d_b = grp[idx_b][0]
-                            both_dates = {grp[idx_a][3], grp[idx_b][3]} <= _PREPARED_GHOST_RULES
+                            # A retired date contributes neither its predicted lineup nor its match history.
+                            discard_preview = grp[idx_a][3] in _PREPARED_GHOST_RULES or grp[idx_b][3] in _PREPARED_GHOST_RULES
                             sib_tbl = _find_fk_table_conflict(
                                 cur, sid_g, d_a, d_b, core_table_cols=core_table_cols,
-                                skip_tables=_PRE_MATCH_GHOST_TABLES if both_dates else frozenset(),
+                                skip_tables=_PRE_MATCH_GHOST_TABLES if discard_preview else frozenset(),
                             )
                             if sib_tbl is not None:
                                 record_review(
@@ -10202,47 +10251,21 @@ def _execute_match_merges(
                         (sid, d_mid),
                     )
 
-                # 9. core.match_h2h_meetings (ordinal seq PK): move distinct meetings renumbered above max(seq)
-                canon_has_h2h_m = cur.execute(
-                    "SELECT EXISTS (SELECT 1 FROM core.match_h2h_meetings WHERE season_id = %s AND match_id = %s)",
-                    (sid, c_mid),
-                ).fetchone()[0]
-                if not canon_has_h2h_m:
-                    upd_h2h = cur.execute(
-                        "UPDATE core.match_h2h_meetings SET match_id = %s WHERE season_id = %s AND match_id = %s",
-                        (c_mid, sid, d_mid),
-                    )
-                    if (upd_h2h.rowcount or 0) > 0:
-                        moved_families.add("h2h")
-                else:
+                # Earlier merges in this batch may already have contributed newer meetings.
+                history = _meeting_history(cur, sid, d_mid, c_mid)
+                if history is None:
+                    raise RuntimeError("Disputed match history after preflight")
+                if history:
+                    cur.execute("DELETE FROM core.match_h2h_meetings WHERE season_id=%s AND match_id=%s", (sid, c_mid))
                     cur.execute(
-                        """WITH base AS (
-                             SELECT coalesce(max(seq), 0) AS max_seq
-                             FROM core.match_h2h_meetings
-                             WHERE season_id = %s AND match_id = %s
-                           ),
-                           to_move AS (
-                             SELECT d.seq AS old_seq,
-                                    (SELECT max_seq FROM base) + row_number() OVER (ORDER BY d.seq) AS new_seq
-                             FROM core.match_h2h_meetings d
-                             WHERE d.season_id = %s AND d.match_id = %s
-                               AND NOT EXISTS (
-                                 SELECT 1 FROM core.match_h2h_meetings c
-                                 WHERE c.season_id = %s AND c.match_id = %s
-                                   AND c.kickoff_at IS NOT DISTINCT FROM d.kickoff_at
-                                   AND c.home_team_id IS NOT DISTINCT FROM d.home_team_id
-                                   AND c.away_team_id IS NOT DISTINCT FROM d.away_team_id
-                                   AND c.home_score IS NOT DISTINCT FROM d.home_score
-                                   AND c.away_score IS NOT DISTINCT FROM d.away_score
-                                   AND c.finished IS NOT DISTINCT FROM d.finished
-                               )
-                           )
-                           UPDATE core.match_h2h_meetings d
-                           SET match_id = %s, seq = tm.new_seq::smallint
-                           FROM to_move tm
-                           WHERE d.season_id = %s AND d.match_id = %s AND d.seq = tm.old_seq AND tm.new_seq <= 32767""",
-                        (sid, c_mid, sid, d_mid, sid, c_mid, c_mid, sid, d_mid),
+                        """INSERT INTO core.match_h2h_meetings
+                               (season_id,match_id,seq,kickoff_at,home_team_id,away_team_id,home_score,away_score,finished)
+                           SELECT %s,%s,ordinality-1,kickoff,home,away,hs,away_score,finished
+                           FROM unnest(%s::timestamptz[],%s::integer[],%s::integer[],%s::smallint[],%s::smallint[],%s::boolean[])
+                                WITH ORDINALITY AS h(kickoff,home,away,hs,away_score,finished,ordinality)""",
+                        (sid, c_mid, *map(list, zip(*history))),
                     )
+                    moved_families.add("h2h")
 
                 # 10. Reparent archived core.international_goals BEFORE core.matches cascade delete (Astra P0 #3!)
                 canon_has_ig = cur.execute(

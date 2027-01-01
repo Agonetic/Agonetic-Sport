@@ -325,7 +325,12 @@ def sportscore_ids(conn):
     """Seed missing competition keys. Never move a slug or replace a retained key."""
     from . import SourceError
     from .sportscore import LEAGUES
+    from ..seasons import SPRINTS
 
+    # A short season can have its own standings without having a second
+    # provider identity. The league retains its address across seasons.
+    shared = {sprint.key for league, sprint in SPRINTS.items()
+              if league in LEAGUES and LEAGUES[league] == LEAGUES.get(sprint.key)}
     written = unmatched = 0
     for key, slug in sorted(LEAGUES.items()):
         row = conn.execute(
@@ -334,6 +339,8 @@ def sportscore_ids(conn):
         ).fetchone()
         if not row:
             unmatched += 1
+            continue
+        if key in shared:
             continue
         owner, = row
         routes = [slug, *FORMER_WIDGET_SLUGS.get(key, ())]

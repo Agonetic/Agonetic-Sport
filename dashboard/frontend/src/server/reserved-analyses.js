@@ -160,6 +160,8 @@ const KINDS = {
           isFigure(row.mean) &&
           isFigure(row.xg),
       ) &&
+        (words?.xg === undefined ||
+          (typeof words.xg === "string" && words.xg.length <= 80)) &&
         WORDS.every(
           (key) => typeof words?.[key] === "string" && words[key].length <= 80,
         )

@@ -20,6 +20,9 @@ const MARKS = {
   thrown: 256,
 };
 const metres = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+// Metres converted from the provider grid, or averaged over a route,
+// can fall just below an inclusive threshold through floating-point error.
+const reaches = (distance, minimum) => distance >= minimum - 1e-9;
 const toGoal = (spot) => metres(spot, { x: 105, y: 34 });
 const inArea = ({ x, y }) => x >= 88.5 && Math.abs(y - 34) <= 20.16;
 
@@ -34,7 +37,8 @@ function passOf([minute, x, y, ex, ey, marks], matchId, id) {
   for (const [name, bit] of Object.entries(MARKS))
     pass[name] = Boolean(marks & bit);
   const played = !pass.dead && !pass.thrown;
-  pass.progressive = played && toGoal(from) - toGoal(to) >= gainAsked(from, to);
+  pass.progressive =
+    played && reaches(toGoal(from) - toGoal(to), gainAsked(from, to));
   pass.third = played && from.x < 70 && to.x >= 70;
   pass.area = played && !inArea(from) && inArea(to);
   return pass;
@@ -150,7 +154,7 @@ export function passRoutes(passes, most = 14) {
       const [x, y, ex, ey] = sum.map((v) => v / route.passes);
       return { ...route, from: { x, y }, to: { x: ex, y: ey } };
     })
-    .filter((r) => r.passes >= 3 && metres(r.from, r.to) >= 6)
+    .filter((r) => r.passes >= 3 && reaches(metres(r.from, r.to), 6))
     .sort((a, b) => b.passes - a.passes)
     .slice(0, most);
 }

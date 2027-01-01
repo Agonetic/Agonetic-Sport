@@ -32,7 +32,7 @@ export const shotZonesFile = ({ rows, words, comma }) => {
         ...["team", "area", "count", ...(hasMean ? ["mean"] : []), "goals"].map(
           word,
         ),
-        "xG",
+        words.xg && words.xg !== "xG" ? word("xg") : "xG",
       ],
       ...rows.map(({ side, zone, shots, mean, goals, xg }) => [
         word(side),

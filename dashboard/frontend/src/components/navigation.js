@@ -11,6 +11,14 @@ const link = (key, label) => ({
   label: label || page(key).title,
 });
 
+/* Phone segments (GH #422): the 5-tab mobile bar keeps Power Ranking reachable under Joueurs
+ * (while desktop ≥ 641px gives Power Ranking its own top-level menu in SECTIONS, GH #445). */
+export const PHONE_SEGMENTS = {
+  competitions: [link("competitions"), link("archives")],
+  teams: [link("clubs"), link("nations")],
+  players: [link("players"), link("power-ranking"), link("player-ranking")],
+};
+
 /** A view of a page with its own entry in a menu. */
 const view = (key, owner, query, label) => ({
   key,

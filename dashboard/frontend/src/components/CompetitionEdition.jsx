@@ -308,12 +308,15 @@ export default function CompetitionEdition({
     if (noRace && chosen === view) place("standings");
   }, [noRace]);
   const [standingsSnapshot, setStandingsSnapshot] = useState(null);
+  const standingsScope = fixtureScope + ":" + publication;
   const handleStandings = useCallback(
-    (value) => setStandingsSnapshot({ scope: fixtureScope, value }),
-    [fixtureScope],
+    (value) => setStandingsSnapshot({ scope: standingsScope, value }),
+    [standingsScope],
   );
   const scopedStandings =
-    standingsSnapshot?.scope === fixtureScope ? standingsSnapshot.value : null;
+    standingsSnapshot?.scope === standingsScope
+      ? standingsSnapshot.value
+      : null;
   const overviewFixtures = resource.value || preview.value;
   // The table's columns, known with the page: it opens on those it ends on.
   const columns =

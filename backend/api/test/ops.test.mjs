@@ -233,6 +233,41 @@ test("provider calls, warnings, progress, quality, freshness, publication", { sk
   assert.ok(Date.parse(body.worker.lastFetchAt) >= Date.parse(iso(-110)));
 });
 
+test("a finished match missing any single family counts once after 24 hours", { skip }, async () => {
+  const families = ["shots", "events", "lineups", "momentum", "team_stats", "player_stats",
+    "player_halves", "advanced", "advanced_players", "network", "heatmaps", "h2h"];
+  const mark = async (changed) => {
+    const assignments = families.map((family, i) => `${family}=$${i + 1}`);
+    const update = await owner.query(
+      `UPDATE core.match_coverage SET ${assignments.join(",")} WHERE match_id=5 AND season_id=2025`,
+      families.map((family) => changed[family] ?? "ok"),
+    );
+    assert.equal(update.rowCount, 1);
+    await owner.query("SET LOCAL ROLE vega_read");
+    const { rows } = await owner.query("SELECT coverage_gaps FROM api.ops_summary");
+    await owner.query("RESET ROLE");
+    return rows[0].coverage_gaps;
+  };
+  await owner.query("BEGIN");
+  try {
+    await owner.query("UPDATE core.matches SET first_finished_at=now()-interval '48 hours' WHERE id=5");
+    const base = await mark({});
+    const missed = [];
+    for (const family of families) {
+      for (const state of ["pending", "error", "unavailable"]) {
+        const count = await mark({ [family]: state });
+        if (count !== base + Number(state !== "unavailable")) missed.push([family, state]);
+      }
+    }
+    assert.deepEqual(missed, []);
+    assert.equal(await mark({ momentum: "pending", h2h: "error" }), base + 1);
+    await owner.query("UPDATE core.matches SET first_finished_at=now()-interval '24 hours' WHERE id=5");
+    assert.equal(await mark({ momentum: "pending", h2h: "error" }), base);
+  } finally {
+    await owner.query("ROLLBACK");
+  }
+});
+
 test("freshness quantiles", () => {
   assert.deepEqual(freshness([]), { matches: 0, kickoffToScoreMedianMs: null, kickoffToScoreP95Ms: null, scoreToDetailsMedianMs: null });
   const rows = [10, 20, 30, 40].map((m) => ({ kickoff_at: new Date(0), first_finished_at: new Date(m), last_family_at: new Date(m + 5) }));

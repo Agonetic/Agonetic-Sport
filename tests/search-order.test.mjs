@@ -7,7 +7,7 @@ import { mount, tree } from "./support/render-tree.mjs";
 const h = React.createElement;
 
 /** The first result for « america », with a club and a competition of these names. */
-async function first(t, club, competition) {
+async function first(t, club, competition, query = "america") {
   let input;
   const options = [];
   const { default: GlobalSearch } = tree({
@@ -28,7 +28,7 @@ async function first(t, club, competition) {
     "i18n/I18nProvider.jsx": defaultI18nStub,
     "hooks/useFavourites.js": { __esModule: true, default: () => ({}) },
     "hooks/FootballContext.jsx": {
-      FootballContext: React.createContext({
+      FootballContext: React.createContext(!competition ? null : {
         season: "2026/2027",
         manifest: {
           storage: "aws-relational",
@@ -41,7 +41,9 @@ async function first(t, club, competition) {
     "services/resources.js": {
       cachedResource: () => true,
       useResource: (key) =>
-        key.startsWith("identity-search:")
+        key === "manifest"
+          ? { value: { defaultSeason: "2026/2027", seasons: [], competitions: [] } }
+          : key.startsWith("identity-search:")
           ? {
               value: { clubs: [{ kind: "clubs", id: "t_abcdef", name: club }] },
             }
@@ -52,10 +54,17 @@ async function first(t, club, competition) {
   await page.render(h(GlobalSearch));
   await page.act(() => {
     input.onFocus();
-    input.onChange({ target: { value: "america" } });
+    input.onChange({ target: { value: query } });
   });
   return options[0];
 }
+
+test("the standalone search keeps the edition named by year", async t => {
+  const url = new URL(await first(t, null, null, "Euro 2020"), "https://site.test");
+  assert.equal(url.pathname, "/competitions/");
+  assert.equal(url.searchParams.get("id"), "open-cup:euro");
+  assert.equal(url.searchParams.get("edition"), "2020");
+});
 
 test("a club typed by its exact name comes before a competition that only holds the word", async (t) => {
   assert.equal(await first(t, "América", "Copa América"), "/clubs/t_abcdef");

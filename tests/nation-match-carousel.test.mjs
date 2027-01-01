@@ -17,6 +17,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { matchCarousel } from "../dashboard/frontend/src/services/nation-carousel.js";
+import { competitionLabel, roundLabel } from "../dashboard/frontend/src/services/nations.js";
+import { tournamentRuns } from "../backend/api/src/routes/nations.mjs";
 
 const ES = { id: "t_es", name: "Spain" };
 const team = (name) => ({ id: `t_${name.slice(0, 3).toLowerCase()}`, name });
@@ -47,6 +49,25 @@ const nation = {
     { tournament: "world-cup", label: "Coupe du monde 2026", year: 2026, stage: "Vainqueur", tone: "gold", matches: 4, games: [capeVerde, copy, uruguay, final] },
   ],
 };
+
+test("the carousel keeps qualifiers apart from a major tournament", () => {
+  const games = ["World Cup Qualification UEFA", "European Championship Qualifying", "Africa Cup of Nations Qualification"].map(
+    (competition, i) => game("2028-03-1" + i, ES, team("Portugal"), 1, 0, { competition, season: "2027/2028" }),
+  );
+  assert.deepEqual(tournamentRuns(games, ES.id), []);
+  assert.deepEqual(matchCarousel({ matches: games }).map(g => g.label), ["Qualifications 2027/28"]);
+  assert.equal(competitionLabel({ competition: "World Cup" }), "Coupe du monde");
+});
+
+test("a round unknown to the tournament record cannot claim a group game", () => {
+  const played = game("2028-07-14", ES, team("Brazil"), 1, 0, { competition: "Copa América", round: "Knockout stage" });
+  assert.equal(tournamentRuns([played], ES.id)[0].stage, "Phase non renseignée");
+  assert.equal(roundLabel(played.round), "");
+  assert.equal(roundLabel("Finals, Final"), "Finale");
+  assert.equal(roundLabel("Final round"), "Poule finale");
+  assert.equal(roundLabel("Group A"), "Groupe A");
+  assert.equal(roundLabel("1"), "Phase de groupes");
+});
 
 test("groups by edition, newest first, with the tournaments' own labels and stages", () => {
   const groups = matchCarousel(nation);

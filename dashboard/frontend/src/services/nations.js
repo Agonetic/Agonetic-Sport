@@ -6,6 +6,8 @@
  */
 import { useResource, json } from "./resources.js";
 import { nationalTeamLabel } from "./national-flags.js";
+import { localizeCountry } from "../i18n/countries.js";
+import { stageKind } from "../../../shared/tournament-stages.js";
 
 const missing = (error) =>
   error?.status === 404 || /\bHTTP 404\b/.test(error?.message || "")
@@ -68,17 +70,23 @@ export function useNationLines(ids, season) {
 /** A national team's name in French (the home nations and the teams of the past included). */
 export const nationName = (name) => nationalTeamLabel(name) || name;
 
+export function displayNationName(name, lang) {
+  const french = nationName(name);
+  return localizeCountry(french, lang) || french;
+}
+
 /** A competition's name on the page, from its edition key or its name. */
 export function competitionLabel(match) {
   const key = match.edition || "",
     name = match.competition || "";
+  if (/qualif|pr[ée]lim|[ée]liminatoires/i.test(key + " " + name))
+    return "Qualifications";
   if (/nations-league/.test(key) || /nations-league|Nations League/i.test(name))
     return "Ligue des nations";
   if (/world-cup/.test(key) || /^World Cup/.test(name)) return "Coupe du monde";
   if (/:euro:/.test(key) || /^Euro/.test(name)) return "Euro";
   if (/afcon/.test(key) || /Afrique|Africa Cup/i.test(name)) return "CAN";
   if (/copa-america/.test(key) || /Copa Am/i.test(name)) return "Copa América";
-  if (/qualif/i.test(key + name)) return "Qualifications";
   if (/friendl/i.test(key + name)) return "Match amical";
   return name;
 }
@@ -86,18 +94,23 @@ export function competitionLabel(match) {
 /** A round in French: a stage of a knockout, or the group phase. */
 export function roundLabel(round) {
   const r = String(round || "").trim();
-  const low = r.toLowerCase();
-  if (!r) return "";
-  if (/third|3rd|bronze|troisi[eè]me/.test(low))
-    return "Match pour la 3e place";
-  if (/^(?:the )?finale?s?$/.test(low)) return "Finale";
-  if (/semi|^1\/2$|demi/.test(low)) return "Demi-finale";
-  if (/quarter|^1\/4$|quart/.test(low)) return "Quart de finale";
-  if (/round of 16|^1\/8$|huiti[eè]me/.test(low)) return "8e de finale";
-  if (/round of 32|^1\/16$|seizi[eè]me/.test(low)) return "16e de finale";
-  if (/preliminary|pr[ée]liminaire/.test(low)) return "Tour préliminaire";
-  if (/^groupe?\s/i.test(r)) return r.replace(/^group\s/i, "Groupe ");
-  return "Phase de groupes";
+  if (/^(preliminary(?: round)?|tour pr[ée]liminaire)$/i.test(r))
+    return "Tour préliminaire";
+  const stage = stageKind(r);
+  if (stage === "group" && /^groupe?\s/i.test(r))
+    return r.replace(/^group\s/i, "Groupe ");
+  return (
+    {
+      third: "Match pour la 3e place",
+      final: "Finale",
+      "final-pool": "Poule finale",
+      semi: "Demi-finale",
+      quarter: "Quart de finale",
+      r16: "8e de finale",
+      r32: "16e de finale",
+      group: "Phase de groupes",
+    }[stage] || ""
+  );
 }
 
 /** The match from the nation's side: its goals, the other's, and "V", "N", "D" or null. */
@@ -105,7 +118,7 @@ export function sideOf(match, id) {
   const home = match.home.id === id;
   const own = home ? match.homeScore : match.awayScore,
     other = home ? match.awayScore : match.homeScore;
-  if (own == null || other == null)
+  if (match.status !== "finished" || own == null || other == null)
     return {
       own,
       other,

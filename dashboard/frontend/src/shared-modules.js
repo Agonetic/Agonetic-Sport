@@ -5,7 +5,6 @@ export { default as SeasonTip } from "./components/SeasonTip.jsx";
 export { default as BackLink } from "./components/BackLink.jsx";
 export * as names from "./services/club-names.js";
 export * as home from "./components/HomeCommon.jsx";
-export * as formatters from "./i18n/formatters.js";
 export { default as SelectPill } from "./components/SelectPill.jsx";
 export * as competitionDraft from "./components/HomePreferences.jsx";
 export * as hint from "./components/Hint.jsx";

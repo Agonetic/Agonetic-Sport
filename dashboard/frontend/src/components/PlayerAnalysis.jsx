@@ -7,6 +7,7 @@ import useAgeCurves from "../hooks/useAgeCurves.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { useTools } from "../i18n/tools.js";
 import { ToolLink } from "./ToolLink.jsx";
+import { ToolFailed } from "./ToolView.jsx";
 import { formatOrdinal } from "../i18n/engine.js";
 import {
   formatDayMonthIso,
@@ -300,6 +301,7 @@ function PlayerLevel({
   const keeper = position === "goalkeeper" || profile.role?.group === "G";
   const ranking = useWholeRanking(position ? f.season : "", {
     role: position || "",
+    universe: power?.universe,
   });
   const best = useMemo(
     () =>
@@ -315,7 +317,8 @@ function PlayerLevel({
         : [],
     [id, best, power?.score],
   );
-  const curves = useAgeCurves(curveIds);
+  const histories = useAgeCurves(curveIds);
+  const curves = histories && !histories.has(id) ? null : histories;
   const names = useMemo(
     () => new Map([[id, name], ...best.map((r) => [r.playerId, r.name])]),
     [id, name, best],
@@ -426,17 +429,20 @@ function PlayerLevel({
       {nav}
       <Findings
         items={[
-          ranked && {
-            value: fmt(power.score),
-            text: td(
-              first ? "analysis.player.findFirst" : "analysis.player.findScore",
-              {
-                rank: formatOrdinal(power.rank, lang),
-                count: first ? peers.known : others.length || PEERS,
-              },
-            ),
-            to: "player-age",
-          },
+          ranked &&
+            others.length > 0 && {
+              value: fmt(power.score),
+              text: td(
+                first
+                  ? "analysis.player.findFirst"
+                  : "analysis.player.findScore",
+                {
+                  rank: formatOrdinal(power.rank, lang),
+                  count: first ? peers.known : others.length,
+                },
+              ),
+              to: "player-age",
+            },
           spread && {
             value: `${goals} / ${fmt(xg)}`,
             text: td("analysis.player.findGoals", {
@@ -616,6 +622,13 @@ function PlayerLevel({
                     })}
                   </span>
                 </div>
+                {attempts.some(
+                  (s) => shotSituation(s.situation) === "other",
+                ) && (
+                  <p className="an-note">
+                    {td("analysis.player.unclassifiedShots")}
+                  </p>
+                )}
                 <Finishing spread={spread} goals={goals} />
               </>
             ) : (
@@ -653,9 +666,9 @@ function PlayerLevel({
 /** « Analyse » holds two views; `view` is the page's own `?playerView=`. */
 export default function PlayerAnalysis({ view, onView, ...props }) {
   const { t, td } = useI18n();
-  const { tl } = useTools();
+  const { tl, ready, failed, retry } = useTools();
   const { season } = useFootballData();
-  const nav = (
+  const nav = ready ? (
     <nav className="an-views" aria-label={td("analysis.tab")}>
       {[
         ["analysis", tl("truth.level")],
@@ -668,10 +681,12 @@ export default function PlayerAnalysis({ view, onView, ...props }) {
           aria-current={view === key ? "true" : undefined}
           onClick={() => onView(key)}
         >
-          {label || "\u00a0"}
+          {label}
         </button>
       ))}
     </nav>
+  ) : (
+    failed && view !== "reliability" && <ToolFailed onRetry={retry} />
   );
   if (view !== "reliability") return <PlayerLevel {...props} nav={nav} />;
   return (

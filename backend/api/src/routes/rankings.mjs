@@ -107,7 +107,7 @@ const READS = {
   "/api/rankings/rounds": ["api.edition_keys", "api.league_rounds"],
   "/api/rankings/round": ["api.edition_keys", "api.league_rounds", "api.round_teams", "api.round_season_race"],
   "/api/rankings/fates": ["api.edition_keys", "api.league_team_fates"],
-  "/api/forecasts/match": ["api.match_forecasts", "api.match_lineup_forecasts", "api.forecast_models", "api.match_forecast_terms", ID],
+  "/api/forecasts/match": ["api.match_forecasts", "api.match_lineup_forecasts", "api.forecast_models", "api.match_forecast_terms", "api.match_strengths", ID],
   "/api/forecasts/odds": ["api.match_odds", "api.match_forecasts", ID],
   "/api/forecasts/season": ["api.edition_keys", "api.season_projections", "api.season_projection_places", "api.schedule_forecasts",
     "api.cup_stage_odds", "api.cup_round_opponents", "api.power_clubs", "api.cup_team_groups"],
@@ -349,6 +349,7 @@ async function matchForecast(read, params) {
   // without one. The model found in SQL: a fit's time has microseconds, which a JavaScript Date sent back would lose (81b).
   const [r] = await read(
     `SELECT f.*,
+       (SELECT s.neutral FROM api.match_strengths s WHERE s.season_id=f.season_id AND s.match_key=f.match_key LIMIT 1) AS neutral,
        (SELECT row_to_json(l) FROM api.match_lineup_forecasts l WHERE l.match_key=f.match_key LIMIT 1) AS lineup_row,
        (SELECT m.rho FROM api.forecast_models m WHERE m.version=f.model_version AND m.fitted_at=f.fitted_at ORDER BY m.id DESC LIMIT 1) AS model_rho,
        (SELECT t.rho FROM api.match_forecast_terms t WHERE t.match_key=f.match_key LIMIT 1) AS terms_rho,
@@ -369,6 +370,8 @@ async function matchForecast(read, params) {
   return {
     match: id,
     forecast: shares(r),
+    ...(typeof r.neutral === "boolean" ? { neutral: r.neutral } : {}),
+    ...(full && Number.isFinite(rho) ? { rho } : {}),
     // The Elo points each club's recent form added to its strength (forecast version 2), a part of it beyond fourteen days;
     // absent when neither has one.
     ...(r.home_form || r.away_form ? { form: { home: round(r.home_form, 1), away: round(r.away_form, 1) } } : {}),

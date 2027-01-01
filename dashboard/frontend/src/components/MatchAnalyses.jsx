@@ -528,6 +528,7 @@ export default function MatchAnalyses({
     measured,
     heat,
     replay,
+    completeXg,
     available,
     pending,
     contributors,
@@ -648,10 +649,10 @@ export default function MatchAnalyses({
       lens
         ? {
             ...windowOf(lens, { mode, lo, hi }),
-            completeXg: Boolean(review?.xgModel),
+            completeXg,
           }
         : null,
-    [lens, mode, lo, hi, review?.xgModel],
+    [lens, mode, lo, hi, completeXg],
   );
   const layers =
     {
@@ -881,7 +882,7 @@ export default function MatchAnalyses({
               )
             }
             setPieces={layer === "withDead"}
-            completeXg={Boolean(review?.xgModel)}
+            completeXg={completeXg}
           />
         </Suspense>
       )}

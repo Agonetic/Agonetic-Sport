@@ -106,6 +106,7 @@ export function boardMoments(
       playerId: row.playerId,
       name: row.player,
       xg: row.shotXg,
+      xgModel: row.xgModel,
       xgot: row.xgot,
       framed: row.onTarget ?? null,
       insideBox: shot.insideBox ?? null,
@@ -243,8 +244,8 @@ export function boardTotals(moments, at, coverage = {}) {
     if ((moment.kind !== "shot" && moment.kind !== "goal") || moment.ownGoal)
       continue;
     side.xg += moment.xg || 0;
-    // The match's own count leaves out an attempt that the source gives to nobody.
-    if (!moment.playerId) continue;
+    // Include an unnamed attempt in the count only when the team count includes it.
+    if (!moment.playerId && !coverage.countUnnamed?.[moment.side]) continue;
     side.shots++;
     // Missing detail only affects that team, from that minute on.
     if (moment.framed == null) side.framed = null;

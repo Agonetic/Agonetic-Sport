@@ -23,7 +23,6 @@ export const NATIONAL_CUP_ARCHIVES = {
   },
   "ENG_CUP_efl-cup": {
     key: "efl-cup-archive",
-    twoLegged: true,
     repo: "england",
     path: "2024-25/eflcup.txt",
     season: "2024/2025",
@@ -31,7 +30,6 @@ export const NATIONAL_CUP_ARCHIVES = {
   },
   "ESP_CUP_copa-del-rey": {
     key: "copa-del-rey-archive",
-    twoLegged: true,
     repo: "espana",
     path: "2024-25/cup.txt",
     season: "2024/2025",
@@ -39,7 +37,6 @@ export const NATIONAL_CUP_ARCHIVES = {
   },
   "ITA_CUP_coppa-italia": {
     key: "coppa-italia-archive",
-    twoLegged: true,
     repo: "italy",
     path: "2024-25/cup.txt",
     season: "2024/2025",
@@ -54,7 +51,6 @@ export const NATIONAL_CUP_ARCHIVES = {
   },
   "POR_CUP_taca-de-portugal": {
     key: "portugal-cup-archive",
-    twoLegged: true,
     repo: "europe",
     path: "portugal/2024-25_ptcup.txt",
     season: "2024/2025",

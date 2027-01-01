@@ -44,12 +44,9 @@ def _distinct_guard(alias, cols, chunk=40):
     parts = []
     for i in range(0, len(cols), chunk):
         group = cols[i : i + chunk]
-        if len(group) == 1:
-            parts.append(f"{alias}.{group[0]} IS DISTINCT FROM EXCLUDED.{group[0]}")
-        else:
-            left = ", ".join(f"{alias}.{c}" for c in group)
-            right = ", ".join(f"EXCLUDED.{c}" for c in group)
-            parts.append(f"({left}) IS DISTINCT FROM ({right})")
+        left = ", ".join(f"{alias}.{c}" for c in group)
+        right = ", ".join(f"EXCLUDED.{c}" for c in group)
+        parts.append(f"({left}) IS DISTINCT FROM ({right})")
     return " OR ".join(parts)
 
 
@@ -760,18 +757,23 @@ def flush_deferred_rollups(
                 conn.execute("SELECT pg_advisory_xact_lock(92002, %s)", (cs,))
             elif not conn.execute("SELECT pg_try_advisory_xact_lock(92002, %s)", (cs,)).fetchone()[0]:
                 continue
-            conn.execute("SELECT agg.refresh_performance_distribution(%s)", (cs,))
-            conn.execute("SELECT agg.refresh_player_list(%s)", (cs,))
-            conn.execute(
-                """INSERT INTO ops.resource_versions(resource_kind,resource_id,published_at)
-                   VALUES('competition_season',%s,now()) ON CONFLICT(resource_kind,resource_id)
-                   DO UPDATE SET version=ops.resource_versions.version+1,published_at=now(),updated_at=now()""",
+            # A repair can consume the marker while the local timer is running.
+            # A failed refresh rolls the claim back with the rest of the transaction.
+            if conn.execute(
+                "DELETE FROM ops.deferred_edition_rollups WHERE competition_season_id = %s",
                 (cs,),
-            )
-            conn.execute("DELETE FROM ops.deferred_edition_rollups WHERE competition_season_id = %s", (cs,))
+            ).rowcount:
+                conn.execute("SELECT agg.refresh_performance_distribution(%s)", (cs,))
+                conn.execute("SELECT agg.refresh_player_list(%s)", (cs,))
+                conn.execute(
+                    """INSERT INTO ops.resource_versions(resource_kind,resource_id,published_at)
+                       VALUES('competition_season',%s,now()) ON CONFLICT(resource_kind,resource_id)
+                       DO UPDATE SET version=ops.resource_versions.version+1,published_at=now(),updated_at=now()""",
+                    (cs,),
+                )
+                flushed += 1
             if deferred_rollups is not None:
                 deferred_rollups.pop(cs, None)
-            flushed += 1
     if failures:
         raise failures[0]
     return flushed

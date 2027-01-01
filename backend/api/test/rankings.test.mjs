@@ -344,6 +344,35 @@ test("without its depth, a forecast has the three chances and a projection the l
   for (const url of [season, match]) assert.equal((await get(`${url}&depth=1`)).response.status, 400);
 });
 
+test("the pre-match explanation receives the fixture's venue and the correction used by its score grid", { skip }, async () => {
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  try {
+    await db.query("BEGIN");
+    const path = "/api/forecasts/match";
+    const params = new URLSearchParams({ match: "m_aaaaa6" });
+    const read = async (sql, args) => (await db.query(sql, args)).rows;
+    const route = createRankingRoute(read, { versioned: (_req, _params, _spec, build) => build(read) });
+    const explain = async () => {
+      await db.query("SET LOCAL ROLE vega_read");
+      const { neutral, rho } = await route(null, path, params);
+      await db.query("RESET ROLE");
+      return [neutral, rho];
+    };
+    const open = await explain();
+    params.set("depth", "full");
+    const home = await explain();
+    await db.query("UPDATE core.matches SET is_neutral=true WHERE id=api.internal_id('match','m_aaaaa6')");
+    await db.query(`INSERT INTO agg.match_forecast_terms(match_id,season_id,model_id,rho,home_scale,away_scale)
+      SELECT match_id,season_id,model_id,-0.125,1,1 FROM agg.match_forecasts WHERE match_id=api.internal_id('match','m_aaaaa6')`);
+    // The fitted coefficient is stored as a PostgreSQL real.
+    assert.deepEqual([open, home, await explain()], [[false, undefined], [false, Math.fround(-0.03)], [true, -0.125]]);
+  } finally {
+    await db.query("ROLLBACK");
+    await db.end();
+  }
+});
+
 test("a club's likeliest place: the first of the most frequent, none when no place was drawn", () => {
   assert.deepEqual([[0.2, 0.5, 0.3], [0.4, 0.4, 0.2], [0, 0], []].map(likeliestPlace), [2, 1, null, null]);
 });

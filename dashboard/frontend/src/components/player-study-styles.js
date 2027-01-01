@@ -129,7 +129,7 @@ export const playerStudyStyles = `
 .ps-key span{display:inline-flex;align-items:center;gap:6px}
 .ps-role-history{height:36px;display:flex;align-items:end;gap:3px;flex-basis:100%}
 .ps-role-history a{height:100%;display:flex;align-items:end;flex:1}
-.ps-role-history a:before{content:"";height:var(--h);width:100%;background:var(--ps-blue);opacity:.4}
+.ps-role-history a:before{content:"";position:relative;bottom:var(--base);height:var(--h);width:100%;background:var(--ps-blue);opacity:.4}
 .ps-role-history a:is([data-lead=true],:hover,:focus-visible):before{opacity:1}
 .ps-role-analysis [data-role-parts]>div{align-content:center}
 @media(min-width:640px){.ps-page .ps-role-analysis ul{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px}}

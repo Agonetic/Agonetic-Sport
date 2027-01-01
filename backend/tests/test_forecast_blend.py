@@ -1,37 +1,13 @@
 """Private 50/50 blend of the public forecast and MatchNet before kickoff.
 
-Failure modes written before the code. A pair captured at or after kickoff, or more
-than an hour before it, must never be scored. A rescheduled, postponed, abandoned or
-shoot-out match must not count. A settled match that has left the fetched calendar must
-keep its score. A missing public forecast or MatchNet row must not create a pair. All
-three forecasts must be scored on the same matches. Two forecasts that share no
-possible result have no blend. Matches outside the test dates must be ignored.
+Pair only during the last hour and score each group on identical matches. The line-up
+comparison needs both line-up forecasts and keeps the fitted weights frozen. In play,
+average the checkpoints within each match before combining matches.
 
-The line-up forecast has its own sample: a match without one still counts for the original
-pair, and one issued after the observation must not count at all. All line-up rows must
-compare the same matches. The fitted weights stay frozen. The in-play comparison averages a
-match's own checkpoints first, so a match seen often weighs no more than another, and it
-drops matches that the ledger excludes or has not settled.
-
-The match's own forecast comes from a second public read and its goals from a third. A
-failed, foreign or malformed answer must cost only what it gives, never the pair, and must
-leave its cause in the log. A failed one keeps the last good read. Three goals are over 2.5
-and two are not, whoever scores them. Only matches in their last hour may be read.
-
-The site gives no grid of scores and no expected goals beside the free chances since 29
-December 2026. The third read still gives the expected goals, and it may close one day: the
-pair and the line-up rows must go on without the goals. It gives those of one forecast only,
-the one that knows the elevens as soon as there is one. They must never be taken for the plain
-forecast's, whose goals must not be lost for that. Expected goals that do not give the
-published chances must be refused. So must those that no published chances can check: a wrong
-number kept in silence is worse than a missing one.
-
-The public list keeps the chances from before the confirmed line-ups. A line-up row must be
-compared with the public forecast that knows the elevens, never with that list. Without it the
-match leaves the line-up rows and stays in the others. A malformed one must not cost the goals
-of the plain forecast. The site never withdraws it, so an older copy without it must not erase
-it. When MatchNet's own line-up forecast is withdrawn, the match leaves the line-up rows. A
-ledger written before this change must still be readable.
+Since 29 December 2026 the site's free chances omit the grids and expected goals. The
+live read gives rates for only one forecast. Verify those rates against its chances
+before recovering any other total. A failed read keeps the last good evidence. A
+withdrawn MatchNet line-up leaves the original pair intact. Older ledgers still work.
 """
 
 import contextlib
@@ -319,6 +295,27 @@ class Blend(unittest.TestCase):
                 # The goals given are exact, those behind the other forecast's chances as close as four decimals allow.
                 self.assertAlmostEqual(got[-1], want[-1], delta=3e-5)
                 self.assertAlmostEqual(got[0], want[0], delta=2.5e-4)
+
+    def test_a_rounded_zero_in_the_other_forecast_keeps_the_verified_goals(self):
+        rho, rates = -0.14, (5.95, 0.06)
+
+        def rounded(pair):
+            probs = outcome(score_grid(*pair, rho))
+            return dict(zip(("home", "draw", "away"), (round(p, 4) for p in probs)))
+
+        direct, other = rounded(rates), rounded((6, 0.05))
+        self.assertEqual(other["away"], 0)
+        grid = score_grid(*rates, rho)
+        expected = sum(p for i, row in enumerate(grid) for j, p in enumerate(row) if i + j > 2)
+        for lineups in (False, True):
+            plain, elevens = (other, direct) if lineups else (direct, other)
+            match = dict(MATCH_READ, forecast=plain, lineups=dict(forecast=elevens))
+            live = dict(LIVE_READ, rates=dict(home=rates[0], away=rates[1]), rho=rho, lineups=lineups)
+            with self.subTest(lineups=lineups), site(dict(match=match, live=live)), contextlib.redirect_stdout(io.StringIO()):
+                found = b.details([MATCH], PRE)[MID]
+                own = "current_lineup_over" if lineups else "current_over"
+                self.assertEqual({key for key in found if key.endswith("_over")}, {own})
+                self.assertAlmostEqual(found[own][0], expected)
 
     def test_an_unusable_public_read_costs_only_what_it_gives(self):
         def match(**new):

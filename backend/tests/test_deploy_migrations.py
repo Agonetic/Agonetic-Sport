@@ -349,7 +349,9 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "361_preview_coverage_and_groups.sql",
          "362_market_price_receipt.sql",
          "364_untimed_chances.sql",
-         "365_rankings_evidence.sql"]
+         "365_rankings_evidence.sql",
+         "366_match_forecast_season.sql",
+         "367_complete_coverage_gaps.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -463,9 +465,14 @@ class ChecksumPreflightTest(unittest.TestCase):
             WHERE tgrelid = 'ops.reep_links'::regclass AND NOT tgisinternal ORDER BY tgname"""
         before = x(triggers).fetchall()
         self.assertEqual(len([r for r in before if r[0].startswith("vega_change_")]), 4)
+        # Replay the online upgrade up to the first foreign-key replacement.
+        stopped = "366_match_forecast_season.sql"
+        for name in ADDED:
+            if "343" <= name < stopped:
+                shutil.copyfile(ROOT / "sql" / name, previous / "sql" / name)
         installed = None
         for _ in range(2):
-            done = run_cli(ROOT, "--online")
+            done = run_cli(previous, "--online")
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             after = x(triggers).fetchall()
             signing = {"signing_link_held", "signing_link_removed", "signing_link_decision"}
@@ -477,6 +484,19 @@ class ChecksumPreflightTest(unittest.TestCase):
             installed = after
             self.assertTrue(x("""SELECT EXISTS (SELECT 1 FROM ops.data_sources
                 WHERE source = 'ops.reep_links' AND relation = 'api.player_profiles')""").fetchone()[0])
+        self.assertIn("migrations applied=0 ", done.stdout)
+
+        shutil.copyfile(ROOT / "sql" / stopped, previous / "sql" / stopped)
+        blocked = run_cli(previous, "--online")
+        self.assertEqual(blocked.returncode, 3, blocked.stdout + blocked.stderr)
+        self.assertIn("STOP_REQUIRED", blocked.stderr)
+        self.assertIn(stopped, blocked.stderr)
+        self.verify(previous, 0, "unknown=0 changed=0 pending=1")
+        self.assertIn("migrations applied=1 ", migrate(previous))
+        for _ in range(2):
+            done = run_cli(ROOT, "--online")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(x(triggers).fetchall(), installed)
         self.assertIn("migrations applied=0 ", done.stdout)
         self.verify(ROOT, 0, "unknown=0 changed=0 pending=0")
         self.assertEqual(x("SELECT xmin,fetched_at,earliest_retained_at FROM core.market_odds WHERE match_id=9609").fetchone(),

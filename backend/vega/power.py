@@ -170,6 +170,8 @@ def round_of(stage, name):
     name = (name or "").strip().lower()
     if stage == "regular":
         return None
+    # A provider may suffix the fraction with "finale" or " - Final".
+    name = re.sub(r"^(1/[0-9]+)\s*(?:-\s*|de\s+)?final(?:e|s)?$", r"\1", name)
     if name == "1/2" or any(word in name for word in _SEMI_WORDS):
         return "semi_final"
     if name in ("1/4", "1/8", "1/16") or any(word in name for word in _KNOCKOUT_WORDS):

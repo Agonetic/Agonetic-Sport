@@ -43,6 +43,19 @@ class StakesTest(unittest.TestCase):
 
     LEAGUE, CHAMPIONS, EUROPA, CONFERENCE, WORLD_CUP = "l_0ErfuF", "l_0bfbkO", "l_38d9HA", "l_2WZ2tt", "l_1XLtP0"
 
+    def test_fractional_round_labels_keep_their_stakes_and_award_stage(self):
+        from vega import award, store
+
+        for label, multiplier, reached in (
+            ("1/16 Final", 1.05, None), ("1/8 finale", 1.05, "round_of_16"),
+            ("1/8 - Final", 1.05, "round_of_16"), ("1/4 Finals", 1.05, "quarter_final"),
+            ("1/2 - Final", 1.10, "semi_final"), ("Final", 1.15, "final"),
+        ):
+            with self.subTest(label=label):
+                stage = store.round_stage(label)
+                self.assertAlmostEqual(power.stakes(self.CHAMPIONS, None, stage, label), 1.15 * multiplier)
+                self.assertEqual(award.reached_round(stage, label), reached)
+
     def test_rounds(self):
         for stage, name, expected in (
             ("regular", "12", None), ("regular", "21/22", None), ("regular", "bronze", None), ("regular", "League Stage - Round 3", None),

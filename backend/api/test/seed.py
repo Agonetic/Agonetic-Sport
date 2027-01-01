@@ -378,8 +378,12 @@ def build_seed(db):
         elo_run = x("INSERT INTO agg.power_runs(kind, method_version, status) VALUES ('elo', 'seed', 'published') RETURNING id").fetchone()[0]
         x("""INSERT INTO agg.team_elo(match_id, team_id, season_id, kickoff_at, elo_before, elo_after, expected, result, run_id)
              VALUES (1, 1, 2025, '2025-08-16T19:00:00Z', 1540, 1552, 0.6, 1, %(r)s), (1, 2, 2025, '2025-08-16T19:00:00Z', 1490, 1478, 0.4, 0, %(r)s)""", {"r": elo_run})
+    # Synthetic previous Elo for the two clubs before the July 2023 cup, independent of the later league.
+    x("""INSERT INTO agg.team_elo(match_id,team_id,season_id,kickoff_at,elo_before,elo_after,expected,result,run_id)
+         SELECT 94411,team_id,2023,'2023-07-15T19:00Z',elo_before,CASE team_id WHEN 1 THEN 1552 ELSE 1478 END,
+                expected,result,run_id FROM agg.team_elo WHERE match_id=1""")
     # Extra time (issue #68), in a cup edition of its own, of an earlier season (2023/2024) and keyed as a cup's, so that
-    # the league's tables, the season's rates and the PitchAPI-era reads stay as they are; clubs 1 and 2 (their Elo after match 1): m_xtime1 0-0 at the 90th, 1-0 at the 112th; m_shoot1 1-1 after extra time, 4-3 on
+    # the league's tables, the season's rates and the PitchAPI-era reads stay as they are; clubs 1 and 2: m_xtime1 0-0 at the 90th, 1-0 at the 112th; m_shoot1 1-1 after extra time, 4-3 on
     # penalties; m_shoot2 2-2 then 5-4 on penalties, no extra-time score stated; m_live91 in play, its clock at the
     # 100th with nothing saying it is in extra time. As the provider gives a match (no extra-time score, the shoot-out's
     # not always): m_xtime2 2-1 with its winner at the 108th and no score but the final one; m_xtime3 1-1 with a goal at

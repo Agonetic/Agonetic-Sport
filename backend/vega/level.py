@@ -803,6 +803,27 @@ def _apply_block_covariance(talents, prices, corr_matrix, *, bounds=CORR_SCALE_B
     return sum(float(p) * float(z) for p, z in zip(prices, talents)) / clamped
 
 
+def _universe_values(mixed, before, refs, people, now_components, before_components):
+    """Scale each universe's components on the same peers that centre its scores and correlations."""
+    mixed_comp = _mixed_components(now_components, before_components, people, active_players=mixed)
+    # Without a previous outfield component, use both seasons' cell sums for that position.
+    # Keeper exposure stays usable even if it wasn't measured in the previous season.
+    if mixed_comp and before:
+        before_comp_keys = {(p, pos) for (p, pos, _) in (before_components or {})}
+        for (p, pos, _), c in before.items():
+            if pos == GOALKEEPER:
+                continue
+            if c[MINUTES] > 0 and (p, pos) not in before_comp_keys and p in mixed_comp:
+                mixed_comp[p].pop(pos, None)
+    for universe in sorted({people[p].get("universe", "men") for p in mixed}):
+        members = [p for p in mixed if people[p].get("universe", "men") == universe]
+        reference = ([p for p in members if people[p].get("reference")] or [p for p in members if people[p].get("eligible")] or members)
+        sample = {p: mixed_comp[p] for p in reference if p in mixed_comp}
+        scales = _component_scales(sample) if sample else {}
+        valued = {p: _value(mixed[p], refs, comp_mine=mixed_comp.get(p), comp_scales=scales) for p in members}
+        yield universe, members, reference, valued
+
+
 def measure_block_correlations(
     now,
     before,
@@ -818,21 +839,8 @@ def measure_block_correlations(
     from a reference season's players (stored in `refs['block_corr']` by `measure()` so `levels()`
     stays pure and invariant to adding non-reference / weak-league players)."""
     mixed = _mixed(now, before, people)
-    mixed_comp = _mixed_components(now_components, before_components, people, active_players=mixed)
-    if mixed_comp and before:
-        before_comp_keys = {(p, pos) for (p, pos, _) in (before_components or {})}
-        for (p, pos, _), c in before.items():
-            if pos == GOALKEEPER:
-                continue
-            if c[MINUTES] > 0 and (p, pos) not in before_comp_keys and p in mixed_comp:
-                mixed_comp[p].pop(pos, None)
     by_universe = {}
-    for universe in sorted({people[p].get("universe", "men") for p in mixed}):
-        members = [p for p in mixed if people[p].get("universe", "men") == universe]
-        univ_comp = {p: mixed_comp[p] for p in members if p in mixed_comp} if mixed_comp else {}
-        comp_scales = _component_scales(univ_comp) if univ_comp else {}
-        valued = {p: _value(mixed[p], refs, comp_mine=univ_comp.get(p), comp_scales=comp_scales) for p in members}
-        reference = ([p for p in members if people[p].get("reference")] or [p for p in members if people[p].get("eligible")] or members)
+    for universe, _, reference, valued in _universe_values(mixed, before, refs, people, now_components, before_components):
         corr = _role_block_correlations(valued, reference, min_players=min_players, shrink_n=shrink_n)
         if corr:
             by_universe[universe] = corr
@@ -849,18 +857,6 @@ def levels(now, before, refs, people, *, now_components=None, before_components=
     talents use two-season per-component conjugate shrinkage (`conjugate_*` helpers and
     `COMPONENT_PRIOR_MINUTES` / `EXECUTION_ALPHA_XG`). Each universe is centred and ranked apart."""
     mixed = _mixed(now, before, people)
-    mixed_comp = _mixed_components(now_components, before_components, people, active_players=mixed)
-    # If an outfield player has previous-season cell minutes at a position without stored component stats
-    # (e.g., transitioning from a legacy pre-v10 cell), fall back to two-season cell-level shrinkage
-    # for that position so previous-season minutes are never silently dropped. Never drop GOALKEEPER
-    # exposure components when the prior season lacked keeper_exposure (e.g. unmeasured prior year).
-    if mixed_comp and before:
-        before_comp_keys = {(p, pos) for (p, pos, _) in (before_components or {})}
-        for (p, pos, _), c in before.items():
-            if pos == GOALKEEPER:
-                continue
-            if c[MINUTES] > 0 and (p, pos) not in before_comp_keys and p in mixed_comp:
-                mixed_comp[p].pop(pos, None)
     teams = defaultdict(lambda: defaultdict(float))
     in_goal = defaultdict(lambda: [0.0, 0.0])  # the season's minutes in goal, and those with goals prevented
     for (player, position, team), c in now.items():
@@ -870,13 +866,7 @@ def levels(now, before, refs, people, *, now_components=None, before_components=
                 in_goal[player][0] += c[MINUTES]
                 in_goal[player][1] += c[KEEPER_MINUTES]
     out = {}
-    for universe in sorted({people[p].get("universe", "men") for p in mixed}):
-        members = [p for p in mixed if people[p].get("universe", "men") == universe]
-        univ_comp = {p: mixed_comp[p] for p in members if p in mixed_comp} if mixed_comp else {}
-        comp_scales = _component_scales(univ_comp) if univ_comp else {}
-        valued = {p: _value(mixed[p], refs, comp_mine=univ_comp.get(p), comp_scales=comp_scales) for p in members}
-        reference = ([p for p in members if people[p].get("reference")] or [p for p in members if people[p].get("eligible")] or members)
-
+    for universe, members, reference, valued in _universe_values(mixed, before, refs, people, now_components, before_components):
         # Lot 6: Live inter-block covariance normalization sqrt(w_r^T R_r w_r) per outfield role (01 §2.C),
         # using frozen reference-season correlations from refs["block_corr"] so levels() stays pure and
         # strictly invariant to adding weak-league players (applied BEFORE centering and GK spread matching).

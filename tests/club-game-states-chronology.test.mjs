@@ -27,10 +27,15 @@ test("the source orders goals in overlapping extra-time halves, with or without 
 });
 
 test("a missed extra-time attempt extends a level game, a shoot-out alone does not", () => {
-  const shots = [goal(30,true), goal(70,false), goal(120,true,{period:"Penalties"})];
+  const shots = [goal(30,true), goal(70,false), goal(120,true,{period:"Penalties"}), goal(120,false,{period:"penalty_shootout"})];
   const during = (extra) => gameStates([row(1,1,[...shots,extra])],CLUB).minutes;
   assert.deepEqual(during({minute:110,period:"extra_time"}), {lead:40,level:80,behind:0});
   assert.deepEqual(during({minute:92,period:"SecondHalf"}), {lead:40,level:53,behind:0});
+});
+
+test("the two clock encodings of a 120+2 winner have one duration", () => {
+  const times = minute => gameStates([row(1,0,[goal(minute,true,{minuteAdded:2,period:"extra_time"})])],CLUB).minutes;
+  assert.deepEqual(times(122), times(120));
 });
 
 test("a goal without a minute leaves its match out of every count", () => {

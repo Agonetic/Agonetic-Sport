@@ -9,6 +9,7 @@ const RANK = {
   extrafirsthalf: 3,
   extrasecondhalf: 4,
   penalties: 5,
+  penaltyshootout: 5,
 };
 const PLACES = ["first", "second", "extra", "extra", "penalties"];
 const keyOf = (period) => String(period).replace(/_/g, "").toLowerCase();
@@ -59,7 +60,7 @@ export function minuteOf(e) {
   const { minute } = e,
     key = keyOf(e.period);
   if (!Number.isFinite(minute)) return null;
-  if (key === "penalties") return minute;
+  if (RANK[key] === 5) return minute;
   const end =
     key === "extrafirsthalf"
       ? 105

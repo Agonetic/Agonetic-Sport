@@ -32,6 +32,25 @@ test("90+0 through 90+7 use the actual elapsed minutes, both clock encodings and
   }
 });
 
+test("the labels follow the model clock even when the first goal arrived later", () => {
+  const events = [{...goal,minute:64}, {...goal,teamId:"h",minute:56}];
+  const chart = probabilityLines(withLive(answer, {...live,minute:75,events,score:{home:1,away:1}}, match));
+  assert.deepEqual(chart.goals.map(g=>[g.minute,g.side,g.label]), [[56,"home","1–0"],[64,"away","1–1"]]);
+  for (const g of chart.goals) assert.equal(g.label,chart.series[g.minute].score.join("–"));
+});
+
+test("a completed match attributes its late winner on the same axis for either clock spelling", () => {
+  for (const minute of [90,120]) {
+    const over = { ...scored, status:"finished", minute, period:minute === 120 ? "extra_time" : "second_half" };
+    const chart = event => probabilityLines(withLive(answer,{...over,events:[{...goal, period:null, ...event}]},match));
+    const plain = chart({minute: minute + 3});
+    const split = chart({minute,minuteAdded:3});
+    assert.deepEqual(plain.goals,split.goals);
+    assert.equal(plain.goals[0].to,1);
+    assert.equal(plain.goals[0].at,minute + "+3");
+  }
+});
+
 test("no stale chart while the score leads the details or VAR reverses a goal", () => {
   const prior = withLive(answer, live, match);
   assert.equal(probabilityLines(withLive(prior, { ...scored, events: [] }, match)), null);

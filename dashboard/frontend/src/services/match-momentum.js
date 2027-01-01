@@ -34,7 +34,7 @@ const PANELS = [
 ];
 const AVERAGE_SPAN = 2; // points on each side: a 5-minute centred mean
 
-const finite = (v) => typeof v === "number" && Number.isFinite(v);
+const finite = Number.isFinite;
 const minuteLabel = (m) =>
   Number.isInteger(m) ? `${m}′` : `${Math.floor(m)}+`;
 
@@ -55,7 +55,7 @@ function slotOf(goal, panel) {
   const minutes = panel.points.map((p) => p.minute);
   if (goal.minute_added > 0) {
     const stoppage = minutes.find(
-      (m) => !Number.isInteger(m) && m > goal.minute,
+      (m) => m > goal.minute && m < goal.minute + 1,
     );
     if (stoppage != null) return stoppage;
   }
@@ -69,7 +69,11 @@ function slotOf(goal, panel) {
  * `points`: the momentum section's points; `events`: the events section's events; `homeId`: the home
  * team's id. Null when no point carries a number.
  */
-export function momentumPanels(points, events, { homeId } = {}) {
+export function momentumPanels(
+  points,
+  events,
+  { match, homeId = match?.home?.id } = {},
+) {
   const byMinute = new Map();
   for (const p of points || [])
     if (finite(p?.minute) && finite(p?.value)) byMinute.set(p.minute, p.value);
@@ -111,6 +115,8 @@ export function momentumPanels(points, events, { homeId } = {}) {
   const goals = [];
   for (const e of ordered) {
     const scorerHome = e.team_id === homeId;
+    if (!e.team_id || (match && !scorerHome && e.team_id !== match.away.id))
+      return { panels, goals: [] };
     const side = scorerHome !== Boolean(e.is_own_goal) ? "home" : "away";
     score[side === "home" ? 0 : 1]++;
     const panel = panels.findIndex((p) => p.key === placeOf(e));
@@ -125,5 +131,13 @@ export function momentumPanels(points, events, { homeId } = {}) {
       score: [...score],
     });
   }
+  // Some older own-goal feeds alternate between the scorer and the credited team.
+  if (
+    match &&
+    [match.home.score, match.away.score].some(
+      (n, i) => finite(n) && score[i] !== n,
+    )
+  )
+    return { panels, goals: [] };
   return { panels, goals };
 }

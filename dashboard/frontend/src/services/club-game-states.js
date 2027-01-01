@@ -76,9 +76,7 @@ export function gameStates(rows, clubId) {
           clock = wentEt ? Math.min(90, m2) : m2;
         } else if (g.half === "other") {
           clock =
-            g.rawMinute >= 120
-              ? g.rawMinute + g.added
-              : Math.min(120, Math.max(90, g.rawMinute));
+            g.rawMinute === 120 ? 120 + g.added : Math.max(90, g.rawMinute);
         } else {
           clock = g.rawMinute + g.added;
         }

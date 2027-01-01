@@ -92,7 +92,7 @@ export function compactHomePresentation(data) {
   );
   apply(
     "potwRecent",
-    list((value) => pick(value, fields("id grade date timeUtc time_utc"))),
+    list((value) => pick(value, fields("id grade date timeUtc time_utc teamId team league minutes goals assists"))),
   );
   apply(
     "others",
@@ -159,6 +159,9 @@ export function presentHome(data) {
       weight2: data.highlights[i]?.weight2,
       europe: data.highlights[i]?.europe,
     }));
-  if (Array.isArray(data.ranks)) out.ranks = data.ranks.map(([id, v]) => [id, { rank: v?.rank, form: v?.form }]);
+  if (Array.isArray(data.ranks)) {
+    const rankFields = fields("leagueId rank form");
+    out.ranks = data.ranks.map(([id, row]) => [id, pick(row, rankFields)]);
+  }
   return out;
 }

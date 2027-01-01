@@ -20,19 +20,18 @@ const manifestOf = (version, extra = {}) => ({
 test("same match keeps its initial publication token when the manifest refreshes in the background", () => {
   const ssr = manifestOf("30166866");
   const live = manifestOf("30166867");
+  const keys = (manifest) => [
+    matchResourceKey(manifest, "summary", "m_4dn4R5"),
+    matchResourceKey(manifest, "section", "m_4dn4R5", "events", "native", 0),
+  ];
+  const initial = keys(ssr);
+  keys(live).forEach((key, index) => assert.notEqual(key, initial[index]));
   const held = selectMatchManifest(
     { detailId: "m_4dn4R5", requestedVersion: null, manifest: ssr },
     { detailId: "m_4dn4R5", requestedVersion: null, manifest: live },
   );
   assert.equal(held, ssr);
-  assert.equal(
-    matchResourceKey(held, "summary", "m_4dn4R5"),
-    matchResourceKey(ssr, "summary", "m_4dn4R5"),
-  );
-  assert.equal(
-    matchResourceKey(held, "section", "m_4dn4R5", "events", "native", 0),
-    matchResourceKey(ssr, "section", "m_4dn4R5", "events", "native", 0),
-  );
+  assert.deepEqual(keys(held), initial);
 });
 
 test("a slim manifest upgrading to full on the same match adopts the full catalogue without churning keys", () => {

@@ -18,6 +18,7 @@ Read this before work the owner will look at: a page, a block, an e-mail, a repo
 | --- | --- |
 | A block nobody understands: what is it for, what does it show? | Can someone who has never seen it say in one sentence what it shows and what to do with it, from the block alone? |
 | It looks generic: rounded cards, frames and icons everywhere | Does every frame, rounded corner and icon carry something? Remove it: is anything lost? |
+| Each chart has its own style, and the e-mails another: it does not look professional | Beside the accepted model of the same surface (`docs/DESIGN.md`), same colours, pitch, bars and text? Can you name who each colour stands for? |
 | It is too bare: a raw form or list presented as a new screen | Beside a match page and a club page, does it have the same level of finish? |
 | Coloured or thick borders around fields, text stuck to a field | Are the fields plain, with space around them, in every state (empty, filled, error)? |
 | On a phone: stacked full-width bars, an empty side, distracting animations | At 390 px, is every row filled or centred, and does the page stay still while it is read? |

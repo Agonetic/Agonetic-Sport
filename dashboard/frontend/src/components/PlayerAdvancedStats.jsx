@@ -52,14 +52,18 @@ const localizedMetricLabel = (key, t) => {
   return definition?.ratio ? `${base} (%)` : base;
 };
 
+const familyLabel = (section, td) =>
+  localizePlayerFamily(section.id, td, section.title);
+const metricHint = (item, glossary, lang) =>
+  explain(SCOUT_METRICS[item.key].label, glossary) ||
+  explain(item.label, glossary) ||
+  (lang === "fr" ? describeMetric(item.key) : null);
+
 function DistRow({ metric }) {
   const { t, td, lang, locale } = useI18n();
   const glossary = useGlossary(lang);
   const displayLabel = localizedMetricLabel(metric.key, t);
-  const hintText =
-    explain(SCOUT_METRICS[metric.key]?.label, glossary) ||
-    explain(metric.label, glossary) ||
-    (lang === "fr" ? describeMetric(metric.key) : null);
+  const hintText = metricHint(metric, glossary, lang);
   const format = (value) =>
     formatLocalizedNumber(value, metric.decimals, locale, {
       unit: metric.unit,
@@ -114,11 +118,26 @@ function MatchLeaders({ metric, rows }) {
   const observations = rows
     .filter((r) => r.matchId && r.date && Number.isFinite(value(r)))
     .sort((a, b) => a.date.localeCompare(b.date));
-  const top = observations
-    .filter((r) => value(r) > 0)
+  if (!observations.length) return null;
+  const top = [...observations]
     .sort((a, b) => value(b) - value(a) || b.minutes - a.minutes)
     .slice(0, 2);
-  if (!top.length) return null;
+  const min = Math.min(0, ...observations.map(value));
+  // Signed goals prevented extend below zero. Keep a visible tick at zero.
+  const scale = 98 / (Math.max(0, value(top[0])) - min || 1);
+  const href = (row) =>
+    f.href("/matchs/", {
+      id: row.matchId,
+      competition: row.leagueId,
+      sourceSeason: row.season,
+      view: "analyses",
+    });
+  const format = (row) =>
+    formatLocalizedNumber(
+      value(row),
+      Number.isInteger(value(row)) ? 0 : 2,
+      locale,
+    );
   return (
     <div
       style={{
@@ -132,34 +151,25 @@ function MatchLeaders({ metric, rows }) {
       }}
     >
       <div className="ps-role-history">
-        {observations.map((row) => (
-          <Link
-            key={row.matchId}
-            prefetch={false}
-            aria-label={
-              formatShortIsoDate(row.date, locale) + " · " + value(row)
-            }
-            title={
-              formatShortIsoDate(row.date, locale) +
-              " · " +
-              formatLocalizedNumber(
-                value(row),
-                Number.isInteger(value(row)) ? 0 : 2,
-                locale,
-              )
-            }
-            href={f.href("/matchs/", {
-              id: row.matchId,
-              competition: row.leagueId,
-              sourceSeason: row.season,
-              view: "analyses",
-            })}
-            style={{
-              "--h": Math.max(2, (value(row) * 100) / value(top[0])) + "%",
-            }}
-            data-lead={top.includes(row)}
-          />
-        ))}
+        {observations.map((row) => {
+          const label =
+            formatShortIsoDate(row.date, locale) + " · " + format(row);
+          const amount = value(row);
+          return (
+            <Link
+              key={row.matchId}
+              prefetch={false}
+              aria-label={label}
+              title={label}
+              href={href(row)}
+              style={{
+                "--base": (Math.min(0, amount) - min) * scale + "%",
+                "--h": 2 + Math.abs(amount) * scale + "%",
+              }}
+              data-lead={top.includes(row)}
+            />
+          );
+        })}
       </div>
       {td("player.x.topTotals")}
       {top.map((row) => (
@@ -167,22 +177,13 @@ function MatchLeaders({ metric, rows }) {
           key={row.matchId}
           prefetch={false}
           style={{ color: "var(--ps-blue)", paddingBlock: 6 }}
-          href={f.href("/matchs/", {
-            id: row.matchId,
-            competition: row.leagueId,
-            sourceSeason: row.season,
-            view: "analyses",
-          })}
+          href={href(row)}
         >
           {formatShortIsoDate(row.date, locale)} ·{" "}
           <b>
             {metric.key === "passAccuracy"
               ? row.passesAccurate + "/" + row.passesAttempted
-              : formatLocalizedNumber(
-                  value(row),
-                  Number.isInteger(value(row)) ? 0 : 2,
-                  locale,
-                )}
+              : format(row)}
           </b>{" "}
           ↗
         </Link>
@@ -218,15 +219,9 @@ function Synthesis({ profile, cohorts, sections, metrics }) {
       dashed: true,
     },
   ];
-  const keyMetrics = active
-    ? active.keys
-        .map((key) => metrics.get(key) || advancedMetric(profile, key, cohorts))
-        .filter(Boolean)
-    : sections
-        .slice(0, 2)
-        .flatMap((section) => section.keys)
-        .map((key) => metrics.get(key))
-        .filter(Boolean);
+  const keys =
+    active?.keys ?? sections.slice(0, 2).flatMap((section) => section.keys);
+  const keyMetrics = keys.map((key) => metrics.get(key)).filter(Boolean);
   return (
     <div className={s.cols2 + " ps-role-analysis"}>
       <Panel
@@ -349,6 +344,8 @@ function Synthesis({ profile, cohorts, sections, metrics }) {
 function Telemetry({ sections, metrics, unit }) {
   const { t, td, lang, locale } = useI18n();
   const glossary = useGlossary(lang);
+  if (!metrics.size)
+    return <p className={s.notice}>{td("player.overview.noRankable")}</p>;
   return (
     <div className={s.pillarsWrap}>
       <div className={s.pillars}>
@@ -361,11 +358,7 @@ function Telemetry({ sections, metrics, unit }) {
             items.reduce((sum, item) => sum + item.percentile, 0) /
               items.length,
           );
-          const sectionTitle = localizePlayerFamily(
-            section.id || section.title,
-            td,
-            section.title,
-          );
+          const sectionTitle = familyLabel(section, td);
           return (
             <section
               className={s.pillar}
@@ -382,10 +375,7 @@ function Telemetry({ sections, metrics, unit }) {
               <div className={s.tiles}>
                 {items.map((item) => {
                   const displayLabel = localizedMetricLabel(item.key, t);
-                  const hintText =
-                    explain(SCOUT_METRICS[item.key]?.label, glossary) ||
-                    explain(item.label, glossary) ||
-                    (lang === "fr" ? describeMetric(item.key) : null);
+                  const hintText = metricHint(item, glossary, lang);
                   const value =
                     unit === "total" && !item.unit ? item.total : item.value;
                   return (
@@ -451,11 +441,7 @@ function Distribution({ sections, metrics }) {
             { value: "all", label: td("player.adv.all") },
             ...sections.map((section) => ({
               value: section.id,
-              label: localizePlayerFamily(
-                section.id || section.title,
-                td,
-                section.title,
-              ),
+              label: familyLabel(section, td),
             })),
           ]}
         />
@@ -472,17 +458,16 @@ function Distribution({ sections, metrics }) {
       </div>
       <section className={s.panel}>
         <div className={s.distRows}>
+          {!rows.length && (
+            <p className={s.panelBody}>{td("player.overview.noRankable")}</p>
+          )}
           {rows.map((metric, index) => (
             <React.Fragment key={metric.key}>
               {grouped &&
                 (index === 0 ||
                   rows[index - 1].section.id !== metric.section.id) && (
                   <div className={s.distGroup}>
-                    {localizePlayerFamily(
-                      metric.section.id || metric.section.title,
-                      td,
-                      metric.section.title,
-                    )}
+                    {familyLabel(metric.section, td)}
                   </div>
                 )}
               <DistRow metric={metric} />
@@ -506,14 +491,7 @@ export default function PlayerAdvancedStats({
   const [unit, setUnit] = useState("per90");
   const role = profile.role;
   const cohort = cohorts.groups.get(role?.group);
-  const sections = useMemo(
-    () =>
-      seasonSections(role?.group).map((section) => ({
-        ...section,
-        keys: section.keys.filter((key) => SCOUT_METRICS[key]?.rankable),
-      })),
-    [role?.group],
-  );
+  const sections = useMemo(() => seasonSections(role?.group), [role?.group]);
   const metrics = useMemo(() => {
     const result = new Map();
     for (const section of sections)

@@ -31,9 +31,10 @@ export function withHistorySeasons(competition) {
 export function useLeagueHistory(id, season) {
   return useResource(
     `league-history:${id}:${season}`,
-    () =>
+    ({ signal } = {}) =>
       json(
         `/api/league-history?${new URLSearchParams({ competition: id, season })}`,
+        { signal },
       ).then((body) => body?.data ?? null),
     isHistorySeason(id, season),
   );

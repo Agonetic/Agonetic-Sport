@@ -15,10 +15,11 @@ export function useSeasonRead(entity, block, season, id) {
     /^\d{4}\/\d{4}$/.test(season || "") && IDS[entity].test(id || "");
   const read = useResource(
     `${entity}-${block}:${season || "none"}:${id || "none"}`,
-    () =>
+    ({ signal } = {}) =>
       json(
         `/api/${entity}/${encodeURIComponent(id)}/${block}?` +
           new URLSearchParams({ season }),
+        { signal },
       )
         .then((body) => body.data || null)
         .catch((error) =>

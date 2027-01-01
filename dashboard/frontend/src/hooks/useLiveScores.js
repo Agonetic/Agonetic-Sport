@@ -30,10 +30,9 @@ const keyOf = (ids) =>
 
 /**
  * Shared batch live scores for scoreboard/list views (`/matchs`, `MatchNav`):
- * fetches GET /live/scores once every 30 s (NEVER calling GET /live/matches/{id}, so
- * scoreboard pages never falsely stamp detail viewer demand) and multiplexes WebSocket
- * score deltas for active IDs over the single shared AppSync connection. Past MAX_WS_SUBS, the first of `ids` are
- * followed by the socket; the others, like a match whose subscription AppSync refuses, by the read every 30 s.
+ * Read /live/scores every 30 s so a scoreboard alone doesn't register detail demand.
+ * Active IDs share one AppSync connection. The socket follows the first MAX_WS_SUBS IDs.
+ * The periodic read covers the rest, including any subscriptions AppSync refuses.
  *
  * `eventIds`, some of `ids`: matches whose `events` the caller shows. Those, and only those, are read once by
  * GET /live/matches/{id} when they begin; the socket keeps them up to date, and a missed revision has them read again.

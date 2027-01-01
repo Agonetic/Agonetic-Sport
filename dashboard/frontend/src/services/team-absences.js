@@ -19,10 +19,12 @@ const today = () => new Date().toISOString().slice(0, 10);
 const missing = (error) =>
   /\bHTTP 404\b/.test(error?.message || "") ? null : Promise.reject(error);
 const key = (id) => `team-absences:${id || "none"}`;
-const load = (id) => () =>
-  json(`/api/teams/${encodeURIComponent(id)}/absences`)
-    .then((body) => body?.data ?? null)
-    .catch(missing);
+const load =
+  (id) =>
+  ({ signal } = {}) =>
+    json(`/api/teams/${encodeURIComponent(id)}/absences`, { signal })
+      .then((body) => body?.data ?? null)
+      .catch(missing);
 
 export function useTeamAbsences(id) {
   return useResource(key(id), load(id), Boolean(id));
@@ -36,8 +38,8 @@ export function useTeamAbsences(id) {
 export function useMatchAbsences(id, enabled = true) {
   return useResource(
     `match-absences:${id || "none"}`,
-    () =>
-      json(`/api/matches/${encodeURIComponent(id)}/absences`)
+    ({ signal } = {}) =>
+      json(`/api/matches/${encodeURIComponent(id)}/absences`, { signal })
         .then((body) => body?.data ?? null)
         .catch(missing),
     Boolean(id) && enabled,

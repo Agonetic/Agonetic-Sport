@@ -2,6 +2,7 @@
  * A domestic cup's projection (124): read from the edition of the source that holds its rounds, by
  * that edition's Agonetic id (the cups' index), through /api/forecasts/season.
  */
+import { optionalData } from "./resource-cache.js";
 import { useResource, json } from "./resources.js";
 import { cupId } from "./api-routes.js";
 import { useSeasonProjectionState } from "./forecasts.js";
@@ -24,7 +25,7 @@ export function useCupProjectionState(competition, season) {
   const source = cupProjectionSource(competition);
   const read = useResource(
     `cup-projection-id:${source ? source.kind + ":" + source.key : "none"}`,
-    () => cupId(source.kind, source.key, json).catch(() => null),
+    () => cupId(source.kind, source.key, json).catch(optionalData),
     Boolean(source),
   );
   const id = source ? read.value : null;

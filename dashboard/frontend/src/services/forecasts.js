@@ -12,7 +12,11 @@ import {
   regulationMinute,
   timeline,
 } from "../../../shared/inplay.js";
-import { forecastPercentages, matchForecast } from "./cup-matches.js";
+import {
+  forecastPercentages,
+  matchForecast,
+  previewChances,
+} from "./cup-matches.js";
 import { clockOf, minuteOf, periodKey } from "./match-clock.js";
 import { forecastKey, winProbabilityKey } from "./match-page-reads.js";
 import {
@@ -44,9 +48,9 @@ export function seasonProjectionResource(competitionId, season, depth = "") {
   const url = seasonProjectionUrl(competitionId, normalized);
   return [
     `season-projection:${competitionId || "none"}:${normalized || "none"}${depth && ":" + depth}`,
-    () =>
+    ({ signal } = {}) =>
       url
-        ? json(depth ? `${url}&depth=${depth}` : url).catch(none)
+        ? json(depth ? `${url}&depth=${depth}` : url, { signal }).catch(none)
         : Promise.resolve(null),
   ];
 }
@@ -78,10 +82,11 @@ export function useMatchForecast(matchId, enabled = true) {
     "matchScores",
     (depth) => [
       forecastKey(matchId, depth),
-      () =>
+      ({ signal } = {}) =>
         json(
           "/api/forecasts/match?" +
             new URLSearchParams({ match: matchId, ...(depth && { depth }) }),
+          { signal },
         ).catch(none),
     ],
     publicForecast,
@@ -109,10 +114,11 @@ export function shareTriplet(home, draw, away, live = false) {
   }
   const total = vals[0] + vals[1] + vals[2];
   if (total <= 0) return { home: "—", draw: "—", away: "—" };
-  const norm = vals.map((v) => v / total);
-  if (!live && norm.some((p) => (p > 0 && p < 0.005) || (p > 0.995 && p < 1))) {
-    const fmt = (p) => (p === 0 ? "0 %" : share(p));
-    return { home: fmt(norm[0]), draw: fmt(norm[1]), away: fmt(norm[2]) };
+  if (!live) {
+    const [h, d, a] = previewChances({ home, draw, away }).map((p) =>
+      p === 0 ? "0 %" : share(p),
+    );
+    return { home: h, draw: d, away: a };
   }
   const pct = forecastPercentages({ home, draw, away }, live);
   return {
@@ -658,10 +664,10 @@ export function useMatchOdds(match, enabled = isUpcomingForOdds(match)) {
   );
   const resource = useResource(
     `match-odds:${matchId}:${match?.leagueId}:${match?.season}:${home}:${away}:${kickoff}`,
-    () =>
-      json(
-        "/api/forecasts/odds?" + new URLSearchParams({ match: matchId }),
-      ).catch(none),
+    ({ signal } = {}) =>
+      json("/api/forecasts/odds?" + new URLSearchParams({ match: matchId }), {
+        signal,
+      }).catch(none),
     on,
   );
   const odds = on && !resource.error ? resource.value : null;

@@ -18,13 +18,14 @@ export function usePlayerSwapRead(season, out, others) {
   );
   const read = useResource(
     `player-swaps:${season || "none"}:${out || "none"}:${ids.join(",")}`,
-    () =>
+    ({ signal } = {}) =>
       Promise.all(
         ids.map((id) =>
           again(() =>
             json(
               "/api/forecasts/swap?" +
                 new URLSearchParams({ season, out, in: id }),
+              { signal },
             ),
           ).catch((error) =>
             /\bHTTP 404\b/.test(error?.message || "")

@@ -230,21 +230,21 @@ const season = [
   status: score_home == null ? "not_started" : "finished", home_team: club(home), away_team: club(away),
 }));
 const liveEvent = (seq, type, player, more) => ({
-  seq, revision: seq, type, minute: 10 * seq, minuteAdded: null, period: "first_half", teamId: null, player, playerName: player,
+  seq, revision: seq, type, minute: 10 * seq, minuteAdded: null, period: "first_half", teamId: "t_Betis", player, playerName: player,
   relatedPlayer: null, relatedPlayerName: null, cancelled: false, ...more,
 });
 const IN_PLAY = {
-  match: "m_live05", revision: 9, status: "in_play", minute: 68, period: "second_half", score: { home: 0, away: 2 },
+  match: "m_live05", revision: 9, status: "in_play", minute: 68, period: "second_half", score: { home: 0, away: 3 },
   events: [
-    liveEvent(1, "penalty_goal", "p_mbappe"),
-    liveEvent(2, "goal", "p_vini", { cancelled: true }),
-    liveEvent(3, "own_goal", "p_salas"),
-    liveEvent(4, "goal", "p_vini", { relatedPlayer: "p_mbappe" }),
-    liveEvent(5, "yellow_card", "p_salas"),
-    liveEvent(6, "red_card", "p_salas"),
+    liveEvent(1, "penalty_goal", "p_mbappe", { teamId: "t_Real Madrid" }),
+    liveEvent(2, "goal", "p_vini", { teamId: "t_Real Madrid", cancelled: true }),
+    liveEvent(3, "own_goal", "p_salas", { teamId: "t_Real Madrid" }),
+    liveEvent(4, "goal", "p_vini", { teamId: "t_Real Madrid", relatedPlayer: "p_mbappe" }),
+    liveEvent(5, "yellow_card", "p_salas", { teamId: "t_Sevilla" }),
+    liveEvent(6, "red_card", "p_salas", { teamId: "t_Sevilla" }),
   ],
 };
-const baseEvent = (event_type, id, more) => ({ event_type, player: { id, name: id }, minute: 30, period: "FirstHalf", is_own_goal: false, is_penalty: false, ...more });
+const baseEvent = (event_type, id, more) => ({ event_type, team_id: id === "p_affengruber" ? "t_Elche" : "t_Betis", player: { id, name: id }, minute: 30, period: "FirstHalf", is_own_goal: false, is_penalty: false, ...more });
 const measured = (id, figures) => ({
   player: { id, name: id }, team_id: "t_Betis",
   stats: [{ key: "top_stats", stats: Object.fromEntries(Object.entries(figures).map(([key, value]) => [key, { key, stat: { type: "integer", value } }])) }],
@@ -314,9 +314,9 @@ const pointsOf = (board) =>
 test("the « Live » tab of an estimated game follows each club's match of the current matchday, with what its players did", async (t) => {
   const { board, asked, watched } = await matchday(t);
   assert.deepEqual(pointsOf(board), [
-    ["Mbappe", "live", "0–2", 1, 1, 0, 0, 0, 9], // 2 for the hour, 4 for the penalty, 3 for the assist
-    ["Courtois", "live", "0–2", 0, 0, 1, 0, 0, 6],
-    ["Salas", "live", "0–2", 0, 0, 0, 1, 1, -2],
+    ["Mbappe", "live", "0–3", 1, 1, 0, 0, 0, 9], // 2 for the hour, 4 for the penalty, 3 for the assist
+    ["Courtois", "live", "0–3", 0, 0, 1, 0, 0, 6],
+    ["Salas", "live", "0–3", 0, 0, 0, 1, 1, -2],
     ["Isco", "finished", "2–0", 1, 1, 1, 0, 0, 11],
     ["Affengruber", "finished", "2–0", 0, 0, 0, 0, 1, -1],
     ["Stuani", "upcoming", "", 0, 0, 0, 0, 0, 0],
@@ -984,4 +984,25 @@ test("bench history puts negative points below zero and shows the bench average 
   assert.match(pane.html(), /fantasyClub\.history\.avgGw[^<]*-1/);
   assert.equal(rects("fc-chart__hit")[0]["aria-label"], "R5");
   assert.ok(pane.html().includes(">R5</text>"));
+});
+
+test("an estimated Fantasy match displays the break and added time on its own row", async () => {
+  const { estimateLiveFantasyFromVega } = await import("../dashboard/frontend/src/services/fantasy-analytics.js");
+  const { default: Pane } = await compile("components/fantasy/FantasyLivePane.jsx", {
+    "next/link": link, "lucide-react": icons, "../UI.jsx": { Media: Nothing },
+  });
+  const match = season.find((fx) => fx.id === IN_PLAY.match);
+  for (const [clock, label] of [
+    [{ status: "half_time", minute: null, period: "half_time" }, "common.halfTime"],
+    [{ status: "in_play", minute: 45, minuteAdded: 3, period: "first_half" }, "45+3′"],
+  ]) {
+    const liveData = estimateLiveFantasyFromVega({
+      providerId: "laliga_fantasy",
+      squad: { players: [{ name: "Salas", vegaPlayerId: "p_salas", vegaTeamId: "t_Sevilla" }] },
+      clubFixtures: new Map([["t_Sevilla", match]]),
+      liveScores: { [match.id]: { ...IN_PLAY, ...clock } },
+    });
+    const html = renderToStaticMarkup(React.createElement(Pane, { t: word, href: String, liveData }));
+    assert.ok(html.includes(`${label} · 0–3`), label);
+  }
 });

@@ -427,3 +427,53 @@ test("a forward listed as out cannot be a captain even with a high season estima
     evaluatedPlayers: [starter, { ...starter, playerId: "fit", availability: "a" }] });
   assert.deepEqual(plan.captainPicks.map((p) => p.playerId), ["fit"]);
 });
+
+const fantasyScore = (events, goals, { home = 1, away = 0, playerId = "p_a", providerId = "laliga_fantasy", assists = 0, live } = {}) => {
+  const match = fixture("m_fantasy", "1", "2031-01-02T18:00:00Z", "a", "b", home, away);
+  if (live) match.status = "in_play";
+  return estimateLiveFantasyFromVega({
+    providerId,
+    squad: { players: [{ vegaTeamId: "t_a", vegaPlayerId: playerId, position: "M" }] },
+    clubFixtures: new Map([["t_a", match]]),
+    played: live ? {} : { m_fantasy: { events, players: new Map([[playerId, { minutes: 71, goals, assists }]]) } },
+    liveScores: live ? { m_fantasy: { match: "m_fantasy", status: "in_play", minute: 71, score: { home, away }, events } } : {},
+  });
+};
+
+test("a missing scorer cannot prove a zero, even when the number of goals matches", () => {
+  for (const live of [false, true]) {
+    const score = fantasyScore([{ type: "goal", teamId: "t_a" }], undefined, { live });
+    assert.deepEqual([score.players[0].goals, score.players[0].livePoints, score.liveTotal], [null, null, null]);
+  }
+  const measured = fantasyScore([{ type: "goal", teamId: "t_a" }], 1);
+  assert.equal(measured.players[0].goals, 1);
+  assert.equal(measured.liveTotal, null);
+  const known = fantasyScore([{ type: "goal", player: "p_a", teamId: "t_a" }]);
+  assert.deepEqual([known.players[0].goals, known.liveTotal], [1, 8]);
+});
+
+test("a goal credited to the scoreless side leaves Fantasy points unsettled", async () => {
+  const { playedMatch } = await import("../dashboard/frontend/src/services/fantasy-analytics.js");
+  const score = (team_id, player, is_own_goal = false) => {
+    const { events } = playedMatch({ events: [{ event_type: "goal", team_id, player: { id: player }, is_own_goal }] });
+    return fantasyScore(events, undefined, { home: 0, away: 1 });
+  };
+  const bad = score("t_a", "p_a");
+  assert.deepEqual([bad.players[0].livePoints, bad.liveTotal, bad.incomplete], [null, null, true]);
+  assert.equal(score("t_b", "p_b").liveTotal, 2);
+  assert.equal(score("t_a", "p_a", true).liveTotal, 2);
+  assert.equal(score("t_b", "p_b", true).liveTotal, null);
+  const live = fantasyScore([{ type: "penalty_goal", player: "p_a", teamId: "t_a" }], undefined, { home: 0, away: 1, live: true });
+  assert.equal(live.liveTotal, null);
+});
+
+test("the goal and assist increments in a Fantasy estimate agree with the provider's season weights", async () => {
+  const { scoreFantasyPlayer } = await import("../dashboard/frontend/src/services/fantasy-scoring.js");
+  for (const [providerId, goal, assist] of [["kickbase", 100, 60], ["bundesliga_fantasy", 100, 60], ["fantacalcio", 3, 1], ["gran_dt", 3, 1], ["cartola", 8, 5], ["laliga_fantasy", 5, 3]]) {
+    const season = (goals, assists) => scoreFantasyPlayer(providerId, { position: "M" }, { matches: 1, minutes: 71, totals: { goals, assists } }).perMatch;
+    const points = (player, relatedPlayer) => fantasyScore([{ type: "goal", teamId: "t_a", player, relatedPlayer }], undefined, { providerId, live: true }).liveTotal;
+    const zero = points("p_b");
+    assert.deepEqual([points("p_a") - zero, points("p_b", "p_a") - zero], [goal, assist], providerId);
+    assert.deepEqual([season(1, 0) - season(0, 0), season(0, 1) - season(0, 0)], [goal, assist], providerId);
+  }
+});

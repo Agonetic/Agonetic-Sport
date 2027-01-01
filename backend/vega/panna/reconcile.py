@@ -39,16 +39,8 @@ for _src, _dst in (*CLUB_ALIASES.items(), *NATION_SPELLINGS.items(), *alias_seed
 
 
 _PRE_TRANSLITERATE = str.maketrans({
-    "ß": "ss", "ẞ": "ss",
-    "ø": "o", "Ø": "o",
-    "ł": "l", "Ł": "l",
-    "đ": "d", "Đ": "d",
-    "ð": "d", "Ð": "d",
-    "æ": "ae", "Æ": "ae",
-    "œ": "oe", "Œ": "oe",
-    "þ": "th", "Þ": "th",
-    "ı": "i", "İ": "i",
-    "ħ": "h", "Ħ": "h",
+    "ø": "o", "ł": "l", "đ": "d", "ð": "d", "æ": "ae",
+    "œ": "oe", "þ": "th", "ı": "i", "ħ": "h",
 })
 
 
@@ -167,12 +159,8 @@ def _tokens_match_injective(short: list[str], long: list[str], *, allow_skeleton
             limit = nl - (ns - idx) + 1
             for j in range(start_j, limit):
                 kind = _tok_match(ts, l_toks[j])
-                if kind == "exact":
-                    if _bt(idx + 1, j + 1, has_full_anchor or len(ts) >= 3):
-                        return True
-                elif kind == "init":
-                    if _bt(idx + 1, j + 1, has_full_anchor):
-                        return True
+                if kind and _bt(idx + 1, j + 1, has_full_anchor or (kind == "exact" and len(ts) >= 3)):
+                    return True
             return False
 
         return _bt(0, 0, False)
@@ -318,7 +306,7 @@ def record_review(
 
 _TOP10_EURO_COUNTRIES = frozenset({"ENG", "ESP", "GER", "ITA", "FRA", "NED", "POR", "BEL", "TUR", "SCO"})
 _EUROPEAN_COUNTRIES = frozenset({
-    "ALB", "AND", "ARM", "AUT", "AZE", "BEL", "BGR", "BIH", "BLR", "CHE", "CYP", "CZE", "DEU", "DEN",
+    "ALB", "AND", "ARM", "AUT", "AZE", "BEL", "BGR", "BIH", "BLR", "BUL", "CHE", "CRO", "CYP", "CZE", "DEU", "DEN",
     "DNK", "ENG", "ESP", "EST", "FIN", "FRA", "FRO", "GBR", "GEO", "GER", "GIB", "GRC", "GRE", "HRV",
     "HUN", "IRL", "ISL", "ISR", "ITA", "KAZ", "KOS", "LIE", "LTU", "LUX", "LVA", "MDA", "MKD", "MLT",
     "MNE", "NED", "NIR", "NLD", "NOR", "POL", "POR", "PRT", "ROU", "RUS", "SCO", "SMR", "SRB", "SUI",
@@ -456,6 +444,29 @@ def _parse_review_context(context: str | None) -> tuple[set[str], str | None]:
     return comps, country
 
 
+def _womens_team(name, comps):
+    return _is_womens_only(comps) or bool(_WOMENS_NAME_RE.search(name or ""))
+
+
+def _national_team(comps):
+    return bool(comps) and all(c in _NAT_COMP_EXACT or competition_meta(c)[5] for c in comps)
+
+
+def _create_team(conn, name, *, country=None, national=None, women):
+    return conn.execute(
+        """INSERT INTO core.teams(name, country_code, is_national, is_women, gender)
+           VALUES (%s, %s, %s, %s, %s) RETURNING id""",
+        (name, country, national, women, "women" if women else "men"),
+    ).fetchone()[0]
+
+
+def _review_team_fields(conn, name, context):
+    comps, country = _parse_review_context(context)
+    if country and not conn.execute("SELECT 1 FROM core.countries WHERE code = %s", (country,)).fetchone():
+        country = None
+    return dict(country=country, national=_national_team(comps) or None, women=_womens_team(name, comps))
+
+
 def _claim_review_key(conn, entity_type, provider, key, target, *, current=True):
     """Keep the key, any new entity and the decision in the same savepoint."""
     claimed = conn.execute(
@@ -495,15 +506,16 @@ def resolve_pending_team_reviews(conn, *, provider: str = "opta", resolved_by: s
         )
     }
     all_cand_ids = sorted({cid for _rid, _pk, _pn, cands, _ctx, _version in rows for cid in (cands or ())})
-    team_meta: dict[int, tuple[str | None, str | None, bool]] = {}
+    team_meta: dict[int, tuple[str | None, str | None, bool, bool]] = {}
     match_counts: Counter = Counter()
     tier3_cand_ids: set[int] = set()
     if all_cand_ids:
-        for tid, tname, tcountry, tnat in conn.execute(
-            "SELECT id, name, country_code, coalesce(is_national, false) FROM core.teams WHERE id = ANY(%s) AND merged_into IS NULL",
+        for tid, tname, tcountry, tnat, women in conn.execute(
+            """SELECT id, name, country_code, coalesce(is_national, false), is_women OR gender='women'
+               FROM core.teams WHERE id = ANY(%s) AND merged_into IS NULL""",
             (all_cand_ids,),
         ):
-            team_meta[tid] = (tname, tcountry, tnat)
+            team_meta[tid] = (tname, tcountry, tnat, women)
         for tid, cnt in conn.execute(
             """SELECT team_id, count(*) FROM (
                  SELECT home_team_id AS team_id FROM core.matches WHERE season_id >= 2021 AND home_team_id = ANY(%s)
@@ -554,8 +566,8 @@ def resolve_pending_team_reviews(conn, *, provider: str = "opta", resolved_by: s
         for rid, pkey, pname, cands, ctx, version in rows:
             comps, country = _parse_review_context(ctx)
             is_non_euro_comp = _is_non_euro_comp(comps)
-            is_nat_comp = bool(comps) and all((c in _NAT_COMP_EXACT) or competition_meta(c)[5] for c in comps)
-            is_womens = _is_womens_only(comps) or bool(_WOMENS_NAME_RE.search(pname or ""))
+            is_nat_comp = _national_team(comps)
+            is_womens = _womens_team(pname, comps)
             is_top10_youth = not is_nat_comp and country in _TOP10_EURO_COUNTRIES and _is_youth_name(pname)
             is_pro_or_continental = bool(comps) and (not is_nat_comp) and any(_is_pro_or_continental_club_comp(c) for c in comps)
             is_domestic_cup = _is_domestic_cup_only(comps)
@@ -567,26 +579,19 @@ def resolve_pending_team_reviews(conn, *, provider: str = "opta", resolved_by: s
             if owner and not owner[1]:
                 continue
 
-            def _pick_candidates(*, require_national: bool = False, require_women: bool = False, require_tier3_or_pitch: bool = False) -> list[int]:
+            def _pick_candidates(*, require_tier3_or_pitch: bool = False) -> list[int]:
                 out_c = []
                 for cid in cands or ():
                     if cid not in team_meta or (cid in used_opta and (not owner or cid != owner[0])):
                         continue
-                    _cname, ccountry, cnat = team_meta[cid]
-                    if require_national:
-                        if not cnat:
-                            continue
-                    else:
-                        if cnat:
-                            continue
-                        cand_w = bool(_WOMENS_NAME_RE.search(_cname or ""))
-                        if require_women != cand_w:
-                            continue
-                        if _is_youth_name(_cname):
-                            continue
+                    cname, ccountry, cnat, women = team_meta[cid]
+                    if cnat != is_nat_comp or is_womens != (women or bool(_WOMENS_NAME_RE.search(cname or ""))):
+                        continue
+                    if not cnat and _is_youth_name(cname):
+                        continue
                     if country and ccountry and ccountry != country:
                         continue
-                    if (not require_national) and is_non_euro_comp and ccountry in _EUROPEAN_COUNTRIES:
+                    if not cnat and is_non_euro_comp and ccountry in _EUROPEAN_COUNTRIES:
                         continue
                     if require_tier3_or_pitch and (cid not in tier3_cand_ids and cid not in pitch_bound):
                         continue
@@ -595,10 +600,8 @@ def resolve_pending_team_reviews(conn, *, provider: str = "opta", resolved_by: s
                 return out_c
 
             can_create = is_nat_comp or is_pro_or_continental or (is_top10_youth and not is_womens)
-            if is_nat_comp:
-                valid = _pick_candidates(require_national=True)
-            elif is_womens:
-                valid = _pick_candidates(require_women=True)
+            if is_nat_comp or is_womens:
+                valid = _pick_candidates()
             elif is_top10_youth:
                 valid = []
             elif is_pro_or_continental:
@@ -622,20 +625,18 @@ def resolve_pending_team_reviews(conn, *, provider: str = "opta", resolved_by: s
             with conn.transaction():
                 if chosen is not None:
                     team = conn.execute(
-                        """SELECT name, country_code, coalesce(is_national, false)
+                        """SELECT name, country_code, coalesce(is_national, false), is_women OR gender='women'
                            FROM core.teams WHERE id=%s AND merged_into IS NULL FOR NO KEY UPDATE""",
                         (chosen,),
                     ).fetchone()
                     if bound_nation:
-                        if not team or not team[2] or team[0] != pname or (country and team[1] and country != team[1]):
+                        if (not team or not team[2] or team[0] != pname or (country and team[1] and country != team[1])
+                                or is_womens != (team[3] or bool(_WOMENS_NAME_RE.search(team[0])))):
                             continue
                     elif team != team_meta[chosen]:
                         continue
                 elif can_create:
-                    chosen = conn.execute(
-                        "INSERT INTO core.teams(name, is_national) VALUES (%s, %s) RETURNING id",
-                        (pname, True if is_nat_comp else None),
-                    ).fetchone()[0]
+                    chosen = _create_team(conn, pname, national=is_nat_comp or None, women=is_womens)
 
                 if owner:
                     if not conn.execute(
@@ -669,7 +670,7 @@ def apply_resolved_reviews(conn, provider: str = "opta") -> int:
     from .identity_cli import _resolve_active_root
 
     rows = conn.execute(
-        """SELECT id, entity_type::text, provider_key, provider_name, status, resolved_entity_id, xmin::text
+        """SELECT id, entity_type::text, provider_key, provider_name, context, status, resolved_entity_id, xmin::text
            FROM ops.identity_review
            WHERE provider = %s AND status IN ('linked', 'created')
            ORDER BY id""",
@@ -680,7 +681,7 @@ def apply_resolved_reviews(conn, provider: str = "opta") -> int:
         provider == "pitchapi"
         and conn.execute("SELECT to_regclass('core.player_native_aliases') IS NOT NULL").fetchone()[0]
     )
-    for rid, etype, pkey, pname, status, target_id, version in rows:
+    for rid, etype, pkey, pname, context, status, target_id, version in rows:
         existing = conn.execute(
             "SELECT entity_id FROM core.provider_ids WHERE entity_type=%s AND provider=%s AND provider_key=%s",
             (etype, provider, pkey),
@@ -691,11 +692,10 @@ def apply_resolved_reviews(conn, provider: str = "opta") -> int:
             if target_id is None:
                 if status != "created" or etype not in ("team", "player"):
                     continue
-                table = "teams" if etype == "team" else "players"
-                active_id = conn.execute(
-                    sql.SQL("INSERT INTO core.{} (name) VALUES (%s) RETURNING id").format(sql.Identifier(table)),
-                    (pname,),
-                ).fetchone()[0]
+                if etype == "team":
+                    active_id = _create_team(conn, pname, **_review_team_fields(conn, pname, context))
+                else:
+                    active_id = conn.execute("INSERT INTO core.players(name) VALUES (%s) RETURNING id", (pname,)).fetchone()[0]
             elif etype in ("team", "player"):
                 try:
                     active_id, _, _ = _resolve_active_root(conn, etype, target_id, lock=True)
@@ -1023,20 +1023,15 @@ def reconcile_teams(
         if observation in seen_reports:
             continue
         seen_reports.add(observation)
-        if hid:
-            if hname:
-                team_names[hid][hname] += 1
+        for key, name, home, opponent, other in ((hid, hname, True, aid, aname), (aid, aname, False, hid, hname)):
+            if not key:
+                continue
+            if name:
+                team_names[key][name] += 1
             if comp:
-                team_comps[hid].add(comp)
+                team_comps[key].add(comp)
             if day:
-                team_schedule[hid].append((day, True, aid, aname, hs, as_))
-        if aid:
-            if aname:
-                team_names[aid][aname] += 1
-            if comp:
-                team_comps[aid].add(comp)
-            if day:
-                team_schedule[aid].append((day, False, hid, hname, hs, as_))
+                team_schedule[key].append((day, home, opponent, other, hs, as_))
 
     stats = {"already_linked": 0, "newly_linked": 0, "auto_created": 0, "ambiguous": 0, "ignored": 0}
     unlinked = []
@@ -1060,10 +1055,11 @@ def reconcile_teams(
     name_to_teams: dict[str, set[int]] = defaultdict(set)
     core_to_teams: dict[str, list[tuple[int, frozenset[str]]]] = defaultdict(list)
 
-    for tid, tname, tcountry, tnat in conn.execute(
-        "SELECT id, name, country_code, coalesce(is_national, false) FROM core.teams WHERE merged_into IS NULL"
+    for tid, tname, tcountry, tnat, women in conn.execute(
+        """SELECT id, name, country_code, coalesce(is_national, false), is_women OR gender='women'
+           FROM core.teams WHERE merged_into IS NULL"""
     ):
-        vega_teams[tid] = {"name": tname, "country": tcountry, "is_national": tnat, "all_names": {tname}}
+        vega_teams[tid] = {"name": tname, "country": tcountry, "is_national": tnat, "women": women, "all_names": {tname}}
         keys, core, forms = _name_keys(tname)
         for k in keys:
             name_to_teams[k].add(tid)
@@ -1097,6 +1093,9 @@ def reconcile_teams(
                 name_to_teams[k].add(tid)
             if core:
                 core_to_teams[core].append((tid, forms))
+
+    for team in vega_teams.values():
+        team["women"] = team["women"] or any(is_womens_text(name) for name in team["all_names"])
 
     # Load existing Agonetic matches (season >= 2021) following merged_into for schedule corroboration,
     # plus active PitchAPI bindings and D1-D3 / continental team history for PN-35/PN-42 rules.
@@ -1192,7 +1191,7 @@ def reconcile_teams(
             _, ccountry, ckind, _, _, cis_nat, _ = competition_meta(c)
             if c == "Intl_Friendlies":
                 continue
-            if cis_nat or ckind == "international":
+            if c in _NAT_COMP_EXACT or cis_nat or ckind == "international":
                 strict_nat_comps += 1
             else:
                 club_comps += 1
@@ -1238,7 +1237,7 @@ def reconcile_teams(
             cand_is_youth = _is_youth_name(info["name"])
             if is_youth != cand_is_youth:
                 continue
-            if womens_only != any(is_womens_text(name) for name in info["all_names"]):
+            if womens_only != info["women"]:
                 # Never merge a women's league club into an unmarked men's team
                 continue
             filtered.add(tid)
@@ -1278,7 +1277,7 @@ def reconcile_teams(
                             continue
                     elif is_youth != (team_age_band_from_names(cand_names) != "senior"):
                         continue
-                    if womens_only != any(is_womens_text(n) for n in cand_names if n):
+                    if womens_only != info["women"]:
                         continue
                     opp_ok = False
                     if opp_linked is not None:
@@ -1359,12 +1358,15 @@ def reconcile_teams(
             "is_nat": is_nat,
             "is_youth": is_youth,
             "is_top10_youth": not native and _is_top10_tier3_youth(canonical_name, country),
-            "womens_only": _is_womens_only(comps),
+            "womens_only": _womens_team(canonical_name, comps),
             "non_euro_comp": _is_non_euro_comp(comps),
             "cup_only": _is_domestic_cup_only(comps),
             "min_tier": min_tier,
             "n_matches": len(team_schedule[opta_tid]),
         }
+
+    def _candidate_flags(tr):
+        return {key: tr[key] for key in ("is_youth", "womens_only", "non_euro_comp")}
 
     def _schedule_contradiction(opta_tid: str, vega_tid: int) -> bool:
         """True when vega_tid played a different opponent or contradicting score on the same day ±1d (PN-58)."""
@@ -1401,7 +1403,7 @@ def reconcile_teams(
         proposals = {}
         for key in unlinked:
             tr = traits[key]
-            flags = dict(is_youth=tr["is_youth"], womens_only=tr["womens_only"], non_euro_comp=tr["non_euro_comp"])
+            flags = _candidate_flags(tr)
             names = _name_candidates(tr["name"], tr["country"], tr["is_nat"], **flags)
             votes = _schedule_votes(key, tr["is_nat"], **flags)
             possible[key] = set(votes) | names
@@ -1544,10 +1546,8 @@ def reconcile_teams(
         scored_links: list[tuple[int, bool, int, int, str, int]] = []
         for opta_tid in remaining:
             tr = traits[opta_tid]
-            votes = _schedule_votes(
-                opta_tid, tr["is_nat"],
-                is_youth=tr["is_youth"], womens_only=tr["womens_only"], non_euro_comp=tr["non_euro_comp"],
-            )
+            flags = _candidate_flags(tr)
+            votes = _schedule_votes(opta_tid, tr["is_nat"], **flags)
             if not votes:
                 continue
             top_votes = votes.most_common(2)
@@ -1556,10 +1556,7 @@ def reconcile_teams(
             if best_cnt <= second_cnt:
                 continue
             if best_cnt < 2:
-                cands = _name_candidates(
-                    tr["name"], tr["country"], tr["is_nat"],
-                    is_youth=tr["is_youth"], womens_only=tr["womens_only"], non_euro_comp=tr["non_euro_comp"],
-                )
+                cands = _name_candidates(tr["name"], tr["country"], tr["is_nat"], **flags)
                 if best_tid not in cands:
                     continue
             scored_links.append((-best_cnt, tr["cup_only"], tr["min_tier"], -tr["n_matches"], opta_tid, best_tid))
@@ -1584,21 +1581,14 @@ def reconcile_teams(
         comps = tr["comps"]
         country = tr["country"]
         is_nat = tr["is_nat"]
-        is_youth = tr["is_youth"]
         is_top10_youth = tr["is_top10_youth"]
         womens_only = tr["womens_only"]
-        non_euro_comp = tr["non_euro_comp"]
         cup_only = tr["cup_only"]
 
-        votes = _schedule_votes(
-            opta_tid, is_nat,
-            is_youth=is_youth, womens_only=womens_only, non_euro_comp=non_euro_comp,
-        )
+        flags = _candidate_flags(tr)
+        votes = _schedule_votes(opta_tid, is_nat, **flags)
         low_div_or_cup = cup_only or tr["min_tier"] > 3
-        cands = _name_candidates(
-            canonical_name, country, is_nat,
-            is_youth=is_youth, womens_only=womens_only, non_euro_comp=non_euro_comp,
-        )
+        cands = _name_candidates(canonical_name, country, is_nat, **flags)
         # PN-42 anti-hijack guard (per-candidate!): a cup_only or D4+ club with 0 schedule votes for `tid`
         # can NEVER match a tier <= 3 club `tid` by name alone, even if it has votes for some other team.
         if low_div_or_cup:
@@ -1658,10 +1648,7 @@ def reconcile_teams(
                 stats["auto_created"] += 1
                 if not dry_run:
                     ensure_country(conn, country, country_cache)
-                    new_tid = conn.execute(
-                        "INSERT INTO core.teams(name, country_code, is_national) VALUES (%s, %s, %s) RETURNING id",
-                        (canonical_name, country, bool(is_nat) if is_nat is not None else False),
-                    ).fetchone()[0]
+                    new_tid = _create_team(conn, canonical_name, country=country, national=bool(is_nat), women=womens_only)
                     conn.execute(
                         """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
                            VALUES ('team', 'opta', %s, %s, true) ON CONFLICT DO NOTHING""",
@@ -1671,7 +1658,7 @@ def reconcile_teams(
                     used_vega_ids.add(new_tid)
                     vega_teams[new_tid] = {
                         "name": canonical_name, "country": country,
-                        "is_national": bool(is_nat) if is_nat is not None else False,
+                        "is_national": bool(is_nat), "women": womens_only,
                         "all_names": {canonical_name},
                     }
 
@@ -3548,6 +3535,12 @@ def _run_tx_with_retry(
             raise
 
 
+def _profile_names_compatible(name, current):
+    # A linked profile can keep an exact spelling even if tokenization drops its script.
+    return (not (name and current) or (name == current and any(ch.isalpha() for ch in name))
+            or _player_names_compatible(name, current, same_shirt=False, allow_skeleton=True))
+
+
 def _player_bio_needs_core_update(
     cur_row: tuple[str | None, date | None, str | None, int | None] | None,
     name: str | None,
@@ -3563,7 +3556,7 @@ def _player_bio_needs_core_update(
     cur_name, cur_dob, cur_country, cur_height = cur_row
     if dob is not None and cur_dob is not None and abs((dob - cur_dob).days) > 1:
         return False
-    name_compat = not (name and cur_name) or _player_names_compatible(name, cur_name, same_shirt=False, allow_skeleton=True)
+    name_compat = _profile_names_compatible(name, cur_name)
     if not name_compat and not skip_name_check:
         return False
     if not cur_name and name:
@@ -3595,7 +3588,7 @@ def _player_bio_needs_any_db_work(
     cur_name, cur_dob, cur_country, cur_height = cur_row
     if dob is not None and cur_dob is not None and abs((dob - cur_dob).days) > 1:
         return True
-    if name and cur_name and not skip_name_check and not _player_names_compatible(name, cur_name, same_shirt=False, allow_skeleton=True):
+    if not skip_name_check and not _profile_names_compatible(name, cur_name):
         return True
     if name and cur_name and name != cur_name:
         return True
@@ -3909,7 +3902,7 @@ def _enrich_player_bio(
         return
 
     # Hard guard 2: never overwrite or write through an incompatible name (unless binding was corroborated by multi-match shirt nickname consensus!)
-    name_compat = not (name and cur_name) or _player_names_compatible(name, cur_name, same_shirt=False, allow_skeleton=True)
+    name_compat = _profile_names_compatible(name, cur_name)
     if not name_compat and not skip_name_check:
         record_review(
             conn, "player", "opta", review_key, name,
@@ -4092,9 +4085,8 @@ def reconcile_players_for_appearances(
             for a in rows
             if a.get("vega_match_id")
         })
-        linked_vpids = sorted({linked[opid] for opid in linked_apps_by_opid})
-        has_opta_hist: set[int] = set()
-        if linked_vpids:
+        if linked_check_mids:
+            linked_vpids = sorted({linked[opid] for opid in linked_apps_by_opid})
             has_opta_hist = {
                 r[0]
                 for r in conn.execute(
@@ -4102,7 +4094,6 @@ def reconcile_players_for_appearances(
                     (linked_vpids,),
                 ).fetchall()
             }
-        if linked_check_mids and linked_vpids:
             # R2-P0-3: Load ONLY pre-existing un-overwritten PitchAPI core.lineup_players rows (NEVER bare provider='pitchapi'
             # calendar-only matches and NEVER rows already written/touched by Opta's core.opta_lineup_details)!
             pitch_shirt_by_mtp: dict[tuple[int, int, int], int | None] = {}
@@ -4139,7 +4130,6 @@ def reconcile_players_for_appearances(
                 is_reep_unverified = opid in reep_unverified_opids
                 same_sh = 0
                 diff_sh = 0
-                same_team = 0
                 same_team_shirt_checked = 0
                 opp_team = 0
                 sample_detail = "conflicting copies" if opid in conflicting_copies else ""
@@ -4150,10 +4140,9 @@ def reconcile_players_for_appearances(
                     pteams = pitch_teams_by_mp.get((mid, vpid))
                     if pteams:
                         if pteams == {tid}:
-                            same_team += 1
                             psh = pitch_shirt_by_mtp.get((mid, tid, vpid))
                             if psh is None or psh <= 0:
-                                # PitchAPI lineup had no positive shirt -> same_team verifies it
+                                # Without a shirt number the matching team is sufficient.
                                 same_team_shirt_checked += 1
                             elif sh is not None and sh > 0:
                                 if psh == sh:
@@ -4229,9 +4218,7 @@ def reconcile_players_for_appearances(
                         "BIO_LINEUP_SHIRT_CONFLICT", context=detail,
                     )
         else:
-            for opid in linked_apps_by_opid:
-                if opid in reep_unverified_opids:
-                    reep_unverified_skip_enrich.add(opid)
+            reep_unverified_skip_enrich.update(reep_unverified_opids.intersection(linked_apps_by_opid))
 
     # Enrich already-linked players once per sync in strictly ascending core.players.id order (PN-85; skip unverified Reep links!)
     if bio_map and native is None:
@@ -4732,7 +4719,7 @@ def reconcile_players_for_appearances(
                         cname = opta_meta[opid][0] or opid
                         record_review(
                             conn, "player", "opta", opid, cname,
-                            [v for v, _ in targets[:2]], "AMBIGUOUS_PLAYER_LINEUP",
+                            [v for v, score in targets if score == targets[0][1]], "AMBIGUOUS_PLAYER_LINEUP",
                         )
                         quarantined_opids.add(opid)
                         progressed = True
@@ -4773,7 +4760,7 @@ def reconcile_players_for_appearances(
     _assign_mutual_best(shirt_edges, record_ties=True, mark_shirt_only=True)
 
     # Stage 3: Global (birth_date, compatible name) match for remaining unlinked, non-quarantined players (honoring global_vetoed_pairs!)
-    dob_cands_by_op: dict[str, list[int]] = {}
+    dob_cands_by_op: dict[str, int] = {}
     dob_ops_by_vp: dict[int, list[str]] = defaultdict(list)
     for opid in sorted(by_opta_pid):
         if opid in chosen_map or opid in quarantined_opids:
@@ -4790,14 +4777,13 @@ def reconcile_players_for_appearances(
             and not _opposing_appearance(by_opta_pid[opid], p, match_player_teams)
         ]
         if len(cands) == 1:
-            dob_cands_by_op[opid] = cands
+            dob_cands_by_op[opid] = cands[0]
             dob_ops_by_vp[cands[0]].append(opid)
         elif len(cands) > 1:
             record_review(conn, "player", "opta", opid, canonical_name, cands, "AMBIGUOUS_PLAYER_DOB")
             quarantined_opids.add(opid)
 
-    for opid, cands in sorted(dob_cands_by_op.items()):
-        vpid = cands[0]
+    for opid, vpid in sorted(dob_cands_by_op.items()):
         if len(dob_ops_by_vp[vpid]) == 1 and vpid not in used_vega_ids:
             chosen_map[opid] = vpid
             used_vega_ids.add(vpid)
@@ -4806,7 +4792,7 @@ def reconcile_players_for_appearances(
             record_review(conn, "player", "opta", opid, cname, [vpid], "AMBIGUOUS_PLAYER_DOB")
             quarantined_opids.add(opid)
 
-    existing_links: list[tuple[str, int]] = []
+    new_links: list[tuple[str, int]] = []
     to_create: list[tuple[str, str | None, date | None, str | None, int | None]] = []
 
     for opid in sorted(by_opta_pid):
@@ -4815,7 +4801,7 @@ def reconcile_players_for_appearances(
         canonical_name, _bio_name, dob, country, height, _bio_full = opta_meta[opid]
         chosen = chosen_map.get(opid)
         if chosen is not None:
-            existing_links.append((opid, chosen))
+            new_links.append((opid, chosen))
         else:
             # Stage 4: queue truly new Opta-only player for bulk TEMP COPY insert
             ensure_country(conn, country, country_cache)
@@ -4823,7 +4809,6 @@ def reconcile_players_for_appearances(
 
     created_by_opid: dict[str, int] = {}
     with conn.cursor() as cur:
-        new_links = list(existing_links)
         if to_create:
             cur.execute("DROP TABLE IF EXISTS pg_temp._panna_new_players")
             cur.execute(

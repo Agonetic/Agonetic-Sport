@@ -2295,6 +2295,50 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual(editions(), expected)
         self.assertEqual(clubs(), [(pid, team, 1) for pid, team, _, _ in players])
 
+    def test_daily_then_scoped_refresh_cannot_lose_new_match_zeros_for_other_clubs(self):
+        from vega import calculator
+
+        db = self.db
+        x = db.execute
+        for daily_first in (True, False):
+            with self.subTest(daily_first=daily_first), db.transaction(force_rollback=True):
+                # A correction on an old match cannot rely on the night's full pass for new results.
+                x("UPDATE core.matches SET first_finished_at=now()-interval '3 days' WHERE competition_season_id=1")
+                models.record_daily_pass(db, 2025)
+                x("UPDATE agg.calc_runs SET started_at=now()-interval '1 day', finished_at=now()-interval '1 day' WHERE kind='levels'")
+                x("DELETE FROM ops.dirty_scopes WHERE scope_kind='competition_season' AND competition_season_id=1")
+                pairs = x("""SELECT player_id, team_id FROM core.player_match_stats
+                             WHERE season_id=2025 AND match_id=3""").fetchall()
+                teams = {team for _, team in pairs}
+                self.assertNotIn(8, teams)
+                counts = """SELECT s.player_id, s.big_chances_created_n, l.big_chances_created_count
+                            FROM agg.player_season_stats s JOIN agg.player_list_editions l USING (player_id, competition_season_id)
+                            WHERE s.competition_season_id=1 ORDER BY s.player_id"""
+                self.assertIn((802, 0, 0), x(counts).fetchall())
+                x("""UPDATE core.player_match_stats SET big_chances_created=1
+                     WHERE season_id=2025 AND match_id=3 AND player_id=105""")
+
+                def scoped():
+                    calculator.refresh_competition_season(db, 1, players=pairs, teams=teams)
+
+                if not daily_first:
+                    scoped()
+                models.refresh_daily(db, 2025, global_models=False)
+                self.assertEqual(calculator.queue_played_editions(db, 2025), 0)
+                after_daily = x(counts).fetchall()
+                if daily_first:
+                    scoped()
+                after_both = x(counts).fetchall()
+                scoped()
+                after_retry = x(counts).fetchall()
+                calculator.refresh_competition_season(db, 1)
+                expected = x(counts).fetchall()
+                self.assertEqual(len(expected), 88)
+                self.assertIn((802, 14, 14), expected)
+                self.assertEqual(after_both, expected)
+                self.assertEqual(after_retry, expected)
+                self.assertEqual(after_daily, expected)
+
     def test_blanks_are_zeros_where_the_match_shows_the_statistic(self):
         # 068: agg.match_zeros says, match by match, the statistics whose blank is a zero.
         from vega.metric_catalog import KEEPER_ZERO_STATS, ZERO_STATS

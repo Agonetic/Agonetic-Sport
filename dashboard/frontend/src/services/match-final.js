@@ -70,7 +70,12 @@ export function feedAfterResult(feed, match) {
     return match.summaryState === "pending" ? feed : null;
   const { home, away } = match;
   if (home.score == null || away.score == null) return feed;
-  const result = finalShootout(feed, match);
+  const resolved = finalShootout(feed, match);
+  // Keep the duration even when the last period was a withdrawn shoot-out.
+  const result =
+    typeof match.extraTime === "boolean"
+      ? { ...resolved, extraTime: match.extraTime }
+      : resolved;
   if (match.summaryState === "pending") return result;
   if (
     feed.families?.score === "core" &&

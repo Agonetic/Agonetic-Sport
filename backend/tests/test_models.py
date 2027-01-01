@@ -4217,14 +4217,17 @@ class RoundWithoutDataTest(unittest.TestCase):
         self.assertEqual({match for match, _ in self.team()}, {1})
         self.assertEqual(self.x("SELECT count(*) FROM agg.withdrawn_round_teams").fetchone(), (0,))
 
-    def test_the_night_makes_the_race_the_deploy_left(self):
-        """100l. The migration takes the team only; the race it left is made again by the next pass, once."""
+    def _withdrawn_race(self):
         self.season(graded=3, total=3)
         self.x("INSERT INTO core.rounds(id, competition_season_id, name) VALUES (504, 1, '4')")
         self.match(4, "2026-01-29", round_id=504)
         self.grade(4, z=-3.0, players=100)
         self.refresh()
         self.ungrade(4)
+
+    def test_the_night_makes_the_race_the_deploy_left(self):
+        """100l. The migration takes the team only; the race it left is made again by the next pass, once."""
+        self._withdrawn_race()
         # A race made before migration 225 has no date.
         for made in ("now() - interval '1 day'", "NULL"):
             with self.subTest(made=made), self.db.transaction(force_rollback=True):
@@ -4236,6 +4239,71 @@ class RoundWithoutDataTest(unittest.TestCase):
                 after = self.stored()
                 self.refresh()
                 self.assertEqual(self.stored(), after)
+
+    def test_withdrawn_race_dispatch_does_not_depend_on_the_league_or_a_recent_kickoff(self):
+        from types import SimpleNamespace
+        from vega import worker
+
+        self._withdrawn_race()
+        self.x("UPDATE agg.round_season_race SET cutoff_at=NULL")
+        self.deploy()
+        self.x("INSERT INTO core.countries(code) VALUES ('BRA') ON CONFLICT DO NOTHING")
+        self.x("UPDATE core.competitions SET country_code='BRA'")
+
+        for recent in (True, False):
+            with self.subTest(recent=recent), self.db.transaction(force_rollback=True):
+                now = datetime(2026, 2, 1 if recent else 21, 6, tzinfo=timezone.utc)
+                if recent:
+                    # No eligible fixture left in the region after a reclassification.
+                    self.x("DELETE FROM agg.league_levels WHERE competition_id=1")
+                else:
+                    # The catch-up may repair the old race, but cannot close another
+                    # round beyond the normal 21-day window, even in this edition.
+                    self.x("INSERT INTO core.rounds(id, competition_season_id, name) VALUES (505,1,'5')")
+                    self.match(5, "2026-01-30", round_id=505)
+                self.x("SET LOCAL ROLE vega_calc")
+                before = self.stored()
+                self.assertEqual(worker.rounds_due(self.db, now.replace(hour=2), schedule_windows=True), [])
+                self.assertEqual(worker.rounds_due(self.db, now, blocked=lambda key: key == "rounds 2026"), [])
+                self.assertEqual(worker.rounds_due(self.db, now, schedule_windows=True), [2026])
+                self.assertEqual(worker.rounds_due(self.db, now), [2026])
+                self.assertEqual(self.stored(), before)
+
+                # Run just the real regional selection and round calculation.
+                def step(name, now, run, **kwargs):
+                    if name[0] in ("live seasons", "rounds"):
+                        return True, run()
+                    return False, None
+
+                night = SimpleNamespace(calc_conn=self.db, schedule_windows=True, clock=lambda: now, _daily_step=step)
+                worker.Worker.daily(night)
+                self.assertEqual({row[1:] for row in self.race_of("r504")}, {(3, 270, 0.375)})
+                self.assertEqual(self.stored("league_rounds")["league_rounds"], before["league_rounds"])
+                self.assertEqual(worker.rounds_due(self.db, now, schedule_windows=True), [])
+                self.assertEqual(worker.rounds_due(self.db, now), [])
+                after = self.stored()
+                worker.Worker.daily(night)
+                self.assertEqual(self.stored(), after)
+
+    def test_a_dormant_team_that_lost_its_grades_still_needs_withdrawal(self):
+        from vega import rounds, worker
+
+        self.close_round()
+        self.ungrade(1, 2, 3, 4, 5)
+        now = self.AFTER + timedelta(days=30)
+        self.assertEqual(worker.rounds_due(self.db, now), [2026])
+        self.assertEqual(len(self.team()), 11)
+        _, options = worker._round_jobs(self.db, now, None)[0]
+        self.assertEqual(options, {"editions": {1}, "repair_only": True})
+
+        rounds.refresh(self.db, 2026, now, **options)
+        self.assertEqual(self.team(), set())
+        self.assertEqual(worker.rounds_due(self.db, now), [])
+        self.grade(1, 2, 3, 4, 5)
+        self.assertEqual(worker.rounds_due(self.db, now), [2026])
+        rounds.refresh(self.db, 2026, now, **options)
+        self.assertEqual(len(self.team()), 11)
+        self.assertEqual(worker.rounds_due(self.db, now), [])
 
     def test_the_deploy_and_the_night_take_the_same_teams(self):
         """100m. One rule written twice: each of the 32 ways to leave matches without a grade, once by the Deploy, once by the night.
@@ -4278,6 +4346,22 @@ class RoundWithoutDataTest(unittest.TestCase):
         for node in nodes:
             nodes += node.get("Plans", [])
         self.assertEqual(sum(n["Actual Rows"] * n["Actual Loops"] for n in nodes if n.get("Relation Name") == "matches"), 110)
+
+        # Dispatch checks archived elevens without loading the grade table.
+        from vega import worker
+
+        for live, expected in (([], 1), ([2026], 0)):
+            plan = self.x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + worker._DORMANT_ROUNDS,
+                          {"live": live}).fetchone()[0][0]["Plan"]
+            self.assertEqual((plan["Actual Rows"], plan["Temp Written Blocks"]), (expected, 0))
+            nodes = [plan]
+            for node in nodes:
+                nodes += node.get("Plans", [])
+            probes = [n for n in nodes if n.get("Relation Name") == "player_match_grades"]
+            self.assertLessEqual(sum(n["Actual Loops"] for n in probes), expected * 4400)
+            for probe in probes:
+                self.assertLessEqual(probe["Actual Rows"], 1)
+                self.assertEqual(probe.get("Rows Removed by Filter", 0), 0)
 
     # The race -----------------------------------------------------------------------------------------------------------------
 

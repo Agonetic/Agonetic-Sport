@@ -3377,6 +3377,27 @@ class ModelsTest(unittest.TestCase):
             autumn = date(2031, 10, 1)
             self.assertEqual(lineup.usuals_due(self.db, autumn), [year])
             _, _, expected = lineup.read(self.db, year, {})
+            # A national appearance after the clubs' last match changes the rated
+            # starter, never the number of club elevens or an earlier fit row.
+            with self.db.transaction(force_rollback=True):
+                before, _, _ = lineup.read(self.db, year, {})
+                x("INSERT INTO core.teams(id, name, is_national) VALUES (9651, 'National A', true), (9652, 'National B', true)")
+                x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id,
+                                              home_score, away_score, match_date)
+                     VALUES (9650, 9600, %s, 'pitchapi', 'finished', 9651, 9652, 1, 0, '2031-09-30')""", (year,))
+                x("""INSERT INTO agg.player_power_matches(season_id, match_id, player_id, team_id, role, minutes, contribution, stakes, run_id)
+                     VALUES (%s,9650,9702,9651,'winger',90,1,2,%s)""", (year, run))
+                x("UPDATE agg.player_power SET own_total=2, minutes=minutes+90 WHERE season_id=%s AND player_id=9702", (year,))
+                x("SET LOCAL ROLE vega_calc")
+                after, totals, shifted = lineup.read(self.db, year, {})
+                self.assertEqual(after, before)
+                self.assertEqual(totals[9702], (2, 1890, 'winger'))
+                self.assertEqual(shifted[9601][0], 20)
+                self.assertEqual(set(shifted), set(expected))
+                self.assertAlmostEqual((shifted[9601][1] - expected[9601][1]) / 20, lineup.rate(2, 1890))
+                self.assertEqual(lineup.refresh_usuals(self.db, year), 4)
+                self.assertAlmostEqual(self.one("SELECT total FROM agg.lineup_usuals WHERE season_id=%s AND team_id=9601", year)[0],
+                                       shifted[9601][1], places=5)
             # Publishing needs each club's final average only. The fit also needs every pre-match average.
             with mock.patch.object(lineup, "_ewma_usual", wraps=lineup._ewma_usual) as average:
                 self.assertEqual(lineup.refresh_usuals(self.db, year), 4)

@@ -288,6 +288,23 @@ def _pending_funnel_by_day(raw):
     }
 
 
+def _merge_children(current, delta, key, *, generation=None, revision=None):
+    """Caches retain removals. A staged rebuild only carries surviving rows into its new generation."""
+    rows = {row[key]: row for row in current}
+    for row in delta:
+        if generation is not None and row.get("removed"):
+            rows.pop(row[key], None)
+        else:
+            rows[row[key]] = dict(row)
+    ordered = [rows[k] for k in sorted(rows)]
+    if generation is None:
+        return ordered
+    return [
+        {**row, "generation": generation, "revision": int(row.get("revision") or revision)}
+        for row in ordered
+    ]
+
+
 def _merge_state_cache(loaded, cached):
     """Merge newest-wins freshness watermarks & fresher in-memory core metadata onto a store-loaded state (Claude R4 P2-3 / R5 P2-1)."""
     if not cached:
@@ -502,7 +519,7 @@ class Ingestor:
         self._events_cache = {}
         self._stats_cache = {}
         self._absence_frames = {}  # (match, seq) -> set of distinct fetched_at ISO strings
-        self._handoff_next_check = {}  # match -> datetime for P2-13 settled-match throttling
+        self._handoff_next_check = {}  # match -> (deadline, revision, consecutive unsettled checks)
         self._handoff_seen = {}  # match -> handoff.core_mark of the last check
         self._handoff_details_since = {}  # match -> when core's score was first seen without its details
         self._last_lease_at = None
@@ -2539,28 +2556,16 @@ class Ingestor:
         if snap.is_live:
             wm_updates["last_live_contact_at"] = _iso(now)
 
-        # 1. Strict older/repeated fetched_at rejection (zero overwrite, zero mutation, zero revision bump, durable contact watermark!).
-        if prev_fetched is not None and snap.fetched_at is not None and snap.fetched_at <= prev_fetched:
-            if isinstance(meta, dict):
-                meta["fresh_accepted"] = False
-            if not self._persist_watermarks(state, wm_updates, now, throttle_contact=via_stream):
-                if isinstance(meta, dict):
-                    meta["match_fence_deferred"] = True
-            return
-
-        # 2. Stale frame rules.
-        if snap.is_stale:
-            if prev_rev > 0 and (snap.fetched_at is None or (prev_fetched is not None and snap.fetched_at <= prev_fetched)):
-                if isinstance(meta, dict):
-                    meta["fresh_accepted"] = False
-                if not self._persist_watermarks(state, wm_updates, now, throttle_contact=via_stream):
-                    if isinstance(meta, dict):
-                        meta["match_fence_deferred"] = True
-                return
-
-        # 3. Undated frame rules (non-explicit-cancellation feeds).
-        undated_guarded = (not self._explicit_cancellations()) and (snap.fetched_at is None)
-        if undated_guarded and prev_rev > 0 and (not snap.is_live or snap.is_stale):
+        # Duplicate observations and stale undated updates never replace a committed frame.
+        duplicate = prev_fetched is not None and snap.fetched_at is not None and snap.fetched_at <= prev_fetched
+        stale_undated = snap.is_stale and prev_rev > 0 and snap.fetched_at is None
+        undated_guarded = (
+            not (duplicate or stale_undated)
+            and not self._explicit_cancellations()
+            and snap.fetched_at is None
+        )
+        if duplicate or stale_undated or (undated_guarded and prev_rev > 0 and not snap.is_live):
+            # Contact is still durable, including on rejected pushes. Do not advance the revision.
             if isinstance(meta, dict):
                 meta["fresh_accepted"] = False
             if not self._persist_watermarks(state, wm_updates, now, throttle_contact=via_stream):
@@ -2636,7 +2641,6 @@ class Ingestor:
             "home_score": eff_home,
             "away_score": eff_away,
         }
-        state_changed = any(state.get(f) != v for f, v in fresh.items())
 
         # Exact stop condition for PitchAPI + provisional finish reset when play resumes (P1-08 / Fable P2-8).
         live_finalized = bool(state.get("live_finalized", False))
@@ -2734,9 +2738,8 @@ class Ingestor:
                 all_gen_ev_map[e["seq"]] = e
             for e in events:
                 all_gen_ev_map[e["seq"]] = e
-            eff_st_map = {tid: dict(st) for tid, st in current_stats.items()}
-            for st in stats:
-                eff_st_map[st["team_id"]] = st
+            eff_st_map = current_stats.copy()
+            eff_st_map.update((row["team_id"], row) for row in stats)
 
             def _side_reds(team_id):
                 if not team_id:
@@ -2761,7 +2764,7 @@ class Ingestor:
                     return min(11, active_reds)
                 stat_val = eff_st_map.get(team_id, {}).get("red_cards")
                 if isinstance(stat_val, int) and not isinstance(stat_val, bool) and stat_val >= 0:
-                    return min(11, max(active_reds, max(0, stat_val - penalty_reds)))
+                    return min(11, max(active_reds, stat_val - penalty_reds))
                 return min(11, active_reds)
 
             eff_home_reds = _side_reds(teams.get("home"))
@@ -2958,26 +2961,12 @@ class Ingestor:
             prev_stg_gen = state.get("staging_generation")
             prev_stg_int = int(prev_stg_gen) if isinstance(prev_stg_gen, int) else 0
             target_gen = max(gen, prev_stg_int) + 1
-            committed_ev_map = {e["seq"]: dict(e) for e in committed_events}
-            for e in delta_events:
-                if e.get("removed"):
-                    committed_ev_map.pop(e["seq"], None)
-                else:
-                    committed_ev_map[e["seq"]] = dict(e)
-            write_events = [
-                {**e, "generation": target_gen, "revision": int(e.get("revision", revision) or revision)}
-                for e in sorted(committed_ev_map.values(), key=lambda x: x["seq"])
-            ]
-            committed_st_map = {s["team_id"]: dict(s) for s in committed_stats}
-            for s in delta_stats:
-                if s.get("removed"):
-                    committed_st_map.pop(s["team_id"], None)
-                else:
-                    committed_st_map[s["team_id"]] = dict(s)
-            write_stats = [
-                {**s, "generation": target_gen, "revision": int(s.get("revision", revision) or revision)}
-                for s in sorted(committed_st_map.values(), key=lambda x: x["team_id"])
-            ]
+            write_events = _merge_children(
+                committed_events, delta_events, "seq", generation=target_gen, revision=revision,
+            )
+            write_stats = _merge_children(
+                committed_stats, delta_stats, "team_id", generation=target_gen, revision=revision,
+            )
             candidate["generation"] = target_gen
             # Before chunk 0 overwrites any (match, seq)/(match, team_id) key, persist an immutable backup copy of committed children!
             # Claude R4 P2-9: separate backup partition per staging attempt via `staging_gen=target_gen`!
@@ -3029,15 +3018,9 @@ class Ingestor:
         if state.get("last_live_contact_at") is not None:
             self._last_live_contact_persisted_at[match] = now
         if write_events:
-            ev_map = {e["seq"]: e for e in self._get_events(match)}
-            for e in write_events:
-                ev_map[e["seq"]] = dict(e)
-            self._events_cache[match] = sorted(ev_map.values(), key=lambda e: e["seq"])
+            self._events_cache[match] = _merge_children(self._get_events(match), write_events, "seq")
         if write_stats:
-            st_map = {s["team_id"]: s for s in self._get_stats(match)}
-            for s in write_stats:
-                st_map[s["team_id"]] = dict(s)
-            self._stats_cache[match] = sorted(st_map.values(), key=lambda s: s["team_id"])
+            self._stats_cache[match] = _merge_children(self._get_stats(match), write_stats, "team_id")
 
         # Service schedule guard / SIGTERM right before public broadcast (P1-03, P1-09).
         if self._should_stop():
@@ -3076,25 +3059,37 @@ class Ingestor:
         except Exception as err:
             self.log(f"live provider={self.adapter.name} match={match} outcome=broadcast_error error={type(err).__name__}")
 
+    def _lease_and_reload(self, state, now):
+        """Read the latest revision and generation under the match lease before handoff or expiry."""
+        match = state["match"]
+        if not self._lease_match(match, now):
+            return False
+        loaded = self.store.get_state(match)
+        if loaded is None:
+            self._evict_match(match)
+            return False
+        fresh = _merge_state_cache(loaded, state)
+        fresh["lease_owner"] = self.owner
+        fresh["lease_until"] = (now + LEASE).timestamp()
+        state.clear()
+        state.update(fresh)
+        self._states_cache[match] = dict(state)
+        return True
+
+    def _propagate_handoff_expiry(self, state, now):
+        if state.get("core_complete_at"):
+            expires = int(handoff.expiry(_when(state["kickoff_at"]), _when(state["core_complete_at"])).timestamp())
+            if expires < state["expires_at"] or expires != state.get("children_expires_at"):
+                self._propagate_expiry(state, expires, now)
+
     def _propagate_expiry(self, state, expires, now):
         if self._should_stop(now):
             return False
         match = state["match"]
         fenced = self._fenced_kwargs(state=state, now=now)
         if fenced:
-            # Fable P1-1 / Astra P1-04: acquire the per-match lease and reload fresh generation/revision BEFORE fenced set_expiry!
-            if not self._lease_match(match, now):
+            if not self._lease_and_reload(state, now):
                 return False
-            loaded = self.store.get_state(match)
-            if loaded is None:
-                self._evict_match(match)
-                return False
-            fresh = _merge_state_cache(loaded, state)
-            fresh["lease_owner"] = self.owner
-            fresh["lease_until"] = (now + LEASE).timestamp()
-            state.clear()
-            state.update(fresh)
-            self._states_cache[match] = dict(state)
             self._events_cache[match] = self.store.events(match)
             self._stats_cache[match] = self.store.stats(match)
             if state.get("staging") is True:
@@ -3123,14 +3118,10 @@ class Ingestor:
         state["expires_at"] = expires
         state["children_expires_at"] = expires
         self._states_cache[match] = dict(state)
-        if match in self._events_cache:
-            for e in self._events_cache[match]:
-                if not e.get("removed"):
-                    e["expires_at"] = expires
-        if match in self._stats_cache:
-            for s in self._stats_cache[match]:
-                if not s.get("removed"):
-                    s["expires_at"] = expires
+        for cache in (self._events_cache, self._stats_cache):
+            for row in cache.get(match, ()):
+                if not row.get("removed"):
+                    row["expires_at"] = expires
         return True
 
     def _verify_match_ownership(self, match, expected_rev, expected_gen, *, check_ingestor):
@@ -3192,23 +3183,14 @@ class Ingestor:
         # Always finish pending child expiry propagation even when the core read is throttled!
         # PL-54: also bypass the core throttle whenever a failed handoff funnel update awaits retry.
         is_settled = bool(state.get("core_complete_at"))
-        if is_settled:
-            expires = int(handoff.expiry(_when(state["kickoff_at"]), _when(state["core_complete_at"])).timestamp())
-            if expires < state["expires_at"] or expires != state.get("children_expires_at"):
-                self._propagate_expiry(state, expires, now)
+        self._propagate_handoff_expiry(state, now)
 
         # Throttle hand_over() for both settled and unsettled finished matches, while bypassing immediately on
         # first check, revision change, or pending handoff funnel retry. Settled matches (core_complete_at set)
         # use a 30-min cadence instead of 30 s; long-unsettled matches keep 30 s for the first ~5 min then back
         # off exponentially up to 10 min so idle finished matches do not burn DynamoDB WRU/RRU or Postgres locks.
         cur_rev = int(state.get("revision", 0) or 0)
-        prev_entry = self._handoff_next_check.get(match)
-        if isinstance(prev_entry, tuple):
-            next_allowed = prev_entry[0]
-            last_rev = prev_entry[1] if len(prev_entry) > 1 else None
-            streak = prev_entry[2] if len(prev_entry) > 2 else 0
-        else:
-            next_allowed, last_rev, streak = prev_entry, None, 0
+        next_allowed, last_rev, streak = self._handoff_next_check.get(match, (None, None, 0))
         rev_changed = last_rev is not None and cur_rev != last_rev
         if (
             not state.get("pending_handoff_funnel")
@@ -3233,19 +3215,9 @@ class Ingestor:
         if self.conn is None:
             return
 
-        # Astra P1-10: acquire match lease & reload fresh live state/events BEFORE reading core or mutating SQL!
-        if not self._lease_match(match, now):
+        # Reload before reading core or mutating SQL.
+        if not self._lease_and_reload(state, now):
             return
-        loaded = self.store.get_state(match)
-        if loaded is None:
-            self._evict_match(match)
-            return
-        fresh_state = _merge_state_cache(loaded, state)
-        fresh_state["lease_owner"] = self.owner
-        fresh_state["lease_until"] = (now + LEASE).timestamp()
-        state.clear()
-        state.update(fresh_state)
-        self._states_cache[match] = dict(state)
         if state.get("staging") is True or state.get("replaced_by"):
             return
         reloaded_events = self.store.events(match)
@@ -3364,24 +3336,27 @@ class Ingestor:
         core_reason = view.get("status") if (view is not None and view.get("status") in handoff.SETTLED_STATUSES) else None
         core_reason_changed = bool(core_reason and state.get("status_reason") != core_reason)
 
-        if families_changed or should_complete or need_discrepancy_check or core_settled_status or core_score_corrected or core_penalty_corrected or core_reason_changed or audit_changed or pending_funnel is not None:
+        made_progress = bool(
+            families_changed or should_complete or core_settled_status
+            or core_score_corrected or core_penalty_corrected or core_reason_changed
+        )
+        if made_progress or need_discrepancy_check or audit_changed or pending_funnel is not None:
             if self._should_stop():
                 return
             prev_state_copy = dict(state)
-            revision = prev_rev + (1 if (families_changed or should_complete or core_settled_status or core_score_corrected or core_penalty_corrected or core_reason_changed) else 0)
+            revision = prev_rev + int(made_progress)
             candidate = dict(state)
             candidate["lease_owner"] = self.owner
             candidate["lease_until"] = (now + LEASE).timestamp()
             candidate.update(core_families=families, revision=revision, updated_at=_iso(now))
-            if core_score_corrected or ("score" in families and not candidate.get("live_score_captured")):
-                # R2-P2-4: explicitly capture the nullable live score pair on first core handoff so (None, None) never falsely matches core!
-                if not candidate.get("live_score_captured"):
-                    candidate["live_score_captured"] = True
-                    candidate["live_home_score"] = prev_state_copy.get("home_score")
-                    candidate["live_away_score"] = prev_state_copy.get("away_score")
-                if core_score_corrected:
-                    candidate["home_score"] = core_score[0]
-                    candidate["away_score"] = core_score[1]
+            if "score" in families and not candidate.get("live_score_captured"):
+                # Capture even a nullable pair before accepting the first score from core.
+                candidate["live_score_captured"] = True
+                candidate["live_home_score"] = prev_state_copy.get("home_score")
+                candidate["live_away_score"] = prev_state_copy.get("away_score")
+            if core_score_corrected:
+                candidate["home_score"] = core_score[0]
+                candidate["away_score"] = core_score[1]
             if core_penalty_corrected:
                 candidate["home_penalty_score"] = core_pen[0]
                 candidate["away_penalty_score"] = core_pen[1]
@@ -3418,10 +3393,6 @@ class Ingestor:
                 return
             state.clear()
             state.update(candidate)
-            made_progress = bool(
-                families_changed or should_complete or core_settled_status
-                or core_score_corrected or core_penalty_corrected or core_reason_changed
-            )
             if state.get("core_complete_at"):
                 post_delay = (
                     HANDOFF_CHECK_INTERVAL
@@ -3435,7 +3406,7 @@ class Ingestor:
                 post_delay, post_streak = delay_s, next_streak
             self._handoff_next_check[match] = (now + timedelta(seconds=post_delay), revision, post_streak)
             self._states_cache[match] = dict(state)
-            if (families_changed or should_complete or core_settled_status or core_score_corrected or core_penalty_corrected or core_reason_changed) and not self._should_stop():
+            if made_progress and not self._should_stop():
                 payload = {"match": match, "revision": revision, "families": families}
                 if core_settled_status or core_penalty_corrected or core_reason_changed or (should_complete and state.get("status") == "abandoned"):
                     payload["state"] = _public_state(state)
@@ -3502,10 +3473,7 @@ class Ingestor:
                     self._states_cache[match] = dict(state)
 
         # 3. Idempotent child-first TTL propagation (tracked via children_expires_at).
-        if state.get("core_complete_at"):
-            expires = int(handoff.expiry(_when(state["kickoff_at"]), _when(state["core_complete_at"])).timestamp())
-            if expires < state["expires_at"] or expires != state.get("children_expires_at"):
-                self._propagate_expiry(state, expires, now)
+        self._propagate_handoff_expiry(state, now)
 
     def next_sleep_seconds(self, default_interval):
         now = self.clock()

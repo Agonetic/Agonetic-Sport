@@ -37,6 +37,7 @@ import {
   path,
   scale,
   signed,
+  tickLabel,
   ticks,
   toneOf,
 } from "../analysis-kit.jsx";
@@ -195,7 +196,7 @@ function Market({ rows, within, budget, picked, onPick, best }) {
                   y2={y(v)}
                 />
                 <text x="34" y={y(v) + 4} textAnchor="end">
-                  {signed(v, v % 1 ? 1 : 0)}
+                  {tickLabel(v, signed)}
                 </text>
               </g>
             ))}
@@ -227,7 +228,7 @@ function Market({ rows, within, budget, picked, onPick, best }) {
                 y={h - 8}
                 textAnchor={v ? "middle" : "start"}
               >
-                {fmt(v, 0)} M€
+                {tickLabel(v)} M€
               </text>
             ))}
           </>

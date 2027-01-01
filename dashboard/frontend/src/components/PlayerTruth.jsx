@@ -33,6 +33,7 @@ import {
   path,
   percent,
   scale,
+  tickLabel,
   ticks,
 } from "./analysis-kit.jsx";
 import { truthStyles } from "./truth-styles.js";
@@ -111,7 +112,7 @@ function Road({ steps, stat, role, at, onAt }) {
                   <g key={v}>
                     <line className="gl" x1="34" x2={w} y1={y(v)} y2={y(v)} />
                     <text x="28" y={y(v) + 4} textAnchor="end">
-                      {fmt(v, v % 1 ? 1 : 0)}
+                      {tickLabel(v)}
                     </text>
                   </g>
                 ))}
@@ -198,8 +199,8 @@ function Coming({ b }) {
   const n = asked ?? likely;
   const from = Math.max(1, Math.round(b.value * NEXT) - 6),
     shown = spread
-      .map((p, i) => [i, p])
       .slice(from, from + 13)
+      .map((p, i) => [i + from, p])
       .filter(([, p]) => p > 0.004);
   return (
     <>
@@ -234,7 +235,7 @@ function useLastSeason(id, season) {
   const { depth } = useDepth("playerStats");
   const read = useResource(
     `player-last-season:${id}:${last}${depth && ":full"}`,
-    () =>
+    ({ signal }) =>
       again(() =>
         json(
           "/api/read/player?" +
@@ -245,12 +246,13 @@ function useLastSeason(id, season) {
               limit: "100",
               ...(depth && { depth }),
             }),
+          { signal },
         ),
-      ).then(
-        (body) => body?.data?.appearances ?? [],
-        // The API has no such season for him; a cut read is another matter (CN-8).
-        (error) => (error.status ? [] : Promise.reject(error)),
-      ),
+      ).then(({ data }) => {
+        if (!Array.isArray(data?.appearances))
+          throw new Error("Missing appearances");
+        return data.appearances;
+      }),
     Boolean(id && last),
   );
   return id && last ? read : NO_SEASON;
@@ -261,7 +263,7 @@ export default function PlayerTruth({ id, season, profile, nav }) {
   const { tl, ready, failed, retry } = useTools();
   const role = profile.role?.group,
     rows = profile.rows,
-    before = useLastSeason(id, season),
+    before = useLastSeason(LEVELS.goals[role] && id, season),
     last = before.value;
   const list = useMemo(
     () =>

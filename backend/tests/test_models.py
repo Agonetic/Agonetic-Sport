@@ -3529,9 +3529,7 @@ class LeagueRoundsTest(unittest.TestCase):
              VALUES (1, 1, 1, 3, 1, true, 1), (2, 1, 1, 2, 1, true, 1)""")
 
     def setUp(self):
-        transaction = self.db.transaction(force_rollback=True)
-        transaction.__enter__()
-        self.addCleanup(transaction.__exit__, None, None, None)
+        self.enterContext(self.db.transaction(force_rollback=True))
         self.x = self.db.execute
 
     def match(self, match, home, away, day, edition=1):
@@ -3891,9 +3889,7 @@ class RoundWithoutDataTest(unittest.TestCase):
              VALUES (1, 1, 1, 2, 1, true, 1), (2, 1, 1, 2, 1, true, 1)""")
 
     def setUp(self):
-        transaction = self.db.transaction(force_rollback=True)
-        transaction.__enter__()
-        self.addCleanup(transaction.__exit__, None, None, None)
+        self.enterContext(self.db.transaction(force_rollback=True))
         self.x = self.db.execute
 
     # The league ---------------------------------------------------------------------------------------------------------------

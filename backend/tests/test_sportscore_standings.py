@@ -95,9 +95,7 @@ class SportScoreRows(unittest.TestCase):
 
 class SportScoreWriterQualificationTest(SportScoreDatabase):
     def setUp(self):
-        transaction = self.db.transaction()
-        transaction.__enter__()
-        self.addCleanup(transaction.__exit__, psycopg.Rollback, psycopg.Rollback(), None)
+        self.enterContext(self.db.transaction(force_rollback=True))
 
     def write(self, rows, hours=0):
         body = tables((None, rows))

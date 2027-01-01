@@ -29,15 +29,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from vega import sources, transfermarkt as tm  # noqa: E402
-from vega.sources import SourceError, fifa, honours, uefa, wikidata  # noqa: E402
-from prerequisites import required  # noqa: E402
+from prerequisites import available, required  # noqa: E402
 from template_base import fresh  # noqa: E402
 
-try:
-    import psycopg
-except ImportError:
-    psycopg = None
+HAS_PSYCOPG = available("psycopg")
+if HAS_PSYCOPG:
+    from vega import sources, transfermarkt as tm
+    from vega.sources import SourceError, fifa, honours, uefa, wikidata
 
 DSN = os.environ.get("VEGA_V2_WRITER_REPLAYS_TEST_DSN")
 STRICT = os.environ.get("WRITER_REPLAY_STRICT", "").strip().lower() in ("1", "true")
@@ -78,7 +76,7 @@ CLUBS = [{"id": 583, "name": "Paris Saint-Germain", "baseDetails": {"countryId":
           "squadDetails": {"currentMarketValue": {"value": 900000000}, "averageAge": 25.1, "squadSize": 26}}]
 
 
-@required(DSN and psycopg, "requires a disposable local writer replays DB (VEGA_V2_WRITER_REPLAYS_TEST_DSN) and psycopg")
+@required(DSN and HAS_PSYCOPG, "requires a disposable local writer replays DB (VEGA_V2_WRITER_REPLAYS_TEST_DSN) and psycopg")
 class WriterReplay(unittest.TestCase):
     """The base every replay starts from: one league edition in progress, two clubs, four players who played it."""
 
@@ -119,9 +117,7 @@ class WriterReplay(unittest.TestCase):
 
     def setUp(self):
         # Each replay in one transaction rolled back at its end; the writer's own transactions are savepoints in it.
-        transaction = self.db.transaction(force_rollback=True)
-        transaction.__enter__()
-        self.addCleanup(transaction.__exit__, None, None, None)
+        self.enterContext(self.db.transaction(force_rollback=True))
         self.x = self.db.execute
         self.observed = {}
 

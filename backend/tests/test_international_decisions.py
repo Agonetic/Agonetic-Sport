@@ -124,6 +124,26 @@ class InternationalDecisions(unittest.TestCase):
         self.assertEqual((plan["matches"], len(plan["held"])), (0, 3))
         self.assertEqual(before, self.snapshot())
 
+    def test_conflicting_goal_credits_and_a_changed_preview_keep_all_rows_untouched(self):
+        plan = self.command("--dry-run")
+        self.x("""INSERT INTO core.international_goals(match_id,position,side,minute,own_goal,penalty)
+                  SELECT id,1,'home',73,false,false FROM core.matches WHERE home_team_name='Morocco'""")
+        before = self.snapshot()
+        self.apply(plan, "changed")
+        self.assertEqual(before, self.snapshot())
+        current = self.command("--dry-run")
+        self.assertEqual(current["matches"], 2)
+        self.assertIn(FINAL, current["held"])
+        self.assertEqual(self.apply(current)["updated"], 2)
+        self.assertEqual(self.read()[FINAL], (3, 0, *NONE, *NONE, *NONE))
+        self.assertEqual(self.snapshot()[2:5], before[2:5])
+
+    def test_a_fresh_import_can_also_read_the_decided_game_without_a_synthetic_event(self):
+        self.save(("afcon", "2023"), [fixture("2024-02-03|Ivory Coast|Mali", (2, 1))])
+        self.assertEqual(self.read()["2024-02-03|Ivory Coast|Mali"], (2, 1, 1, 1, 2, 1, *NONE))
+        self.assertFalse(self.x("SELECT 1 FROM core.match_events").fetchone())
+        self.assertFalse(self.x("SELECT 1 FROM core.international_goals").fetchone())
+
     def test_a_changed_feed_must_not_erase_a_previously_reviewed_decision(self):
         self.x("""UPDATE core.matches SET home_score=0,away_score=1,home_score_90=0,away_score_90=0,
                   home_score_et=0,away_score_et=1 WHERE home_team_name='Morocco'""")

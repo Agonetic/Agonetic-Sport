@@ -120,6 +120,8 @@ export function MatchReading({ review, chart, onNetwork, onStats, active }) {
   // The team figure needs no complete list of shots, as the replay does.
   const fromShots = teamXg(match) ? null : measured;
   const total = matchXg(review, fromShots);
+  const reported = (side) =>
+    replay?.counts[side] ?? (!teamStatsFlagged(match) ? counts?.[side] : null);
   const comparison = creationComparison(replay, total);
   const data = Object.fromEntries(
     sides.map((side) => [
@@ -148,21 +150,16 @@ export function MatchReading({ review, chart, onNetwork, onStats, active }) {
       (side) => data[side]?.possession_value?.xt_total,
       2,
     ],
-    [
-      "shots",
-      t("home.statShots"),
-      (side) =>
-        replay?.counts[side] ??
-        (!teamStatsFlagged(match) ? counts?.[side] : null),
-      0,
-    ],
+    ["shots", t("home.statShots"), reported, 0],
     [
       "perShot",
       xgName(fromShots && review, td, td("match.live.xgPerShot")),
-      (side) =>
-        total && (fromShots?.counts ?? counts)?.[side]
-          ? total[side] / (fromShots?.counts ?? counts)[side]
-          : null,
+      (side) => {
+        const n = reported(side);
+        if (!total || !n || (fromShots && fromShots.counts[side] !== n))
+          return null;
+        return total[side] / n;
+      },
       3,
     ],
     [

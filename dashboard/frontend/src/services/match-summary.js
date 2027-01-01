@@ -204,13 +204,19 @@ export function shotSumName(review, td) {
 
 // An own goal prevents a probability replay, but it does not make the shot
 // record incomplete. Check the original match before filtering its windows.
-export function shotTotals(review, counts) {
-  if (!review?.xgModel || review.loadingShots || !review.rows[0]?.score)
+export function shotRecord(review, counts) {
+  if (
+    !review?.rows?.[0]?.score ||
+    review.loadingShots ||
+    review.rows.length !== review.sources?.size ||
+    review.match.coverage?.shots === false
+  )
     return null;
   const { match, rows } = review;
   const total = { home: 0, away: 0 };
   const attempts = { home: 0, away: 0 };
   const attributed = { home: 0, away: 0 };
+  const countUnnamed = {};
   for (const row of rows) {
     if (row.ownGoal) continue;
     total[row.side] += row.shotXg;
@@ -219,20 +225,31 @@ export function shotTotals(review, counts) {
   }
   if (match.coverage?.teamStatsReliable !== false) {
     for (const side of ["home", "away"]) {
-      // Like boardTotals, the summary counts player attempts. The separate
-      // team breakdown can also include the chances without a named player.
+      // Both readings refer to the same team count. A source may count
+      // every attempt or omit those without a named player.
       const summary = match[side].shots;
       const reported = counts?.[side];
-      if (Number.isFinite(summary) && summary !== attributed[side]) return null;
       if (
+        Number.isFinite(summary) &&
         Number.isFinite(reported) &&
-        reported !== attempts[side] &&
-        reported !== attributed[side]
+        summary !== reported
       )
         return null;
+      const n = Number.isFinite(summary) ? summary : reported;
+      if (!Number.isFinite(n)) continue;
+      if (n !== attempts[side] && n !== attributed[side]) return null;
+      countUnnamed[side] = n === attempts[side];
     }
   }
-  return { total, counts: attempts };
+  return {
+    total: review.xgModel ? total : null,
+    counts: attempts,
+    countUnnamed,
+  };
+}
+
+export function shotTotals(review, counts) {
+  return review?.xgModel ? shotRecord(review, counts) : null;
 }
 
 /**

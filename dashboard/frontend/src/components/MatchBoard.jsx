@@ -23,6 +23,7 @@ import { minuteOf } from "../services/match-clock.js";
 import { probabilityLines } from "../services/forecasts.js";
 import {
   goalChanges,
+  shotRecord,
   shotSumName,
   shotTotalsDiffer,
   teamXg,
@@ -1087,25 +1088,11 @@ export default function MatchBoard({ match, review, past, leaderPool }) {
       ),
     [moments, past],
   );
-  // Running scores can reconcile even when a missing shot was a miss.
-  const measured = useMemo(() => {
-    if (
-      !review?.rows?.[0]?.score ||
-      review.rows.length !== review.sources.size ||
-      match.coverage?.shots === false
-    )
-      return false;
-    if (match.coverage?.teamStatsReliable === false) return true;
-    const totals = boardTotals(moments, Infinity);
-    return ["home", "away"].every(
-      (side) =>
-        !Number.isFinite(match[side].shots) ||
-        totals[side].shots === match[side].shots,
-    );
-  }, [match, review, moments]);
+  const measured = useMemo(() => shotRecord(review), [review]);
   const coverage = {
-    shots: measured,
-    xg: measured && !!review.xgModel,
+    shots: !!measured,
+    xg: !!measured?.total,
+    countUnnamed: measured?.countUnnamed,
     cards: told != null && match.coverage?.events !== false,
   };
   const access = useAccess("matchAnalysis");

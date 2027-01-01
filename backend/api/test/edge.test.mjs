@@ -12,21 +12,41 @@ import assert from "node:assert/strict";
 import { adapt } from "../../../infra/aws/transport.mjs";
 import { createReader } from "../src/db.mjs";
 import { createHandler } from "../src/handler.mjs";
+import { send } from "../src/http.mjs";
 import { gate, standIn, until } from "./pg-stand-in.mjs";
 
 const LINE_KEYS = ["conditional", "connect", "db", "dbOpens", "dbReopens", "ms", "path", "queries", "reconnect", "request", "route", "status"];
 
-const event = (path = "/api/x", headers = {}) => ({
+const event = (path = "/api/x", headers = {}, method = "GET") => ({
   version: "2.0",
   rawPath: path,
   rawQueryString: "",
   headers,
-  requestContext: { http: { method: "GET" } },
+  requestContext: { http: { method } },
 });
 const answering = (cacheControl, status = 200) =>
   adapt(async () => new Response(status === 304 ? null : "{}", { status, headers: cacheControl === null ? {} : { "Cache-Control": cacheControl } }));
 const cacheControl = async (value, status) => (await answering(value, status)(event())).headers["cache-control"];
 const directives = (value) => value.split(",").map((part) => part.trim());
+
+for (const encoding of ["br", "gzip", "identity"]) {
+  test(`HEAD and revalidation preserve the cache key for ${encoding}`, async () => {
+    const app = adapt((req) => send(req, { text: "goal ".repeat(512) }, 200, { ttl: 60, etag: 'W/"fixture"' }));
+    const accepted = { "accept-encoding": encoding };
+    const first = await app(event("/api/x", accepted));
+    assert.equal(first.statusCode, 200);
+    assert.equal(first.headers["content-encoding"] ?? "identity", encoding);
+    assert.equal(first.headers.vary, "X-Vega-Pass, Accept-Encoding");
+    const unchanged = await app(event("/api/x", { ...accepted, "if-none-match": first.headers.etag }));
+    const head = await app(event("/api/x", accepted, "HEAD"));
+    assert.deepEqual([unchanged.statusCode, head.statusCode], [304, 200]);
+    for (const empty of [unchanged, head]) {
+      assert.equal(empty.headers.vary, first.headers.vary);
+      assert.equal(empty.headers.etag, first.headers.etag);
+      assert.equal(empty.body, "");
+    }
+  });
+}
 
 test("a public answer may be served from the distribution's copy for a day when the function fails", async () => {
   const value = await cacheControl("public, max-age=0, s-maxage=15, must-revalidate");

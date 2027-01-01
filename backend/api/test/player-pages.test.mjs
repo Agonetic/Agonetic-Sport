@@ -294,7 +294,7 @@ test("PK-6 a page of another shape has another form", { skip }, async () => {
     for (const [address, part] of Object.entries(parts)) for (const name of shape(part)) names.add(address.replaceAll(player.id, "p").replace(/t_\w+$/, "t") + name);
   }
   const digest = createHash("sha256").update([...names].sort().join("\n")).digest("hex").slice(0, 16);
-  assert.deepEqual([PLAYER_PAGE_FORM, digest], ["1", "f5adeae99086eb1d"], "the answer's shape moved: raise PLAYER_PAGE_FORM (player-page.mjs) and write both here");
+  assert.deepEqual([PLAYER_PAGE_FORM, digest], ["2", "0ca883b5fd4c46d5"], "the answer's shape moved: raise PLAYER_PAGE_FORM (player-page.mjs) and write both here");
 });
 
 test("PK-7 who is kept, in which order; whose page is due; a row never goes back in time", { skip }, async () => {

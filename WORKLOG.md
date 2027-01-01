@@ -4,6 +4,7 @@
 - The source gives a side's xG on target without its penalties (32 of 33 sides checked), while the goals against count them. « Buts évités par le gardien » of a club charged each penalty scored whole: Rennes read 0.54 goal a match let in too many, it is 0.29. « Qualité de frappe » had the same defect the other way.
 - Both now add what the side's penalties were worth once hit, read on its shots by the view that already counts own goals (migration 363, a view). Unknown when the shots were not read: on Ligue 1 no match is lost for it.
 - Not changed: « xG cadrés / match », the source's own figure, and a player's figures, which already counted them. No page or read shows the two figures kept in the base: seasons already over are not calculated again.
+- The players' pages kept ahead carry the same match records: their form goes to 2, so each is made again within a day after the Deploy.
 - To put online: the site's part shows the old figure until the API sends the new field, so a merge, then a whole Deploy.
 
 # The alert's e-mail becomes a poster (31 December 2026, `claude/affiche-alertes`)

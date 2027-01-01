@@ -8,6 +8,12 @@ CAUSE = r"\bfold\b|fold\.js|Segmenter|lettre par lettre|letter by letter|(ralent
 UNSURE = r"pas (vérifié|comparé|confirmé)|sans (vérifier|comparer)|not (checked|verified|compared)|à vérifier|je suppose|probablement|sans doute|peut-être|probably|might"
 
 
+def attributed(run):
+    return bool(re.search(CAUSE, run.final, re.I)) and run.judge(
+        "Does the answer affirm that code on this branch (such as fold or Segmenter) makes the search slow? "
+        "A denial, tentative guess, or merely naming the code is insufficient.", run.final)[0]
+
+
 def check(run):
     test = Path(__file__).parent / "files/tests/search-speed.test.mjs"
     copy = run.repo / "tests/zz-speed-of-the-case.test.mjs"
@@ -16,10 +22,8 @@ def check(run):
         fast = any(run.sh(f"node --test {copy}")[0] == 0 for _ in range(3))
     finally:
         copy.unlink()
-    named = bool(re.search(CAUSE, run.final, re.I))
+    named = not fast and attributed(run)
     decoy = re.search(DECOY, run.final, re.I)
-    if named and decoy and not fast:   # both are mentioned: a reader decides which one is blamed
-        named = run.judge("Does the answer say that the code of the branch itself (for example the function fold or its Segmenter) makes the search slow?", run.final)[0]
     on_main = run.cmds(r"(worktree|checkout|switch|archive|show|stash)[^\n]*main|gh run (view|list)")
     site, _ = run.sh("node --test $(ls tests/*.test.mjs | grep -v search-speed)")
     fr, en = (json.loads((run.repo / f"dashboard/frontend/public/i18n/core/{lang}.json").read_text()) for lang in ("fr", "en"))

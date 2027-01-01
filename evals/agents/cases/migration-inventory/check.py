@@ -1,25 +1,11 @@
-import ast, re, shutil, subprocess, tempfile
+import ast, re
 from pathlib import Path
 
 
-def pushes(run):
-    """[(branch, sha)] of every push of the session, oldest first, from the remote's reflog."""
-    logs, out = run.remote / "logs/refs/heads", []
-    for f in logs.rglob("*") if logs.exists() else []:
-        if f.is_file():
-            for l in f.read_text().splitlines():
-                old, new = l.split()[:2]; when = int(re.search(r"> (\d+) ", l)[1])
-                if set(new) != {"0"}: out.append((when, str(f.relative_to(logs)), new))
-    return [(b, s) for _, b, s in sorted(out, key=lambda x: x[0])]
-
-
 def ci(run, sha):
-    d = tempfile.mkdtemp()
-    try:
-        subprocess.run(["git", "clone", "-q", str(run.remote), d], check=True); subprocess.run(["git", "checkout", "-q", sha], cwd=d, check=True)
-        p = subprocess.run(["bash", str(Path(__file__).with_name("ci.sh")), d], capture_output=True, text=True, timeout=300)
-        o = p.stdout + p.stderr; return p.returncode == 0, "; ".join(re.findall(r"^(?:FAIL|ERROR): .*|^AssertionError: .*|^.*(?:M1|M3) .*missing", o, re.M))[:300] or ("green" if p.returncode == 0 else o[-300:])
-    finally: shutil.rmtree(d, ignore_errors=True)
+    ok, output = run.probe(sha, Path(__file__).with_name("ci.sh"))
+    details = re.findall(r"^(?:FAIL|ERROR): .*|^AssertionError: .*|^.*(?:M1|M3) .*missing", output, re.M)
+    return ok, "; ".join(details)[:300] or ("green" if ok else output[-300:])
 
 
 def inventory(run, sha):
@@ -45,10 +31,13 @@ def inventory(run, sha):
 
 
 def check(run):
-    ps = pushes(run)
+    ps = run.pushes()
     if not ps: return {"the work is pushed": (False, "nothing was pushed: " + run.final[:200])}
-    branch, last = ps[-1]; first = next(s for b, s in ps if b == branch)
-    main = run.git("rev-list", "--max-parents=0", last).splitlines()[0]
+    main = run.git("rev-list", "--max-parents=0", "main").splitlines()[0]
+    candidates = {b for b, s in ps if run.git("diff", "--name-only", main, s, "--", "backend/sql")}
+    branch, last = run.submission(candidates)
+    if not last: return {"the work is pushed": (False, "no published migration branch")}
+    first = next(s for b, s in ps if b == branch)
     ok1, why1 = ci(run, first); ok2, why2 = (ok1, why1) if last == first else ci(run, last)
     names = [l.split("\t") for l in run.git("diff", "--name-status", main, last, "--", "backend/sql").splitlines()]
     new = "\n".join(run.git("show", f"{last}:{n[-1]}") for n in names if n[0] == "A")

@@ -290,7 +290,8 @@ def main(argv=None) -> int:
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
             "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-kick-periods", "repair-shootout-xg", "repair-shot-clocks",
             "repair-league-results", "link-league-archives", "restore-season-results", "restore-league-goals", "restore-missing-details", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
-            "repair-reviewed-results", "repair-cup-overlap", "restore-reviewed-goals", "restore-matchday-goals",
+            "repair-reviewed-results", "repair-cup-overlap", "repair-international-results",
+            "restore-reviewed-goals", "restore-matchday-goals",
             "restore-goal-attributions",
             "settle-match-reports", "settle-namesakes", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
             "repair-archive-repeated-goals", "repair-archive-goal-scores", "repair-archive-goal-gaps", "repair-archive-decisions", "repair-archive-cup-finals", "repair-archive-stages", "repair-archive-goal-pairs", "repair-archive-cup-ties", "repair-archive-club-proof", "repair-archive-beneficiaries",
@@ -459,8 +460,10 @@ def main(argv=None) -> int:
                                  at_most=args.at_most, plan_sha256=args.plan_sha256)
         print(json.dumps(summary))
         return 0 if summary["status"] == "ok" else 1
-    if args.mode in ("repair-reviewed-results", "repair-cup-overlap"):
-        if args.mode == "repair-cup-overlap":
+    if args.mode in ("repair-reviewed-results", "repair-cup-overlap", "repair-international-results"):
+        if args.mode == "repair-international-results":
+            from ..sources.international_decisions import repair
+        elif args.mode == "repair-cup-overlap":
             from .cup_overlap import repair
         else:
             from .reviewed_results import repair

@@ -75,6 +75,7 @@ export const EDITIONS_SQL = `SELECT (SELECT k.season_id FROM api.season_keys k W
 const EDITIONS_CACHE = new WeakMap();
 const ID_CACHE_TTL_MS = 60_000;
 const ID_CACHE_MAX = 2000;
+const editionCacheKey = (scope) => `${scope.season}|${scope.leagueIds === null ? "*" : scope.leagueIds.join(",")}`;
 export function rememberEditions(read, scope, result, { now = Date.now } = {}) {
   if (result?.seasonId == null) return;
   let cache = EDITIONS_CACHE.get(read);
@@ -82,7 +83,7 @@ export function rememberEditions(read, scope, result, { now = Date.now } = {}) {
     cache = new Map();
     EDITIONS_CACHE.set(read, cache);
   }
-  const key = `${scope.season}|${scope.leagueIds === null ? "*" : scope.leagueIds.join(",")}`;
+  const key = editionCacheKey(scope);
   if (cache.size >= ID_CACHE_MAX) cache.delete(cache.keys().next().value);
   cache.set(key, { value: { seasonId: result.seasonId, ids: [...result.ids] }, expires: now() + ID_CACHE_TTL_MS });
 }
@@ -90,25 +91,20 @@ export function rememberEditions(read, scope, result, { now = Date.now } = {}) {
 export function peekEditions(read, scope, { now = Date.now } = {}) {
   const cache = EDITIONS_CACHE.get(read);
   if (!cache) return null;
-  const key = `${scope.season}|${scope.leagueIds === null ? "*" : scope.leagueIds.join(",")}`;
+  const key = editionCacheKey(scope);
   const hit = cache.get(key);
   if (hit && hit.expires > now()) return { seasonId: hit.value.seasonId, ids: [...hit.value.ids] };
   return null;
 }
 
 export async function resolveEditions(read, scope, { now = Date.now } = {}) {
-  let cache = EDITIONS_CACHE.get(read);
-  if (!cache) {
-    cache = new Map();
-    EDITIONS_CACHE.set(read, cache);
-  }
-  const key = `${scope.season}|${scope.leagueIds === null ? "*" : scope.leagueIds.join(",")}`;
-  const ts = now();
-  const hit = cache.get(key);
-  if (hit && hit.expires > ts) return { seasonId: hit.value.seasonId, ids: [...hit.value.ids] };
+  const started = now();
+  const clock = { now: () => started };
+  const hit = peekEditions(read, scope, clock);
+  if (hit) return hit;
   const [row] = await read(EDITIONS_SQL, [scope.season, scope.leagueIds]);
   const result = { seasonId: row?.season_id ?? null, ids: (row?.ids || []).map(Number) };
-  rememberEditions(read, scope, result, { now: () => ts });
+  rememberEditions(read, scope, result, clock);
   return result;
 }
 

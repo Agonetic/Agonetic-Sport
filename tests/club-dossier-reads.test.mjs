@@ -319,13 +319,18 @@ const earliestToCome = (fixtures, count) =>
 
 /* ------------------------------------------------------------------ cases */
 
+async function scenario(fixtures, { versioned = true, ...options } = {}) {
+  const api = readApi(fixtures, options);
+  const context = { manifest: MANIFEST(versioned), season: SEASON };
+  const site = loadSite(api, context);
+  const dossier = await pageDossier(site.scout, api, context);
+  return { api, site, dossier };
+}
+
 test("GH138-a/b: 42 fixtures, two pages: one read per page with both families, the dossier the separate reads gave", async () => {
   // 26 to come, then 16 finished: the 5th latest without its details, the 9th without statistics or shots.
   const fixtures = clubSeason({ coming: 26, played: 16, bare: [5], blank: [9] });
-  const api = readApi(fixtures),
-    context = { manifest: MANIFEST(true), season: SEASON },
-    site = loadSite(api, context);
-  const dossier = await pageDossier(site.scout, api, context);
+  const { api, site, dossier } = await scenario(fixtures);
   const reads = historyReads(api.log);
   assert.deepEqual(
     reads.map((r) => r.query),
@@ -372,10 +377,7 @@ test("GH138-a/b: 42 fixtures, two pages: one read per page with both families, t
 
 test("GH138-c: 60 fixtures, the first two pages to come only: three reads, every page and fixture", async () => {
   const fixtures = clubSeason({ coming: 50, played: 10 });
-  const api = readApi(fixtures),
-    context = { manifest: MANIFEST(true), season: SEASON },
-    site = loadSite(api, context);
-  const dossier = await pageDossier(site.scout, api, context);
+  const { api, dossier } = await scenario(fixtures);
   const reads = historyReads(api.log);
   assert.deepEqual(reads.map((r) => [r.query.include, r.query.limit, r.query.page, r.query.v]), [
     ["appearances,shots", "25", "1", undefined],
@@ -390,10 +392,7 @@ test("GH138-c: 60 fixtures, the first two pages to come only: three reads, every
 
 test("GH138-d: a club with matches to come only, read pinned to the publication", async () => {
   const fixtures = clubSeason({ coming: 30, played: 0 });
-  const api = readApi(fixtures),
-    context = { manifest: MANIFEST(false), season: SEASON },
-    site = loadSite(api, context);
-  const dossier = await pageDossier(site.scout, api, context);
+  const { api, dossier } = await scenario(fixtures, { versioned: false });
   const reads = historyReads(api.log);
   assert.deepEqual(reads.map((r) => [r.query.include, r.query.page, r.query.generation, r.query.v]), [
     ["appearances,shots", "1", GENERATION, undefined],
@@ -408,10 +407,7 @@ test("GH138-d: a club with matches to come only, read pinned to the publication"
 
 test("GH138-e: an oversized combined page reloads both complete reads", async () => {
   const fixtures = clubSeason({ coming: 26, played: 16 });
-  const api = readApi(fixtures, { combinedTooLargePage: "2" });
-  const context = { manifest: MANIFEST(true), season: SEASON };
-  const site = loadSite(api, context);
-  const dossier = await pageDossier(site.scout, api, context);
+  const { api, dossier } = await scenario(fixtures, { combinedTooLargePage: "2" });
   const query = historyReads(api.log).map((r) => r.query);
   assert.deepEqual(query.slice(0, 2).map((q) => [q.include, q.page, q.v]), [
     ["appearances,shots", "1", undefined],
@@ -435,10 +431,7 @@ test("GH138-e: an oversized combined page reloads both complete reads", async ()
 test("GH139-j: the next six matches keep the club read's forecasts, in the 413 fallback too", async () => {
   for (const combinedTooLargePage of [undefined, "2"]) {
     const fixtures = clubSeason({ coming: 26, played: 16 });
-    const api = readApi(fixtures, { combinedTooLargePage, forecasts: true }),
-      context = { manifest: MANIFEST(true), season: SEASON },
-      site = loadSite(api, context);
-    const dossier = await pageDossier(site.scout, api, context);
+    const { dossier } = await scenario(fixtures, { combinedTooLargePage, forecasts: true });
     const given = new Map(fixtures.map((f) => [f.id, f.forecast]));
     assert.deepEqual(dossier.upcoming.map((m) => [m.id, m.forecast]), earliestToCome(fixtures, 6).map((id) => [id, given.get(id)]));
     assert.ok(dossier.upcoming.some((m) => m.forecast === null) && dossier.upcoming.some((m) => m.forecast?.draw === 0.25));

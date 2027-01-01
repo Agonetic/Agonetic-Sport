@@ -53,7 +53,6 @@ const goals = {
 test("goal events are attached to the matching result", () => {
   const season = buildArchiveSeason(results, goals);
   const bayern = season.matches.find((m) => m.team1 === "FC Bayern München");
-  assert.equal(bayern.goals.length, 3);
   assert.deepEqual(bayern.goals.map((g) => g.minute), ["23", "57", "82"]);
   const goalless = season.matches.find((m) => m.team1 === "Hertha BSC");
   assert.equal(goalless.goals, null);
@@ -111,10 +110,11 @@ test("a match captured twice is shown once with its final score", () => {
 // goals and the goals' date (the goals archive is the one dated by match day: Inter 0–6 Milan was
 // played on 11 May 2001, not the 13th). Not merged: a different score, two candidates, a second
 // meeting weeks apart, a club neither side resembles.
-const twinSeason = (matches, events) =>
+const twinSeason = (matches, events, options) =>
   buildArchiveSeason(
     { season: "2000/2001", competitions: [{ id: "x/2000/l.1", name: "League", country: "Pays", matches }] },
     { season: "2000/2001", competitions: [{ id: "lg", name: "League", country: "Pays", events }] },
+    options,
   );
 const goal = (date, home, away, score, team, minute = "10") => ({
   date, player: `${team} ${minute}`, team, minute, score: [1, 0], match: `${home} vs. ${away} ${score}`,
@@ -123,11 +123,15 @@ const goal = (date, home, away, score, team, minute = "10") => ({
 const anchor = { date: "2000-08-20", team1: "Anchor FC", team2: "Other FC", score: { ft: [1, 0] } };
 const anchorGoal = goal("2000-08-20", "Anchor FC", "Other FC", "1:0", "Anchor FC");
 
-test("a goal match dated a few days from its result is that result", () => {
-  const season = twinSeason(
+const derbySeason = (options) =>
+  twinSeason(
     [anchor, { date: "2001-05-13", team1: "Inter", team2: "AC Milan", score: { ft: [0, 6] } }],
     [anchorGoal, goal("2001-05-11", "Internazionale", "Milan", "0:6", "Milan")],
+    options,
   );
+
+test("a goal match dated a few days from its result is that result", () => {
+  const season = derbySeason();
   const derby = season.matches.filter((m) => /Inter/.test(m.team1));
   assert.equal(derby.length, 1);
   assert.ok(derby[0].key.startsWith("r:"));
@@ -204,14 +208,8 @@ test("a held unit is never merged by the twin pass; the pair is listed with its 
 });
 
 test("a key the importer keeps is never merged; the pair is listed as kept", () => {
-  const matches = [anchor, { date: "2001-05-13", team1: "Inter", team2: "AC Milan", score: { ft: [0, 6] } }];
-  const events = [anchorGoal, goal("2001-05-11", "Internazionale", "Milan", "0:6", "Milan")];
   for (const kept of ["g:lg:2001-05-11:1", "r:x/2000/l.1:1"]) {
-    const season = buildArchiveSeason(
-      { season: "2000/2001", competitions: [{ id: "x/2000/l.1", name: "League", country: "Pays", matches }] },
-      { season: "2000/2001", competitions: [{ id: "lg", name: "League", country: "Pays", events }] },
-      { keep: [kept] },
-    );
+    const season = derbySeason({ keep: [kept] });
     assert.equal(season.matches.filter((m) => /Inter/.test(m.team1)).length, 2, kept);
     assert.deepEqual(season.absorbed, [], kept);
     assert.deepEqual(season.twinsHeld, [{ goal: "g:lg:2001-05-11:1", result: "r:x/2000/l.1:1", reason: "kept" }], kept);

@@ -143,6 +143,66 @@ for (const width of [412, 1350]) {
   });
 }
 
+test("small badges load behind the featured crests and remain visible", async (t) => {
+  const page = await browser.newPage({
+    viewport: { width: 412, height: 823 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  t.after(() => page.close());
+  await page.goto(home, { waitUntil: "networkidle" });
+  const badges = page.locator(
+    ".home-ticker .home-crest-xs img, .home-motw .home-meta .home-crest-xs img",
+  );
+  const visible = await badges.evaluateAll(async (images) => {
+    const shown = images.filter((img) => {
+      const box = img.getBoundingClientRect();
+      return (
+        box.width &&
+        box.left >= 0 &&
+        box.right <= innerWidth &&
+        box.top < innerHeight
+      );
+    });
+    await Promise.all(shown.map((img) => img.decode()));
+    return shown.map((img) => [img.loading, img.fetchPriority]);
+  });
+  assert.ok(visible.length >= 3, "use a week with club and competition badges");
+  for (const badge of visible) assert.deepEqual(badge, ["lazy", "low"]);
+});
+
+test("successful direct images skip building the fallback request", async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.addInitScript(() => {
+    const encode = window.encodeURIComponent;
+    window.encodedImages = [];
+    window.encodeURIComponent = (value) => {
+      if (
+        typeof value === "string" &&
+        value.startsWith("https://cdn.pitchapi.dev/images/")
+      )
+        window.encodedImages.push(value.split("/").pop());
+      return encode(value);
+    };
+  });
+  await page.goto(home, { waitUntil: "networkidle" });
+  await page.locator(".home-ticker[data-watch]").waitFor();
+  const result = await page.evaluate(() => {
+    const copies = new Set(
+      [...document.querySelectorAll("[data-media-state=ready] img")]
+        .filter((img) => img.src.includes("/data/sources/"))
+        .map((img) => img.src.split("/").pop()),
+    );
+    return [
+      copies.size,
+      window.encodedImages.filter((file) => copies.has(file)).length,
+    ];
+  });
+  assert.ok(result[0] > 2, "use a week with available image copies");
+  assert.equal(result[1], 0, "prepared unused fallback addresses");
+});
+
 test("kickoffs shared by several games only need one local date per zone", async (t) => {
   const page = await browser.newPage();
   t.after(() => page.close());
@@ -171,6 +231,46 @@ test("kickoffs shared by several games only need one local date per zone", async
   const { calls, repeated } = await page.evaluate(() => window.days);
   assert.ok(calls > 0);
   assert.equal(repeated, 0, "the same instant was formatted again at startup");
+});
+
+test("the first cards keep their place when the weekly strip arrives later", async (t) => {
+  const page = await browser.newPage({ viewport: { width: 412, height: 823 } });
+  t.after(() => page.close());
+  const html = await (await page.request.get(home)).text();
+  // React can flush the cards first and send the results in the next segment.
+  const strip = html.indexOf('class="home-ticker"');
+  const cards = html.indexOf('class="home-bento"');
+  assert.ok(cards > 0 && strip > 0);
+  const cut = html.lastIndexOf("<div hidden id=", strip);
+  const slow = cut > cards ? html.slice(0, cut) + "</body></html>" : html;
+  const positions = [];
+  for (const body of [slow, html]) {
+    await page.route("**/*", (route) => {
+      const request = route.request();
+      if (request.isNavigationRequest())
+        return route.fulfill({ contentType: "text/html", body });
+      return request.resourceType() === "script"
+        ? route.abort()
+        : route.continue();
+    });
+    await page.goto(home);
+    await page.locator(".home-bento").waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const tops = [];
+    for (const width of [320, 412, 768, 1350]) {
+      await page.setViewportSize({ width, height: 900 });
+      tops.push(
+        await page
+          .locator(".home-bento")
+          .evaluate((el) => el.getBoundingClientRect().top),
+      );
+    }
+    positions.push(tops);
+    await page.unrouteAll();
+  }
+  await page.locator(".home-ticker").waitFor();
+  for (const [i, top] of positions[0].entries())
+    assert.ok(Math.abs(top - positions[1][i]) <= 2, JSON.stringify(positions));
 });
 
 test("the strip arrives complete and hydrates independently of the featured match", async (t) => {

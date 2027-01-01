@@ -40,7 +40,6 @@ import {
   hasDetailsConsumer,
   loadDetails,
   readDetailsAhead,
-  seedDetails,
   subscribeDetails,
   translateDetailFrom,
 } from "./details-registry.js";
@@ -139,11 +138,52 @@ function storageKeepsLanguage() {
   }
 }
 
+// A page registers its own texts when its code arrives. Only the longer details retry a lost file.
+const dictionaries = {
+  details: {
+    read: getCachedDetails,
+    active: hasDetailsConsumer,
+    subscribe: subscribeDetails,
+    request: askDetails,
+  },
+  extra: {
+    read: getCachedExtra,
+    active: hasExtraConsumer,
+    subscribe: subscribeExtra,
+    request: (lang) => void loadExtraMessages(lang),
+  },
+};
+
+function useDictionary(state, setState, key) {
+  const { lang } = state;
+  const current = state[key];
+  useEffect(() => {
+    const { read, active, subscribe, request } = dictionaries[key];
+    let stop;
+    const sync = () => {
+      const next = read(lang);
+      if (next && next !== current) {
+        setState((prev) =>
+          prev.lang === lang && prev[key] !== next
+            ? { ...prev, [key]: next }
+            : prev,
+        );
+      } else if (!next && lang !== DEFAULT_LANGUAGE && active()) {
+        stop ||= request(lang);
+      }
+    };
+    sync();
+    const unsubscribe = subscribe(sync);
+    return () => {
+      unsubscribe();
+      stop?.();
+    };
+  }, [lang, current, key, setState]);
+}
+
 export function I18nProvider({
   initialLang = DEFAULT_LANGUAGE,
-  initialSource = "default",
   initialMessages = frCoreMessages,
-  initialDetails = null,
   children,
 }) {
   const safeInitial = normalizeLanguage(initialLang) || DEFAULT_LANGUAGE;
@@ -152,13 +192,11 @@ export function I18nProvider({
   const [state, setState] = useState(() => {
     const msgs = initialMessages || frCoreMessages;
     if (typeof window !== "undefined") setActiveLocale(safeInitial, msgs);
-    if (initialDetails)
-      seedDetails(safeInitial, initialDetails, { silent: true });
     return {
       lang: safeInitial,
       messages: msgs,
       extra: getCachedExtra(safeInitial),
-      details: initialDetails || getCachedDetails(safeInitial),
+      details: getCachedDetails(safeInitial),
       loading: false,
     };
   });
@@ -170,32 +208,8 @@ export function I18nProvider({
     };
   }, []);
 
-  // Re-sync when a detail route chunk registers detailsFr or seeds/loads non-FR details.
-  useEffect(() => {
-    let endAsking = null;
-    const syncDetails = () => {
-      const next = getCachedDetails(state.lang);
-      if (next && next !== state.details) {
-        setState((prev) =>
-          prev.lang === state.lang && prev.details !== next
-            ? { ...prev, details: next }
-            : prev,
-        );
-      } else if (
-        state.lang !== DEFAULT_LANGUAGE &&
-        hasDetailsConsumer() &&
-        !next
-      ) {
-        endAsking ||= askDetails(state.lang);
-      }
-    };
-    syncDetails();
-    const unsubscribe = subscribeDetails(syncDetails);
-    return () => {
-      unsubscribe();
-      endAsking?.();
-    };
-  }, [state.lang, state.details]);
+  useDictionary(state, setState, "details");
+  useDictionary(state, setState, "extra");
 
   // A match, a player or a club opened inside the site: its texts are asked for at the tap.
   useEffect(() => {
@@ -215,28 +229,6 @@ export function I18nProvider({
     return () => document.removeEventListener("click", onClick, true);
   }, [state.lang]);
 
-  // Re-sync when a route-only chunk registers extra translations (account/auth/onboarding/fantasy).
-  useEffect(() => {
-    const syncExtra = () => {
-      const next = getCachedExtra(state.lang);
-      if (next && next !== state.extra) {
-        setState((prev) =>
-          prev.lang === state.lang && prev.extra !== next
-            ? { ...prev, extra: next }
-            : prev,
-        );
-      } else if (
-        state.lang !== DEFAULT_LANGUAGE &&
-        hasExtraConsumer() &&
-        !next
-      ) {
-        void loadExtraMessages(state.lang);
-      }
-    };
-    syncExtra();
-    return subscribeExtra(syncExtra);
-  }, [state.lang, state.extra]);
-
   const switchTo = useCallback(
     async (nextLang, { persist = true, notifySync = true } = {}) => {
       const normalized = normalizeLanguage(nextLang);
@@ -245,16 +237,10 @@ export function I18nProvider({
       setState((prev) =>
         prev.lang === normalized ? prev : { ...prev, loading: true },
       );
-      const needDetails = hasDetailsConsumer();
-      const needExtra = hasExtraConsumer();
       const [messages, extra, details] = await Promise.all([
         loadCoreMessages(normalized),
-        needExtra
-          ? loadExtraMessages(normalized)
-          : Promise.resolve(getCachedExtra(normalized)),
-        needDetails
-          ? loadDetails(normalized)
-          : Promise.resolve(getCachedDetails(normalized)),
+        hasExtraConsumer() ? loadExtraMessages(normalized) : null,
+        hasDetailsConsumer() ? loadDetails(normalized) : null,
       ]);
       if (!mountedRef.current || seq !== switchSeqRef.current) return;
       // Its texts did not come: the page keeps the language it is written in, and the next choice asks again.

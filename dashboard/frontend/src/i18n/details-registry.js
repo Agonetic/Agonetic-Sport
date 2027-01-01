@@ -39,7 +39,6 @@ export function registerFallbackDetails(dict, { silent = false } = {}) {
   detailsActive = true;
   if (fallbackDetails === dict) return;
   fallbackDetails = dict;
-  cache.set(DEFAULT_LANGUAGE, dict);
   if (!silent) notify();
 }
 

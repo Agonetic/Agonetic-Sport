@@ -181,7 +181,6 @@ export default async function LocaleRootLayout({ params, children }) {
         <body>
           <I18nProvider
             initialLang={lang}
-            initialSource="route"
             {...(initialMessages ? { initialMessages } : {})}
           >
             <ThemeRecovery />

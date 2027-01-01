@@ -1676,15 +1676,19 @@ class PitchApiLiveAdapter(LiveAdapter):
             )
         self._spare_pace = None
 
-    def _lane_rpm(self, n_norm, n_stop, n_burst, base_lane, cad):
-        if (n_norm + n_stop + n_burst) == 0:
-            return 0.0
+    def _lane_intervals(self, base_lane, cad):
         scale = max(1.0, float(cad) / float(base_lane))
         burst_base = min(base_lane, max(EVENT_BURST_CADENCE, self.base_poll_interval * self._adaptive_mult))
         stop_base = max(EVENT_BURST_CADENCE, round(base_lane / 2.0, 1))
         c_norm = max(MIN_POLL_FLOOR_SECONDS, float(cad))
         c_stop = min(c_norm, max(MIN_POLL_FLOOR_SECONDS, round(stop_base * scale, 1)))
         c_burst = min(c_norm, max(MIN_POLL_FLOOR_SECONDS, round(burst_base * scale, 1)))
+        return c_norm, c_stop, c_burst
+
+    def _lane_rpm(self, n_norm, n_stop, n_burst, base_lane, cad):
+        if (n_norm + n_stop + n_burst) == 0:
+            return 0.0
+        c_norm, c_stop, c_burst = self._lane_intervals(base_lane, cad)
         return n_norm * (60.0 / c_norm) + n_stop * (60.0 / c_stop) + n_burst * (60.0 / c_burst)
 
     def _stretch_lane_cadence(self, n_norm, n_stop, n_burst, base_lane, cur_cad, rem_rpm, *, cap=None):
@@ -1987,15 +1991,10 @@ class PitchApiLiveAdapter(LiveAdapter):
         else:
             base_lane = max(MIN_POLL_FLOOR_SECONDS, SCORE_COLD_CADENCE * self._adaptive_mult)
             cad = float(cold_cadence) if cold_cadence is not None else base_lane
-        scale = max(1.0, cad / base_lane)
-        c_norm = max(MIN_POLL_FLOOR_SECONDS, cad)
+        c_norm, c_stop, c_burst = self._lane_intervals(base_lane, cad)
         if self._is_event_burst(state, now):
-            burst_base = min(base_lane, max(EVENT_BURST_CADENCE, self.base_poll_interval * self._adaptive_mult))
-            return min(c_norm, max(MIN_POLL_FLOOR_SECONDS, round(burst_base * scale, 1)))
-        if self._is_stoppage_window(state):
-            stop_base = max(EVENT_BURST_CADENCE, round(base_lane / 2.0, 1))
-            return min(c_norm, max(MIN_POLL_FLOOR_SECONDS, round(stop_base * scale, 1)))
-        return c_norm
+            return c_burst
+        return c_stop if self._is_stoppage_window(state) else c_norm
 
     def _seed_last_poll(self, state):
         key = state.get("provider_match")

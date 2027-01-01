@@ -85,9 +85,7 @@ def _by_key(conn, provider, key, kind):
             """SELECT coalesce(t.merged_into, p.entity_id)
                FROM core.provider_ids p
                JOIN core.teams t ON t.id = p.entity_id
-               WHERE p.entity_type = 'team' AND p.provider = %s AND p.provider_key = %s
-               ORDER BY p.is_current DESC
-               LIMIT 1""",
+               WHERE p.entity_type = 'team' AND p.provider = %s AND p.provider_key = %s""",
             (provider, key),
         ).fetchone()
         return row[0] if row else None
@@ -96,9 +94,7 @@ def _by_key(conn, provider, key, kind):
             """SELECT coalesce(pl.merged_into, p.entity_id)
                FROM core.provider_ids p
                JOIN core.players pl ON pl.id = p.entity_id
-               WHERE p.entity_type = 'player' AND p.provider = %s AND p.provider_key = %s
-               ORDER BY p.is_current DESC
-               LIMIT 1""",
+               WHERE p.entity_type = 'player' AND p.provider = %s AND p.provider_key = %s""",
             (provider, key),
         ).fetchone()
         return row[0] if row else None
@@ -137,8 +133,7 @@ def link(conn, fixture, provider=None):
            JOIN core.teams awt ON awt.id = m.away_team_id
            WHERE m.source IN ('pitchapi', 'opta')
              AND cs.archive_key IS NULL AND cs.cup_key IS NULL
-             AND m.kickoff_at BETWEEN %s AND %s
-             AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL""",
+             AND m.kickoff_at BETWEEN %s AND %s""",
         (fixture.kickoff_at - KICKOFF_TOLERANCE, fixture.kickoff_at + KICKOFF_TOLERANCE),
     ).fetchall()
     home_id = _by_key(conn, provider, fixture.home_key, "team")
@@ -175,8 +170,7 @@ def players_by_keys(conn, provider, keys):
     rows = conn.execute(
         """SELECT pi.provider_key,
                   pub.provider_key,
-                  coalesce(p.merged_into, pi.entity_id) AS canon_id,
-                  pi.is_current
+                  coalesce(p.merged_into, pi.entity_id) AS canon_id
            FROM core.provider_ids pi
            JOIN core.players p ON p.id = pi.entity_id
            LEFT JOIN core.provider_ids pub
@@ -190,8 +184,7 @@ def players_by_keys(conn, provider, keys):
            ORDER BY pi.is_current DESC""",
         (provider, clean),
     ).fetchall()
-    resolved = {}
-    for provider_key, pub_key, canon_id, _ in rows:
-        if provider_key not in resolved:
-            resolved[provider_key] = pub_key if pub_key else _format_fallback_id("p", canon_id)
-    return resolved
+    return {
+        provider_key: pub_key or _format_fallback_id("p", canon_id)
+        for provider_key, pub_key, canon_id in rows
+    }

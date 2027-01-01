@@ -58,6 +58,9 @@ for (const [name, url, options] of [
         home: rules.includes(".home-bento"),
         scoreboard: rules.includes(".match-workspace"),
         lineups: rules.includes("_pitchSvg"),
+        scouting: rules.includes("_stripTile"),
+        matchBoard: rules.includes("_tile > header h3"),
+        tips: rules.includes("_bubbleLine"),
       };
     });
     page.off("response", collect);
@@ -98,6 +101,9 @@ for (const [name, url, options] of [
         home: true,
         scoreboard: false,
         lineups: false,
+        scouting: false,
+        matchBoard: false,
+        tips: true,
         filters: false,
         returnedColor: color,
       },

@@ -193,9 +193,12 @@ test("the strip arrives complete and hydrates independently of the featured matc
   );
 });
 
-test("a phone only lays out the distant title race as it approaches", async (t) => {
+test("a short phone only lays out the distant title race as it approaches", async (t) => {
+  // Keep the third card beyond Chrome's look-ahead distance. A taller
+  // screen can already be close enough to lay it out on arrival.
+  const height = 690;
   const p = await browser.newPage({
-    viewport: { width: 412, height: 823 },
+    viewport: { width: 412, height },
     isMobile: true,
     hasTouch: true,
   });
@@ -207,7 +210,7 @@ test("a phone only lays out the distant title race as it approaches", async (t) 
     top: el.parentElement.getBoundingClientRect().top,
     drawn: el.checkVisibility({ contentVisibilityAuto: true }),
   }));
-  assert.ok(initial.top > 2 * 823, "need a week with both featured cards");
+  assert.ok(initial.top > 2.5 * height, "need a week with both featured cards");
   assert.equal(initial.drawn, false);
   await race.evaluate((el) =>
     el.parentElement.scrollIntoView({ behavior: "instant" }),
@@ -217,6 +220,8 @@ test("a phone only lays out the distant title race as it approaches", async (t) 
       .querySelector(".home-race")
       .checkVisibility({ contentVisibilityAuto: true }),
   );
-  await race.locator("button[data-league][aria-pressed=false]").first().click();
-  assert.ok(await race.isVisible());
+  const tab = race.locator("button[data-league][aria-pressed=false]").first();
+  const league = await tab.getAttribute("data-league");
+  await tab.click();
+  await race.locator(`[data-league="${league}"][aria-pressed=true]`).waitFor();
 });

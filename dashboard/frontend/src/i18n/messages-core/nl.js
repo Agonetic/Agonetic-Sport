@@ -887,7 +887,6 @@ export default {
   "report.leagueCol": "Competitie",
   "report.clubPowerLine":
     "{score} / 100 · {rank} van {of} · Elo {elo} ({change})",
-  "report.outsideTop200": "Buiten de top 200",
   "report.recordCol": "Balans",
   "report.clubRecordLine":
     "{matches} wedstrijden · {wins} W, {draws} G, {losses} V",
@@ -900,7 +899,7 @@ export default {
   "report.seasonGradeCol": "Seizoenscijfer",
   "report.endOfSeasonProjection": "Eindstandprognose",
   "report.projectionNote":
-    "Na {played} wedstrijden: {points} punten, {position}. Verwachte punten: {projected}.",
+    "Gespeelde wedstrijden {played} · Punten {points} · Plaats {position} · Verwachte punten {projected}",
   "report.nextMatches": "Komende wedstrijden",
   "report.theMatch": "De wedstrijd",
   "report.roundWord": "speelronde {round}",

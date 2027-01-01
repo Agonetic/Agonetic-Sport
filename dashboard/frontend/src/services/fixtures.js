@@ -49,21 +49,24 @@ export function fixtureWeek(day) {
   const start = shiftDay(day, -((weekday + 6) % 7));
   return { start, end: shiftDay(start, 6) };
 }
+export function fixtureKickoff(source) {
+  // A timestamp without an offset is ambiguous; retain only its known date.
+  const parsed =
+    typeof source === "string" &&
+    validDay(source.slice(0, 10)) &&
+    /T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(source)
+      ? Date.parse(source)
+      : NaN;
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 // Kickoff and Paris day depend only on the fixture: parsed once, not on every
 // clock tick, week change or search.
 const fixtureTimes = new WeakMap();
 function fixtureTime(fixture) {
   let time = fixtureTimes.get(fixture);
   if (!time) {
-    // A timestamp without an offset is ambiguous; retain only its known date.
-    const source = fixture.time_utc || fixture.timeUtc;
-    const parsed =
-      typeof source === "string" &&
-      validDay(source.slice(0, 10)) &&
-      /T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(source)
-        ? Date.parse(source)
-        : NaN;
-    const kickoff = Number.isFinite(parsed) ? parsed : null;
+    const kickoff = fixtureKickoff(fixture.time_utc || fixture.timeUtc);
     const day =
       kickoff !== null
         ? parisDay(kickoff)

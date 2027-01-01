@@ -15,7 +15,9 @@ import {
 import {
   forecastPercentages,
   matchForecast,
+  lineupForecast,
   previewChances,
+  percentageLabel,
 } from "./cup-matches.js";
 import { clockOf, minuteOf, periodKey } from "./match-clock.js";
 import { forecastKey, winProbabilityKey } from "./match-page-reads.js";
@@ -98,9 +100,7 @@ export function useMatchForecast(matchId, enabled = true) {
 /** A share as the site writes it: "—" for none, "< 1 %" below one, else a whole percentage. */
 export function share(value) {
   if (!Number.isFinite(value) || value <= 0) return "—";
-  if (value < 0.005) return "< 1 %";
-  if (value > 0.995 && value < 1) return "> 99 %";
-  return `${Math.round(value * 100)} %`;
+  return `${percentageLabel(value)} %`;
 }
 
 /**
@@ -282,8 +282,8 @@ export function elevenTag(deviation) {
  */
 export function matchForecastReading(answer, home, away) {
   if (!answer?.forecast) return null;
-  const read = answer.lineups?.forecast;
-  if (!read || !answer.lineups.home || !answer.lineups.away)
+  const read = lineupForecast(answer);
+  if (!read)
     return {
       forecast: answer.forecast,
       lineups: false,

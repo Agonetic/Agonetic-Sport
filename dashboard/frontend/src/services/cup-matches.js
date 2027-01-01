@@ -197,6 +197,11 @@ export function numberedCupRounds(
   );
 }
 
+export function lineupForecast(answer) {
+  const teams = answer?.lineups;
+  return teams?.home && teams.away ? teams.forecast : null;
+}
+
 /** A match's forecast as the API gives it (VI-19): three shares (home, draw, away) that make a law, else null. */
 export function matchForecast(value) {
   if (!value || typeof value !== "object") return null;
@@ -211,6 +216,13 @@ export function matchForecast(value) {
   return total > 0.98 && total < 1.02
     ? { home: value.home, draw: value.draw, away: value.away }
     : null;
+}
+
+/** Display one rounded share without turning a non-zero chance into an impossibility or a certainty. */
+export function percentageLabel(value) {
+  if (value > 0 && value < 0.005) return "< 1";
+  if (value > 0.995 && value < 1) return "> 99";
+  return Math.round(value * 100);
 }
 
 /** The preview and its historical comparisons use the same three chances.

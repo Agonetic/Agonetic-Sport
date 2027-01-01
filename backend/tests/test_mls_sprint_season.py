@@ -249,6 +249,49 @@ class SprintTableTest(standings.SeasonChangeBase):
         with self.db.transaction():
             return sportscore.run(self.db, lambda _url: body, "standings:" + scope, at)
 
+    def seed_widgets(self, at):
+        from vega import sources
+
+        result = sources.run_due(self.db, None, at, names={"vega"}, scopes={"sportscore_ids": timedelta(days=1)})
+        return result[("vega", "sportscore_ids")]
+
+    def widgets(self):
+        return self.db.execute("""SELECT provider_key,entity_id,is_current,xmin::text FROM core.provider_ids
+                                  WHERE entity_type='competition' AND provider='sportscore' ORDER BY entity_id""").fetchall()
+
+    def test_shared_widget_belongs_to_mls_before_and_after_reading_the_sprint_table(self):
+        from vega.sources import sportscore
+
+        self.open_sprint()
+        final = self.served(standings.OLD)
+        self.assertEqual(self.seed_widgets(standings.OPENING), "ok")
+        seeded = self.widgets()
+        self.assertEqual([r[:3] for r in seeded], [(sportscore.LEAGUES[MLS], 8900, True)])
+        self.table(SPRINT, self.single(), standings.OPENING)
+        self.assertConferences(self.stored())
+        self.assertEqual(self.seed_widgets(standings.OPENING + timedelta(days=2)), "ok")
+        self.assertEqual(self.widgets(), seeded)
+        self.assertEqual(self.served(standings.OLD), final)
+
+    def test_even_a_shared_widget_cannot_be_taken_from_the_wrong_owner(self):
+        from vega.sources import sportscore
+
+        self.open_sprint()
+        self.db.execute("""INSERT INTO core.provider_ids(entity_type,entity_id,provider,provider_key)
+                           VALUES ('competition',8950,'sportscore',%s)""", (sportscore.LEAGUES[MLS],))
+        before = self.widgets()
+        self.assertEqual(self.seed_widgets(standings.OPENING), "SPORTSCORE_ID_CONFLICT")
+        self.assertEqual(self.widgets(), before)
+
+    def test_separate_sprint_widget_gets_its_own_identity(self):
+        from vega.sources import sportscore
+
+        self.open_sprint()
+        with patch.dict(sportscore.LEAGUES, {SPRINT: "distinct-sprint"}):
+            self.assertEqual(self.seed_widgets(standings.OPENING), "ok")
+            self.assertEqual([r[:3] for r in self.widgets()],
+                             [(sportscore.LEAGUES[MLS], 8900, True), ("distinct-sprint", 8950, True)])
+
     def test_b1_b2_the_sprint_has_its_conferences_and_mls_2026_keeps_its_final_table(self):
         from vega.sources import SourceError
         self.open_sprint()

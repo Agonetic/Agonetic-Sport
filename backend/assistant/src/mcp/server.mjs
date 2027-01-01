@@ -15,6 +15,7 @@ import { createCatalogue } from "../tools/scope.mjs";
 import { CHART_EXTENSION, drawnTool, registerChartView, withChart } from "./charts.mjs";
 import { ICONS } from "./icon.mjs";
 import { PROMPTS } from "./prompts.mjs";
+import { marksOf } from "./records.mjs";
 import { createTokenVerifier, isToken } from "./tokens.mjs";
 
 /** A call is a few hundred bytes; no client has more to say. */
@@ -39,8 +40,9 @@ const INSTRUCTIONS = [
 ].join("\n");
 
 const number = new Intl.NumberFormat("fr-FR");
-const spent = ({ scope, limit }) =>
-  scope === "hour" ? `Limite de ${number.format(limit)} appels par heure atteinte. Réessayer à l'heure suivante.` : `Limite de ${number.format(limit)} appels par mois atteinte. Elle repart le premier du mois.`;
+const spent = ({ scope, records, limit }) =>
+  records ? `Limite de ${number.format(limit)} joueurs, clubs et matchs différents par ${records === "day" ? "jour" : "mois"} atteinte : elle protège les données d'Agonetic de la copie automatique. Elle repart ${records === "day" ? "à minuit (UTC)" : "le premier du mois"}.`
+  : scope === "hour" ? `Limite de ${number.format(limit)} appels par heure atteinte. Réessayer à l'heure suivante.` : `Limite de ${number.format(limit)} appels par mois atteinte. Elle repart le premier du mois.`;
 const parisDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris", dateStyle: "short" });
 
 /** The value with the site's address in front of every page it names. */
@@ -69,14 +71,25 @@ export function createMcp({ store, api, siteOrigin, address, tokens = null, cloc
   function serverFor({ authInfo: { clientId: accountId, extra: { level, refusal, note } } }) {
     const server = new McpServer({ name: "agonetic-sport", title: "Agonetic Sport", version: "1.1.0", icons: ICONS }, { instructions: INSTRUCTIONS, capabilities: { tools: { listChanged: false }, prompts: { listChanged: false }, resources: { listChanged: false }, extensions: CHART_EXTENSION } });
     const context = { read: api.reader({ accountId, level, namesPlans: false }), catalogue, today: parisDay.format(clock() * 1000), redistributes: true };
+    // One at a time: several calls in one message list would take the store's few copies from everybody's accounts.
+    let last = Promise.resolve();
+    const count = (marks) => (last = last.catch(() => {}).then(() => store.call("countRecords", { accountId, marks })));
     for (const [name, tool] of Object.entries(TOOLS)) {
       server.registerTool(name, { title: tool.title, description: tool.description, inputSchema: tool.input, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, ...(tool.isDrawable && { _meta: drawnTool }) }, async (input) => {
         const say = (value, isError, chart) => ({ content: [{ type: "text", text: JSON.stringify(value) }], ...(isError && { isError }), ...(chart && { _meta: withChart(chart) }) });
         if (refusal) return say({ erreur: spent(refusal) }, true);
         try {
           const { ok, value, chart } = await runTool(name, input, context, { isDrawn: true });
+          // Before the answer leaves: what is not counted is not given.
+          const marks = marksOf(accountId, value, chart);
+          if (marks.length) await count(marks);
           return say(withAddress(value, siteOrigin), !ok, withAddress(chart, siteOrigin));
         } catch (error) {
+          if (error instanceof StoreRefusal && error.code === "RECORDS_REACHED") {
+            // A line of its own, for the owners' alarm: to a client of 2025 the request's line is written before its tools end.
+            log(JSON.stringify({ service: "mcp", tool: name, reason: error.code }));
+            return say({ erreur: spent(error.details) }, true);
+          }
           // A fault of ours: the SDK would hand its message to the client.
           note.reason = "exception";
           log(JSON.stringify({ service: "mcp", tool: name, fault: `${error?.name}: ${error?.message}`.slice(0, 200) }));
@@ -120,7 +133,7 @@ export function createMcp({ store, api, siteOrigin, address, tokens = null, cloc
       if (["KEY_INVALID", "APP_UNKNOWN", "ACCOUNT_ERASED"].includes(error.code)) return unknown("invalid_token");
       if (error.code === "LEVEL_REQUIRED") return refuse(403, "LEVEL_REQUIRED", "L'offre de ce compte n'ouvre pas le serveur MCP d'Agonetic Sport.");
       // The key is good and the plan opens the server: the model is told, in the call's own answer.
-      if (error.code === "QUOTA_REACHED") return { refusal: error.details };
+      if (["QUOTA_REACHED", "RECORDS_REACHED"].includes(error.code)) return { refusal: error.details };
       throw error;
     }
   }

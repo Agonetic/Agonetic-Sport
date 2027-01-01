@@ -1,3 +1,15 @@
+# The MCP server can no longer be used to copy the data (1 January 2027, `claude/mcp-anti-copie`)
+
+- Question (owner): a blocker, so that nobody has fun scraping our data through the MCP server.
+- Why the calls' limit was not one: the chart beside a ranking carried 100 players a call, so a free account's 500 calls a month could take most of a season's 15,600 players.
+- Each account is now given a number of different players, clubs and matches: 300 a day and 2,000 a month free, 800 and 4,000 in Plus, 1,500 and 6,000 in Pro. What was read already counts nothing. The chart holds 50 lines.
+- Set on a real day: 52 varied questions, charts included, were 630 records. A free account has about 25 such questions a day.
+- Counted before the answer leaves, under the account's lock. A scraper played in the tests, page after page then all at once, stops at the limit.
+- We keep a number, not what was read. The owners get an e-mail when an account is held back.
+- Trap: to a client of 2025 the request's log line is written before its tools end, so a reason put there by a tool is lost. The alarm reads a line of its own.
+- Not stopped: many accounts at once, and the site's own read API, without a limit per visitor since its firewall is off.
+- To put online: a Deploy (migration 017 of the accounts, the store, the MCP server, its alarm). The privacy page, on the beta, says it.
+
 # One art direction (1 January 2027, `claude/charte-graphique`)
 
 - Question (owner): one chart has a style, the site has ten others, the e-mails another: it does not look professional. Write somewhere that it has to stay the same everywhere.

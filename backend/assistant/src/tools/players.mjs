@@ -2,7 +2,7 @@ import { z } from "zod";
 import { isCoreStat } from "../../../../dashboard/shared/core-stats.js";
 import { mayPlayAhead, playsAhead } from "../../../../dashboard/frontend/src/services/club-season.js";
 import { finishedAppearances } from "../../../../dashboard/frontend/src/services/season-player.js";
-import { CHART_ROWS } from "./chart.mjs";
+import { CHART_ROWS, CHART_ROWS_OUTSIDE } from "./chart.mjs";
 import { actorSeason } from "./population.mjs";
 import { ReadRefusal } from "./api.mjs";
 import { clubSeasonOf, competitionOf, seasonOf, ToolRefusal } from "./scope.mjs";
@@ -183,7 +183,7 @@ export const meilleurs_joueurs = {
     limite: limit,
     page,
   }),
-  async run({ statistique, competitions = [], saison, poste, club: named, base = "total", minutes_minimum = 0, ordre = "decroissant", limite = 10, page: number = 1, a_partir_du_tour: tour, du, au }, { read, catalogue, draw }) {
+  async run({ statistique, competitions = [], saison, poste, club: named, base = "total", minutes_minimum = 0, ordre = "decroissant", limite = 10, page: number = 1, a_partir_du_tour: tour, du, au }, { read, catalogue, draw, redistributes }) {
     const known = await catalogue(read);
     const chosen = competitions.map((text) => competitionOf(known, text));
     const meant = named ? await clubOf(named, saison, { read, catalogue }) : null;
@@ -212,6 +212,7 @@ export const meilleurs_joueurs = {
       : ordre === "decroissant" && ["goals", "assists", "grade"].includes(key) ? key : null;
     // A chart keeps more lines than the model reads, so the page can raise the minutes without asking again.
     const isDrawn = Boolean(draw) && number === 1 && ordre === "decroissant" && key !== "finishingDelta";
+    const drawnRows = redistributes ? CHART_ROWS_OUTSIDE : CHART_ROWS;
     const { data, pagination } = await read("/api/read/players", {
       season: label,
       leagues,
@@ -228,7 +229,7 @@ export const meilleurs_joueurs = {
       depth: isPublic(key) && !from && !au ? null : "full",
       page: number,
       // A few more than asked: a list cut among equals must say so.
-      limit: isDrawn ? CHART_ROWS : limite + (number === 1 ? EQUALS_MAX + 1 : 0),
+      limit: isDrawn ? drawnRows : limite + (number === 1 ? EQUALS_MAX + 1 : 0),
     });
     const valueOf = (r) => round(r[key], 2);
     const lines = data.players.slice(0, limite);
@@ -243,7 +244,7 @@ export const meilleurs_joueurs = {
         minutes: minutes_minimum,
         isWhole: (pagination?.total ?? Infinity) <= data.players.length,
         measures: [clean(key === "passAccuracy" ? { key, unit: "percent" } : { key, base: key === "grade" ? null : BASES[base] })],
-        rows: data.players.slice(0, CHART_ROWS).map((r) => ({ name: r.name, team: r.team?.split(" · ")[0], page: pageOf(r), matches: r.matches, minutes: r.profile?.minutes, values: [round(r[key], 2)] })),
+        rows: data.players.slice(0, drawnRows).map((r) => ({ name: r.name, team: r.team?.split(" · ")[0], page: pageOf(r), matches: r.matches, minutes: r.profile?.minutes, values: [round(r[key], 2)] })),
       });
     return clean({
       saison: label,

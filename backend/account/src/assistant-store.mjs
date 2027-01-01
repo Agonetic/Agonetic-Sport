@@ -1,12 +1,12 @@
 /**
- * The store's commands for the assistant and the MCP server (sql/006, 008 and 010): how much of its week an account has used, its
- * personal keys, its calls. The applications it let in are apps.mjs. The quotas are dashboard/shared/assistant-plans.js; this file is the only one that counts.
+ * The store's commands for the assistant and the MCP server (sql/006, 008, 010 and 017): how much of its week an account has used, its
+ * personal keys, its calls and what they gave it. The applications it let in are apps.mjs. The quotas are dashboard/shared/assistant-plans.js; this file is the only one that counts.
  * Counting and allowing are one transaction under the account's lock, so two questions sent together never both take
  * what is left. Failure modes: FAILURE_MODES.md, section 18.
  */
 import { timingSafeEqual } from "node:crypto";
 import { APP_COMMANDS, appCommands, appsOf, isClientId, isName } from "./apps.mjs";
-import { ASSISTANT_LEVEL, ASSISTANT_PLANS, KEY_NAME_MAX, MCP_KEYS_MAX, MCP_LEVEL, MCP_PLANS, QUESTION_HELD, REFUNDS_PER_DAY } from "../../../dashboard/shared/assistant-plans.js";
+import { ASSISTANT_LEVEL, ASSISTANT_PLANS, KEY_NAME_MAX, MCP_KEYS_MAX, MCP_LEVEL, MCP_PLANS, MCP_RECORDS, QUESTION_HELD, RECORD_MARKS, REFUNDS_PER_DAY } from "../../../dashboard/shared/assistant-plans.js";
 
 const KEY_ID = /^[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -29,6 +29,7 @@ export const ASSISTANT_COMMANDS = {
   ...APP_COMMANDS,
   useMcp: { required: ["clientId", "calls"], optional: [], isValid: (c) => isClientId(c.clientId) && count(c.calls, 100) },
   useMcpKey: { required: ["keyId", "secretHash", "calls"], optional: [], keyed: true, isValid: (c) => KEY_ID.test(c.keyId) && HASH.test(c.secretHash) && count(c.calls, 100) },
+  countRecords: { required: ["marks"], optional: [], isValid: (c) => Array.isArray(c.marks) && c.marks.length > 0 && c.marks.length <= RECORD_MARKS && c.marks.every((mark) => count(mark, RECORD_MARKS - 1)) },
 };
 
 const TODAY = "(statement_timestamp() AT TIME ZONE 'UTC')::date";
@@ -40,6 +41,13 @@ const CALLS_SQL = `SELECT account.level_of($1) AS level,
   coalesce(sum(calls) FILTER (WHERE hour = date_trunc('hour', now(), 'UTC')), 0)::int AS hour,
   coalesce(sum(calls), 0)::int AS month
   FROM account.mcp_usage WHERE account_id = $1 AND hour >= date_trunc('month', now(), 'UTC')`;
+const MONTH = "date_trunc('month', statement_timestamp() AT TIME ZONE 'UTC')::date";
+const RECORDS_SQL = `SELECT greatest(1, account.level_of($1)) AS level,
+  coalesce(bit_count(bit_or(seen) FILTER (WHERE day = ${TODAY})), 0)::int AS day, coalesce(bit_count(bit_or(seen)), 0)::int AS month
+  FROM account.mcp_records WHERE account_id = $1 AND day >= ${MONTH}`;
+const SEEN_SQL = `WITH past AS (DELETE FROM account.mcp_records WHERE account_id = $1 AND day < ${MONTH})
+  INSERT INTO account.mcp_records AS r (account_id, day, seen) VALUES ($1, ${TODAY}, $2::bit(${RECORD_MARKS}))
+  ON CONFLICT (account_id, day) DO UPDATE SET seen = r.seen | EXCLUDED.seen WHERE r.seen | EXCLUDED.seen <> r.seen`;
 const KEYS_SQL = "SELECT key_id, name, created_at, last_used_on::text AS last_used_on FROM account.mcp_keys WHERE account_id = $1 ORDER BY created_at, key_id";
 
 /** The favourites a question carries, by kind: identifier's letter and how many. The site keeps thousands (FAILURE_MODES.md, section 18). */
@@ -58,6 +66,9 @@ export function favoritesOf(lists) {
     }
   return [...kept].flatMap(([kind, held]) => [...held].map(([id, name]) => ({ kind, id, name })));
 }
+
+/** How many records took that many places, several sharing one (linear counting): within 5 % at the limits of MCP_RECORDS. */
+export const recordsOf = (places) => (places >= RECORD_MARKS ? Infinity : Math.round(-RECORD_MARKS * Math.log1p(-places / RECORD_MARKS)));
 
 /** What is left of each limit of a plan. */
 const leftOf = (plan, used) => Object.fromEntries(Object.entries(plan ?? {}).map(([limit, most]) => [limit, Math.max(0, most - used[limit])]));
@@ -82,6 +93,14 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
     return { level, plan, left: leftOf(plan, used) };
   }
 
+  /** Refuses an account that was given all the records of its plan, today or this month. */
+  async function checkRecords(client, id) {
+    const { level, ...places } = (await client.query(RECORDS_SQL, [id])).rows[0];
+    const plan = MCP_RECORDS[level] ?? {};
+    const records = ["month", "day"].find((limit) => !(recordsOf(places[limit]) < plan[limit]));
+    if (records) throw new Refusal("RECORDS_REACHED", "no record left", { records, limit: plan[records] ?? 0 });
+  }
+
   /** `calls` tool calls counted for a verified account, by a key or an application of its own, or refused; 0 only asks whether they open the server. */
   const use = (id, calls, { keyId = null, clientId = null }) =>
     transaction(id, async (client) => {
@@ -91,6 +110,7 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
       const scope = Object.keys(plan).find((limit) => left[limit] < calls);
       if (scope) throw new Refusal("QUOTA_REACHED", "no call left", { scope, limit: plan[scope] });
       if (calls) {
+        await checkRecords(client, id);
         await client.query(
           "INSERT INTO account.mcp_usage AS u (account_id, hour, calls) VALUES ($1, date_trunc('hour', now(), 'UTC'), $2) ON CONFLICT (account_id, hour) DO UPDATE SET calls = u.calls + EXCLUDED.calls",
           [id, calls],
@@ -167,6 +187,18 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
       transaction(id, async (client) => ({ revoked: (await client.query("DELETE FROM account.mcp_keys WHERE account_id = $1 AND key_id = $2", [id, keyId])).rowCount === 1 }), { write: true }),
     ...appCommands({ transaction, Refusal, ensure }),
     useMcp: (id, { clientId, calls }) => use(id, calls, { clientId }),
+    /**
+     * What an answer is about to give, counted under the account's lock, or refused: answers made at the same time are
+     * counted one after the other, so they never pass the limit together. The one that reaches it still leaves.
+     */
+    countRecords: (id, { marks }) =>
+      transaction(id, async (client) => {
+        await checkRecords(client, id);
+        const seen = new Uint8Array(RECORD_MARKS);
+        for (const mark of marks) seen[mark] = 1;
+        await client.query(SEEN_SQL, [id, seen.join("")]);
+        return {};
+      }, { write: true }),
     async useMcpKey(_, { keyId, secretHash, calls }) {
       const held = await withRetry(async (client) => (await client.query("SELECT account_id, secret_hash FROM account.mcp_keys WHERE key_id = $1", [keyId])).rows[0]);
       if (!held || !timingSafeEqual(Buffer.from(held.secret_hash, "hex"), Buffer.from(secretHash, "hex"))) return refuse("KEY_INVALID", "no such key");
@@ -180,8 +212,9 @@ export async function assistantExportOf(client, id) {
   const days = (await client.query("SELECT day::text AS day, questions, refunds, input_tokens::float8 AS input, cached_tokens::float8 AS cached, output_tokens::float8 AS output, cost::float8 AS cost FROM account.assistant_usage WHERE account_id = $1 ORDER BY day", [id])).rows;
   const hours = (await client.query("SELECT hour, calls FROM account.mcp_usage WHERE account_id = $1 ORDER BY hour", [id])).rows;
   const keys = (await client.query(KEYS_SQL, [id])).rows;
+  const given = (await client.query("SELECT day::text AS day, bit_count(seen)::int AS places FROM account.mcp_records WHERE account_id = $1 ORDER BY day", [id])).rows;
   return {
     assistant: { days: days.map((d) => ({ day: d.day, questions: d.questions, refunds: d.refunds, dollars: d.cost / 1e6, tokens: { input: d.input, cached: d.cached, output: d.output } })) },
-    mcp: { keys: keys.map(keyOf), apps: await appsOf(client, id), hours: hours.map((h) => ({ hour: h.hour.toISOString(), calls: h.calls })) },
+    mcp: { keys: keys.map(keyOf), apps: await appsOf(client, id), hours: hours.map((h) => ({ hour: h.hour.toISOString(), calls: h.calls })), records: given.map((g) => ({ day: g.day, records: recordsOf(g.places) })) },
   };
 }

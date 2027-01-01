@@ -15,6 +15,8 @@ import { clean } from "./shape.mjs";
 
 /** The most rows a chart is given: the read's own page. */
 export const CHART_ROWS = 100;
+/** The most when the chart leaves the site, in the reader's own application (the MCP server): a hundred names a call is a copy. */
+export const CHART_ROWS_OUTSIDE = 50;
 /** Fewer lines than this are a sentence, not a chart. */
 const ROWS_MIN = 3;
 

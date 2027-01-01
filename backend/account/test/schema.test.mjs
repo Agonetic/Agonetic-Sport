@@ -12,7 +12,7 @@ import { freshBase, migrations, skipDb as skip } from "./support.mjs";
 
 // Every file of sql/, in order: what a deployment applies (001 the tables, 002 the account API's additions).
 const MIGRATION = migrations().map((m) => m.sql).join("\n");
-const TABLES = ["accounts", "preferences", "stripe_customers", "subscriptions", "stripe_events", "erasures", "grants", "withdrawals", "weekly_matches", "assistant_attempts", "assistant_usage", "assistant_conversations", "assistant_turns", "alert_targets", "alerts", "alert_finds", "alert_deliveries", "mcp_apps", "mcp_keys", "mcp_usage", "match_dossiers", "sale_terms"];
+const TABLES = ["accounts", "preferences", "stripe_customers", "subscriptions", "stripe_events", "erasures", "grants", "withdrawals", "weekly_matches", "assistant_attempts", "assistant_usage", "assistant_conversations", "assistant_turns", "alert_targets", "alerts", "alert_finds", "alert_deliveries", "mcp_apps", "mcp_keys", "mcp_records", "mcp_usage", "match_dossiers", "sale_terms"];
 const OTHERS = ["vega_read", "vega_collect", "vega_calc"];
 let db;
 

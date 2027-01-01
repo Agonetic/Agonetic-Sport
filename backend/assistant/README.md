@@ -142,6 +142,10 @@ plugin that recommends one. The site's assistant does name it.
 A token opens the server only for an application its account let in on `/autoriser`; « Déconnecter », in « Mon compte », ends
 it at the next request, whatever its token still says (`backend/account/FAILURE_MODES.md`, section 20).
 
+**Against copying.** Beside the calls, each account has a number of different players, clubs and matches it may be given a day and
+a month (`MCP_RECORDS`, `dashboard/shared/assistant-plans.js`): `src/mcp/records.mjs` finds them in the answer, the account store counts them
+before the answer leaves (FAILURE_MODES.md, M37 to M42).
+
 **The charts.** A ranking comes with the site's own chart, which Claude and ChatGPT show in the conversation (MCP Apps, the
 specification of 2026-01-26). Their page is `src/mcp/view/`, built from the site's chart and its words in the 8 languages into
 `src/mcp/chart-view.mjs`, which is committed. After a change of either: `node backend/assistant/src/mcp/view/build.mjs`.

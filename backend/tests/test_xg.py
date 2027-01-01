@@ -2,10 +2,12 @@
 
 from math import atan2, hypot, log
 from pathlib import Path
+import json
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import evaluate_xg as ev
 from vega import xg
 
 # The model the shots are drawn from, inside the model's constraints (VI-23 B9: distance,
@@ -61,6 +63,60 @@ class FitTest(unittest.TestCase):
         found = xg.fit(seen)
         self.assertAlmostEqual(found[xg.TERMS.index("fast_break")], 0.0, places=6)
         self.assertAlmostEqual(found[xg.TERMS.index("from_corner")], TRUE[xg.TERMS.index("from_corner")], places=3)
+
+
+class SnapshotEvaluation(unittest.TestCase):
+    def setUp(self):
+        self.shot = dict(match="m", shot="1", date="2024-12-30", x=93, y=32, body="right_foot",
+                         situation="regular_play", outcome="saved", own_goal=False)
+        self.data = dict(schema=ev.SCHEMA, shots=[self.shot], provenance=dict(kind="synthetic", observation_times=False))
+
+    def test_calendar_dates_only_on_both_sides_of_the_cutoff(self):
+        for day in ("2025-W01-1", "20241230", "2024-02-31"):
+            with self.subTest(day=day), self.assertRaisesRegex(ev.Rejected, "date"):
+                ev.validate(dict(self.data, shots=[dict(self.shot, date=day)]))
+            with self.subTest(cutoff=day), self.assertRaisesRegex(ev.Rejected, "date"):
+                ev.evaluate(b"", self.data, day)
+        self.assertEqual(ev.validate(self.data), [self.shot])
+
+    def test_free_and_constrained_fits_use_the_same_feature_set(self):
+        self.data["shots"] = [dict(self.shot, shot=str(i), outcome="goal" if i % 4 == 0 else "miss",
+                                   x=85 + i % 12) for i in range(xg.MIN_FIT)]
+        self.data["shots"] += [dict(self.shot, match="next", date="2025-01-01", shot=str(i),
+                                    outcome="goal" if i == 1 else "saved") for i in range(3)]
+
+        def run():
+            raw = json.dumps(self.data).encode()
+            return json.loads(ev.evaluate(raw, self.data, "2025-01-01")[0])["models"]
+
+        legacy = run()
+        for name, result in legacy.items():
+            with self.subTest(name=name):
+                self.assertEqual(result["version"], xg.MODEL_VERSION)
+                self.assertEqual(result["constrained"], name == "constrained")
+                self.assertEqual(set(result["coefficients"]), set(xg.TERMS))
+                self.assertNotIn("by_provider", result)
+        self.data["schema"] = "vega-xg-evaluation-input/2"
+        for i, s in enumerate(self.data["shots"]):
+            s["provider"] = ("opta", "pitchapi", "unknown")[i % 3]
+        for name, result in run().items():
+            parts = result.pop("by_provider")
+            self.assertEqual(result, legacy[name])
+            self.assertEqual(set(parts), {"unknown", "opta", "pitchapi"})
+            self.assertTrue(all(p["shots"] == 1 for p in parts.values()))
+            goal = self.data["shots"][-2]["provider"]
+            self.assertEqual(parts[goal]["goals"], 1)
+            for metric in ("brier", "log_loss"):
+                self.assertAlmostEqual(sum(p[metric] for p in parts.values()) / 3, result[metric])
+
+    def test_schema_one_does_not_infer_a_provider_from_a_shot_key(self):
+        self.shot["provider"] = "opta"
+        with self.assertRaisesRegex(ev.Rejected, "schema"):
+            ev.validate(self.data)
+        self.data["schema"] = "vega-xg-evaluation-input/2"
+        self.shot["provider"] = ""
+        with self.assertRaisesRegex(ev.Rejected, "provider"):
+            ev.validate(self.data)
 
 
 if __name__ == "__main__":

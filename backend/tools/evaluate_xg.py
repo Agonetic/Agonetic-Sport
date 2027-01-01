@@ -1,11 +1,14 @@
 """Evaluate Agonetic's xG fits on a dated, versioned, immutable input (VI-23 B9, calculation audit of
 16 November 2026; docs/calculs/09-audit-2026-11/FAILURE_MODES.md §10.1).
 
-Two commands:
+Three commands:
   evaluate_xg.py --synthetic --seed N --write-input FILE
       writes a synthetic input in the schema below (shots drawn from a fixed model);
+  evaluate_xg.py --from-db --write-input FILE [--limit N]
+      exports a dated snapshot from VEGA_EVALUATE_DSN with the recorded shot provider or 'unknown'.
+      A missing match date uses the UTC kickoff day. A shot without either date rejects the export.
   evaluate_xg.py --input FILE --cutoff YYYY-MM-DD --output FILE [--iterations N]
-      fits version 1's free model and version 2's constrained one (vega/xg.py) on the shots
+      fits the current feature set (vega/xg.py), both free and constrained, on the shots
       dated before the cutoff, and reads both on the shots dated on or after it. N caps the
       fits' Newton steps (vega/xg.py's default, 200, without it).
 
@@ -19,6 +22,8 @@ The input, schema vega-xg-evaluation-input/1, is a JSON object:
               "situation": regular_play | from_corner | set_piece | fast_break | free_kick |
                            throw_in_set_piece | individual_play | penalty,
               "outcome": goal | saved | miss | post, "own_goal": bool}, ...]}
+Schema vega-xg-evaluation-input/2 adds provider (non-empty string) to every shot. Reports
+on these files also include per-provider test counts, log loss and Brier score for each fit.
 x runs to the goal at 105, as core.shots does. An input that breaks the schema is rejected with
 exit code 2, no report, and a message naming the reason: schema, date, duplicate (a (match,
 shot) twice), conflict (one match with two dates), coordinate, body, situation, outcome, or
@@ -52,6 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vega import xg  # noqa: E402
 
 SCHEMA = "vega-xg-evaluation-input/1"
+PROVIDER_SCHEMA = "vega-xg-evaluation-input/2"
 BODIES = ("right_foot", "left_foot", "header", "other")
 SITUATIONS = ("regular_play", *xg.SITUATIONS, "penalty")
 OUTCOMES = ("goal", "saved", "miss", "post")
@@ -97,7 +103,7 @@ def synthetic(seed):
             else:
                 body, situation = rng.choice(bodies), rng.choice(situations)
                 reach = rng.gammavariate(2.0, 3.5) if body == "header" else rng.gammavariate(2.2, 7.0)
-                x = round(max(0.0, xg.PITCH_LENGTH - min(60.0, max(0.5, reach))), 2)
+                x = round(xg.PITCH_LENGTH - min(60.0, max(0.5, reach)), 2)
                 y = round(min(xg.PITCH_WIDTH, max(0.0, xg.PITCH_WIDTH / 2 + rng.gauss(0, 8))), 2)
                 chance = xg.probability(SYNTHETIC_TRUTH, xg.features(situation, body, *geometry(x, y)))
                 outcome = "goal" if own_goal or rng.random() < chance else rng.choice(("saved", "miss", "miss", "post"))
@@ -119,59 +125,90 @@ def synthetic(seed):
 
 
 # Real DB snapshot query: excludes penalty shoot-outs and invalid (0, 0) coordinates.
-DB_SHOTS_SQL = """
-SELECT s.match_id::text, s.shot_no::text, m.match_date::text, s.x::float8, s.y::float8,
-       coalesce(s.body_part::text, 'other'), coalesce(s.situation::text, 'regular_play'),
-       s.outcome::text, coalesce(s.is_own_goal, false)
+_SHOT_QUERY = """
+SELECT s.match_id::text, s.shot_no::text, coalesce(m.match_date, (m.kickoff_at AT TIME ZONE 'UTC')::date) AS day,
+       s.x::float8, s.y::float8,
+       coalesce(s.body_part::text, 'right_foot'), coalesce(s.situation::text, 'regular_play'),
+       s.outcome::text, coalesce(s.is_own_goal, false), {provider}
 FROM core.shots s
 JOIN core.matches m ON m.id = s.match_id AND m.season_id = s.season_id AND m.status = 'finished'
+{provenance}
 WHERE s.period IS DISTINCT FROM 'penalties'
   AND s.x IS NOT NULL AND s.y IS NOT NULL
   AND NOT (s.x = 0 AND s.y = 0)
   AND s.x >= 0 AND s.x <= 105 AND s.y >= 0 AND s.y <= 68
   AND s.outcome::text IN ('goal', 'saved', 'miss', 'post')
-ORDER BY m.match_date, s.match_id, s.shot_no
+ORDER BY day, s.match_id, s.shot_no
 """
 
 
+def _shot_sql(available):
+    return _SHOT_QUERY.format(
+        provider="fp.provider::text" if available else "NULL::text",
+        provenance="LEFT JOIN ops.family_provenance fp ON fp.match_id = s.match_id AND fp.family = 'shots'" if available else "",
+    )
+
+
+DB_SHOTS_SQL = _shot_sql(True)
+
+
 def from_db(conn, limit=None):
-    """Read real finished non-shootout shots with valid coordinates from core.shots into schema vega-xg-evaluation-input/1."""
-    sql = DB_SHOTS_SQL + (f" LIMIT {int(limit)}" if limit else "")
+    """Read real finished non-shootout shots with valid coordinates from core.shots and shot-family provenance."""
+    # The calculation role can read shots but not the receipt table. A fixture's source
+    # cannot identify the provider that contributed its shots.
+    available = conn.execute("SELECT has_table_privilege('ops.family_provenance', 'SELECT')").fetchone()[0]
+    sql = DB_SHOTS_SQL if available else _shot_sql(False)
+    if limit is not None:
+        sql += f" LIMIT {int(limit)}"
     shots = []
-    for match_id, shot_id, day, x, y, body, situation, outcome, own_goal in conn.execute(sql).fetchall():
+    for match_id, shot_id, day, x, y, body, situation, outcome, own_goal, provider in conn.execute(sql).fetchall():
         shots.append({
             "match": str(match_id),
             "shot": str(shot_id),
-            "date": str(day)[:10],
-            "x": round(float(x), 3),
-            "y": round(float(y), 3),
-            "body": body if body in BODIES else "other",
-            "situation": situation if situation in SITUATIONS else "regular_play",
+            "date": day.isoformat() if day is not None else None,
+            "provider": provider or "unknown",
+            "x": x,
+            "y": y,
+            "body": body,
+            "situation": situation,
             "outcome": outcome,
             "own_goal": bool(own_goal),
         })
     digest = hashlib.sha256(json.dumps(shots, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return {
-        "schema": SCHEMA,
+    snapshot = {
+        "schema": PROVIDER_SCHEMA,
         "provenance": {
             "kind": "snapshot",
             "description": "Real finished non-shootout shots from core.shots excluding (0, 0) coordinates.",
             "generated_by": "backend/tools/evaluate_xg.py --from-db",
             "seed": None,
             "snapshot_sha256": digest,
+            "provider_source": "ops.family_provenance" if available else "unavailable",
             "observation_times": False,
         },
         "shots": shots,
     }
+    validate(snapshot)
+    return snapshot
 
 
 # ------------------------------------------------------------------------ validation
 
 
+def _calendar_day(value, where):
+    try:
+        if date.fromisoformat(value).isoformat() == value:
+            return
+    except (TypeError, ValueError):
+        pass
+    raise Rejected("date", f"{where}: {value!r} is not a date YYYY-MM-DD")
+
+
 def validate(data):
     """The input's shots, checked against the schema; raises Rejected."""
-    if not isinstance(data, dict) or data.get("schema") != SCHEMA:
-        raise Rejected("schema", f"the input's schema is not {SCHEMA}")
+    if not isinstance(data, dict) or data.get("schema") not in (SCHEMA, PROVIDER_SCHEMA):
+        raise Rejected("schema", f"expected {SCHEMA} or {PROVIDER_SCHEMA}")
+    fields = FIELDS | {"provider"} if data["schema"] == PROVIDER_SCHEMA else FIELDS
     provenance = data.get("provenance")
     if not isinstance(provenance, dict) or provenance.get("kind") not in ("synthetic", "snapshot") \
             or not isinstance(provenance.get("observation_times"), bool):
@@ -188,16 +225,13 @@ def validate(data):
     seen, dates = set(), {}
     for index, shot in enumerate(shots):
         where = f"shot {index}"
-        if not isinstance(shot, dict) or set(shot) != FIELDS:
-            raise Rejected("schema", f"{where} must have exactly the fields {sorted(FIELDS)}")
+        if not isinstance(shot, dict) or set(shot) != fields:
+            raise Rejected("schema", f"{where} must have exactly the fields {sorted(fields)}")
         if not isinstance(shot["match"], str) or not isinstance(shot["shot"], str) or not shot["match"] or not shot["shot"]:
             raise Rejected("schema", f"{where}: match and shot are non-empty strings")
-        try:
-            if not isinstance(shot["date"], str) or len(shot["date"]) != 10:
-                raise ValueError
-            date.fromisoformat(shot["date"])
-        except ValueError:
-            raise Rejected("date", f"{where}: {shot['date']!r} is not a date YYYY-MM-DD") from None
+        if "provider" in shot and not (isinstance(shot["provider"], str) and shot["provider"].strip()):
+            raise Rejected("schema", f"{where}: provider must be a non-empty string")
+        _calendar_day(shot["date"], where)
         key = (shot["match"], shot["shot"])
         if key in seen:
             raise Rejected("duplicate", f"{where}: shot {key} appears twice")
@@ -241,19 +275,27 @@ def _band(d):
     for lo, hi in DISTANCE_BANDS:
         if hi is None or d < hi:
             return f"{lo}-{hi}m" if hi is not None else f"{lo}m+"
-    return None
 
 
 def read(coefficients, shots):
     """Log loss, Brier score and calibration of a model on shots."""
     loss = brier = 0.0
     tables = {"distance": {}, "situation": {}}
+    providers = {}
     for s in shots:
         p = xg.probability(coefficients, xg.features(s["situation"], s["body"], *s["geometry"]))
         goal = 1.0 if s["outcome"] == "goal" else 0.0
         clipped = min(1 - 1e-12, max(1e-12, p))
-        loss -= goal * log(clipped) + (1 - goal) * log(1 - clipped)
-        brier += (p - goal) ** 2
+        penalty = -log(clipped if goal else 1 - clipped)
+        error = (p - goal) ** 2
+        loss += penalty
+        brier += error
+        if "provider" in s:
+            part = providers.setdefault(s["provider"], {"shots": 0, "goals": 0, "log_loss": 0.0, "brier": 0.0})
+            part["shots"] += 1
+            part["goals"] += int(goal)
+            part["log_loss"] += penalty
+            part["brier"] += error
         for table, key in (("distance", _band(s["geometry"][0])), ("situation", s["situation"])):
             cell = tables[table].setdefault(key, [0, 0, 0.0])
             cell[0] += 1
@@ -266,13 +308,19 @@ def read(coefficients, shots):
                 for key in order[table] if key in cells]
         for table, cells in tables.items()
     }
-    return {"log_loss": loss / len(shots), "brier": brier / len(shots), "calibration": calibration}
+    result = {"log_loss": loss / len(shots), "brier": brier / len(shots), "calibration": calibration}
+    if providers:
+        for part in providers.values():
+            part["log_loss"] /= part["shots"]
+            part["brier"] /= part["shots"]
+        result["by_provider"] = providers
+    return result
 
 
 def _partition(shots):
     dates = sorted({s["date"] for s in shots})
     return {"shots": len(shots), "matches": len({s["match"] for s in shots}),
-            "first_date": dates[0] if dates else None, "last_date": dates[-1] if dates else None}
+            "first_date": dates[0], "last_date": dates[-1]}
 
 
 def _finite(value):
@@ -291,6 +339,7 @@ def _failure(name, coefficients, info):
 
 
 def evaluate(raw, data, cutoff, iterations=None):
+    _calendar_day(cutoff, "cutoff")
     shots = validate(data)
     excluded = {"own_goals": 0, "penalties": 0}
     kept = []
@@ -319,7 +368,8 @@ def evaluate(raw, data, cutoff, iterations=None):
             failures[name] = failure
         tested = read(coefficients, test)
         models[name] = {
-            "version": "xg-v1 (free)" if not constrained else xg.MODEL_VERSION,
+            "version": xg.MODEL_VERSION,
+            "constrained": constrained,
             "coefficients": {term: _finite(c) for term, c in zip(xg.TERMS, coefficients)},
             "fit": {"converged": info["converged"], "iterations": info["iterations"], "objective": _finite(info["objective"]),
                     "max_violation": _finite(info["max_violation"]), "held": info["held"]},
@@ -327,6 +377,7 @@ def evaluate(raw, data, cutoff, iterations=None):
             "log_loss": _finite(tested["log_loss"]),
             "brier": _finite(tested["brier"]),
             "calibration": tested["calibration"],
+            **({"by_provider": tested["by_provider"]} if "by_provider" in tested else {}),
             "violations": xg.violations(coefficients),
         }
     provenance = data["provenance"]
@@ -381,8 +432,12 @@ def main(argv=None):
         if not dsn:
             print("evaluate_xg: VEGA_EVALUATE_DSN is required for --from-db", file=sys.stderr)
             return 4
-        with psycopg.connect(dsn) as conn:
-            snap = from_db(conn, limit=args.limit)
+        try:
+            with psycopg.connect(dsn) as conn:
+                snap = from_db(conn, limit=args.limit)
+        except Rejected as rejected:
+            print(f"evaluate_xg: rejected: {rejected}", file=sys.stderr)
+            return 2
         args.write_input.write_text(json.dumps(snap, sort_keys=True, separators=(",", ":")) + "\n")
         return 0
     if args.synthetic:
@@ -393,12 +448,6 @@ def main(argv=None):
     if args.input is None or args.cutoff is None or args.output is None or args.seed is not None or args.write_input:
         parser.error("give --input FILE --cutoff YYYY-MM-DD --output FILE, or --synthetic --seed N --write-input FILE")
     try:
-        try:
-            if len(args.cutoff) != 10:
-                raise ValueError
-            date.fromisoformat(args.cutoff)
-        except ValueError:
-            raise Rejected("date", f"the cutoff {args.cutoff!r} is not a date YYYY-MM-DD") from None
         raw = args.input.read_bytes()
         try:
             data = json.loads(raw)

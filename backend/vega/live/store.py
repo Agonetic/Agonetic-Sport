@@ -270,36 +270,34 @@ def _item_bytes(item):
     return len(json.dumps(item, default=str).encode("utf-8"))
 
 
-def _validate_round_items(state, events, stats):
-    seen_events = set()
-    for item in events:
-        key = (item["match"], item["seq"])
-        if key in seen_events:
-            raise ValueError(f"duplicate event key {key}")
-        seen_events.add(key)
-    seen_stats = set()
-    for item in stats:
-        key = (item["match"], item["team_id"])
-        if key in seen_stats:
-            raise ValueError(f"duplicate stat key {key}")
-        seen_stats.add(key)
-    total = 0
-    for item in (*events, *stats, state):
+def _round_sizes(state, events, stats):
+    for items, field, kind in ((events, "seq", "event"), (stats, "team_id", "stat")):
+        seen = set()
+        for item in items:
+            key = (item["match"], item[field])
+            if key in seen:
+                raise ValueError(f"duplicate {kind} key {key}")
+            seen.add(key)
+
+    def checked_size(item):
         size = _item_bytes(item)
         if size > MAX_ITEM_BYTES:
             raise ValueError(f"item exceeds {MAX_ITEM_BYTES} bytes ({size})")
-        total += size
-    return total
+        return size
+
+    return [checked_size(e) for e in events], [checked_size(s) for s in stats], checked_size(state)
 
 
-def _chunks(state, events, stats, *, has_fence):
+def _chunks(state, events, stats, *, has_fence, sizes=None):
     """Split (events, stats) into transactions honoring BOTH <= MAX_TX_ITEMS and <= MAX_TX_BYTES."""
     overhead_items = 2 if has_fence else 1
-    state_bytes = _item_bytes(state) + (512 if has_fence else 0)
     ev_list = list(events)
     st_list = list(stats)
-    ev_sizes = [_item_bytes(e) for e in ev_list]
-    st_sizes = [_item_bytes(s) for s in st_list]
+    if sizes is None:
+        # needs_staging is an estimate, so only writers enforce individual item limits.
+        sizes = ([_item_bytes(e) for e in ev_list], [_item_bytes(s) for s in st_list], _item_bytes(state))
+    ev_sizes, st_sizes, parent_size = sizes
+    state_bytes = parent_size + (512 if has_fence else 0)
     total_items = len(ev_list) + len(st_list) + overhead_items
     total_bytes = state_bytes + sum(ev_sizes) + sum(st_sizes)
     if total_items <= MAX_TX_ITEMS and total_bytes <= MAX_TX_BYTES:
@@ -378,6 +376,101 @@ def _staging_parent(state, prev_state, prev_revision, staging_gen, total_chunks,
     if staging_backup_key:
         doc["staging_backup_key"] = staging_backup_key
     return doc
+
+
+def _chunk_time(now, before_chunk):
+    """Refresh the lease clock separately at each chunk, including a zero timestamp."""
+    if before_chunk is not None:
+        fresh = before_chunk()
+        if fresh is not None:
+            return fresh
+    return 0 if now is None else now
+
+
+def _backup_rows(match, committed_gen, committed_events, committed_stats, expires_at, staging_gen, state_revision):
+    if staging_gen is not None and state_revision is not None:
+        backup_key = f"{BACKUP_PREFIX}{match}#{int(committed_gen)}#{int(staging_gen)}#{int(state_revision)}"
+    elif staging_gen is not None:
+        backup_key = f"{BACKUP_PREFIX}{match}#{int(committed_gen)}#{int(staging_gen)}"
+    else:
+        backup_key = f"{BACKUP_PREFIX}{match}#{int(committed_gen)}"
+    exp_int = int(expires_at)
+    ev_copies = [{**e, "match": backup_key, "expires_at": exp_int} for e in committed_events]
+    st_copies = [{**s, "match": backup_key, "expires_at": exp_int} for s in committed_stats]
+    return backup_key, ev_copies, st_copies
+
+
+def _child_batches(operations, *, fenced):
+    """Leave room for both lease checks and count the full stored rows, including on expiry updates."""
+    batch_cap = MAX_TX_ITEMS - (2 if fenced else 0)
+    batches = []
+    batch, size = [], 4096
+    for operation, row_size in operations:
+        if batch and (len(batch) >= batch_cap or size + row_size > MAX_TX_BYTES):
+            batches.append(batch)
+            batch, size = [], 4096
+        batch.append(operation)
+        size += row_size
+    if batch:
+        batches.append(batch)
+    return batches
+
+
+class _RoundPlan:
+    """Choose one generation and manifest. Each store still verifies its own fences at write time."""
+
+    def __init__(self, state, events, stats, sizes, previous, prev_revision, *, has_fence, allow_clear_staging, staging_backup_key):
+        self.state = state
+        self.previous = previous
+        self.prev_revision = prev_revision
+        self.was_staging = bool((previous or {}).get("staging"))
+        self.state_only = not events and not stats and not allow_clear_staging
+        prev_staging_gen = (previous or {}).get("staging_generation")
+        if self.was_staging and allow_clear_staging and isinstance(prev_staging_gen, int):
+            if int(state.get("generation", 0)) <= prev_staging_gen:
+                raise ValueError("STAGING_RECOVERY_REQUIRES_NEW_GENERATION")
+
+        chunks = _chunks(state, events, stats, has_fence=has_fence, sizes=sizes)
+        committed_gen = int((previous or {}).get("generation", state.get("generation", 0)) or 0)
+        self.backup_key = staging_backup_key or (previous or {}).get("staging_backup_key")
+        self.generation = self.manifest = None
+        if len(chunks) == 1:
+            self.chunks = chunks
+            return
+
+        prev_stg_int = int(prev_staging_gen) if isinstance(prev_staging_gen, int) else 0
+        requested = int(state.get("generation", 0) or 0)
+        self.generation = max(requested, max(committed_gen, prev_stg_int) + 1)
+        self.chunks = [
+            (
+                [{**e, "generation": self.generation} for e in ev_chunk],
+                [{**s, "generation": self.generation} for s in st_chunk],
+                staging,
+            )
+            for ev_chunk, st_chunk, staging in chunks
+        ]
+        self.manifest = _staging_manifest(
+            [e for ev_chunk, _, _ in self.chunks for e in ev_chunk],
+            [s for _, st_chunk, _ in self.chunks for s in st_chunk],
+        )
+
+    def parent(self, index):
+        if self.chunks[index][2]:
+            return _staging_parent(
+                self.state, self.previous, self.prev_revision, self.generation, len(self.chunks),
+                self.manifest, index + 1, staging_backup_key=self.backup_key,
+            )
+        doc = dict(self.state)
+        if self.generation is not None:
+            doc["generation"] = self.generation
+        if self.was_staging and self.state_only:
+            # A state-only update must never finalize an interrupted staged write.
+            doc["staging"] = True
+        elif self.generation is not None or "staging" in doc or self.was_staging:
+            doc["staging"] = False
+            for key in ("staging_generation", "staging_manifest", "staging_chunks", "staging_completed_chunks", "staging_backup_key"):
+                doc.pop(key, None)
+        return doc
 
 
 def _classify_tx_cancel(error, *, lease_index=0, cond_index=None, match_fence_index=None, state_fence=False):
@@ -579,36 +672,15 @@ class MemoryStore(_LiveStore):
         """Persist an immutable copy of committed-generation children under backup#<match>#<gen>[#<staging_gen>[#<state_revision>]] (Astra P1-01, Claude R4 P2-9, R5 P2-4)."""
         if not committed_events and not committed_stats:
             return None
-        if staging_gen is not None and state_revision is not None:
-            backup_key = f"{BACKUP_PREFIX}{match}#{int(committed_gen)}#{int(staging_gen)}#{int(state_revision)}"
-        elif staging_gen is not None:
-            backup_key = f"{BACKUP_PREFIX}{match}#{int(committed_gen)}#{int(staging_gen)}"
-        else:
-            backup_key = f"{BACKUP_PREFIX}{match}#{int(committed_gen)}"
-        exp_int = int(expires_at)
-        ev_copies = [{**e, "match": backup_key, "expires_at": exp_int} for e in committed_events]
-        st_copies = [{**s, "match": backup_key, "expires_at": exp_int} for s in committed_stats]
-        combined = [("e", item, max(512, _item_bytes(item))) for item in ev_copies] + [
-            ("s", item, max(512, _item_bytes(item))) for item in st_copies
+        backup_key, ev_copies, st_copies = _backup_rows(
+            match, committed_gen, committed_events, committed_stats, expires_at, staging_gen, state_revision,
+        )
+        ops = [
+            ((kind, item), max(512, _item_bytes(item)))
+            for kind, copies in (("e", ev_copies), ("s", st_copies)) for item in copies
         ]
-        batch_cap = MAX_TX_ITEMS - (2 if owner is not None else 0)
-        batches = []
-        cur_batch, cur_bytes = [], 4096
-        for kind, item, sz in combined:
-            if cur_batch and (len(cur_batch) >= batch_cap or cur_bytes + sz > MAX_TX_BYTES):
-                batches.append(cur_batch)
-                cur_batch, cur_bytes = [], 4096
-            cur_batch.append((kind, item))
-            cur_bytes += sz
-        if cur_batch:
-            batches.append(cur_batch)
-
-        for batch in batches:
-            chunk_now = 0 if now is None else now
-            if before_chunk is not None:
-                fresh_ts = before_chunk()
-                if fresh_ts is not None:
-                    chunk_now = fresh_ts
+        for batch in _child_batches(ops, fenced=owner is not None):
+            chunk_now = _chunk_time(now, before_chunk)
             if owner is not None:
                 self._check_ingestor_lease(owner, chunk_now)
                 cur = self.tables[STATE].get(match)
@@ -641,46 +713,15 @@ class MemoryStore(_LiveStore):
     ):
         state = _strip_ephemeral(state)
         prev_state = _strip_ephemeral(prev_state)
-        _validate_round_items(state, events, stats)
+        sizes = _round_sizes(state, events, stats)
         existing = self.tables[STATE].get(state["match"])
         base_prev = dict(prev_state) if prev_state is not None else (dict(existing) if existing is not None else None)
-        was_staging = bool((base_prev or {}).get("staging"))
-        prev_staging_gen = (base_prev or {}).get("staging_generation")
-        if was_staging and allow_clear_staging and isinstance(prev_staging_gen, int):
-            if int(state.get("generation", 0)) <= prev_staging_gen:
-                raise ValueError("STAGING_RECOVERY_REQUIRES_NEW_GENERATION")
-
-        chunks = _chunks(state, events, stats, has_fence=owner is not None)
-        staged_mode = len(chunks) > 1
-        committed_gen = int((base_prev or {}).get("generation", state.get("generation", 0)) or 0)
-        prev_stg_int = int(prev_staging_gen) if isinstance(prev_staging_gen, int) else 0
-        eff_backup_key = staging_backup_key or (base_prev or {}).get("staging_backup_key")
-        if staged_mode:
-            req_gen = int(state.get("generation", 0) or 0)
-            staging_gen = req_gen if req_gen > max(committed_gen, prev_stg_int) else max(committed_gen, prev_stg_int, req_gen) + 1
-            staged_chunks = [
-                (
-                    [{**e, "generation": staging_gen} for e in ev_c],
-                    [{**s, "generation": staging_gen} for s in st_c],
-                    is_stg,
-                )
-                for ev_c, st_c, is_stg in chunks
-            ]
-            manifest = _staging_manifest(
-                [e for ev_c, _, _ in staged_chunks for e in ev_c],
-                [s for _, st_c, _ in staged_chunks for s in st_c],
-            )
-        else:
-            staging_gen = None
-            staged_chunks = chunks
-            manifest = None
-
-        for chunk_idx, (ev_chunk, st_chunk, is_staging) in enumerate(staged_chunks):
-            now_val = 0 if now is None else now
-            if before_chunk is not None:
-                fresh_ts = before_chunk()
-                if fresh_ts is not None:
-                    now_val = fresh_ts
+        plan = _RoundPlan(
+            state, events, stats, sizes, base_prev, prev_revision, has_fence=owner is not None,
+            allow_clear_staging=allow_clear_staging, staging_backup_key=staging_backup_key,
+        )
+        for chunk_idx, (ev_chunk, st_chunk, _) in enumerate(plan.chunks):
+            now_val = _chunk_time(now, before_chunk)
             cur = self.tables[STATE].get(state["match"])
             if owner is not None:
                 self._check_ingestor_lease(owner, now_val)
@@ -690,14 +731,14 @@ class MemoryStore(_LiveStore):
                     raise MatchFenceError("match revision mismatch")
                 if cur.get("lease_owner") is not None and cur.get("lease_owner") != owner:
                     raise MatchFenceError("match lease owner mismatch")
-                if chunk_idx == 0 and not events and not stats and not allow_clear_staging and not was_staging:
+                if chunk_idx == 0 and plan.state_only and not plan.was_staging:
                     if cur.get("staging") is True:
                         raise MatchFenceError("match is currently staging")
                 if chunk_idx > 0:
                     if (
                         cur.get("staging") is not True
-                        or cur.get("staging_generation") != staging_gen
-                        or cur.get("staging_manifest") != manifest
+                        or cur.get("staging_generation") != plan.generation
+                        or cur.get("staging_manifest") != plan.manifest
                         or cur.get("staging_completed_chunks") != chunk_idx
                     ):
                         raise MatchFenceError("staging manifest fence mismatch")
@@ -705,23 +746,7 @@ class MemoryStore(_LiveStore):
                 self.tables[EVENTS][(item["match"], item["seq"])] = dict(item)
             for item in st_chunk:
                 self.tables[STATS][(item["match"], item["team_id"])] = dict(item)
-            if is_staging:
-                st_doc = _staging_parent(
-                    state, base_prev, prev_revision, staging_gen, len(staged_chunks), manifest, chunk_idx + 1,
-                    staging_backup_key=eff_backup_key,
-                )
-            else:
-                st_doc = dict(state)
-                if staging_gen is not None:
-                    st_doc["generation"] = staging_gen
-                if was_staging and not events and not stats and not allow_clear_staging:
-                    # Block state-only writes (e.g. hand_over) from finalizing an interrupted staged write!
-                    st_doc["staging"] = True
-                elif staged_mode or "staging" in st_doc or was_staging:
-                    st_doc["staging"] = False
-                    for k in ("staging_generation", "staging_manifest", "staging_chunks", "staging_completed_chunks", "staging_backup_key"):
-                        st_doc.pop(k, None)
-            self.tables[STATE][state["match"]] = st_doc
+            self.tables[STATE][state["match"]] = plan.parent(chunk_idx)
 
     def lease(self, match, owner, until, now, *, retry_conflict=False):
         """Take or renew the lease of a match (or of the ingestor); False if another holds it."""
@@ -831,11 +856,7 @@ class MemoryStore(_LiveStore):
         return False
 
     def set_expiry(self, match, expires_at, *, owner=None, now=None, events=None, stats=None, state_revision=None, before_chunk=None):
-        now_val = 0 if now is None else now
-        if before_chunk is not None:
-            fresh_ts = before_chunk()
-            if fresh_ts is not None:
-                now_val = fresh_ts
+        now_val = _chunk_time(now, before_chunk)
         if owner is not None:
             self._check_ingestor_lease(owner, now_val)
         st = self.tables[STATE].get(match)
@@ -847,12 +868,10 @@ class MemoryStore(_LiveStore):
             if st.get("lease_owner") is not None and st.get("lease_owner") != owner:
                 raise MatchFenceError("match lease owner mismatch")
         # Child-first idempotent propagation, NEVER resurrecting removed=True tombstones!
-        for key, item in self.tables[EVENTS].items():
-            if key[0] == match and not item.get("removed"):
-                item["expires_at"] = expires_at
-        for key, item in self.tables[STATS].items():
-            if key[0] == match and not item.get("removed"):
-                item["expires_at"] = expires_at
+        for table in (EVENTS, STATS):
+            for key, item in self.tables[table].items():
+                if key[0] == match and not item.get("removed"):
+                    item["expires_at"] = expires_at
         if st is not None:
             st["expires_at"] = expires_at
             st["children_expires_at"] = expires_at
@@ -1314,15 +1333,9 @@ class DynamoStore(_LiveStore):
 
         if not committed_events and not committed_stats:
             return None
-        if staging_gen is not None and state_revision is not None:
-            backup_key = f"{BACKUP_PREFIX}{match}#{int(committed_gen)}#{int(staging_gen)}#{int(state_revision)}"
-        elif staging_gen is not None:
-            backup_key = f"{BACKUP_PREFIX}{match}#{int(committed_gen)}#{int(staging_gen)}"
-        else:
-            backup_key = f"{BACKUP_PREFIX}{match}#{int(committed_gen)}"
-        exp_int = int(expires_at)
-        ev_copies = [{**e, "match": backup_key, "expires_at": exp_int} for e in committed_events]
-        st_copies = [{**s, "match": backup_key, "expires_at": exp_int} for s in committed_stats]
+        backup_key, ev_copies, st_copies = _backup_rows(
+            match, committed_gen, committed_events, committed_stats, expires_at, staging_gen, state_revision,
+        )
         ops = [
             ({"Put": {"TableName": self.names[EVENTS], "Item": self._item(item)}}, max(512, _item_bytes(item)))
             for item in ev_copies
@@ -1330,24 +1343,9 @@ class DynamoStore(_LiveStore):
             ({"Put": {"TableName": self.names[STATS], "Item": self._item(item)}}, max(512, _item_bytes(item)))
             for item in st_copies
         ]
-        batch_cap = MAX_TX_ITEMS - (2 if owner is not None else 0)
-        batches = []
-        cur_batch, cur_bytes = [], 4096
-        for op, sz in ops:
-            if cur_batch and (len(cur_batch) >= batch_cap or cur_bytes + sz > MAX_TX_BYTES):
-                batches.append(cur_batch)
-                cur_batch, cur_bytes = [], 4096
-            cur_batch.append(op)
-            cur_bytes += sz
-        if cur_batch:
-            batches.append(cur_batch)
-
-        for batch in batches:
-            chunk_now = int(0 if now is None else now)
-            if before_chunk is not None:
-                fresh_ts = before_chunk()
-                if fresh_ts is not None:
-                    chunk_now = int(fresh_ts)
+        now_int = int(0 if now is None else now)
+        for batch in _child_batches(ops, fenced=owner is not None):
+            chunk_now = int(_chunk_time(now_int, before_chunk))
             tx = []
             if owner is not None:
                 tx.append(self._ingestor_check(owner, chunk_now))
@@ -1380,67 +1378,21 @@ class DynamoStore(_LiveStore):
 
         state = _strip_ephemeral(state)
         prev_state = _strip_ephemeral(prev_state)
-        _validate_round_items(state, events, stats)
+        sizes = _round_sizes(state, events, stats)
         has_fence = owner is not None
         now_int = int(0 if now is None else now)
-        was_staging = bool((prev_state or {}).get("staging"))
-        prev_staging_gen = (prev_state or {}).get("staging_generation")
-        if was_staging and allow_clear_staging and isinstance(prev_staging_gen, int):
-            if int(state.get("generation", 0)) <= prev_staging_gen:
-                raise ValueError("STAGING_RECOVERY_REQUIRES_NEW_GENERATION")
-
-        chunks = _chunks(state, events, stats, has_fence=has_fence)
-        staged_mode = len(chunks) > 1
-        committed_gen = int((prev_state or {}).get("generation", state.get("generation", 0)) or 0)
-        prev_stg_int = int(prev_staging_gen) if isinstance(prev_staging_gen, int) else 0
-        eff_backup_key = staging_backup_key or (prev_state or {}).get("staging_backup_key")
-        if staged_mode:
-            req_gen = int(state.get("generation", 0) or 0)
-            staging_gen = req_gen if req_gen > max(committed_gen, prev_stg_int) else max(committed_gen, prev_stg_int, req_gen) + 1
-            staged_chunks = [
-                (
-                    [{**e, "generation": staging_gen} for e in ev_c],
-                    [{**s, "generation": staging_gen} for s in st_c],
-                    is_stg,
-                )
-                for ev_c, st_c, is_stg in chunks
-            ]
-            manifest = _staging_manifest(
-                [e for ev_c, _, _ in staged_chunks for e in ev_c],
-                [s for _, st_c, _ in staged_chunks for s in st_c],
-            )
-        else:
-            staging_gen = None
-            staged_chunks = chunks
-            manifest = None
-
-        for chunk_idx, (ev_chunk, st_chunk, is_staging) in enumerate(staged_chunks):
-            chunk_now = now_int
-            if before_chunk is not None:
-                fresh_ts = before_chunk()
-                if fresh_ts is not None:
-                    chunk_now = int(fresh_ts)
+        plan = _RoundPlan(
+            state, events, stats, sizes, prev_state, prev_revision, has_fence=has_fence,
+            allow_clear_staging=allow_clear_staging, staging_backup_key=staging_backup_key,
+        )
+        for chunk_idx, (ev_chunk, st_chunk, _) in enumerate(plan.chunks):
+            chunk_now = int(_chunk_time(now_int, before_chunk))
             tx = []
             if has_fence:
                 tx.append(self._ingestor_check(owner, chunk_now))
             tx += [{"Put": {"TableName": self.names[EVENTS], "Item": self._item(e)}} for e in ev_chunk]
             tx += [{"Put": {"TableName": self.names[STATS], "Item": self._item(s)}} for s in st_chunk]
-            if is_staging:
-                st_doc = _staging_parent(
-                    state, prev_state, prev_revision, staging_gen, len(staged_chunks), manifest, chunk_idx + 1,
-                    staging_backup_key=eff_backup_key,
-                )
-            else:
-                st_doc = dict(state)
-                if staging_gen is not None:
-                    st_doc["generation"] = staging_gen
-                if was_staging and not events and not stats and not allow_clear_staging:
-                    st_doc["staging"] = True
-                elif staged_mode or "staging" in st_doc or was_staging:
-                    st_doc["staging"] = False
-                    for k in ("staging_generation", "staging_manifest", "staging_chunks", "staging_completed_chunks", "staging_backup_key"):
-                        st_doc.pop(k, None)
-            state_put = {"TableName": self.names[STATE], "Item": self._item(st_doc)}
+            state_put = {"TableName": self.names[STATE], "Item": self._item(plan.parent(chunk_idx))}
             if has_fence:
                 cond_parts = ["attribute_exists(#m)"]
                 attr_names = {"#m": "match"}
@@ -1450,7 +1402,7 @@ class DynamoStore(_LiveStore):
                     attr_vals[":prev"] = {"N": str(int(prev_revision))}
                 cond_parts.append("(attribute_not_exists(lease_owner) OR lease_owner = :o)")
                 attr_vals[":o"] = {"S": owner}
-                if chunk_idx == 0 and not events and not stats and not allow_clear_staging and not was_staging:
+                if chunk_idx == 0 and plan.state_only and not plan.was_staging:
                     cond_parts.append("(attribute_not_exists(staging) OR staging = :f)")
                     attr_vals[":f"] = {"BOOL": False}
                 if chunk_idx > 0:
@@ -1459,8 +1411,8 @@ class DynamoStore(_LiveStore):
                         "staging = :t AND staging_generation = :sg AND staging_manifest = :sm AND staging_completed_chunks = :prev_done"
                     )
                     attr_vals[":t"] = {"BOOL": True}
-                    attr_vals[":sg"] = {"N": str(int(staging_gen))}
-                    attr_vals[":sm"] = {"S": manifest}
+                    attr_vals[":sg"] = {"N": str(int(plan.generation))}
+                    attr_vals[":sm"] = {"S": plan.manifest}
                     attr_vals[":prev_done"] = {"N": str(int(chunk_idx))}
                 state_put["ConditionExpression"] = " AND ".join(cond_parts)
                 state_put["ExpressionAttributeNames"] = attr_names
@@ -1695,61 +1647,26 @@ class DynamoStore(_LiveStore):
         now_int = int(0 if now is None else now)
         ev_items = events if events is not None else self.events(match)
         st_items = stats if stats is not None else self.stats(match)
-        # Skip removed=True tombstones so they are NEVER resurrected! Track full stored item bytes for DynamoDB's 4 MB tx cap (Astra P2-03).
-        child_entries = [
-            (
-                {
-                    "Update": {
-                        "TableName": self.names[EVENTS],
-                        "Key": {"match": {"S": match}, "seq": {"N": str(e["seq"])}},
-                        "UpdateExpression": "SET expires_at = :e",
-                        "ConditionExpression": "attribute_exists(#m) AND (attribute_not_exists(removed) OR removed = :f)",
-                        "ExpressionAttributeNames": {"#m": "match"},
-                        "ExpressionAttributeValues": {":e": exp_val, ":f": {"BOOL": False}},
-                    }
-                },
-                max(512, _item_bytes(e)),
-            )
-            for e in ev_items
-            if not e.get("removed")
-        ]
-        child_entries += [
-            (
-                {
-                    "Update": {
-                        "TableName": self.names[STATS],
-                        "Key": {"match": {"S": match}, "team_id": {"S": s["team_id"]}},
-                        "UpdateExpression": "SET expires_at = :e",
-                        "ConditionExpression": "attribute_exists(#m) AND (attribute_not_exists(removed) OR removed = :f)",
-                        "ExpressionAttributeNames": {"#m": "match"},
-                        "ExpressionAttributeValues": {":e": exp_val, ":f": {"BOOL": False}},
-                    }
-                },
-                max(512, _item_bytes(s)),
-            )
-            for s in st_items
-            if not s.get("removed")
-        ]
-        # 1. Update children FIRST, packed by BOTH item count AND aggregate stored item bytes, fenced on INGESTOR + StateTable.
+        # Expire only present, non-removed children. Keep event sequence numeric and team IDs textual.
+        child_entries = []
+        for table, rows, field, kind in ((EVENTS, ev_items, "seq", "N"), (STATS, st_items, "team_id", "S")):
+            for row in rows:
+                if row.get("removed"):
+                    continue
+                value = str(row[field]) if kind == "N" else row[field]
+                update = {
+                    "TableName": self.names[table],
+                    "Key": {"match": {"S": match}, field: {kind: value}},
+                    "UpdateExpression": "SET expires_at = :e",
+                    "ConditionExpression": "attribute_exists(#m) AND (attribute_not_exists(removed) OR removed = :f)",
+                    "ExpressionAttributeNames": {"#m": "match"},
+                    "ExpressionAttributeValues": {":e": exp_val, ":f": {"BOOL": False}},
+                }
+                child_entries.append(({"Update": update}, max(512, _item_bytes(row))))
+        # 1. Update children FIRST, fenced on INGESTOR + StateTable.
         if owner is not None:
-            batch_cap = MAX_TX_ITEMS - 2
-            fence_bytes = 4096
-            batches = []
-            cur_batch, cur_bytes = [], fence_bytes
-            for op, sz in child_entries:
-                if cur_batch and (len(cur_batch) >= batch_cap or cur_bytes + sz > MAX_TX_BYTES):
-                    batches.append(cur_batch)
-                    cur_batch, cur_bytes = [], fence_bytes
-                cur_batch.append(op)
-                cur_bytes += sz
-            if cur_batch:
-                batches.append(cur_batch)
-            for batch in batches:
-                chunk_now = now_int
-                if before_chunk is not None:
-                    fresh_ts = before_chunk()
-                    if fresh_ts is not None:
-                        chunk_now = int(fresh_ts)
+            for batch in _child_batches(child_entries, fenced=True):
+                chunk_now = int(_chunk_time(now_int, before_chunk))
                 fences = [self._ingestor_check(owner, chunk_now), self._state_fence_check(match, owner, state_revision)]
                 try:
                     self._transact_write_with_retry(fences + batch)
@@ -1785,29 +1702,11 @@ class DynamoStore(_LiveStore):
                     raise
         # 2. Update StateTable LAST (marking children_expires_at = expires_at), fenced on INGESTOR + match owner/revision.
         if owner is not None:
-            chunk_now = now_int
-            if before_chunk is not None:
-                fresh_ts = before_chunk()
-                if fresh_ts is not None:
-                    chunk_now = int(fresh_ts)
-            cond_parts = ["attribute_exists(#m)", "(attribute_not_exists(lease_owner) OR lease_owner = :o)"]
-            vals = {":e": exp_val, ":o": {"S": owner}}
-            if state_revision is not None:
-                cond_parts.append("revision = :rev")
-                vals[":rev"] = {"N": str(int(state_revision))}
-            tx = [
-                self._ingestor_check(owner, chunk_now),
-                {
-                    "Update": {
-                        "TableName": self.names[STATE],
-                        "Key": {"match": {"S": match}},
-                        "UpdateExpression": "SET expires_at = :e, children_expires_at = :e",
-                        "ConditionExpression": " AND ".join(cond_parts),
-                        "ExpressionAttributeNames": {"#m": "match"},
-                        "ExpressionAttributeValues": vals,
-                    }
-                },
-            ]
+            chunk_now = int(_chunk_time(now_int, before_chunk))
+            update = self._state_fence_check(match, owner, state_revision)["ConditionCheck"]
+            update["UpdateExpression"] = "SET expires_at = :e, children_expires_at = :e"
+            update["ExpressionAttributeValues"][":e"] = exp_val
+            tx = [self._ingestor_check(owner, chunk_now), {"Update": update}]
             try:
                 self._transact_write_with_retry(tx)
             except ClientError as error:

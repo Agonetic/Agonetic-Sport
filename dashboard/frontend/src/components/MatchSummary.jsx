@@ -12,6 +12,7 @@ import { probabilityLines } from "../services/forecasts.js";
 import {
   goalChanges,
   reviewShots,
+  withGoalDetails,
   shotWindow,
 } from "../services/match-summary.js";
 import { matchTimeline } from "../services/match-gaps.js";
@@ -52,27 +53,39 @@ export function useSummaryReview(match, enabled) {
     enabled && Boolean(match.summaryVersion),
   );
   const loadingShots = resource.loading && !!match.summaryVersion;
-  const attempts = useMemo(
-    () => (resource.data ? normalizeShots(resource.data) : []),
-    [resource.data],
-  );
-  // Without a single shot the match is told by its events.
-  const bare =
-    enabled && !loadingShots && !attempts.length && !match.shots?.length;
-  const events = useMatchSection(match, "events", bare);
-  const players = useMatchPlayerStats(match, bare);
-  const reading = bare && (events.loading || players.loading);
-  return useMemo(() => {
+  const review = useMemo(() => {
     if (!enabled) return null;
-    const review = reviewShots(
-      attempts.length ? { ...match, shots: attempts } : match,
-      t,
-      td,
-    );
-    if (!bare) return { ...review, loadingShots };
+    const shots = resource.data ? normalizeShots(resource.data) : [];
+    return reviewShots(shots.length ? { ...match, shots } : match, t, td);
+  }, [enabled, resource.data, match, t, td]);
+  // A shoot-out or a list of misses alone cannot explain a scored goal.
+  const bare = !review?.rows.length;
+  const missingScore =
+    enabled &&
+    !!(match.home.score || match.away.score) &&
+    !review.goals.at(-1)?.score;
+  const needsEvents =
+    enabled &&
+    !loadingShots &&
+    (bare ||
+      missingScore ||
+      review.goals.some(
+        (g) => !g.period || (!g.ownGoal && !review.sources.get(g.id).situation),
+      ));
+  const events = useMatchSection(match, "events", needsEvents);
+  const players = useMatchPlayerStats(match, needsEvents);
+  const reading = events.loading || players.loading;
+  return useMemo(() => {
+    if (!review) return null;
+    if (!needsEvents || (!bare && reading)) return { ...review, loadingShots };
     const timeline = reading
       ? null
       : matchTimeline(events.data?.events, match, playerRows(players.data));
+    if (!bare)
+      return {
+        ...withGoalDetails(review, timeline, missingScore, t, td),
+        loadingShots,
+      };
     const archived =
       timeline && !timeline.rows.length ? match.archive?.goals : null;
     return {
@@ -85,9 +98,10 @@ export function useSummaryReview(match, enabled) {
       halfTime: timeline?.halfTime ?? reviewedInterval(match),
     };
   }, [
-    enabled,
+    review,
     match,
-    attempts,
+    needsEvents,
+    missingScore,
     loadingShots,
     bare,
     reading,
@@ -113,7 +127,8 @@ function scorers(goals, side, td) {
       .minutes.push(
         [
           goal.archived && goal.minute == null ? null : minute(goal),
-          goal.penalty && goal.archived && td("chart.sit.penalty"),
+          goal.penalty &&
+            td(goal.archived ? "chart.sit.penalty" : "match.penAbbr"),
           goal.ownGoal && td("match.wcm.ownGoal"),
           goal.extra && td("match.extraTimeShort"),
         ]
@@ -310,7 +325,7 @@ export default function MatchSummary({
           />
         )}
       </div>
-      {review.bare && (
+      {(review.bare || review.timeline) && (
         <MatchSummaryTimeline
           match={match}
           timeline={review.timeline}

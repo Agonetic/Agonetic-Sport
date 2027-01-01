@@ -354,6 +354,17 @@ const LEAGUES = {
     ],
   },
 };
+test("saved league reads follow the current order of the comparison", async () => {
+  const s = loadClubScout(LEAGUES);
+  const publication = { season: "2025/2026", generation: "1", whole: true };
+  const leagues = ["l_one", "l_two"].map((id) => ({ id, name: id, country: "FRA" }));
+  const first = await s.referentialLoad(leagues, publication).promise;
+  const second = await s.referentialLoad([...leagues].reverse(), publication).promise;
+  assert.deepEqual(first.map((entry) => entry.league.id), ["l_one", "l_two"]);
+  assert.deepEqual(second.map((entry) => entry.league.id), ["l_two", "l_one"]);
+  assert.equal(first[0], second[1]);
+});
+
 const cohortOf = async (id) => {
   const s = loadClubScout(LEAGUES);
   const cohort = await s.leagueCohort({ id, name: id, country: "FRA" }, { season: "2025/2026", generation: "1", whole: true }).promise;

@@ -1,4 +1,4 @@
-// Follow needs twelve appearances (including the bench), the teams and the fixtures. It never uses match statistics.
+// Follow reads twelve appearances at a time (including the bench), the teams and the fixtures. It never uses match statistics.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { React } from "./support/render-component.mjs";
@@ -40,7 +40,7 @@ async function row(t, reply) {
   };
 }
 
-test("Follow selects summaries only on explicit support and keeps the first club and ordered grades after a transfer", async (t) => {
+test("Follow selects summaries only on explicit support and keeps the latest club and ordered grades after a transfer", async (t) => {
   const appearance = (matchId, day, teamId, minutes, grade) => ({
     matchId, playerId: id, date: `2026-12-${day}`, teamId, minutes, grade,
   });
@@ -60,7 +60,7 @@ test("Follow selects summaries only on explicit support and keeps the first club
   assert.deepEqual((await show(current, false)).calls, []);
   const { calls, notes } = await show(current);
   assert.deepEqual(calls, [summary, score, absences]);
-  assert.deepEqual(notes.team, team);
+  assert.deepEqual(notes.team, { id: "t_new" });
   assert.deepEqual(notes.grades.map((g) => [g.id, g.opponent, g.grade]), [
     ["m_a", "Away", 72], ["m_c", "", 69], ["m_b", "", null],
   ]);

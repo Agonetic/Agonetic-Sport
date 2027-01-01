@@ -135,7 +135,6 @@ async function club(seen) {
       "../hooks/FootballContext.jsx": { useFootballData: () => ({}) },
       "../services/club-scout.js": {
         clubFirstDossiers: nothing,
-        useClubStart: nothing,
         useClubDossier: (id) => (id ? ready : waits),
         useEuropePool: () => waits,
         isWomensClub: () => false,

@@ -10,21 +10,14 @@
 //  5. A calculation that fails, or a league that has no answer, leaves the others out.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import vm from "node:vm";
-import { fileURLToPath } from "node:url";
-import { compileSource } from "./support/compile.mjs";
+import { evaluateSource, root } from "./support/compile.mjs";
 import * as models from "../dashboard/frontend/src/services/analysis-models.js";
 import * as resources from "../dashboard/frontend/src/services/resources.js";
 import * as forecasts from "../dashboard/frontend/src/services/forecasts.js";
 import * as pools from "../dashboard/frontend/src/services/pool.js";
 import * as zones from "../dashboard/frontend/src/services/standings-zones.js";
 
-const file = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../dashboard/frontend/src/hooks/useDayAnalysis.js",
-);
+const file = root + "/dashboard/frontend/src/hooks/useDayAnalysis.js";
 const { inSlices } = pools;
 const turn = () => new Promise((next) => setTimeout(next));
 
@@ -141,16 +134,11 @@ function loaderOf(leagues, read = async (value) => value, groups, access = { ope
     };
     stubs["../services/forecasts.js"] = forecasts;
   }
-  const module = { exports: {} };
-  vm.runInThisContext(
-    `(function(require,module,exports){${compileSource(fs.readFileSync(file, "utf8"), file)}})`,
-    { filename: file },
-  )(
+  const { default: useDayAnalysis } = evaluateSource(
+    file,
     (name) => stubs[name] || assert.fail(`unexpected import ${name}`),
-    module,
-    module.exports,
   );
-  module.exports.default(groups ?? dayOf(leagues));
+  useDayAnalysis(groups ?? dayOf(leagues));
   return { loader, asked, cacheKey };
 }
 const leaguesOf = (...ids) =>
@@ -254,17 +242,21 @@ test("a day left while it calculates stops there", async (t) => {
   assert.ok(calls >= 6000 && calls < 100_000, `${calls} calls`);
 });
 
-test("between two slices, the page gets a turn", async (t) => {
-  let now = 0,
-    turns = 0;
+function timedSteps(t) {
+  let now = 0;
   t.mock.method(performance, "now", () => now);
-  const steps = (function* () {
+  return (function* () {
     for (let i = 0; i < 100; i++) {
       now += 5; // each step takes 5 ms
       yield;
     }
     return "done";
   })();
+}
+
+test("between two slices, the page gets a turn", async (t) => {
+  const steps = timedSteps(t);
+  let turns = 0;
   const ticker = setInterval(() => turns++, 0);
   t.after(() => clearInterval(ticker));
   assert.equal(await inSlices(steps), "done");
@@ -275,9 +267,8 @@ test("a hidden tab does not wait for its timers", async (t) => {
   t.after(() => delete globalThis.document);
   globalThis.document = { hidden: true };
   const timer = t.mock.method(globalThis, "setTimeout");
-  let now = 0,
-    turns = 0;
-  t.mock.method(performance, "now", () => now);
+  const steps = timedSteps(t);
+  let turns = 0;
   const channel = new MessageChannel();
   t.after(() => channel.port1.close());
   channel.port1.onmessage = () => {
@@ -285,13 +276,6 @@ test("a hidden tab does not wait for its timers", async (t) => {
     channel.port2.postMessage(null);
   };
   channel.port2.postMessage(null);
-  const steps = (function* () {
-    for (let i = 0; i < 100; i++) {
-      now += 5; // each step takes 5 ms
-      yield;
-    }
-    return "done";
-  })();
   assert.equal(await inSlices(steps), "done");
   assert.equal(timer.mock.callCount(), 0);
   assert.ok(turns >= 5, `${turns} turns of the page in 500 ms of calculation`);

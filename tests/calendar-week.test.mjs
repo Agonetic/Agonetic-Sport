@@ -160,14 +160,12 @@ test("the page the server draws holds the answer to the question the browser ask
   const { prepareDirectoryBootstrap } = await import("../dashboard/frontend/src/server/directory-bootstrap.js");
   const served = { ...manifest, storage: "aws-relational", publicationVersion: "7", capabilities: { compactReads: {} }, competitions: [] };
   const now = Date.parse("2026-11-25T12:00:00Z");
-  const asked = [];
-  const { fetcher } = api(250, () => "7");
+  const { calls, fetcher } = api(250, () => "7");
   const boot = await prepareDirectoryBootstrap(
     "matchs",
     async (path) => {
       if (path.startsWith("/api/dashboard/manifest")) return served;
       if (!path.startsWith("/api/fixtures?")) return null;
-      asked.push(path);
       return (await fetcher(path)).json();
     },
     now,
@@ -177,5 +175,5 @@ test("the page the server draws holds the answer to the question the browser ask
   const week = boot.resources[`calendar-week:7:${JSON.stringify(browser)}:0`];
   assert.equal(week.matches.length, 200);
   assert.equal(week.complete, false);
-  assert.equal(asked.length, 2);
+  assert.deepEqual(calls, [{ cursor: null, g: "7" }, { cursor: "7:100", g: "7" }]);
 });

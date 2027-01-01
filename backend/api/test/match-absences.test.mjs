@@ -217,16 +217,14 @@ test("one match does not rescan all disputed links for every squad member", { sk
       FROM generate_series(20020,30000,25) n;
     ANALYZE core.players; ANALYZE core.provider_ids; ANALYZE core.provider_squads;
     ANALYZE ops.provider_links; ANALYZE ops.reep_links;`);
-  // Check all current links in both directions against the independent dispute ledger.
+  // The squad lookup is private. Other pages keep the set-based version of the same rule.
+  const { rows } = await owner.query(`
+    SELECT role FROM (VALUES ('vega_read'),('vega_collect'),('vega_calc')) r(role)
+    WHERE has_table_privilege(role, 'core.absence_squad_links', 'SELECT')`);
+  assert.deepEqual(rows, []);
   const diff = await owner.query(`
-    WITH expected AS (
-      SELECT i.entity_type,i.entity_id,i.provider_key FROM core.provider_ids i
-      WHERE i.is_current AND i.provider='transfermarkt'
-        AND NOT EXISTS (SELECT FROM core.disputed_transfermarkt_entities d
-                        WHERE d.entity_type=i.entity_type AND d.entity_id=i.entity_id)
-    )
-    (TABLE expected EXCEPT ALL TABLE core.undisputed_transfermarkt_ids)
-    UNION ALL (TABLE core.undisputed_transfermarkt_ids EXCEPT ALL TABLE expected)`);
+    (TABLE core.undisputed_transfermarkt_ids EXCEPT ALL TABLE core.absence_squad_links)
+    UNION ALL (TABLE core.absence_squad_links EXCEPT ALL TABLE core.undisputed_transfermarkt_ids)`);
   assert.equal(diff.rowCount, 0);
   // Even an unknown squad member is counted. None of the new players has an injury report.
   for (const side of [expected.home, expected.away]) side.squad.players += 25;

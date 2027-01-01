@@ -4,8 +4,9 @@ SET LOCAL lock_timeout = '3s';
 -- 008 permits one current key per (type, owner, provider). For a current link
 -- a dispute therefore reaches it by owner or by this exact key. Probe each
 -- ledger directly instead of rebuilding the set of disputes for every player.
--- Readers without a current link still use core.disputed_transfermarkt_entities.
-CREATE OR REPLACE VIEW core.undisputed_transfermarkt_ids AS
+-- Keep the set-based plan for full player lists and replacement searches.
+-- The HTTP test compares these links with core.undisputed_transfermarkt_ids in both directions.
+CREATE OR REPLACE VIEW core.absence_squad_links AS
 SELECT i.entity_type, i.entity_id, i.provider_key
 FROM core.provider_ids i
 WHERE i.provider = 'transfermarkt' AND i.is_current
@@ -22,6 +23,8 @@ WHERE i.provider = 'transfermarkt' AND i.is_current
                   WHERE d.target_provider = 'transfermarkt' AND d.status = 'quarantined'
                     AND d.entity_type = i.entity_type AND d.target_key = i.provider_key);
 
+REVOKE ALL ON core.absence_squad_links FROM PUBLIC, vega_collect, vega_calc, vega_read;
+
 -- Keep each squad member's lookup correlated to its key, as for nations.
 -- The primary key of provider_ids makes both LIMITs lossless.
 CREATE OR REPLACE VIEW api.team_absence_players AS
@@ -30,7 +33,7 @@ clubs AS (
   SELECT i.entity_id AS team_key, i.provider_key AS club_key,
     (SELECT max(q.season_year) FROM core.provider_squads q
      WHERE q.provider = 'transfermarkt' AND q.club_key = i.provider_key AND q.absent_since IS NULL) AS season_year
-  FROM core.undisputed_transfermarkt_ids i
+  FROM core.absence_squad_links i
   WHERE i.entity_type = 'team'
 ),
 members AS (
@@ -39,7 +42,7 @@ members AS (
   JOIN core.provider_squads q ON q.provider = 'transfermarkt' AND q.club_key = c.club_key AND q.season_year = c.season_year
     AND q.absent_since IS NULL
   LEFT JOIN LATERAL (
-    SELECT i.entity_id AS player_key FROM core.undisputed_transfermarkt_ids i
+    SELECT i.entity_id AS player_key FROM core.absence_squad_links i
     WHERE i.entity_type = 'player' AND i.provider_key = q.player_key
     LIMIT 1
   ) m ON true
@@ -49,7 +52,7 @@ members AS (
   CROSS JOIN LATERAL (SELECT DISTINCT api.internal_id('player', api.public_id('player', np.player_key)) AS player_key
                       FROM api.nation_squad(t.id) np) n
   LEFT JOIN LATERAL (
-    SELECT i.provider_key FROM core.undisputed_transfermarkt_ids i
+    SELECT i.provider_key FROM core.absence_squad_links i
     WHERE i.entity_type = 'player' AND i.entity_id = n.player_key
     LIMIT 1
   ) k ON true
@@ -91,7 +94,7 @@ CROSS JOIN settings st
 CROSS JOIN LATERAL (VALUES ('home'::text, m.home_team_id), ('away'::text, m.away_team_id)) s(side, team_key)
 CROSS JOIN LATERAL (
   SELECT false AS is_national, q.player_key AS provider_key, l.player_key
-  FROM core.undisputed_transfermarkt_ids i
+  FROM core.absence_squad_links i
   CROSS JOIN LATERAL (
     SELECT max(y.season_year) AS season_year FROM core.provider_squads y
     WHERE y.provider = 'transfermarkt' AND y.club_key = i.provider_key AND y.season_year IN (m.season_id, m.season_id - 1)
@@ -100,7 +103,7 @@ CROSS JOIN LATERAL (
   JOIN core.provider_squads q ON q.provider = 'transfermarkt' AND q.club_key = i.provider_key AND q.season_year = c.season_year
     AND (q.absent_since IS NULL OR q.absent_since > m.day)
   LEFT JOIN LATERAL (
-    SELECT j.entity_id AS player_key FROM core.undisputed_transfermarkt_ids j
+    SELECT j.entity_id AS player_key FROM core.absence_squad_links j
     WHERE j.entity_type = 'player' AND j.provider_key = q.player_key
     LIMIT 1
   ) l ON true
@@ -125,7 +128,7 @@ CROSS JOIN LATERAL (
   CROSS JOIN LATERAL (SELECT DISTINCT api.internal_id('player', api.public_id('player', np.player_key)) AS player_key
                       FROM api.nation_squad(t.id) np) n
   LEFT JOIN LATERAL (
-    SELECT j.provider_key FROM core.undisputed_transfermarkt_ids j
+    SELECT j.provider_key FROM core.absence_squad_links j
     WHERE j.entity_type = 'player' AND j.entity_id = n.player_key
     LIMIT 1
   ) k ON true

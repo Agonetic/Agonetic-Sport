@@ -371,8 +371,7 @@ export default {
   "fantasyClub.ruleset.fpl_standard.title":
     "Puntuación estándar (FPL / Pulselive)",
   "fantasyClub.ruleset.fpl_standard.primaryKpi": "Proyección XI / jornada",
-  "fantasyClub.ruleset.mpg_notes.title":
-    "Puntuación MPG (Notas y goles reales)",
+  "fantasyClub.ruleset.mpg_notes.title": "MPG · Estimaciones de Agonetic",
   "fantasyClub.ruleset.mpg_notes.primaryKpi": "Nota media del XI",
   "fantasyClub.ruleset.laliga_stats.title":
     "Puntuación LaLiga Fantasy / Biwenger",
@@ -396,10 +395,10 @@ export default {
   "fantasyClub.criteria.saves3": "3 paradas (+1)",
   "fantasyClub.criteria.gradeBonus": "Bonus nota ≥ 6,7 (+0,4 a +2,2)",
   "fantasyClub.criteria.captain2x": "Capitán ×2",
-  "fantasyClub.criteria.mpgGrade": "Nota /10 (umbral 5.0 · gol MPG ≥ 6.5)",
-  "fantasyClub.criteria.mpgRealGoal": "Gol real = +1 gol MPG",
-  "fantasyClub.criteria.mpgAssist": "Asistencia (bonus nota)",
-  "fantasyClub.criteria.mpgMinutes": "Titularidad (evita Rotaldo 2.5)",
+  "fantasyClub.criteria.mpgGrade": "Nota sobre 10 (5,5 si falta)",
+  "fantasyClub.criteria.mpgRealGoal": "+ 0,45 × (xG − goles) por partido",
+  "fantasyClub.criteria.mpgAssist": "+ 0,20 × (xA − asistencias) por partido",
+  "fantasyClub.criteria.mpgMinutes": "Solo se ajusta la nota esperada (3–9,5)",
   "fantasyClub.criteria.shotsOnTarget": "Tiro a puerta (+0,5)",
   "fantasyClub.criteria.chances": "Ocasión creada (+0,45)",
   "fantasyClub.criteria.recoveries": "Recuperaciones y duelos",
@@ -425,7 +424,7 @@ export default {
   "fantasyClub.criteria.carFSFC": "FS (+0,5) / FC (-0,3)",
   "fantasyClub.rank.title": "Clasificación y miniligas",
   "fantasyClub.rank.privateNotice":
-    "{league} mantiene sus clasificaciones tras inicio de sesión privado: Agonetic evalúa tu plantilla directamente con las reglas oficiales.",
+    "Para ver la clasificación de {league} hay que iniciar sesión. Agonetic estima la puntuación de tu equipo.",
   "fantasyClub.rank.lastRound": "Última jornada: {pts} pts",
   "fantasyClub.rank.refreshHint":
     "Actualiza tu equipo para cargar tu ranking global y tus miniligas.",

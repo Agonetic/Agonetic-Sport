@@ -13,6 +13,7 @@ import LegalShell from "../components/LegalShell.jsx";
 import { LANGUAGE_META } from "../i18n/config.js";
 import { loadServerDetails } from "../i18n/details-server.js";
 import { dossierCopy, fill } from "../i18n/dossier-server.js";
+import { firstOfMonth, joinedDe } from "../i18n/french-usage.js";
 import { dossierNow } from "../server/dossier.js";
 import { shareImageUrl } from "../server/share-image-address.js";
 import { ASSISTANT_PATH, dossierPath } from "../services/assistant-path.js";
@@ -31,8 +32,11 @@ function writerOf(lang) {
       maximumFractionDigits: digits,
     }).format(value);
   const day = (iso, options) =>
-    new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" }).format(
-      new Date(`${String(iso).slice(0, 10)}T12:00:00Z`),
+    firstOfMonth(
+      new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" }).format(
+        new Date(`${String(iso).slice(0, 10)}T12:00:00Z`),
+      ),
+      locale,
     );
   return {
     locale,
@@ -70,8 +74,11 @@ export function dossierMetadata({ id, lang, content }) {
   };
 }
 
-/** A line never breaks before « % » or a colon: the texts come with plain spaces. */
-const bound = (text) => text.replace(/ (?=[%:;?!»])|(?<=«) /g, "\u00a0");
+/** A line never breaks before « % » or a colon: the texts come with plain spaces, and with straight apostrophes. */
+const bound = (text) =>
+  text
+    .replace(/ (?=[%:;?!»])|(?<=«) /g, "\u00a0")
+    .replace(/(?<=\p{L})'(?=[\p{L}\d])/gu, "’");
 
 function Section({ label, words, children }) {
   return (
@@ -101,15 +108,23 @@ function Forecast({ match, chances, copy, w }) {
     ["draw", copy.draw],
     ["away", fill(copy.win, { club: clubLabel(match.away.name) })],
   ];
+  const share = (key) => ({ flexGrow: chances[key] });
   return (
-    <ul className={s.chances}>
-      {parts.map(([key, label]) => (
-        <li key={key} data-side={key} style={{ flexGrow: chances[key] }}>
-          <b>{w.percent(chances[key])}</b>
-          <span>{label}</span>
-        </li>
-      ))}
-    </ul>
+    <>
+      <p className={s.split} aria-hidden="true">
+        {parts.map(([key]) => (
+          <i key={key} data-side={key} style={share(key)} />
+        ))}
+      </p>
+      <ul className={s.chances}>
+        {parts.map(([key, label]) => (
+          <li key={key} style={share(key)}>
+            <b>{w.percent(chances[key])}</b>
+            <span>{label}</span>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 
@@ -310,7 +325,14 @@ function ShotMap({ club, side, shots, copy, w }) {
 
 function Shots({ match, sides, copy, w }) {
   const shown = SIDES.filter((side) => sides[side].shots);
-  const [first] = shown;
+  const counts = shown.map((side) => sides[side].shots.matches.length);
+  // One count when it is the same for both clubs, each its own otherwise.
+  const count =
+    new Set(counts).size === 1
+      ? counts[0]
+      : shown
+          .map((side, i) => `${clubLabel(match[side].name)} ${counts[i]}`)
+          .join(", ");
   return (
     <>
       <div className={s.pair}>
@@ -329,7 +351,7 @@ function Shots({ match, sides, copy, w }) {
         <li data-key="goal">{copy.goal}</li>
         <li data-key="shot">{copy.shot}</li>
         <li>{copy.size}</li>
-        <li>{fill(copy.last, { count: sides[first].shots.matches.length })}</li>
+        <li>{fill(copy.last, { count })}</li>
       </ul>
     </>
   );
@@ -409,18 +431,12 @@ function Absent({ rows, copy, w }) {
 }
 
 function Meetings({ match, meetings, copy, w }) {
+  const winsOf = (side) =>
+    joinedDe(fill(copy.wins, { club: clubLabel(match[side].name) }), w.locale);
   const tally = [
-    [
-      "home",
-      meetings.home,
-      fill(copy.wins, { club: clubLabel(match.home.name) }),
-    ],
+    ["home", meetings.home, winsOf("home")],
     ["draw", meetings.draws, copy.draws],
-    [
-      "away",
-      meetings.away,
-      fill(copy.wins, { club: clubLabel(match.away.name) }),
-    ],
+    ["away", meetings.away, winsOf("away")],
   ];
   return (
     <>

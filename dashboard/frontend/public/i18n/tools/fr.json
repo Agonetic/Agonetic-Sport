@@ -527,5 +527,6 @@
   "agon.quiet": "Rien de nouveau",
   "agon.paused": "En pause, sans offre Plus ou Pro",
   "agon.delete": "Supprimer",
-  "agon.failed": "Le serveur n’a pas répondu."
+  "agon.failed": "Le serveur n’a pas répondu.",
+  "scout.passesUnknown": "Les cartes de passes sont réservées aux abonnés Pro. On ignore si les passes de ce joueur ont été enregistrées."
 }

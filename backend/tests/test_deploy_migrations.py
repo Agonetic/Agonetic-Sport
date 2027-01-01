@@ -348,12 +348,15 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "359_match_period_scores.sql", "360_cup_current_match_key.sql",
          "361_preview_coverage_and_groups.sql",
          "362_market_price_receipt.sql",
+         # What a side's penalties were worth on target, beside its scoring (views only).
+         "363_penalty_xgot.sql",
          "364_untimed_chances.sql",
          "365_rankings_evidence.sql",
          "366_match_forecast_season.sql",
          "367_complete_coverage_gaps.sql",
          "368_player_profile_coverage.sql",
-         "369_match_grade_precision.sql"]
+         "369_match_grade_precision.sql",
+         "370_squad_and_match_evidence.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -568,7 +571,9 @@ class DeploymentMigrationsTest(unittest.TestCase):
 
         x = cls.db.execute
         with cls.db.transaction():
-            assert Store(cls.db).season("2026/2027") == 2026
+            season = Store(cls.db).season("2026/2027")
+            if season != 2026:
+                raise AssertionError(f"Expected season 2026, got {season}")
             # Three daily scopes of the curated adapter, run before the deployment (55g).
             x("""INSERT INTO ops.source_runs(source, scope, last_attempt_at, last_success_at, status) VALUES
                  ('vega', 'national_teams', now(), now(), 'ok'), ('vega', 'team_identity', now(), now(), 'ok'),

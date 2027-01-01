@@ -527,5 +527,6 @@
   "agon.quiet": "Nada de novo",
   "agon.paused": "Em pausa, sem plano Plus ou Pro",
   "agon.delete": "Excluir",
-  "agon.failed": "O servidor não respondeu."
+  "agon.failed": "O servidor não respondeu.",
+  "scout.passesUnknown": "Os mapas de passes requerem o plano Pro. Não sabemos se foram registados passes deste jogador."
 }

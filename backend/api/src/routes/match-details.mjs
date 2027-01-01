@@ -94,7 +94,7 @@ const STATS_BODY_SQL = `SELECT
 
 const PLAYERS_BODY_SQL = `SELECT
   coalesce((SELECT json_agg(row_to_json(r)) FROM (
-    SELECT r.*, CASE WHEN g.minutes>=20 OR abs(g.match_index)>=1 THEN g.grade END AS grade
+    SELECT r.*, CASE WHEN g.grade_visible THEN g.grade END AS grade
     FROM api.match_player_stat_rows r LEFT JOIN api.match_grades g
       ON g.edition_season=r.season_id AND g.match_key=r.match_id AND g.player_id=r.player_public_id
     WHERE r.season_id=$1 AND r.match_id=$2
@@ -104,7 +104,7 @@ const PLAYERS_BODY_SQL = `SELECT
 
 const PLAYERS_DISPLAY_FINISHED_SQL = `SELECT
   coalesce((SELECT json_agg(row_to_json(r)) FROM (
-    SELECT r.*, CASE WHEN g.minutes>=20 OR abs(g.match_index)>=1 THEN g.grade END AS grade
+    SELECT r.*, CASE WHEN g.grade_visible THEN g.grade END AS grade
     FROM api.match_player_stat_rows r LEFT JOIN api.match_grades g
       ON g.edition_season=r.season_id AND g.match_key=r.match_id AND g.player_id=r.player_public_id
     WHERE r.season_id=$1 AND r.match_id=$2
@@ -216,7 +216,7 @@ async function body(read, f, suffix, params) {
     case "/players/halves": {
       // The whole match's rows carry each player's Agonetic grade (the halves have none), shown by
       // every reader's one rule: from 20 minutes, or below them when |z| >= 1 (performance.mjs
-      // SHOWN, rankings.mjs GRADE_MINUTES, api.player_appearances; FAILURE_MODES §38).
+      // SHOWN, api.match_grades.grade_visible, api.player_appearances; FAILURE_MODES §38).
       if (suffix === "/players/display" && f.status === "finished") {
         const [{ rows, lineup, appearances, carries }] = await read(PLAYERS_DISPLAY_FINISHED_SQL, [...at, f.advanced_players === "ok"]);
         return F.playersBody(

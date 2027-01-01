@@ -527,5 +527,6 @@
   "agon.quiet": "Niente di nuovo",
   "agon.paused": "In pausa, senza piano Plus o Pro",
   "agon.delete": "Elimina",
-  "agon.failed": "Il server non ha risposto."
+  "agon.failed": "Il server non ha risposto.",
+  "scout.passesUnknown": "Le mappe dei passaggi richiedono Pro. Non sappiamo se i passaggi di questo giocatore siano stati registrati."
 }

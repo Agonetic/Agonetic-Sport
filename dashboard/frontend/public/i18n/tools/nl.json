@@ -527,5 +527,6 @@
   "agon.quiet": "Niets nieuws",
   "agon.paused": "Gepauzeerd, zonder Plus of Pro",
   "agon.delete": "Verwijderen",
-  "agon.failed": "De server heeft niet geantwoord."
+  "agon.failed": "De server heeft niet geantwoord.",
+  "scout.passesUnknown": "Voor passkaarten is Pro nodig. We weten niet of de passes van deze speler zijn vastgelegd."
 }

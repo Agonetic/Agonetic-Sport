@@ -23,6 +23,8 @@ import {
 import { playerPlayingTime } from "../services/player-playing-time.js";
 import { loadPlayerHalfMinutes } from "../services/player-half-minutes.js";
 import {
+  historyRead,
+  historyReadiness,
   loadPlayerHistory,
   playerHistoryKey,
 } from "../services/scouting-history.js";
@@ -90,10 +92,11 @@ function selection(history, td, t, lang, locale) {
   );
   if (!rows.length) return null;
   const caps = rows.reduce((sum, row) => sum + row.profile.matches, 0);
-  const goals = rows.reduce(
-    (sum, row) => sum + (row.profile.stats?.goals?.sum || 0),
-    0,
-  );
+  const goals = rows.every(
+    ({ profile }) => profile.stats.goals?.count === profile.matches,
+  )
+    ? rows.reduce((sum, { profile }) => sum + profile.stats.goals.sum, 0)
+    : null;
   const { team, season, teamId } = rows[0],
     first = rows.map((row) => row.season).sort()[0];
   return {
@@ -106,7 +109,15 @@ function selection(history, td, t, lang, locale) {
     value: td("player.bio.caps", {
       count: formatLocalizedNumber(caps, 0, locale),
     }),
-    note: `${t(pluralKey("common.goal", goals), { count: formatLocalizedNumber(goals, 0, locale) })} · ${td("nation.elo.sinceYear", { year: first }).toLocaleLowerCase(lang)}`,
+    note: [
+      goals !== null &&
+        t(pluralKey("common.goal", goals), {
+          count: formatLocalizedNumber(goals, 0, locale),
+        }),
+      td("nation.elo.sinceYear", { year: first }).toLocaleLowerCase(lang),
+    ]
+      .filter(Boolean)
+      .join(" · "),
     title: localizeCountry(nationalTeamName(team, season), lang),
   };
 }
@@ -127,7 +138,7 @@ function Facts({ items, label }) {
       {items.map((item) => (
         <div key={item.termLabel || item.label}>
           <dt>
-            <Term label={item.termLabel || item.label}>
+            <Term label={item.termLabel || item.label} hint={item.hint}>
               {item.displayLabel || item.label}
             </Term>
           </dt>
@@ -168,24 +179,11 @@ export function usePlayerScoutData({
     td,
   );
   const timeTeam = playingTime?.team;
-  const playerMeta = f.data?.meta;
   const generation = compactGeneration(f.manifest);
-  const complete =
-    playerMeta?.complete === true &&
-    playerMeta.actor?.kind === "player" &&
-    playerMeta.actor.id === id &&
-    playerMeta.currentSeason === season &&
-    playerMeta.generation === generation;
   // Wait for the current season's actor read to settle before fetching multi-season history so
   // currentPlayerSeason() hits (no duplicate current-season fetch) and history never contends with
   // the primary player profile requests on the browser API queue.
-  const historyReady = Boolean(
-    id &&
-    f.manifest &&
-    (complete ||
-      !supportsCompactRead(f.manifest, "player") ||
-      (!f.loading && Boolean(f.data || f.error))),
-  );
+  const { complete, ready: historyReady } = historyReadiness(f, id, season);
   // The season the page has just read is not read again (GH129): the history takes it, as PlayerSeasonStats does.
   const history = useResource(
     `${playerHistoryKey(f.manifest, id)}:selection`,
@@ -196,7 +194,7 @@ export function usePlayerScoutData({
         cachedSeason: (value) => currentPlayerSeason(f, id, value),
       }),
     historyReady,
-    { publication: generation, subject: ["player-history", id, "selection"] },
+    historyRead(f.manifest, id, "selection"),
   );
   const nation = useMemo(
     () => selection(history.value, td, t, lang, locale),
@@ -308,15 +306,14 @@ export function usePlayerScoutData({
   const facts = [
     ...published
       .filter((item) => item.label !== "Nom complet")
-      .map((item) =>
-        localizeBioFact(
-          item.label === "Fin de contrat" ? { ...item, note: undefined } : item,
-          td,
-          t,
-          lang,
-          locale,
-        ),
-      ),
+      .map((item) => {
+        const fact = localizeBioFact(item, td, t, lang, locale);
+        if (item.label === "Fin de contrat") {
+          if (item.observed) fact.hint = fact.displayNote;
+          fact.note = fact.displayNote = undefined;
+        }
+        return fact;
+      }),
     timeFact,
   ];
   // The page's HTML knows that he played for a nation, not yet which: his pill and his figure keep their place until the
@@ -383,13 +380,10 @@ export default function PlayerScoutRail({
   actions,
 }) {
   const f = useFootball();
-  const { t, td, lang } = useI18n();
+  const { t, td } = useI18n();
   // On a phone the head opens on the identity and the actions; the facts fold.
   const more = usePhoneFold();
   const { facts = [], nation, nationAwaited, role, league } = data || {};
-  const nationLabel = nation
-    ? localizeCountry(nationalTeamName(nation.team, nation.season), lang)
-    : null;
   return (
     <header
       className={`card player-head ${s.head}`}
@@ -435,22 +429,16 @@ export default function PlayerScoutRail({
                   <span className="skeleton-line" style={{ width: 68 }} />
                 </span>
               )}
-              {nation &&
-                (nation.teamId ? (
-                  <Link
-                    prefetch={false}
-                    className={`${s.chip} ${s.chipLink}`}
-                    href={f.href("/nations/", { id: nation.teamId })}
-                  >
-                    <NationalFlag name={nation.team} season={nation.season} />
-                    {nationLabel}
-                  </Link>
-                ) : (
-                  <span className={s.chip}>
-                    <NationalFlag name={nation.team} season={nation.season} />
-                    {nationLabel}
-                  </span>
-                ))}
+              {nation && (
+                <Link
+                  prefetch={false}
+                  className={`${s.chip} ${s.chipLink}`}
+                  href={f.href("/nations/", { id: nation.teamId })}
+                >
+                  <NationalFlag name={nation.team} season={nation.season} />
+                  {nation.title}
+                </Link>
+              )}
               {team && (
                 <Link
                   prefetch={false}

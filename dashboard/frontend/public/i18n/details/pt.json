@@ -3156,5 +3156,6 @@
   "match.goalTimesMissing": "Os minutos dos gols não estão disponíveis.",
   "analysis.player.unclassifiedShots": "Algumas finalizações incluídas não têm situação de jogo informada. Entre elas pode haver pênaltis.",
   "player.peers.A": "atacantes",
-  "player.proj.roleGap": "Índice de função do jogador selecionado menos o do jogador nesta linha. Os dois índices são arredondados antes da subtração."
+  "player.proj.roleGap": "Índice de função do jogador selecionado menos o do jogador nesta linha. Os dois índices são arredondados antes da subtração.",
+  "cup.seriesAria": "Placares da série melhor de três na ordem das equipes exibidas"
 }

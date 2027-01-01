@@ -658,14 +658,15 @@ class OwnGoalFlagSupportTest(unittest.TestCase):
         cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
         x("INSERT INTO core.teams(id,name) VALUES (11,'Club'),(12,'Adversaire')")
-        # (match, score, events, shots): the club at home against the same opponent.
-        games = [(1, (1, 0), "ok", "pending"), (2, (1, 0), "ok", "pending"), (3, (1, 0), "ok", "pending"), (4, (0, 0), "ok", "pending"),
+        # (match, score, events, shots): the club at home against the same opponent. 1 to 4: a shot list read but
+        # empty, which counts no attempt and names no penalty.
+        games = [(1, (1, 0), "ok", "ok"), (2, (1, 0), "ok", "ok"), (3, (1, 0), "ok", "ok"), (4, (0, 0), "ok", "ok"),
                  (5, (1, 0), "ok", "ok"), (6, (1, 0), "ok", "ok")]
         for mid, (hs, as_), events, shots in games:
             x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
                  VALUES(%s,1,2025,'pitchapi','finished',11,12,%s,%s,%s)""", (mid, hs, as_, date(2025, 8, 1) + timedelta(days=mid)))
             x("INSERT INTO core.match_coverage(season_id,match_id,events,shots) VALUES(2025,%s,%s,%s)", (mid, events, shots))
-            club_shots, their_shots = (3, 2) if shots == "ok" else (5, 4)
+            club_shots, their_shots = (3, 2) if mid in (5, 6) else (5, 4)
             for team, xg, total, xgot in ((11, 1.2, club_shots, 1.0), (12, 0.6, their_shots, 0.5)):
                 x("""INSERT INTO core.team_match_stats(season_id,match_id,team_id,period,xg,npxg,total_shots,xgot)
                      VALUES(2025,%s,%s,'all',%s,%s,%s,%s)""", (mid, team, xg, xg, total, xgot))
@@ -713,7 +714,7 @@ class OwnGoalFlagSupportTest(unittest.TestCase):
 @unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")
 class PlacementSupportTest(unittest.TestCase):
     """FAILURE_MODES §14.3 (stage 5, Astra F2): placement (own xGOT − own xG) stands on the club's
-    own two inputs, not on the opponent's xG: in the aggregate, api.team_season and the cohort."""
+    own inputs, not on the opponent's xG: in the aggregate, api.team_season and the cohort."""
 
     # (match, own xG, own xGOT, opponent xG): placement 0.5 and 0.2; the last two lack an own input.
     CASES = [(1, 1.0, 1.5, None), (2, 0.8, 1.0, 0.6), (3, None, 0.9, 0.5), (4, 0.7, None, 0.4)]
@@ -726,6 +727,7 @@ class PlacementSupportTest(unittest.TestCase):
         for mid, xg, xgot, opponent in cls.CASES:
             x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
                  VALUES(%s,1,2025,'pitchapi','finished',1,2,1,0,%s)""", (mid, date(2025, 9, 1) + timedelta(days=mid)))
+            x("INSERT INTO core.match_coverage(season_id,match_id,events,shots) VALUES(2025,%s,'ok','ok')", (mid,))
             x("INSERT INTO core.team_match_stats(season_id,match_id,team_id,period,xg,xgot) VALUES(2025,%s,1,'all',%s,%s)", (mid, xg, xgot))
             x("INSERT INTO core.team_match_stats(season_id,match_id,team_id,period,xg,xgot) VALUES(2025,%s,2,'all',%s,NULL)", (mid, opponent))
         refresh_competition_season(cls.db, 1)
@@ -791,14 +793,14 @@ class MatchScoringTest(unittest.TestCase):
             (mid, team, cls.seq, period, 10 * cls.seq, sh, sa, own))
 
     @classmethod
-    def shot(cls, mid, team, outcome="miss", situation="regular_play", own=None, period="first_half"):
+    def shot(cls, mid, team, outcome="miss", situation="regular_play", own=None, period="first_half", xgot=None):
         """A shot of `team` (an own goal carries the scorer's team, as the source gives it)."""
         no = len(cls.shots)
         cls.shots.append((team, own, period))
         cls.db.execute(
-            """INSERT INTO core.shots(season_id,match_id,team_id,shot_no,period,minute,outcome,situation,is_own_goal)
-               VALUES(2025,%s,%s,%s,%s,%s,%s,%s,%s)""",
-            (mid, team, no, period, 5 + no, outcome, situation, own))
+            """INSERT INTO core.shots(season_id,match_id,team_id,shot_no,period,minute,outcome,situation,is_own_goal,xgot,is_on_target)
+               VALUES(2025,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (mid, team, no, period, 5 + no, outcome, situation, own, xgot, outcome in ("goal", "saved")))
 
     @classmethod
     def stats(cls, mid):
@@ -831,8 +833,8 @@ class MatchScoringTest(unittest.TestCase):
         # H's goal was an in-match penalty.
         m = cls.match("shootout", (1, 1)); cls.goal(m, H, score=(1, 0)); cls.goal(m, A, score=(1, 1), period="second_half")
         cls.goal(m, H, score=(2, 1), period="penalties"); cls.goal(m, A, score=(2, 2), period="penalties")
-        cls.shot(m, H, "goal", "penalty"); cls.shot(m, A, "goal", period="second_half"); cls.shot(m, A)
-        cls.shot(m, H, "goal", "penalty", period="penalties"); cls.shot(m, A, "goal", "penalty", period="penalties"); cls.stats(m)
+        cls.shot(m, H, "goal", "penalty", xgot=0.75); cls.shot(m, A, "goal", period="second_half", xgot=0.5); cls.shot(m, A)
+        cls.shot(m, H, "goal", "penalty", period="penalties", xgot=0.875); cls.shot(m, A, "goal", "penalty", period="penalties", xgot=0.875); cls.stats(m)
         # i: H's statistics count one shot more than the list.
         m = cls.match("wrong_shot_count", (1, 0), totals={H: 3}); cls.goal(m, H, score=(1, 0)); cls.shot(m, H, "goal"); cls.shot(m, A); cls.stats(m)
         # j: one of H's attempts without its situation; A's all classified (one penalty missed).
@@ -848,38 +850,76 @@ class MatchScoringTest(unittest.TestCase):
         for name, scores in (("score_before", [(0, 0), (1, 0), (2, 0)]), ("score_after", [(1, 0), (2, 0), (2, 1)])):
             m = cls.match(name, (2, 1)); cls.goal(m, H, own=True, score=scores[0]); cls.goal(m, H, score=scores[1]); cls.goal(m, A, score=scores[2])
             cls.shot(m, A, "goal", own=True); cls.shot(m, H, "goal"); cls.shot(m, A, "goal"); cls.shot(m, H, situation="penalty"); cls.stats(m)
+        # o: as i, a shot short of the statistics, with two penalties of H (one saved) and one of A without its xGOT.
+        m = cls.match("penalties_worth", (1, 0), totals={H: 9}); cls.goal(m, H, score=(1, 0)); cls.shot(m, H, "goal", "penalty", xgot=0.75)
+        cls.shot(m, H, "saved", "penalty", xgot=0.5); cls.shot(m, H, "saved", xgot=0.25); cls.shot(m, A, "saved", "penalty"); cls.stats(m)
         # n: a match still in play.
         m = cls.match("in_play", (1, 0), status="in_play"); cls.goal(m, H, score=(1, 0)); cls.shot(m, H, "goal"); cls.stats(m)
 
     def test_o_the_read_api_sees_the_same_rows(self):
         api = self.db.execute(
-            "SELECT match_id, own_goals_for_home, own_goals_for_away, penalties_home, penalties_away FROM api.match_scoring WHERE season_id=2025 ORDER BY match_id").fetchall()
+            "SELECT match_id, own_goals_for_home, own_goals_for_away, penalties_home, penalties_away, penalty_xgot_home, penalty_xgot_away FROM api.match_scoring WHERE season_id=2025 ORDER BY match_id").fetchall()
         agg = self.db.execute(
-            "SELECT match_id, own_goals_for_home, own_goals_for_away, penalties_home, penalties_away FROM agg.match_scoring WHERE season_id=2025 ORDER BY match_id").fetchall()
+            "SELECT match_id, own_goals_for_home, own_goals_for_away, penalties_home, penalties_away, penalty_xgot_home, penalty_xgot_away FROM agg.match_scoring WHERE season_id=2025 ORDER BY match_id").fetchall()
         self.assertEqual(api, agg)
         # Both views must return precisely the finished fixtures, with the right
-        # own goals and in-match penalties for each side. In-play has no row.
+        # own goals and in-match penalties for each side, and what those were worth once hit (363: known of a list
+        # short of the statistics, not of one a third team is in). In-play has no row.
         expected = {
-            "ordinary_goal": (0, 0, 0, 0),
-            "away_own_goal": (1, 0, 0, 0),
-            "shots_disagree": (1, 0, None, None),
-            "missing_goal_shot": (0, 0, None, None),
-            "unknown_own_goal": (None, None, None, None),
-            "uncredited_event": (None, None, None, None),
-            "goalless_read": (0, 0, 0, 0),
-            "goalless_unread": (None, None, None, None),
-            "shootout": (0, 0, 1, 0),
-            "wrong_shot_count": (0, 0, None, None),
-            "unknown_situation": (0, 0, None, 1),
-            "third_team": (0, 0, None, None),
-            "home_own_goal": (0, 1, 0, 0),
-            "mirrored_disagreement": (0, 1, None, None),
-            "score_before": (1, 0, 1, 0),
-            "score_after": (1, 0, 1, 0),
+            "ordinary_goal": (0, 0, 0, 0, 0, 0),
+            "away_own_goal": (1, 0, 0, 0, 0, 0),
+            "shots_disagree": (1, 0, None, None, 0, 0),
+            "missing_goal_shot": (0, 0, None, None, 0, 0),
+            "unknown_own_goal": (None, None, None, None, 0, 0),
+            "uncredited_event": (None, None, None, None, 0, 0),
+            "goalless_read": (0, 0, 0, 0, 0, 0),
+            "goalless_unread": (None, None, None, None, 0, 0),
+            "shootout": (0, 0, 1, 0, 0.75, 0),
+            "wrong_shot_count": (0, 0, None, None, 0, 0),
+            "unknown_situation": (0, 0, None, 1, None, 0),
+            "third_team": (0, 0, None, None, None, None),
+            "home_own_goal": (0, 1, 0, 0, 0, 0),
+            "mirrored_disagreement": (0, 1, None, None, 0, 0),
+            "penalties_worth": (0, 0, None, None, 1.25, None),
+            "score_before": (1, 0, 1, 0, 0, 0),
+            "score_after": (1, 0, 1, 0, 0, 0),
         }
         names = {mid: name for name, mid in self.case.items()}
         self.assertEqual(len(api), len(expected))
         self.assertEqual({names[row[0]]: row[1:] for row in api}, expected)
+
+
+
+@unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")
+class PenaltyOnTargetTest(unittest.TestCase):
+    """A side's own xGOT leaves its penalties out, its xG and the goals against count them (363): the keeper's figure and
+    the quality of the shots add them, in the aggregate and in api.team_season."""
+
+    def test_a_penalty_is_weighed_before_it_is_charged(self):
+        db = _connect(self.addCleanup)
+        x = db.execute
+        x("INSERT INTO core.teams(id,name) VALUES (1,'Club'),(2,'Rival')")
+        # 1: 1-2, a penalty scored by each (the club's worth 0.9 once hit, the rival's 0.8). 2: 0-0, its shots never read.
+        for mid, score, shots in ((1, (1, 2), "ok"), (2, (0, 0), "pending")):
+            x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
+                 VALUES(%s,1,2025,'pitchapi','finished',1,2,%s,%s,%s)""", (mid, *score, date(2025, 9, mid)))
+            x("INSERT INTO core.match_coverage(season_id,match_id,events,shots) VALUES(2025,%s,'ok',%s)", (mid, shots))
+            for team, xg, xgot in ((1, 1.29, 0.6), (2, 1.9, 1.1)):
+                x("INSERT INTO core.team_match_stats(season_id,match_id,team_id,period,xg,xgot) VALUES(2025,%s,%s,'all',%s,%s)", (mid, team, xg, xgot))
+        for no, (team, situation, xgot) in enumerate(((1, "penalty", 0.9), (2, "penalty", 0.8), (2, "regular_play", 0.7))):
+            x("""INSERT INTO core.match_events(season_id,match_id,team_id,seq,event_type,period,minute,is_own_goal)
+                 VALUES(2025,1,%s,%s,'goal','first_half',%s,false)""", (team, no + 1, 10 + no))
+            x("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,period,minute,outcome,situation,xgot,is_on_target)
+                 VALUES(2025,1,%s,%s,'first_half',%s,'goal',%s,%s,true)""", (team, no, 10 + no, situation, xgot))
+        refresh_competition_season(db, 1)
+        rows = {r[0]: r[1:] for r in x("""
+            SELECT s.team_id, s.pair_keeper_n, s.pair_keeper_sum, a.keeper_pm, s.placement_matches, s.placement_sum, a.placement_pm
+              FROM agg.team_season_stats s JOIN api.team_season a USING (team_id, competition_season_id)""").fetchall()}
+        for team, keeper, placement in ((1, 1.1 + 0.8 - 2, 0.6 + 0.9 - 1.29), (2, 0.6 + 0.9 - 1, 1.1 + 0.8 - 1.9)):
+            keeper_n, keeper_sum, keeper_pm, placement_n, placement_sum, placement_pm = rows[team]
+            self.assertEqual((keeper_n, placement_n), (1, 1), team)
+            for value, want in ((keeper_sum, keeper), (keeper_pm, keeper), (placement_sum, placement), (placement_pm, placement)):
+                self.assertAlmostEqual(value, want, places=5)
 
 
 def _walk_plan(node):

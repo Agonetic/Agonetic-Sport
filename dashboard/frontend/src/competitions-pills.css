@@ -552,23 +552,6 @@ html[data-theme="dark"]
   flex: 0 0 auto;
 }
 
-/* Every grade of the page a pill, green from 70 as on the home and in the lineups. */
-:root :is(.competitions-page, .match-table-view) .rating-pill {
-  min-width: 42px;
-  height: 26px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--pill-quiet);
-  color: var(--ink-strong);
-  font-size: 13.5px;
-  font-weight: 750;
-  font-variant-numeric: tabular-nums;
-}
-:root :is(.competitions-page, .match-table-view) .rating-pill.rating-high {
-  background: light-dark(#0f8a5f, #34d399);
-  color: light-dark(#fff, #052e1f);
-}
 :root
   :is(.competitions-page, .match-table-view)
   .team-pitch-avatar

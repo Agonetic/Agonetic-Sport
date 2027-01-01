@@ -14,6 +14,8 @@ import {
 } from "./compact-reads.js";
 import {
   addUefaNationsSnapshot,
+  isNations,
+  historyCompetition,
   UEFA_NATIONS_ID,
   uefaSnapshotSeasons,
 } from "./uefa-nations-snapshot.js";
@@ -68,37 +70,26 @@ export async function loadPlayerSeason(
   routing = null,
   { signal, fetcher = fetch } = {},
 ) {
-  if (
-    supportsCompactRead(manifest, "player") &&
-    !routing &&
-    (competition === "all" || /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(competition))
-  ) {
-    if (!manifest.seasons?.some((entry) => entry.id === season))
-      return { season, data: null, profile: aggregateSeason([], id) };
-    const leagues = competition === "all" ? "all" : competition;
-    const data = mergeActorPages(
-      await readCompactPages(
-        "player",
-        actorReadParams(manifest, "player", { id, season, leagues }),
-        { signal, fetcher },
-      ),
-      manifest,
-      season,
-    );
-    data.meta.actorScope = leagues;
-    return {
-      season,
-      data,
-      profile: aggregateSeason(finishedAppearances(data), id),
-    };
+  const direct = !routing && directHistory(manifest, competition);
+  let ids;
+  if (!direct) {
+    const index =
+      routing ||
+      (await playerRoutes(manifest, { players: [id] }, fetcher, { signal }));
+    ids = (index.routes[id]?.[season] || []).filter((value) => {
+      if (competition === "all" || value === competition) return true;
+      if (competition !== UEFA_NATIONS_ID) return false;
+      const name = manifest?.competitions?.find(
+        (item) => item.id === value,
+      )?.name;
+      return name ? isNations(name) : supportsCompactRead(manifest, "player");
+    });
   }
-  const index =
-    routing ||
-    (await playerRoutes(manifest, { players: [id] }, fetcher, { signal }));
-  const ids = (index.routes[id]?.[season] || []).filter(
-    (value) => competition === "all" || value === competition,
-  );
-  if (!ids.length)
+  if (
+    direct
+      ? !manifest.seasons?.some((entry) => entry.id === season)
+      : !ids.length
+  )
     return { season, data: null, profile: aggregateSeason([], id) };
   const data = supportsCompactRead(manifest, "player")
     ? mergeActorPages(
@@ -107,7 +98,7 @@ export async function loadPlayerSeason(
           actorReadParams(manifest, "player", {
             id,
             season,
-            leagues: compactScope(ids),
+            leagues: direct ? competition : compactScope(ids),
           }),
           { signal, fetcher },
         ),
@@ -115,11 +106,18 @@ export async function loadPlayerSeason(
         season,
       )
     : await loadSeason(manifest, season, fetcher, new Set(ids), { signal });
+  if (direct) data.meta.actorScope = competition;
   return {
     season,
     data,
     profile: aggregateSeason(finishedAppearances(data), id),
   };
+}
+function directHistory(manifest, competition) {
+  return (
+    supportsCompactRead(manifest, "player") &&
+    (competition === "all" || /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(competition))
+  );
 }
 export function playerHistorySeasons(index, id, competition = "all") {
   const routes = index.routes[id] || {};
@@ -136,25 +134,50 @@ export function playerHistorySeasons(index, id, competition = "all") {
 }
 
 export function playerHistoryKey(manifest, id, season, competition = "all") {
-  const key = `player-history:${id}:${compactGeneration(manifest)}`;
+  const key = `player-history:${id}:${compactGeneration(manifest)}:${manifest?.depth || ""}`;
   const edition = season && season !== "all" ? `${key}:${season}` : key;
   return competition === "all"
     ? edition
     : `${edition}:competition:${competition}`;
 }
 
+export function historyRead(manifest, ...subject) {
+  return {
+    publication: compactGeneration(manifest),
+    subject: ["player-history", manifest?.depth, ...subject],
+  };
+}
+
+export function historyReadiness(f, id, season) {
+  const meta = f.data?.meta;
+  const complete =
+    meta?.complete === true &&
+    meta.actor?.kind === "player" &&
+    meta.actor.id === id &&
+    meta.currentSeason === season &&
+    meta.generation === compactGeneration(f.manifest);
+  const ready = Boolean(
+    id &&
+    f.manifest &&
+    (complete ||
+      !supportsCompactRead(f.manifest, "player") ||
+      (!f.loading && (f.data || f.error))),
+  );
+  return { complete, ready };
+}
+
 function selectPlayerCompetition(entry, id, competition) {
   if (competition === "all" || !entry.data) return entry;
-  const inCompetition = (row) =>
-    (row.leagueId || row.league?.id) === competition;
+  const source = historyCompetition(entry.data, competition);
+  const inCompetition = (row) => (row.leagueId || row.league?.id) === source;
   const data = {
     ...entry.data,
-    meta: { ...entry.data.meta, actorScope: competition },
+    meta: { ...entry.data.meta, actorScope: source },
     appearances: (entry.data.appearances || []).filter(inCompetition),
     matches: (entry.data.matches || []).filter(inCompetition),
     fixtures: (entry.data.fixtures || []).filter(inCompetition),
     competitions: (entry.data.competitions || []).filter(
-      (item) => item.id === competition,
+      (item) => item.id === source,
     ),
   };
   return {
@@ -178,11 +201,7 @@ export async function loadPlayerHistory(
   } = {},
 ) {
   const requestedSeason = selectedSeason === "all" ? null : selectedSeason;
-  const directSeason =
-    requestedSeason &&
-    supportsCompactRead(manifest, "player") &&
-    (competition === "all" ||
-      /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(competition));
+  const directSeason = requestedSeason && directHistory(manifest, competition);
   const index =
     routing ||
     (directSeason

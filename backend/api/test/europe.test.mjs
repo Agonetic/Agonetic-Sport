@@ -65,8 +65,8 @@ test("the matches of one competition, in the demo's match shape", { skip }, asyn
   assert.deepEqual(Object.keys(first).sort(), ["away", "coverage", "date", "home", "id", "leagueId", "outcome", "stats", "status", "timeUtc"]);
   assert.deepEqual([first.id, first.leagueId, first.date, first.status], ["m_aaaaa1", "l_3FJFUl", "2025-09-01", "finished"]);
   // Each side's scoring (FAILURE_MODES §17): m1's events were read, its shot list does not match its
-  // statistics; m3's goal is team 1's own goal, for team 3; m2 has no events.
-  assert.deepEqual(first.home, { id: "t_aaaaa1", name: "Olympique Été", imageUrl: "https://img.example/t1.png", score: 2, ownGoalsFor: 0, penaltyAttempts: null });
+  // statistics and has no situation; m3's goal is team 1's own goal, for team 3; m2 has no events.
+  assert.deepEqual(first.home, { id: "t_aaaaa1", name: "Olympique Été", imageUrl: "https://img.example/t1.png", score: 2, ownGoalsFor: 0, penaltyAttempts: null, penaltyXgot: null });
   const sides = (id) => { const m = matches.find((x) => x.id === id); return [m.home.ownGoalsFor, m.home.penaltyAttempts, m.away.ownGoalsFor, m.away.penaltyAttempts]; };
   assert.deepEqual(sides("m_aaaaa3"), [0, null, 1, null]);
   assert.deepEqual(sides("m_aaaaa2"), [null, null, null, null]);

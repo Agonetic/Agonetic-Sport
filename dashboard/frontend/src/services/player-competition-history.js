@@ -2,6 +2,7 @@ import { isNumber } from "../model.js";
 import { withoutResult } from "./fixtures.js";
 import { aggregateSeason, finishedAppearances } from "./season-player.js";
 import { playerDateTest } from "./player-season-history.js";
+import { historyCompetition } from "./uefa-nations-snapshot.js";
 
 function day(value) {
   const result = typeof value === "string" ? value.slice(0, 10) : "";
@@ -76,13 +77,14 @@ export function playerCompetitionHistory(
   const observations = [],
     sources = new Map();
   for (const entry of history || []) {
+    const league = historyCompetition(entry.data, competitionId);
     const byId = new Map((entry.data?.matches || []).map((m) => [m.id, m]));
     for (const row of entry.data?.appearances || entry.profile?.rows || []) {
       if (row.playerId !== playerId || !row.matchId || !row.teamId) continue;
       const match = byId.get(row.matchId);
       const date = day(match?.date || row.date);
       if (date) observations.push({ date, teamId: row.teamId });
-      if (row.leagueId !== competitionId) continue;
+      if (row.leagueId !== league) continue;
       const previous = sources.get(row.matchId);
       if (
         !previous ||
@@ -219,7 +221,7 @@ export function playerCompetitionHistory(
         name: first.appearance?.team || "Équipe inconnue",
       };
     const comp = seasonEntry?.data?.competitions?.find(
-      (value) => value.id === competitionId,
+      (value) => value.id === (first.appearance?.leagueId || competitionId),
     ) || {
       id: competitionId,
       name:

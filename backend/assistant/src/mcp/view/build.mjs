@@ -14,12 +14,18 @@ const SITE = new URL("../../../../../dashboard/frontend/", import.meta.url);
 const here = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
 /** The statistics a player can be ranked on (../../tools/players.mjs, METRICS, and recruiter.mjs, CRITERIA); held to them by M30. */
 const METRICS = ["goals", "assists", "xg", "npxg", "xa", "shots", "shotsOnTarget", "chancesCreated", "bigChancesCreated", "touchesBox", "dribbles", "passesAccurate", "passAccuracy", "passesFinalThird", "duelsWon", "tackles", "interceptions", "recoveries", "clearances", "saves", "goalsPrevented", "fouls", "wasFouled", "duelRate", "blocks"];
+/** The nine positions of the Score Agonetic (backend/api/src/routes/rankings.mjs, ROLE_LABEL). */
+const ROLES = ["goalkeeper", "centre_back", "full_back", "defensive_midfielder", "central_midfielder", "wide_midfielder", "attacking_midfielder", "winger", "centre_forward"];
 
 function textsOf(lang) {
   const site = JSON.parse(readFileSync(new URL(`public/i18n/core/${lang}.json`, SITE), "utf8"));
-  const { minutes, played, more, since, until, shift, rounds, measures } = assistantCopy(lang).chart;
+  const { minutes, played, more, since, until, shift, rounds, measures, comparison } = assistantCopy(lang).chart;
+  const { reference, better, clubs } = comparison;
   return {
     minutes, played, more, since, until, shift, rounds,
+    comparison: { reference, better, clubs: { better: clubs.better, average: clubs.average } },
+    europe: site["home.top7Europe"],
+    roles: Object.fromEntries(ROLES.map((role) => [role, site[`ranking.role.${role}`]])),
     match: Object.fromEntries(["one", "few", "many", "other"].flatMap((form) => (site[`common.match_${form}`] ? [[form, site[`common.match_${form}`]]] : []))),
     bases: { total: site["players.basisTotal"], perMatch: site["players.basisPerMatch"], per90: site["directory.per90"] },
     measures: { ...Object.fromEntries(METRICS.map((key) => [key, site[`metrics.${key}`]])), ...measures },

@@ -361,7 +361,8 @@ match_zonal_ppda AS MATERIALIZED (
              ELSE coalesce(pt.actions_n, 0) + coalesce(po.actions_n, 0) END > 0
 ),
 match_scoring_scoped AS MATERIALIZED (
-  SELECT ms.season_id, ms.match_id, ms.own_goals_for_home, ms.own_goals_for_away, ms.penalties_home, ms.penalties_away
+  SELECT ms.season_id, ms.match_id, ms.own_goals_for_home, ms.own_goals_for_away, ms.penalties_home, ms.penalties_away,
+    ms.penalty_xgot_home, ms.penalty_xgot_away
   FROM agg.match_scoring ms
   WHERE ms.season_id = %(sid)s
     AND ms.match_id = ANY(ARRAY(SELECT match_id FROM picked_matches))
@@ -390,8 +391,9 @@ SELECT side.team_id, %(cs)s, %(sid)s,
   count(*) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL AND p.xgot IS NOT NULL)::integer,
   -- Placement (own xGOT − own xG) on the matches that know its two own inputs: the opponent's xG
   -- is no input of it (VI-23 stage 5, FAILURE_MODES §14.3).
-  (sum(o.xgot::double precision - o.xg) FILTER (WHERE o.xg IS NOT NULL AND o.xgot IS NOT NULL))::real,
-  count(*) FILTER (WHERE o.xg IS NOT NULL AND o.xgot IS NOT NULL)::integer,
+  -- Its penalties count in its xG and not in its xGOT, as the source gives them: they are added (363).
+  (sum(o.xgot::double precision + q.penalty_xgot_for - o.xg) FILTER (WHERE o.xg IS NOT NULL AND o.xgot IS NOT NULL AND q.penalty_xgot_for IS NOT NULL))::real,
+  count(*) FILTER (WHERE o.xg IS NOT NULL AND o.xgot IS NOT NULL AND q.penalty_xgot_for IS NOT NULL)::integer,
   {", ".join(items)}
 FROM side
 LEFT JOIN core.team_match_stats o ON o.season_id = %(sid)s AND o.match_id = side.match_id AND o.team_id = side.team_id AND o.period = 'all'
@@ -407,7 +409,9 @@ CROSS JOIN LATERAL agg.match_xpts_v3(side.season_id, side.match_id, side.team_id
 LEFT JOIN match_scoring_scoped sc ON sc.season_id = side.season_id AND sc.match_id = side.match_id
 CROSS JOIN LATERAL (SELECT CASE WHEN side.home THEN sc.own_goals_for_home ELSE sc.own_goals_for_away END AS own_goals_for,
                            CASE WHEN side.home THEN sc.own_goals_for_away ELSE sc.own_goals_for_home END AS own_goals_against,
-                           CASE WHEN side.home THEN sc.penalties_home ELSE sc.penalties_away END AS penalties) q
+                           CASE WHEN side.home THEN sc.penalties_home ELSE sc.penalties_away END AS penalties,
+                           CASE WHEN side.home THEN sc.penalty_xgot_home ELSE sc.penalty_xgot_away END AS penalty_xgot_for,
+                           CASE WHEN side.home THEN sc.penalty_xgot_away ELSE sc.penalty_xgot_home END AS penalty_xgot_against) q
 GROUP BY side.team_id
 ORDER BY side.team_id
 ON CONFLICT (team_id, competition_season_id) DO UPDATE SET

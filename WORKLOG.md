@@ -1,3 +1,20 @@
+# A comparison in Claude says what its figures are counted by (1 January 2027, `claude/mcp-comparaison-par-90`)
+
+- Seen on the owner's capture of Claude: « Buts » 1.09 and 0.96 on our chart, 25 and 22 in Claude's own table, and nothing that said « par 90 minutes ».
+- The page that draws inside Claude and ChatGPT took a comparison for a ranking. Its head now says the criterion and its base, the position, the competitions, the season and the fewest minutes; a line pointed at says its place among the players of the position. Same words as the site, 8 languages.
+- The same capture shows our logo above the chart.
+- Not changed: « E. Haaland » beside « Kylian Mbappé ». The base stores 15,600 players of this season that way, and the whole site shows them so.
+- To put online: a Deploy. Not seen yet in Claude.
+
+# A club's keeper no longer pays for the penalties (1 January 2027, `claude/gardien-penalties`)
+
+- Found while checking Agon's answer to « Pourquoi Rennes encaisse autant ? »: it blamed the keepers most, and their own figures did not say so.
+- The source gives a side's xG on target without its penalties (32 of 33 sides checked), while the goals against count them. « Buts évités par le gardien » of a club charged each penalty scored whole: Rennes read 0.54 goal a match let in too many, it is 0.29. « Qualité de frappe » had the same defect the other way.
+- Both now add what the side's penalties were worth once hit, read on its shots by the view that already counts own goals (migration 363, a view). Unknown when the shots were not read: on Ligue 1 no match is lost for it.
+- Not changed: « xG cadrés / match », the source's own figure, and a player's figures, which already counted them. No page or read shows the two figures kept in the base: seasons already over are not calculated again.
+- The players' pages kept ahead carry the same match records: their form moves on, so each is made again within a day after the Deploy.
+- To put online: the site's part shows the old figure until the API sends the new field, so a merge, then a whole Deploy.
+
 # The site opens in Russia (31 December 2026, `claude/relais-russie`, on the beta first)
 
 - Hugo, from Moscow: « le site principal n'est pas fonctionnel en Russie genre il load pas »; with a VPN it works. Vercel and its firewall refuse nobody: the network there freezes each connection to many foreign hosts after about 16 KB. Measured beside the VPN on one provider (MGTS): five of Vercel's six addresses and the API's distribution freeze, `76.76.21.21` serves everything.
@@ -63,6 +80,14 @@
 - The function on AWS is unchanged, so no Deploy: only the site's server holds the session's token, so nobody reaches it another way from a browser.
 - The list is `ASSISTANT_CLOSED` (`dashboard/shared/assistant-plans.js`), Russia alone. The plugins stay open: the model is the reader's own, and their requests come from its maker's servers, without the reader's country.
 - hugo is in Moscow: without a VPN he no longer sees Agon on the beta either.
+
+# A match dossier read again on real ones (1 January 2027, `claude/dossiers-match`)
+
+Two dossiers written by Agon on the beta (Brest – Marseille, Lens – PSG) were checked figure by figure: none was wrong. What was:
+
+- The shots came from other matches than the form beside them: an own goal, without xG, took its match out. Both now take the same six; a cup match without the clubs' xG takes that of its shots (`backend/assistant/FAILURE_MODES.md`, D14).
+- « Trophee Champions », « 1 janvier », « qu'1 but », « victoires de Auxerre », straight apostrophes: written as French does.
+- On a phone, a share of 20 % touched the next one; a first place hid the start of its axis.
 
 # Agon prepares a match: a page to share (31 December 2026, `claude/dossiers-match`)
 

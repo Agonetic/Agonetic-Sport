@@ -25,7 +25,7 @@ import {
   isProvisionalFallbackWindow,
 } from "../services/live-client.js";
 import { liveTickState } from "../services/match-live.js";
-import { forecastPercentages, matchForecast } from "../services/cup-matches.js";
+import { forecastPercentages, matchForecast } from "../services/chances.js";
 import { liveForecast } from "../services/forecasts.js";
 import {
   PUBLICATION_UNAVAILABLE,

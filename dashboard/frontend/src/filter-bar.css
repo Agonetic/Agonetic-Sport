@@ -39,8 +39,6 @@ html[data-theme="light"] {
     --pill-segment-h: var(--pill-h);
     --pill-h-sm: 30px;
     --pill-pad: 12px;
-    --pill-text: 13px;
-    --pill-text-sm: 13px;
   }
 }
 
@@ -81,9 +79,21 @@ html[data-theme="light"] {
   position: relative;
 }
 .home-settings {
+  height: calc(var(--pill-segment-h) + 6px);
+}
+.home-settings-segment,
+.select-pill-option,
+.home-settings-season,
+.home-settings-action,
+.home-settings-presets button,
+.home-settings-tile {
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+.home-settings,
+.home-settings-presets {
   display: inline-flex;
   gap: 2px;
-  height: calc(var(--pill-segment-h) + 6px);
   padding: 3px;
   border-radius: 999px;
   background: var(--pill-track);
@@ -104,8 +114,6 @@ html[data-theme="light"] {
   font-size: var(--pill-text);
   font-weight: 500;
   white-space: nowrap;
-  cursor: pointer;
-  transition: transform 0.12s ease;
 }
 .home-settings-segment:hover {
   background: var(--pill-quiet);
@@ -128,6 +136,7 @@ html[data-theme="light"] {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.home-settings-search .icon,
 .home-settings-segment .icon {
   flex: none;
   width: 15px;
@@ -145,24 +154,27 @@ html[data-theme="light"] {
 
 /* One panel under the track, its right edge on the track's; it takes its pane's height (set by the component) and
    its width from the pane it shows, so moving from the season to the competitions glides. */
-.home-settings-panel {
+.home-settings-panel,
+.home-country-menu.nav-menu-panel {
   position: absolute;
-  top: calc(100% + 10px);
-  right: 0;
   z-index: 60;
-  width: 360px;
-  max-width: calc(100vw - 2 * var(--page-gutter, 16px));
-  overflow: hidden;
   border: 0;
   border-radius: 22px;
   background: var(--surface-raised);
   box-shadow:
     var(--shadow-pop),
     0 0 0 1px var(--pill-quiet);
+  animation: home-settings-in 0.16s ease;
+}
+.home-settings-panel {
+  top: calc(100% + 10px);
+  right: 0;
+  width: 360px;
+  max-width: calc(100vw - 2 * var(--page-gutter, 16px));
+  overflow: hidden;
   transition:
     height 0.26s cubic-bezier(0.2, 0.8, 0.2, 1),
     width 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
-  animation: home-settings-in 0.16s ease;
 }
 .home-settings-panel[data-pane="competitions"] {
   width: 640px;
@@ -207,8 +219,6 @@ html[data-theme="light"] {
   font-size: var(--pill-text);
   font-weight: 500;
   text-align: left;
-  cursor: pointer;
-  transition: transform 0.12s ease;
 }
 .select-pill-option > span {
   min-width: 0;
@@ -216,7 +226,7 @@ html[data-theme="light"] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.select-pill-option:hover:not(:disabled) {
+.select-pill-option:hover:not(:disabled, [aria-pressed="true"]) {
   background: var(--pill-quiet);
 }
 .select-pill-option:active:not(:disabled) {
@@ -271,8 +281,6 @@ html[data-theme="light"] {
   font-size: var(--pill-text);
   font-weight: 500;
   white-space: nowrap;
-  cursor: pointer;
-  transition: transform 0.12s ease;
 }
 .home-settings-season:hover,
 .home-settings-action:hover {
@@ -300,14 +308,6 @@ html[data-theme="light"] {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-}
-.home-settings-presets {
-  display: inline-flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 999px;
-  background: var(--pill-track);
-  box-shadow: inset 0 0 0 1px var(--pill-quiet);
 }
 .home-settings-presets button {
   height: 28px;
@@ -340,11 +340,6 @@ html[data-theme="light"] {
 .home-settings-search:focus-within {
   background: var(--pill-quiet-hover);
   color: var(--ink);
-}
-.home-settings-search .icon {
-  flex: none;
-  width: 15px;
-  height: 15px;
 }
 .home-settings-search input[type="search"],
 .home-settings-search.home-settings-search
@@ -390,8 +385,6 @@ html[data-theme="light"] {
   color: var(--ink);
   font: inherit;
   text-align: center;
-  cursor: pointer;
-  transition: transform 0.12s ease;
 }
 .home-settings-tile:hover {
   background: var(--pill-quiet-hover);
@@ -504,17 +497,8 @@ html[data-theme="light"]
 /* ----------------------------------------------------------------- the account's country menu (§ 77, regression of § 76)
    HomeCountryMenu draws the bar's old `.nav-menu-panel`, whose box went with f2d62a6: a floating menu again. */
 .home-country-menu.nav-menu-panel {
-  position: absolute;
-  z-index: 60;
   min-width: 230px;
   padding: 6px;
-  border: 0;
-  border-radius: 22px;
-  background: var(--surface-raised);
-  box-shadow:
-    var(--shadow-pop),
-    0 0 0 1px var(--pill-quiet);
-  animation: home-settings-in 0.16s ease;
 }
 .home-country-menu .nav-menu-list {
   gap: 2px;

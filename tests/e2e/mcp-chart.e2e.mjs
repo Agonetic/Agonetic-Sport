@@ -1,7 +1,7 @@
 // E2E — the chart of a read inside an application (backend/assistant/src/mcp/charts.mjs, view/chart.js): the MCP server gives
 // the page and the result, the host's side is the official bridge (@modelcontextprotocol/ext-apps, AppBridge), and the page
 // runs in a sandboxed frame under the policy the specification imposes: nothing is loaded, nothing is reached.
-// Failure modes: backend/assistant/FAILURE_MODES.md, M31. Not covered: Claude and ChatGPT themselves.
+// Failure modes: backend/assistant/FAILURE_MODES.md, M31 and M36. Not covered: Claude and ChatGPT themselves.
 //
 //   node tests/e2e/mcp-chart.e2e.mjs <evidence dir> [a chart as JSON, for a capture]
 //   Needs bun (it bundles the bridge) and `npm ci` in backend/account and backend/assistant.
@@ -40,6 +40,8 @@ await client.connect(new StreamableHTTPClientTransport(server.url, { requestInit
 const tool = (await client.listTools()).tools.find(({ name }) => name === "meilleurs_joueurs");
 const page = (await client.readResource({ uri: tool._meta.ui.resourceUri })).contents[0].text;
 const real = await client.callTool({ name: tool.name, arguments: { statistique: "buts", competitions: ["Ligue 1"] } });
+const compared = await client.callTool({ name: "comparer_joueurs", arguments: { joueurs: ["p_aaaaa1", "p_scout1"], criteres: ["buts", "xa", "precision_passes"] } });
+const club = await client.callTool({ name: "analyser_club", arguments: { club: "t_aaaaa1", sujet: "buts_encaisses" } });
 await client.close();
 await server.close();
 
@@ -139,6 +141,19 @@ try {
   const strange = await frame.locator("li").last().innerHTML();
   record("C8", "a name is text whatever it holds, and an address that is not the web's is no link", strange.includes("&lt;img") && !strange.includes("<a "), strange);
   record("C9", "in the person's language", /^Голы\n/.test(await frame.locator("figure").innerText()) && (await inside(() => document.documentElement.lang)) === "ru", await frame.locator("figcaption").innerText());
+
+  const head = () => frame.locator("figcaption").innerText();
+  await show({ result: compared, context: LIGHT });
+  const duel = [await head()];
+  await frame.getByRole("button", { name: "Précision" }).click();
+  duel.push(await head());
+  record("C14", "a comparison says what its figures are counted by, criterion by criterion, and over what", duel[0] === "Buts · Par 90 min\nAvant-centres · Top 7 Europe + UEFA · 2026/2027 · 450 minutes au moins · Agonetic Sport" && /^Précision[^·\n]*\n/.test(duel[1]), duel);
+  await frame.locator("li").first().hover();
+  const placed = await frame.locator("li").first().locator(".more").textContent();
+  record("C14", "and the place of the line pointed at", /^Mieux que 90\s% des joueurs de son poste · /.test(placed), placed);
+  await show({ result: club, context: LIGHT });
+  const season = { head: await head(), names: await names() };
+  record("C14", "a club beside its championship: by match, and the average is named", /^[^\n]+ · Par match\nLigue 1 · 2026\/2027 · Agonetic Sport$/.test(season.head) && season.names.some((name) => name.startsWith("Moyenne des clubs")), season);
 
   const ink = () => frame.locator("strong").evaluate((node) => getComputedStyle(node).color);
   await tab.evaluate(() => document.body.classList.add("dark"));

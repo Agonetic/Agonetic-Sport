@@ -8,7 +8,7 @@ import { useFootballData } from "../hooks/FootballContext.jsx";
 import { useTools } from "../i18n/tools.js";
 import { siteFile } from "../services/again.js";
 import { track } from "../services/forecast-track.js";
-import { previewChances } from "../services/cup-matches.js";
+import { previewChances } from "../services/chances.js";
 import { useResource } from "../services/resources.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { ToolButton } from "./ToolLink.jsx";

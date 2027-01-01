@@ -1,6 +1,6 @@
 // What a played match's forecast said, beside what happened. Failure modes: docs/FAILURE_MODES_TOOLS.md section 13.
 import { scoreGrid } from "../../../shared/inplay.js";
-import { matchForecast } from "./cup-matches.js";
+import { matchForecast } from "./chances.js";
 import { probabilityLines } from "./forecasts.js";
 
 const SIDES = ["home", "draw", "away"];

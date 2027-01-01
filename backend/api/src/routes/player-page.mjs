@@ -22,7 +22,7 @@ const SEASON = /^\d{4}\/\d{4}$/;
  * renames a field, or says another thing with the same one: the pages kept before are then served to nobody.
  * PK-6 (player-pages.test.mjs) fails when the shape moves without it.
  */
-export const PLAYER_PAGE_FORM = "2";
+export const PLAYER_PAGE_FORM = "3";
 /** The worker makes each page again within a day; one that nobody renews any more is served to nobody. */
 const KEPT_MAX_HOURS = 48;
 /** The freshest of its parts' own (the season's matches, actors.mjs). */

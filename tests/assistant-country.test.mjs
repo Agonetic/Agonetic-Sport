@@ -46,6 +46,7 @@ test("AC-1 the page says that Agon is closed, there alone", async () => {
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/account-switch.js": accountSwitch,
+    "./src/services/relay.js": await import("../dashboard/frontend/src/services/relay.js"),
     "./src/services/assistant-country.js": assistantCountry,
     "./src/services/assistant-path.js": assistantPath,
     "./src/services/player-matches-page.js": playerMatchesPage,

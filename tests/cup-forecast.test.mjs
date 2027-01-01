@@ -3,7 +3,8 @@
 // three parts and the three shares. A played match never shows one; a forecast that is not three shares is ignored.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchForecast, normalizeOpenCup, normalizeSupplementalCup } from "../dashboard/frontend/src/services/cup-matches.js";
+import { matchForecast } from "../dashboard/frontend/src/services/chances.js";
+import { normalizeOpenCup, normalizeSupplementalCup } from "../dashboard/frontend/src/services/cup-matches.js";
 
 const forecast = { home: 0.9112, draw: 0.0634, away: 0.0254 };
 

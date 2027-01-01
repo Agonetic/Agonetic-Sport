@@ -219,4 +219,5 @@ on its own address and through the site's relay, and the MCP server 401 without 
 - The stream through the Function URL and the site's relay.
 - That a real client connects through the site's `/mcp`: Claude does at the function's own address (31 December 2026, a sign-in
   then five calls, the slowest 1.3 s). ChatGPT and Gemini: not tried.
-- Our logo on the chart in Claude (FAILURE_MODES.md, M34). The chart itself shows there since Deploy 411 (31 December 2026).
+- The head of a comparison in Claude (FAILURE_MODES.md, M36), once deployed. The chart shows there since Deploy 411, and our logo above it (seen on
+  1 January 2027).

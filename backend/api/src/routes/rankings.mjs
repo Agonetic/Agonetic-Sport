@@ -1061,10 +1061,6 @@ async function breakouts(read, params) {
   };
 }
 
-// A match grade is shown from this many minutes, or below them when it is a full standard
-// deviation from an ordinary match of the role (something worth noting happened).
-const GRADE_MINUTES = 20;
-
 async function matchGrades(read, params) {
   const id = requestedId(params, "match", MATCH);
   // The match first: its season is a value of the second statement, which is then planned for that season's partitions alone.
@@ -1078,7 +1074,7 @@ async function matchGrades(read, params) {
   // one in still lists its best players. The two meet on the public id, one lookup for each: api.internal_id, asked of every grade, cost more than all the rest. It is asked for
   // the grades it alone can place: a player's since merged into another.
   const grades = await read(
-    `WITH g AS MATERIALIZED (SELECT player_id, team_id, role, minutes, match_index, grade FROM api.match_grades WHERE edition_season=$1::smallint AND match_key=$2::integer),
+    `WITH g AS MATERIALIZED (SELECT player_id, team_id, role, minutes, match_index, grade, grade_visible FROM api.match_grades WHERE edition_season=$1::smallint AND match_key=$2::integer),
      a AS MATERIALIZED (SELECT player_id, api.public_id('player',player_id) AS public_id, player_name, image_url, team, goals, assists
        FROM api.player_appearances WHERE season_id=$1::smallint AND match_id=$2::integer)
      SELECT g.*, a.player_name AS name, a.image_url, a.team, a.goals, a.assists
@@ -1089,7 +1085,7 @@ async function matchGrades(read, params) {
   );
   if (!grades.length) reject(404, "Donnée indisponible.");
   // The grades shown first, best first; the others after them, by minutes.
-  const shown = (r) => r.minutes >= GRADE_MINUTES || Math.abs(r.match_index) >= 1;
+  const shown = (r) => r.grade_visible;
   const ordered = [...grades.filter(shown), ...grades.filter((r) => !shown(r)).sort((a, b) => b.minutes - a.minutes)];
   // Standard competition tie-ranking (1, 1, 3) on equal match_index for visible grades.
   let seen = 0, lastRank = 0, lastIndex = null;

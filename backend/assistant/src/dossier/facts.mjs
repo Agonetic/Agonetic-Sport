@@ -16,11 +16,10 @@ import { seasonOf, ToolRefusal } from "../tools/scope.mjs";
 import { clean, recordOf, round } from "../tools/shape.mjs";
 
 /** A change of what a dossier holds: those already kept are written again instead of read. */
-export const FACTS_VERSION = 1;
+export const FACTS_VERSION = 2;
 export const SIDES = ["home", "away"];
-/** The matches of the form, those whose shots are drawn, the meetings listed, the key players of a side. */
+/** The last matches of a club, whose results and shots are drawn, and the meetings listed. */
 export const FORM = 6;
-const SHOT_MATCHES = 5;
 const MEETINGS = 5;
 /** Minutes with the club from which a player's season says something. */
 const PLAYER_MINUTES = 300;
@@ -29,27 +28,50 @@ const BOX = { x: 1 - 16.5 / 105, y: 20.16 / 68 };
 
 const opposite = { home: "away", away: "home" };
 const sum = (rows, of) => rows.reduce((total, row) => total + of(row), 0);
+/** The source's own spelling, where it is wrong. */
+const COMPETITIONS = { "Trophee Champions": "Trophée des champions" };
+const competitionName = (name) => COMPETITIONS[name] ?? name;
 const share = (part, whole) => (whole ? Math.round((100 * part) / whole) : null);
 
 /** A match as the club's season gives it, in the shape `clubSummary` takes. */
 const seasonOfClub = (read, team, season) =>
   optional(read("/api/read/club", { team, season, leagues: "all", detail: "preview", include: "appearances", played: 1, page: 1, limit: 100 })).then((body) => body?.data ?? null);
 
-function formOf(club) {
-  return club.forms.slice(0, FORM).map(({ match, side, result, scoreFor, scoreAgainst }) => {
+const isGoal = (shot) => shot.event_type === "Goal" && !shot.is_own_goal;
+const isTaken = (shot) => !shot.is_own_goal;
+const takenBy = (shots, team) => shots.filter((shot) => isTaken(shot) && shot.team_id === team);
+const concededBy = (shots, team) => shots.filter((shot) => isTaken(shot) && shot.team_id !== team);
+const xgOf = (shots) => sum(shots, (shot) => shot.expected_goals);
+
+/**
+ * The shots of one of the club's matches, a shootout's left out; null unless each has its xG and every goal of the score
+ * is among them. An own goal is nobody's shot and has no xG. The source has no shot of an extra time: its goals miss.
+ */
+async function shotsIn(read, { match, scoreFor, scoreAgainst }, id) {
+  const body = await optional(read(`/api/matches/${match.id}/shots`));
+  const shots = (body?.data?.periods ?? []).filter((p) => p.period !== "Penalties").flatMap((p) => p.shots ?? []);
+  const scored = (isOurs) => shots.filter((shot) => (isGoal(shot) ? (shot.team_id === id) === isOurs : shot.is_own_goal && (shot.team_id === id) !== isOurs)).length;
+  const isWhole = shots.length && shots.filter(isTaken).every((shot) => Number.isFinite(shot.expected_goals)) && scored(true) === scoreFor && scored(false) === scoreAgainst;
+  return isWhole ? shots : null;
+}
+
+/** The last matches; `shots`: those of each (shotsIn). A match the source gives no club's xG of, a cup's, takes its shots'. */
+function formOf(forms, shots, id) {
+  return forms.map(({ match, side, result, scoreFor, scoreAgainst }, i) => {
     const opponent = match[opposite[side]];
-    const isMeasured = match.coverage?.teamStatsReliable !== false;
+    const isMeasured = match.coverage?.teamStatsReliable !== false && [match[side].xg, opponent.xg].every(Number.isFinite);
+    const [xgFor, xgAgainst] = isMeasured ? [match[side].xg, opponent.xg] : shots[i] ? [xgOf(takenBy(shots[i], id)), xgOf(concededBy(shots[i], id))] : [];
     return clean({
       match: match.id,
       date: match.date,
-      competition: match.league,
+      competition: competitionName(match.league),
       venue: side,
       opponent: clean({ id: opponent.id, name: opponent.name, imageUrl: opponent.imageUrl }),
       for: scoreFor,
       against: scoreAgainst,
       result: { V: "win", N: "draw", D: "loss" }[result],
-      xgFor: isMeasured ? round(match[side].xg, 2) : null,
-      xgAgainst: isMeasured ? round(opponent.xg, 2) : null,
+      xgFor: round(xgFor, 2),
+      xgAgainst: round(xgAgainst, 2),
     });
   });
 }
@@ -64,34 +86,24 @@ function shotOf(shot, players, at) {
   return [round(x, 3), round(y, 3), round(shot.expected_goals, 2) ?? 0, shot.event_type === "Goal" ? 1 : 0, player, at];
 }
 
-const isGoal = (shot) => shot.event_type === "Goal" && !shot.is_own_goal;
-const isTaken = (shot) => !shot.is_own_goal;
-const takenBy = (shots, team) => shots.filter((shot) => isTaken(shot) && shot.team_id === team);
 const totalsOf = (shots, matches) => ({
   perMatch: round(shots.length / matches, 1),
   goals: shots.filter(isGoal).length,
-  xg: round(sum(shots, (shot) => shot.expected_goals ?? 0), 1),
-  xgPerShot: shots.length ? round(sum(shots, (shot) => shot.expected_goals ?? 0) / shots.length, 2) : null,
+  xg: round(xgOf(shots), 1),
+  xgPerShot: shots.length ? round(xgOf(shots) / shots.length, 2) : null,
   inBox: share(shots.filter((shot) => shot.x / 105 >= BOX.x && Math.abs(shot.y / 68 - 0.5) <= BOX.y).length, shots.length),
 });
 
-/** The shots of a club's last matches that have them all measured, a shootout's left out; null under three such matches. */
-async function shotsOf(read, club, id) {
-  const last = club.forms.slice(0, FORM + 2);
-  const answers = await Promise.all(last.map(({ match }) => optional(read(`/api/matches/${match.id}/shots`))));
-  const measured = last
-    .map(({ match }, i) => ({ match, shots: (answers[i]?.data?.periods ?? []).filter((p) => p.period !== "Penalties").flatMap((p) => p.shots ?? []) }))
-    .filter(({ shots }) => shots.length && shots.every((shot) => Number.isFinite(shot.expected_goals)))
-    .slice(0, SHOT_MATCHES);
+/** The shots of the same matches as the form's, those measured; null under three of them. `shots`: as in formOf. */
+function shotsOf(forms, shots, id) {
+  const measured = forms.map(({ match }, i) => ({ match, shots: shots[i] })).filter((one) => one.shots);
   if (measured.length < 3) return null;
   const players = [];
-  const own = measured.flatMap(({ shots }) => takenBy(shots, id));
-  const conceded = measured.flatMap(({ shots }) => shots.filter((shot) => isTaken(shot) && shot.team_id !== id));
   return {
     matches: measured.map(({ match }) => ({ match: match.id, date: match.date, opponent: match.home.id === id ? match.away.name : match.home.name })),
-    ...totalsOf(own, measured.length),
-    against: totalsOf(conceded, measured.length),
-    taken: measured.flatMap(({ shots }, at) => takenBy(shots, id).map((shot) => shotOf(shot, players, at)).filter(Boolean)),
+    ...totalsOf(measured.flatMap((one) => takenBy(one.shots, id)), measured.length),
+    against: totalsOf(measured.flatMap((one) => concededBy(one.shots, id)), measured.length),
+    taken: measured.flatMap((one, at) => takenBy(one.shots, id).map((shot) => shotOf(shot, players, at)).filter(Boolean)),
     players,
   };
 }
@@ -153,7 +165,7 @@ function meetingsOf(rows, home) {
   return {
     played: joues, home: victoires, draws: nuls, away: defaites,
     last: played.slice(0, MEETINGS).map((m) => clean({
-      match: m.id, date: m.date, competition: m.league?.name, homeId: m.home_team.id, homeName: m.home_team.name, awayName: m.away_team.name,
+      match: m.id, date: m.date, competition: competitionName(m.league?.name), homeId: m.home_team.id, homeName: m.home_team.name, awayName: m.away_team.name,
       home: m.score_home, away: m.score_away, homePenalties: m.score_penalty_home, awayPenalties: m.score_penalty_away,
     })),
   };
@@ -163,13 +175,15 @@ const VENUE = { home: "domicile", away: "extérieur" };
 const RESULT = { win: "victoire", draw: "nul", loss: "défaite" };
 const REASON = { scorer: "le plus de chances de marquer de son équipe", creator: "le plus de chances de donner un but dans son équipe", rated: "une des meilleures notes Agonetic de son équipe" };
 
-/** The same figures under plain French names, for the model: no identifier, no address, no picture. */
+/**
+ * The same figures under plain French names, for the model: no identifier, no address, no picture. The xG of several
+ * matches is said once, with the shots: the source's figure for a match is not quite the sum of its shots.
+ */
 function toldOf(content) {
   const { match, chances, sides, meetings } = content;
   const points = (rows) => sum(rows, (r) => ({ win: 3, draw: 1, loss: 0 })[r.result]);
   const side = (key) => {
     const { table, form, shots, players } = sides[key];
-    const measured = form.filter((r) => Number.isFinite(r.xgFor) && Number.isFinite(r.xgAgainst));
     return clean({
       nom: clubLabel(match[key].name),
       joue: key === "home" ? "à domicile" : "à l'extérieur",
@@ -183,7 +197,6 @@ function toldOf(content) {
         points: points(form),
         buts_marques: sum(form, (r) => r.for),
         buts_encaisses: sum(form, (r) => r.against),
-        ...(measured.length >= 3 && { matchs_avec_xg: measured.length, xg_total_de_ces_matchs: round(sum(measured, (r) => r.xgFor), 1), xg_contre_total_de_ces_matchs: round(sum(measured, (r) => r.xgAgainst), 1) }),
       }) : null,
       tirs: shots && {
         matchs: shots.matches.length,
@@ -242,11 +255,13 @@ export async function factsOf(id, { read, catalogue }) {
     const team = teams[side], data = seasons[i];
     const club = data && clubSummary(data, team.id, {});
     const known = club?.forms?.length ? club : null;
+    const forms = known ? known.forms.slice(0, FORM) : [];
+    const shots = await Promise.all(forms.map((one) => shotsIn(read, one, team.id)));
     const positions = positionsOf(lineup?.data?.[side]);
     return [side, {
       table: tableOf(preview?.data?.xpos?.[side], table, team.id),
-      form: known ? formOf(known) : [],
-      shots: known ? await shotsOf(read, known, team.id) : null,
+      form: formOf(forms, shots, team.id),
+      shots: shotsOf(forms, shots, team.id),
       players: known ? playersOf(data, { ...known, id: team.id }, { insights: preview?.data?.players, side, absents: absentsOf(absences[i], kickoff), positions }) : [],
     }];
   })));
@@ -258,7 +273,7 @@ export async function factsOf(id, { read, catalogue }) {
     version: FACTS_VERSION,
     match: clean({
       id, date: m.date, kickoff: m.time_utc, season: m.season, round: m.round_name, stadium: m.stadium,
-      competition: clean({ id: m.league.id, name: m.league.name, imageUrl: m.league.image_url }), home: teamOf(m.home_team), away: teamOf(m.away_team),
+      competition: clean({ id: m.league.id, name: competitionName(m.league.name), imageUrl: m.league.image_url }), home: teamOf(m.home_team), away: teamOf(m.away_team),
     }),
     chances: said ? { home, draw, away } : null,
     sides,

@@ -368,7 +368,7 @@ export default {
   "fantasyClub.ruleset.fpl_standard.title":
     "Стандартный подсчёт (FPL / Pulselive)",
   "fantasyClub.ruleset.fpl_standard.primaryKpi": "Прогноз старта / тур",
-  "fantasyClub.ruleset.mpg_notes.title": "Подсчёт MPG (Оценки и реальные голы)",
+  "fantasyClub.ruleset.mpg_notes.title": "MPG · Оценки Agonetic",
   "fantasyClub.ruleset.mpg_notes.primaryKpi": "Средняя оценка старта",
   "fantasyClub.ruleset.laliga_stats.title": "Подсчёт LaLiga Fantasy / Biwenger",
   "fantasyClub.ruleset.laliga_stats.primaryKpi": "Прогноз старта / тур",
@@ -391,10 +391,10 @@ export default {
   "fantasyClub.criteria.saves3": "3 сейва (+1)",
   "fantasyClub.criteria.gradeBonus": "Бонус за оценку ≥ 6,7 (от +0,4 до +2,2)",
   "fantasyClub.criteria.captain2x": "Капитан ×2",
-  "fantasyClub.criteria.mpgGrade": "Оценка /10 (порог 5.0 · гол MPG ≥ 6.5)",
-  "fantasyClub.criteria.mpgRealGoal": "Реальный гол = +1 гол MPG",
-  "fantasyClub.criteria.mpgAssist": "Ассист (бонус оценки)",
-  "fantasyClub.criteria.mpgMinutes": "Старт (без Rotaldo 2.5)",
+  "fantasyClub.criteria.mpgGrade": "Оценка из 10 (5,5, если её нет)",
+  "fantasyClub.criteria.mpgRealGoal": "+ 0,45 × (xG − голы) за матч",
+  "fantasyClub.criteria.mpgAssist": "+ 0,20 × (xA − голевые передачи) за матч",
+  "fantasyClub.criteria.mpgMinutes": "Меняется лишь прогноз оценки (3–9,5)",
   "fantasyClub.criteria.shotsOnTarget": "Удар в створ (+0,5)",
   "fantasyClub.criteria.chances": "Созданный момент (+0,45)",
   "fantasyClub.criteria.recoveries": "Подборы и единоборства",
@@ -420,7 +420,7 @@ export default {
   "fantasyClub.criteria.carFSFC": "FS (+0,5) / FC (-0,3)",
   "fantasyClub.rank.title": "Рейтинг и мини-лиги",
   "fantasyClub.rank.privateNotice":
-    "{league} скрывает таблицы лиг за приватным входом: Agonetic оценивает ваш состав напрямую по официальным правилам.",
+    "Таблица {league} доступна после входа. Agonetic оценивает очки вашей команды.",
   "fantasyClub.rank.lastRound": "Последний тур: {pts} очк.",
   "fantasyClub.rank.refreshHint":
     "Обновите команду, чтобы загрузить общий рейтинг и мини-лиги.",

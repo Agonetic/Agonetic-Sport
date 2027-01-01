@@ -75,7 +75,8 @@ The codes of `error`: `ASSISTANT_BUSY`, `ASSISTANT_TIMEOUT`, `ASSISTANT_NO_ANSWE
 
 Three asked to the real model on 31 December 2026: $0.045 to $0.050 each, 15 to 20 s, about five questions' worth. A week holds
 four of them in Plus and fourteen in Pro, if nothing else is asked. Two of the three had been written twice whole; since then,
-only the texts refused are (`eval/dossiers.mjs` measures it, and names what was refused).
+only the texts refused are (`eval/dossiers.mjs` measures it, and names what was refused). Two written by Agon on the beta:
+$0.033 and $0.049, 15 and 17 s, the whole question included.
 
 ## On this computer
 

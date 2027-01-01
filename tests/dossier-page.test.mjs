@@ -6,6 +6,8 @@
 //  P4 the final score, only of a finished match.
 //  P5 the page draws what the dossier holds, and holds without what it lacks: no forecast, no meeting, no xG, no section
 //     of words. No « undefined », no « NaN », and no sentence for a club whose list is unread.
+//  P8 the count of matches whose shots are drawn is each club's own; French writes « 1er janvier », « victoires d’Auxerre »
+//     and « qu’un but ».
 //  P6 every language has every text, with the same holes.
 //  P7 in the conversation, the link alone on its line is a card; among words it stays a link.
 import test from "node:test";
@@ -13,6 +15,7 @@ import assert from "node:assert/strict";
 import * as assistantPath from "../dashboard/frontend/src/services/assistant-path.js";
 import * as clubNames from "../dashboard/frontend/src/services/club-names.js";
 import * as dossierTexts from "../dashboard/frontend/src/i18n/dossier-server.js";
+import * as frenchUsage from "../dashboard/frontend/src/i18n/french-usage.js";
 import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
 import * as shareAddress from "../dashboard/frontend/src/server/share-image-address.js";
 import * as assistantText from "../dashboard/frontend/src/services/assistant-text.js";
@@ -126,6 +129,7 @@ async function pageOf(dossier, live) {
     "../components/DossierLive.jsx": { ClubCrest: Name, PlayerAvatar: Name, DossierFrame: plain("article"), Kickoff: ({ date }) => date, ShareDossier: ({ share }) => share },
     "../components/LegalShell.jsx": { __esModule: true, default: plain("main") },
     "../i18n/config.js": i18nConfig,
+    "../i18n/french-usage.js": frenchUsage,
     "../i18n/details-server.js": { loadServerDetails: async () => detailsFr },
     "../i18n/dossier-server.js": dossierTexts,
     "../server/dossier.js": { dossierNow: async () => live },
@@ -154,6 +158,22 @@ test("P5 the page draws the whole dossier", async () => {
   assert.equal(meta.title, "Brest – Marseille : le dossier du match");
   assert.equal(meta.robots.index, false);
   assert.equal(meta.alternates.canonical, `/dossiers/${ID}`);
+});
+
+test("P8 each club's own count of matches, and the first of a month as French writes it", async () => {
+  const spaced = ({ html }) => html.replaceAll(/[\u00a0\u202f]/g, " ");
+  const two = side("Gouiri");
+  two.shots.matches = [...two.shots.matches, { match: "m_aaaaa2", date: "2026-12-08", opponent: "OGC Nice" }];
+  const live = { ...LIVE, day: "2027-01-01", absent: { home: [{ id: "p_back01", name: "Mboup", reason: "Blessure", back: "2027-02-01" }], away: [] } };
+  const madeOn = (day, lang) => ({ ...dossier({ sides: { home: side("Ajorque"), away: two } }, lang), madeAt: `${day}T08:00:00Z` });
+  const french = spaced(await pageOf(madeOn("2027-01-01", "fr"), live));
+  for (const text of ["Derniers matchs mesurés : Brest 1, Marseille 2", "Écrit par Agon le 1er janvier 2027", "Liste du 1er janvier 2027", "1er févr."]) assert.ok(french.includes(text), text);
+  assert.ok(spaced(await pageOf(dossier(), LIVE)).includes("Derniers matchs mesurés : 1<"));
+  assert.ok(spaced(await pageOf(madeOn("2027-01-11", "fr"), live)).includes("le 11 janvier 2027"));
+  assert.ok(!spaced(await pageOf(madeOn("2027-01-01", "de"), live)).includes("1er"));
+  for (const [name, text] of [["Association Jeunesse Auxerroise", "victoires d’Auxerre"], ["Le Havre AC", "victoires du Havre"], ["Paris Saint-Germain FC", "victoires du Paris Saint-Germain"]])
+    assert.ok(spaced(await pageOf(dossier({ match: { ...content().match, away: { id: "t_ddddd1", name } } }), LIVE)).includes(text), text);
+  assert.ok(spaced(await pageOf(dossier({ words: { title: "Il n'a encaissé qu'un but", lead: null } }), LIVE)).includes("Il n’a encaissé qu’un but"));
 });
 
 test("P5 the page holds without what a dossier lacks", async () => {

@@ -15,9 +15,8 @@ Covers:
     vega_collect/vega_calc role separation, zero-write --dry-run).
 """
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
-import io
 import os
 from pathlib import Path
 import sys
@@ -137,15 +136,18 @@ class GH418PostgresE2ETest(unittest.TestCase):
         if self.db is not None and not self.db.closed:
             self.db.close()
 
-    def _run_cli(self, argv):
-        from vega.panna.__main__ import main
+    @contextmanager
+    def _collect_and_calc(self):
+        with psycopg.connect(DSN, autocommit=True) as calc:
+            calc.execute("SET ROLE vega_calc")
+            self.db.execute("SET ROLE vega_collect")
+            try:
+                yield calc
+            finally:
+                self.db.execute("RESET ROLE")
+                calc.execute("RESET ROLE")
 
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            rc = main(["--database-url", DSN, *argv])
-        return rc, out.getvalue(), err.getvalue()
-
-    def _seed_edition(self, comp_name, country, season_id=2026):
+    def _seed_edition(self, comp_name, country, season_id=2026, *, teams=()):
         self.db.execute(
             "INSERT INTO core.countries(code) VALUES (%s) ON CONFLICT DO NOTHING",
             (country,),
@@ -163,7 +165,8 @@ class GH418PostgresE2ETest(unittest.TestCase):
             "INSERT INTO core.competition_seasons(competition_id, season_id, native_label) VALUES (%s, %s, %s) RETURNING id",
             (cid, season_id, str(season_id)),
         ).fetchone()[0]
-        return cid, ed_id
+        insert = "INSERT INTO core.teams(name, country_code) VALUES (%s, %s) RETURNING id"
+        return ed_id, [self.db.execute(insert, (name, country)).fetchone()[0] for name in teams]
 
     def _merged_clubs(self):
         clubs = [self.db.execute("INSERT INTO core.teams(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
@@ -177,7 +180,7 @@ class GH418PostgresE2ETest(unittest.TestCase):
         home, away, retired, other = self._merged_clubs()
         editions = {}
         for case in ("retired_award", "active_award", "missing_stats", "partial_stats"):
-            _, ed = self._seed_edition(case, "ITA")
+            ed, _ = self._seed_edition(case, "ITA")
             editions[case] = ed
             for status, team in (("finished", home), ("awarded", retired if case == "retired_award" else home)):
                 self.db.execute(
@@ -227,7 +230,7 @@ class GH418PostgresE2ETest(unittest.TestCase):
     def test_merged_club_rechecks_match_actions_when_a_correction_changes_the_side(self):
         from vega.panna.reconcile import _sweep_merged_team_mig188_refs
 
-        _, ed = self._seed_edition("Liga", "ITA")
+        ed, _ = self._seed_edition("Liga", "ITA")
         home, away, retired, _ = self._merged_clubs()
         mid = self.db.execute(
             """INSERT INTO core.matches(competition_season_id, season_id, match_date, home_team_id,
@@ -271,7 +274,7 @@ class GH418PostgresE2ETest(unittest.TestCase):
     def test_merged_club_recovery_with_only_the_calculator_role(self):
         from vega.panna import reconcile
 
-        _, ed = self._seed_edition("Liga", "ITA")
+        ed, _ = self._seed_edition("Liga", "ITA")
         _, _, retired, corrected = self._merged_clubs()
         self.db.execute(
             "INSERT INTO agg.standings(competition_season_id,team_id,position,played,points) VALUES (%s,%s,1,7,15)",
@@ -299,7 +302,7 @@ class GH418PostgresE2ETest(unittest.TestCase):
     def test_merged_club_rechecks_the_chain_before_rekeying_partial_totals(self):
         from vega.panna import ownership, reconcile
 
-        _, ed = self._seed_edition("Liga", "ITA")
+        ed, _ = self._seed_edition("Liga", "ITA")
         old, middle, retired, corrected = self._merged_clubs()
         self.db.execute("UPDATE core.teams SET merged_into=%s WHERE id=%s", (middle, retired))
         self.db.execute("UPDATE core.teams SET merged_into=%s WHERE id=%s", (old, middle))
@@ -329,9 +332,7 @@ class GH418PostgresE2ETest(unittest.TestCase):
     def test_pn109_repair_match_pairs_e2e_preserves_ht_aliases_redirects_and_forecasts(self):
         from vega.panna.identity_cli import repair_match_pairs
 
-        _cid, ed_id = self._seed_edition("Liga MX Test", "MEX", 2026)
-        t_h = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Monterrey', 'MEX') RETURNING id").fetchone()[0]
-        t_a = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Toluca', 'MEX') RETURNING id").fetchone()[0]
+        ed_id, (t_h, t_a) = self._seed_edition("Liga MX Test", "MEX", teams=("Monterrey", "Toluca"))
         # Canonical PitchAPI match (with current key + historical alias, NULL HT)
         m_pa = self.db.execute(
             """INSERT INTO core.matches(competition_season_id, season_id, match_date, home_team_id, away_team_id,
@@ -398,20 +399,14 @@ class GH418PostgresE2ETest(unittest.TestCase):
         self.assertIsNotNone(self.db.execute("SELECT 1 FROM core.matches WHERE id=%s", (m_op,)).fetchone())
 
         # 5) Apply WITH allow_loser_forecasts under role-separated vega_collect + vega_calc!
-        with psycopg.connect(DSN, autocommit=True) as calc_c:
-            calc_c.execute("SET ROLE vega_calc")
-            self.db.execute("SET ROLE vega_collect")
-            try:
-                res = repair_match_pairs(
-                    self.db,
-                    pairs=[(m_op, m_pa)],
-                    allow_loser_forecasts=True,
-                    calc_conn=calc_c,
-                    dry_run=False,
-                )
-            finally:
-                self.db.execute("RESET ROLE")
-                calc_c.execute("RESET ROLE")
+        with self._collect_and_calc() as calc_c:
+            res = repair_match_pairs(
+                self.db,
+                pairs=[(m_op, m_pa)],
+                allow_loser_forecasts=True,
+                calc_conn=calc_c,
+                dry_run=False,
+            )
         self.assertEqual(res["status"], "ok")
         self.assertEqual(res["agg_status"], "ok")
         self.assertEqual(res["matches_merged"], 1)
@@ -480,8 +475,7 @@ class GH418PostgresE2ETest(unittest.TestCase):
         from vega.panna.identity_cli import repair_match_pairs
 
         x = self.db.execute
-        _cid, ed_id = self._seed_edition("Liga MX Test", "MEX", 2026)
-        t_h, t_a = (x("INSERT INTO core.teams(name, country_code) VALUES (%s, 'MEX') RETURNING id", (n,)).fetchone()[0] for n in ("Monterrey", "Toluca"))
+        ed_id, (t_h, t_a) = self._seed_edition("Liga MX Test", "MEX", teams=("Monterrey", "Toluca"))
         pairs = []
         for day in ("2026-12-03", "2026-12-10"):
             canon, dup = (
@@ -504,13 +498,8 @@ class GH418PostgresE2ETest(unittest.TestCase):
             x("""INSERT INTO core.market_odds(match_id, season_id, kickoff_at, home, draw, away, bookmakers, goals_bookmakers, fetched_at)
                  VALUES (%s, 2026, '2026-12-03T20:00:00Z', %s, 3, 3, 5, 0, '2026-12-03T12:00:00Z')""", (match, home))
 
-        with psycopg.connect(DSN, autocommit=True) as calc_c:
-            calc_c.execute("SET ROLE vega_calc")
-            x("SET ROLE vega_collect")
-            try:
-                res = repair_match_pairs(self.db, pairs=pairs, calc_conn=calc_c, dry_run=False)
-            finally:
-                x("RESET ROLE")
+        with self._collect_and_calc() as calc_c:
+            res = repair_match_pairs(self.db, pairs=pairs, calc_conn=calc_c, dry_run=False)
         self.assertEqual((res["status"], res["matches_merged"]), ("ok", 2))
         self.assertEqual(x("SELECT match_id, channel_key, video_id FROM core.match_highlights ORDER BY channel_key").fetchall(),
                          [(canon, "test_a", "keptvideo_1"), (canon, "test_c", "ownvideo__3")])
@@ -551,12 +540,9 @@ class GH418PostgresE2ETest(unittest.TestCase):
     def test_pn110_rotate_team_key_e2e_vicenza_pattern_and_role_separation(self):
         from vega.panna.identity_cli import rotate_team_key
 
-        _cid, ed_id = self._seed_edition("Serie B Italia Test", "ITA", 2026)
-        t_canon = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('LR Vicenza', 'ITA') RETURNING id").fetchone()[0]
-        t_dup = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Vicenza', 'ITA') RETURNING id").fetchone()[0]
-        t_opp1 = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Palermo', 'ITA') RETURNING id").fetchone()[0]
-        t_opp2 = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Bari', 'ITA') RETURNING id").fetchone()[0]
-        t_opp3 = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Modena', 'ITA') RETURNING id").fetchone()[0]
+        ed_id, (t_canon, t_dup, t_opp1, t_opp2, t_opp3) = self._seed_edition(
+            "Serie B Italia Test", "ITA", teams=("LR Vicenza", "Vicenza", "Palermo", "Bari", "Modena")
+        )
         p_star = self.db.execute("INSERT INTO core.players(name) VALUES ('F. Ferrari') RETURNING id").fetchone()[0]
         self.db.execute(
             """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES
@@ -693,14 +679,8 @@ class GH418PostgresE2ETest(unittest.TestCase):
         )
 
         # 2) Apply under production role separation (vega_collect + vega_calc)!
-        with psycopg.connect(DSN, autocommit=True) as calc_c:
-            calc_c.execute("SET ROLE vega_calc")
-            self.db.execute("SET ROLE vega_collect")
-            try:
-                res = rotate_team_key(self.db, canon_id=t_canon, dup_id=t_dup, calc_conn=calc_c, dry_run=False)
-            finally:
-                self.db.execute("RESET ROLE")
-                calc_c.execute("RESET ROLE")
+        with self._collect_and_calc() as calc_c:
+            res = rotate_team_key(self.db, canon_id=t_canon, dup_id=t_dup, calc_conn=calc_c, dry_run=False)
         self.assertEqual(res["status"], "ok")
         self.assertEqual(res["overlapping_fixtures_merged"], 2)
         self.assertEqual(res["agg_status"], "ok")
@@ -793,9 +773,7 @@ class GH418PostgresE2ETest(unittest.TestCase):
         from vega.store import Store
 
         # 1) PN-109 prevention: Opta bound collision + Store.save_matches() PitchAPI date-convergence collision!
-        _cid, ed_id = self._seed_edition("MLS Prevention Test", "USA", 2026)
-        t_h = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Inter Miami', 'USA') RETURNING id").fetchone()[0]
-        t_a = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('LAFC', 'USA') RETURNING id").fetchone()[0]
+        ed_id, (t_h, t_a) = self._seed_edition("MLS Prevention Test", "USA", teams=("Inter Miami", "LAFC"))
         self.db.execute(
             """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES
                  ('team', 'pitchapi', 't_mia', %s, true),
@@ -821,23 +799,16 @@ class GH418PostgresE2ETest(unittest.TestCase):
 
         # Drive real Store.save_matches() inside _tx_cache() moving m_pa from Dec 15 -> Dec 6!
         store = Store(self.db)
-        store.save_matches(
-            NormalizedFamily(
-                rows={"core.matches": [{
-                    "id": "m_4K7s6d",
-                    "home_team_id": "t_mia",
-                    "away_team_id": "t_lafc",
-                    "match_date": date(2026, 12, 6),
-                    "status": "not_started",
-                }]},
-                references=[
-                    EntityRef("team", "t_mia", {"name": "Inter Miami"}),
-                    EntityRef("team", "t_lafc", {"name": "LAFC"}),
-                ],
-            ),
-            ed_id,
-            family="summary",
-        )
+
+        def save(edition, key, home, away, day, status, score=None):
+            row = {"id": key, "home_team_id": home[0], "away_team_id": away[0], "match_date": day}
+            if score is not None:
+                row["home_score"], row["away_score"] = score
+            row["status"] = status
+            teams = [EntityRef("team", team_id, {"name": name}) for team_id, name in (home, away)]
+            store.save_matches(NormalizedFamily(rows={"core.matches": [row]}, references=teams), edition, family="summary")
+
+        save(ed_id, "m_4K7s6d", ("t_mia", "Inter Miami"), ("t_lafc", "LAFC"), date(2026, 12, 6), "not_started")
         rev_pa = self.db.execute(
             """SELECT reason, candidate_entity_ids FROM ops.identity_review
                WHERE entity_type='match' AND provider='pitchapi' AND provider_key='m_4K7s6d'"""
@@ -861,12 +832,9 @@ class GH418PostgresE2ETest(unittest.TestCase):
 
         # 2) PN-110 prevention: incremental single-fixture Store.save_matches() catches split on fixture #2,
         #    while unrelated cross-conference clubs with finished matches months apart do NOT false-positive!
-        _cid2, ed_b = self._seed_edition("Serie B Guard Test", "ITA", 2026)
-        t1 = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('LR Vicenza', 'ITA') RETURNING id").fetchone()[0]
-        t2 = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Vicenza', 'ITA') RETURNING id").fetchone()[0]
-        t_other = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Spezia', 'ITA') RETURNING id").fetchone()[0]
-        o1 = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Opp1', 'ITA') RETURNING id").fetchone()[0]
-        o2 = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Opp2', 'ITA') RETURNING id").fetchone()[0]
+        ed_b, (t1, t2, t_other, o1, o2) = self._seed_edition(
+            "Serie B Guard Test", "ITA", teams=("LR Vicenza", "Vicenza", "Spezia", "Opp1", "Opp2")
+        )
         self.db.execute(
             """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES
                  ('team', 'pitchapi', 't_oldV01', %s, true),
@@ -890,48 +858,14 @@ class GH418PostgresE2ETest(unittest.TestCase):
             (ed_b, t_other, o1, ed_b, o2, t_other),
         )
         # Incremental arrival: 1st fixture for t2 (1 shared slot -> not flagged yet)
-        store.save_matches(
-            NormalizedFamily(
-                rows={"core.matches": [{
-                    "id": "m_split_f1",
-                    "home_team_id": "t_newV02",
-                    "away_team_id": "t_opp1",
-                    "match_date": date(2026, 11, 22),
-                    "home_score": 2,
-                    "away_score": 1,
-                    "status": "finished",
-                }]},
-                references=[
-                    EntityRef("team", "t_newV02", {"name": "Vicenza"}),
-                    EntityRef("team", "t_opp1", {"name": "Opp1"}),
-                ],
-            ),
-            ed_b,
-            family="summary",
-        )
+        save(ed_b, "m_split_f1", ("t_newV02", "Vicenza"), ("t_opp1", "Opp1"), date(2026, 11, 22), "finished", (2, 1))
         self.assertIsNone(
             self.db.execute(
                 "SELECT 1 FROM ops.identity_review WHERE entity_type='team' AND provider_key='t_newV02'"
             ).fetchone()
         )
         # 2nd fixture for t2 (team_seasons already exists, now 2 overlapping ghost slots -> MUST flag!)
-        store.save_matches(
-            NormalizedFamily(
-                rows={"core.matches": [{
-                    "id": "m_split_f2",
-                    "home_team_id": "t_opp2",
-                    "away_team_id": "t_newV02",
-                    "match_date": date(2026, 11, 30),
-                    "status": "not_started",
-                }]},
-                references=[
-                    EntityRef("team", "t_opp2", {"name": "Opp2"}),
-                    EntityRef("team", "t_newV02", {"name": "Vicenza"}),
-                ],
-            ),
-            ed_b,
-            family="summary",
-        )
+        save(ed_b, "m_split_f2", ("t_opp2", "Opp2"), ("t_newV02", "Vicenza"), date(2026, 11, 30), "not_started")
         trev = self.db.execute(
             """SELECT reason, candidate_entity_ids FROM ops.identity_review
                WHERE entity_type='team' AND provider='pitchapi' AND provider_key='t_newV02'"""

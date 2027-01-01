@@ -10,6 +10,14 @@
 - Not stopped: many accounts at once, and the site's own read API, without a limit per visitor since its firewall is off.
 - To put online: a Deploy (migration 017 of the accounts, the store, the MCP server, its alarm). The privacy page, on the beta, says it.
 
+# One art direction (1 January 2027, `claude/charte-graphique`)
+
+- Question (owner): one chart has a style, the site has ten others, the e-mails another: it does not look professional. Write somewhere that it has to stay the same everywhere.
+- What was there: about 750 colours written by hand in 91 files, seven grounds for a pitch, eight blues for « the main series », a bar from 2 to 10 px thick, two bubbles. No page said which one was right, so each new screen made its own.
+- Done: `docs/DESIGN.md` says it in one rule (colour says who we are talking about, the rest is ink or grey), `AGENTS.md` sends every session there, and a test refuses a colour written by hand.
+- Nothing changes on the site yet: the charts that do not follow the rule are named at the end of the guide, to redraw with the owner's approval.
+- Trap: the test holds a number for each file, never an exact count, and it knows the two files of the assistant that are not on `main` yet: two green pull requests merged one after the other do not turn `main` red.
+
 # A crowd on the players' and the clubs' pages (1 January 2027, `claude/kept-pages-in-a-crowd`)
 
 - Question (owner): every page in 2 to 3 s whatever the crowd. 4,100 visitors in ten seconds were sent to the public API on 1 January: the live match held, 40 % of the players' pages and 27 % of the clubs' had a hole.

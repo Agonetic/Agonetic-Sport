@@ -142,14 +142,23 @@ class SeasonChangeBase(unittest.TestCase):
                          points, basis, source, as_of) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '{0,0,0,0,0,0}', 'sportscore', '2026-12-06T15:06Z')""",
                     (OLD, name, self.ids[club], rank, *figures, points))
 
+    def four_clubs(self, prefix):
+        self.league(PLAIN, country="NOR")
+        clubs = [self.club(f"{prefix}{n}", name) for n, name in enumerate(("Aster City", "Birch Town", "Cedar Athletic", "Dune Rovers"), 1)]
+        self.edition(NEW, 2027, "2027", clubs)
+        return clubs
+
+    def weekly_fixtures(self, clubs, rounds=None):
+        for n, pairs in enumerate(once_each(clubs)[:rounds]):
+            for home, away in pairs:
+                self.fixture(NEW, home, away, KICKOFF + timedelta(days=7 * n))
+
     def sprint(self, key=MLS, rounds=None):
         """MLS 2027: every club against each opponent of its conference once, and nobody else."""
         self.real_league(key)
         self.edition(NEW, 2027, "2027", [club for clubs in self.conferences.values() for club in clubs])
         for clubs in self.conferences.values():
-            for n, pairs in enumerate(once_each(clubs)[:rounds]):
-                for home, away in pairs:
-                    self.fixture(NEW, home, away, KICKOFF + timedelta(days=7 * n))
+            self.weekly_fixtures(clubs, rounds)
 
     # SportScore -------------------------------------------------------------------------------------------------------
 
@@ -180,7 +189,6 @@ class SeasonChangeBase(unittest.TestCase):
         with self.assertRaises(SourceError) as caught:
             self.read(body, at)
         self.assertEqual(caught.exception.code, code, caught.exception.detail)
-        return caught.exception.detail or ""
 
     def stored(self, edition=NEW):
         """{group: [team ids by rank]} of the accepted table."""
@@ -333,9 +341,7 @@ class ConferenceTest(SeasonChangeBase):
         self.real_league(MLS)
         clubs = [club for conference in self.conferences.values() for club in conference]
         self.edition(NEW, 2027, "2027/2028", clubs)
-        for n, pairs in enumerate(once_each(clubs)):
-            for home, away in pairs:
-                self.fixture(NEW, home, away, KICKOFF + timedelta(days=7 * n))
+        self.weekly_fixtures(clubs)
         self.read(self.single(group="2027/2028"), OPENING)
         self.assertEqual({group: len(teams) for group, teams in self.stored().items()}, {None: 30})
 
@@ -347,9 +353,7 @@ class ConferenceTest(SeasonChangeBase):
         self.conferences[first].append(self.club("t_newone", "Sporting Jacksonville"))  # new to the league
         self.edition(NEW, 2027, "2027", [club for clubs in self.conferences.values() for club in clubs])
         for clubs in self.conferences.values():
-            for n, pairs in enumerate(once_each(clubs)):
-                for home, away in pairs:
-                    self.fixture(NEW, home, away, KICKOFF + timedelta(days=7 * n))
+            self.weekly_fixtures(clubs)
         # Some matches between the conferences, as every USL season has.
         for n, (home, away) in enumerate(zip(self.conferences[first], self.conferences[second])):
             self.fixture(NEW, home, away, KICKOFF + timedelta(days=100 + n))
@@ -387,12 +391,7 @@ class ConferenceTest(SeasonChangeBase):
 
     def test_a8_the_real_usl_calendar_keeps_its_conferences(self):
         self.real_league(USL)
-        self.db.execute("DELETE FROM core.standings_official")
         self.edition(NEW, 2027, "2027", [club for clubs in self.conferences.values() for club in clubs])
-        for name, clubs in self.conferences.items():
-            for rank, club in enumerate(clubs, 1):
-                self.db.execute("INSERT INTO core.standings_official(competition_season_id, group_name, team_id, position, played, points, source, as_of) VALUES (%s, %s, %s, %s, 30, %s, 'sportscore', '2026-11-21Z')",
-                                (OLD, name, club, rank, 100 - rank))
         real = REAL[USL]
         for n, (home, away, _) in enumerate(real["meetings"]):
             self.fixture(NEW, self.ids[real["clubs"][home]], self.ids[real["clubs"][away]], KICKOFF + timedelta(hours=n))
@@ -428,10 +427,8 @@ class ConferenceTest(SeasonChangeBase):
             self.assertEqual(self.served(OLD), before)
 
     def test_a14_a_second_half_of_season_still_opens_at_zero(self):
-        self.league(PLAIN, country="NOR")
-        clubs = [self.club(f"t_half{n}", name) for n, name in enumerate(("Aster City", "Birch Town", "Cedar Athletic", "Dune Rovers"), 1)]
+        clubs = self.four_clubs("t_half")
         self.conferences = {None: clubs}
-        self.edition(NEW, 2027, "2027", clubs)
         for n, pairs in enumerate(once_each(clubs)):
             for home, away in pairs:
                 self.fixture(NEW, home, away, KICKOFF + timedelta(days=7 * n))
@@ -442,19 +439,15 @@ class ConferenceTest(SeasonChangeBase):
         self.assertEqual({row[4] for row in self.served(NEW)}, {0})
 
     def test_a11_a_league_of_one_table_is_read_as_before(self):
-        self.league(PLAIN, country="NOR")
-        clubs = [self.club(f"t_plain{n}", name) for n, name in enumerate(("Aster City", "Birch Town", "Cedar Athletic", "Dune Rovers"), 1)]
+        clubs = self.four_clubs("t_plain")
         self.conferences = {None: clubs}
-        self.edition(NEW, 2027, "2027", clubs)
-        for n, pairs in enumerate(once_each(clubs)):
-            for home, away in pairs:
-                self.fixture(NEW, home, away, KICKOFF + timedelta(days=7 * n))
+        self.weekly_fixtures(clubs)
         self.assertEqual(self.read(self.single(), OPENING), (4, 0))
         self.assertEqual({group: len(teams) for group, teams in self.stored().items()}, {None: 4})
 
 
 class DaytimeTest(SeasonChangeBase):
-    """Between a match and the night: France's Ligue 1 at small scale, a club with one point deducted."""
+    """Between a match and the night: Norway's Eliteserien at small scale, a club with one point deducted."""
 
     NIGHT = datetime(2027, 2, 1, 3, 11, tzinfo=timezone.utc)
     MATCH = datetime(2027, 2, 6, 16, tzinfo=timezone.utc)  # finished at 18:00
@@ -462,9 +455,7 @@ class DaytimeTest(SeasonChangeBase):
 
     def setUp(self):
         super().setUp()
-        self.league(PLAIN, country="NOR")
-        self.clubs = [self.club(f"t_day{n}", name) for n, name in enumerate(("Aster City", "Birch Town", "Cedar Athletic", "Dune Rovers"), 1)]
-        self.edition(NEW, 2027, "2027", self.clubs)
+        self.clubs = self.four_clubs("t_day")
         a, b, c, d = self.clubs
         self.fixture(NEW, a, b, self.NIGHT - timedelta(days=3), (2, 0), stage="regular")
         self.fixture(NEW, c, d, self.NIGHT - timedelta(days=3), (1, 1), stage="regular")

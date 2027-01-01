@@ -7,41 +7,17 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { chmod, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
-import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { context, skip } from "./context.mjs";
+import { json, origin } from "./local-origin.mjs";
 import { createHandler } from "../src/handler.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../../../infra/aws/verify-deploy.mjs", import.meta.url));
 const RELEASE = "4".repeat(64);
 const OLD = "3".repeat(64);
-const servers = [];
-after(() => Promise.all(servers.map((s) => new Promise((done) => s.close(done)))));
-
-const json = (status, value, headers = {}) =>
-  new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json; charset=utf-8", ...headers } });
-
-// A local origin: `answer(url, real)` first (real: the seed's handler, its release VEGA_RELEASE; a 404 without the
-// seed), else the handler. `seen`: every request, in order.
-async function origin(answer = () => null) {
-  const handle = context.reader ? createHandler({ read: context.reader.read, clock: () => context.now }) : null;
-  const seen = [];
-  const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, "http://local");
-    seen.push(url);
-    const real = () => (handle ? handle(new Request(url, { method: req.method, headers: req.headers }))
-      : json(404, { ok: false, error: { code: "RESOURCE_NOT_FOUND", retry: false } }));
-    const response = (await answer(url, real)) || (await real());
-    res.writeHead(response.status, Object.fromEntries(response.headers));
-    res.end(Buffer.from(await response.arrayBuffer()));
-  });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  servers.push(server);
-  return Object.assign(`http://127.0.0.1:${server.address().port}`, { seen });
-}
 
 // The AWS CLI as `describe-services --output json` answers, from a JSON file the test writes; every call recorded.
 async function fakeAws(services, { refuse = false } = {}) {
@@ -71,8 +47,9 @@ const WANT = `vega-v2-worker=1@${TD("vega-v2-worker", 57)},vega-v2-backfill=0@${
 const healthy = { "vega-v2-worker": service("vega-v2-worker", 1, 1, TD("vega-v2-worker", 57)), "vega-v2-backfill": service("vega-v2-backfill", 0, 0, TD("vega-v2-backfill", 31)) };
 
 async function verify(url, args, env = {}) {
+  const argv = url === null ? args : [String(url), ...args];
   try {
-    const { stdout, stderr } = await promisify(execFile)(process.execPath, [SCRIPT, String(url), ...args], { timeout: 120_000, env: { ...process.env, ...env } });
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [SCRIPT, ...argv], { timeout: 120_000, env: { ...process.env, ...env } });
     return { code: 0, out: stdout + stderr };
   } catch (error) {
     return { code: error.code, out: (error.stdout || "") + (error.stderr || "") };
@@ -148,12 +125,8 @@ test("GH202-c the services: as deployed, else what differs, after the tries", as
 test("GH202-f the services alone, as a worker-only Deploy checks them", async () => {
   const alone = async (args, services) => {
     const aws = await fakeAws([services]);
-    try {
-      const { stdout, stderr } = await promisify(execFile)(process.execPath, [SCRIPT, ...args], { timeout: 120_000, env: { ...process.env, PATH: `${aws.dir}:${process.env.PATH}` } });
-      return { code: 0, out: stdout + stderr, calls: await aws.calls() };
-    } catch (error) {
-      return { code: error.code, out: (error.stdout || "") + (error.stderr || ""), calls: await aws.calls() };
-    }
+    const result = await verify(null, args, { PATH: `${aws.dir}:${process.env.PATH}` });
+    return { ...result, calls: await aws.calls() };
   };
   const well = await alone(["--services", WANT, ...QUICK], healthy);
   assert.equal(well.code, 0, well.out);

@@ -71,17 +71,23 @@ export function migrations() {
 }
 
 /** A connection as the owner, on the dedicated local base only, with the schema rebuilt. */
-export async function freshBase() {
+export async function freshBase(beforeMigrations) {
   const target = new URL(DSN);
   if (!["localhost", "127.0.0.1", "[::1]"].includes(target.hostname) || target.pathname !== "/vega_v2_account_test")
     throw new Error("dedicated local account test DB required");
   const db = new pg.Client({ connectionString: DSN });
   await db.connect();
-  await db.query("DROP SCHEMA IF EXISTS account CASCADE");
-  await db.query("BEGIN");
-  for (const file of migrations()) await db.query(file.sql);
-  await db.query("COMMIT");
-  return db;
+  try {
+    await db.query("DROP SCHEMA IF EXISTS account CASCADE");
+    await beforeMigrations?.(db);
+    await db.query("BEGIN");
+    for (const file of migrations()) await db.query(file.sql);
+    await db.query("COMMIT");
+    return db;
+  } catch (error) {
+    await db.end();
+    throw error;
+  }
 }
 
 /** Rows held for an account id in every account table (the erasure check). */

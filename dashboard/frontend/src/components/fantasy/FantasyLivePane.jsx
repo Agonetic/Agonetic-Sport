@@ -115,7 +115,12 @@ export default function FantasyLivePane({
                 data-tone="neg"
                 style={{ marginRight: 6 }}
               >
-                {p.fixtureMinute}′{p.fixtureScore ? ` · ${p.fixtureScore}` : ""}
+                {p.halfTime
+                  ? t("common.halfTime")
+                  : p.fixtureMinute == null
+                    ? "—"
+                    : `${p.fixtureMinute}′`}
+                {p.fixtureScore ? ` · ${p.fixtureScore}` : ""}
               </span>
             )}
             {p.fixtureState === "finished" && p.fixtureScore && (

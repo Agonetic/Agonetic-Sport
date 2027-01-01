@@ -115,10 +115,6 @@ function MatchRow({ match, href }) {
   const { formatDate, lang } = useI18n();
   const { home, away, chances } = match;
   const at = new Date(match.time);
-  const sides = [
-    [home, chances?.home],
-    [away, chances?.away],
-  ];
   return (
     <Link prefetch={false} className="follow-match" href={href}>
       <time dateTime={at.toISOString()}>
@@ -130,7 +126,7 @@ function MatchRow({ match, href }) {
           minute: "2-digit",
         }).format(at)}
       </time>
-      {sides.map(([team], i) => (
+      {[home, away].map((team, i) => (
         <span key={i} className="follow-team" data-own={team.own || undefined}>
           <Crest team={team} />
           <span>{clubLabel(team.name)}</span>
@@ -194,10 +190,7 @@ const PlayerRow = memo(function PlayerRow(props) {
 function PlayerLine({ entry, href, onKnown, onDrop, row, notes }) {
   const { t, formatDate } = useI18n();
   const { grades, score, team, injuries, settled } = notes;
-  // Unread and newly mounted readers agree about an unknown grade. An empty
-  // report must still clear an earlier result, for example after a season change.
-  const known = grades.length ? grades : undefined;
-  useEffect(() => onKnown(entry.id, known), [entry.id, known, onKnown]);
+  useEffect(() => onKnown(entry.id, grades), [entry.id, grades, onKnown]);
   const last = grades.findLast((m) => m.grade != null);
   // On a tab left open overnight the same injuries can mean a different caption.
   const absence =
@@ -214,7 +207,11 @@ function PlayerLine({ entry, href, onKnown, onDrop, row, notes }) {
             <small data-out="">
               {back
                 ? t("follow.outUntil", {
-                    date: formatDate(back, { month: "short", year: "numeric" }),
+                    date: formatDate(back, {
+                      month: "short",
+                      year: "numeric",
+                      timeZone: "UTC",
+                    }),
                   })
                 : t("follow.out")}
             </small>
@@ -358,7 +355,7 @@ function AddDialog({ kind, ids, onToggle, onClose }) {
               type="button"
               data-id={item.id}
               aria-pressed={ids.has(item.id)}
-              onClick={() => onToggle(item)}
+              onClick={() => onToggle(item, ids.has(item.id))}
             >
               <Media
                 kind={kind === "players" ? "player" : undefined}
@@ -425,18 +422,22 @@ export default function AccountFollowTab({ page, editCompetitions }) {
   const { update } = research;
   const drop = useCallback(
     (entry) => {
-      update((now) => unfollow(now, entry.kind, entry.id));
-      setUndo({ entry, lists: lists.lists });
+      update((now) => {
+        setUndo({ entry, lists: now.lists });
+        return unfollow(now, entry.kind, entry.id);
+      });
       clearTimeout(timer.current);
       timer.current = setTimeout(() => setUndo(null), UNDO_MS);
     },
-    [update, lists],
+    [update],
   );
-  const toggle = (item) =>
-    research.update((now) =>
-      followed(now)[item.kind].some((one) => one.id === item.id)
-        ? unfollow(now, item.kind, item.id)
-        : follow(now, { ...item, season: f.season }),
+  const toggle = (item, selected) =>
+    update(
+      (now) =>
+        selected
+          ? unfollow(now, item.kind, item.id)
+          : follow(now, { ...item, season: f.season }),
+      { own: true },
     );
 
   const [shownMatches, moreMatches] = useCut(matches, MATCHES);

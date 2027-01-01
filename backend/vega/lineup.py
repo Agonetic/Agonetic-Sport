@@ -18,6 +18,7 @@ The same reading corrects a match's forecast once both clubs have confirmed thei
 (agg.lineup_usuals, kept by refresh_usuals()) moves its strength by ELO × D points.
 """
 
+from bisect import bisect_right
 from collections import defaultdict
 from datetime import timedelta
 from math import exp, sqrt
@@ -72,7 +73,7 @@ def _ewma_usual(past_lineups, running, previous, measured_gks=None, decay=EWMA_D
     return weighted_sum / weight_total if weight_total > 0.0 else 0.0
 
 
-def deviations(matches, appearances, starters, previous, *, measured_gks=None, usuals_only=False):
+def deviations(matches, appearances, starters, previous, *, measured_gks=None, usuals_only=False, kickoffs=None):
     """One award year's matches as the fit reads them (lineup-v2).
 
     Evaluates both the current XI and the EWMA of the club's earlier XIs using the same
@@ -80,10 +81,34 @@ def deviations(matches, appearances, starters, previous, *, measured_gks=None, u
     Returns ([(Δ, D_home − D_away, home goals, away goals)], the year's totals in the
     shape of `previous`, {club: (its line-ups of the year, count * current EWMA usual)}).
     When publishing only the usuals, skip the fit rows and next year's totals, leaving both empty."""
+    # All rated appearances count, including internationals. Only the club
+    # games in matches supply XIs and scores. Credit each appearance at the
+    # first strictly later game. Without a clock, use the supplied club order
+    # and keep other appearances for the final totals only.
+    if not isinstance(matches, (list, tuple)):
+        matches = list(matches)
+    if kickoffs is None:
+        kickoffs = {match: index for index, (match, *_) in enumerate(matches)}
+    times = [kickoffs[match] for match, *_ in matches]
+    before = defaultdict(list)
+    for match in appearances:
+        when = kickoffs.get(match)
+        before[bisect_right(times, when) if when is not None else len(times)].append(match)
+
     running = {}  # player: [own contribution, minutes, {role: minutes}]
+
+    def credit(index):
+        for match in before.get(index, ()):
+            for player, role, minutes, contribution in appearances[match]:
+                entry = running.setdefault(player, [0.0, 0.0, defaultdict(float)])
+                entry[0] += contribution
+                entry[1] += minutes
+                entry[2][role] += minutes
+
     past_xis = defaultdict(list)  # club: [[(player, role)]]
     kept = []
-    for match, home, away, delta, home_goals, away_goals in matches:
+    for index, (match, home, away, delta, home_goals, away_goals) in enumerate(matches):
+        credit(index)
         played = appearances.get(match, ())
         role_here = {player: role for player, role, _, _ in played}
         current_xis = []
@@ -98,11 +123,7 @@ def deviations(matches, appearances, starters, previous, *, measured_gks=None, u
         for team, xi in zip((home, away), current_xis):
             if xi is not None:
                 past_xis[team].append(xi)
-        for player, role, minutes, contribution in played:
-            entry = running.setdefault(player, [0.0, 0.0, defaultdict(float)])
-            entry[0] += contribution
-            entry[1] += minutes
-            entry[2][role] += minutes
+    credit(len(times))
     totals = {} if usuals_only else {
         player: (entry[0], entry[1], max(sorted(entry[2]), key=entry[2].get)) for player, entry in running.items()
     }
@@ -160,7 +181,8 @@ WHERE r.kind = 'players' AND r.status = 'published' AND r.season_id IS NOT NULL 
 # on them (forecast.FITTED), in kick-off order.
 MATCHES = """
 SELECT m.id, m.home_team_id, m.away_team_id, eh.elo_before, ea.elo_before, coalesce(m.is_neutral, false),
-  coalesce(m.home_score_90, m.home_score), coalesce(m.away_score_90, m.away_score)
+  coalesce(m.home_score_90, m.home_score), coalesce(m.away_score_90, m.away_score),
+  coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC') AS kickoff
 FROM core.matches m
 JOIN agg.team_elo eh ON eh.match_id = m.id AND eh.team_id = m.home_team_id
 JOIN agg.team_elo ea ON ea.match_id = m.id AND ea.team_id = m.away_team_id
@@ -168,7 +190,7 @@ JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archi
 JOIN core.teams th ON th.id = m.home_team_id AND th.is_national IS NOT TRUE
 WHERE m.status = 'finished' AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
   AND m.season_id = ANY(%(seasons)s) AND m.match_date >= %(start)s AND m.match_date < %(end)s
-ORDER BY coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC'), m.id"""
+ORDER BY kickoff, m.id"""
 # The ranking's player-matches of the year, each contribution counted for its match's stakes
 # as the season's total counts it.
 APPEARANCES = """
@@ -187,11 +209,19 @@ def read(conn, year, previous, *, usuals_only=False):
     clubs' line-ups so far."""
     start, end = award_year(year)
     args = {"year": year, "seasons": [year, year + 1], "start": start, "end": end}
-    matches = [(match, home, away, forecast.delta(elo_home, elo_away, neutral), home_goals, away_goals)
-               for match, home, away, elo_home, elo_away, neutral, home_goals, away_goals in conn.execute(MATCHES, args).fetchall()]
+    matches, kickoffs = [], {}
+    for match, home, away, elo_home, elo_away, neutral, home_goals, away_goals, kickoff in conn.execute(MATCHES, args):
+        matches.append((match, home, away, forecast.delta(elo_home, elo_away, neutral), home_goals, away_goals))
+        kickoffs[match] = kickoff
     appearances = defaultdict(list)
     for match, player, role, minutes, contribution in conn.execute(APPEARANCES, args).fetchall():
         appearances[match].append((player, role, float(minutes), float(contribution)))
+    extra = appearances.keys() - kickoffs.keys()
+    if extra:
+        kickoffs.update(conn.execute(
+            """SELECT id, coalesce(kickoff_at, match_date::timestamp AT TIME ZONE 'UTC')
+               FROM core.matches WHERE id=ANY(%s) AND season_id=ANY(%s)""", (sorted(extra), args["seasons"])
+        ).fetchall())
     starters = defaultdict(list)
     for match, team, player in conn.execute(STARTING, args).fetchall():
         starters[(match, team)].append(player)
@@ -201,7 +231,7 @@ def read(conn, year, previous, *, usuals_only=False):
             "SELECT player_id FROM agg.player_level WHERE season_id = %s AND measured IS TRUE", (year,)
         ).fetchall()
     }
-    return deviations(matches, appearances, starters, previous, measured_gks=measured_gks, usuals_only=usuals_only)
+    return deviations(matches, appearances, starters, previous, measured_gks=measured_gks, usuals_only=usuals_only, kickoffs=kickoffs)
 
 
 def refresh(conn):

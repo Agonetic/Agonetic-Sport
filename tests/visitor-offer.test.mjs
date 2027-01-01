@@ -44,6 +44,7 @@ async function loadProxy() {
     "./src/services/assistant-country.js": await import("../dashboard/frontend/src/services/assistant-country.js"),
     "./src/services/assistant-path.js": await import("../dashboard/frontend/src/services/assistant-path.js"),
     "./src/services/player-matches-page.js": playerMatchesPage,
+    "./src/services/relay.js": await import("../dashboard/frontend/src/services/relay.js"),
     "./src/services/view-pages.js": viewPages,
     "./src/services/visitor-offer.js": visitorOffer,
   });

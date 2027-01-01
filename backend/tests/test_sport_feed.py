@@ -7,6 +7,7 @@ A snapshot saved before the roster existed must be rebuilt although its files ar
 """
 
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 import tempfile
 import unittest
@@ -36,6 +37,23 @@ class Source(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 feed.pins(dict(manifest, assets=bad), now, None)
+
+    def test_history_refresh_replaces_the_old_rounding_rule_once_for_the_same_generation(self):
+        manifest = {"generation": "unchanged", "tag": "opta-latest", "produced_at_utc": "2020-01-01T00:00:00Z",
+                    "assets": [dict(name=f, sha256="e" * 64, bytes=100) for f in feed.FILES]}
+        inventory = feed.pins(manifest, datetime(2026, 12, 15, tzinfo=UTC), None)
+
+        def state(version):
+            digest = sha256(feed.encode([version, inventory])).hexdigest()
+            return dict(roster={}, summary=dict(generation=manifest["generation"], version=version, digest=digest))
+
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(feed, "bus", return_value=manifest),
+              patch.object(feed, "_asset"), patch.object(feed, "prepare", return_value=state(feed.VERSION)) as prepare):
+            root = Path(tmp)
+            feed.save(root / "current.json", state(1))
+            self.assertEqual(feed.refresh(root), state(feed.VERSION)["summary"])
+            self.assertEqual(feed.refresh(root), state(feed.VERSION)["summary"])
+            prepare.assert_called_once()
 
     def test_integer(self):
         self.assertEqual(feed.integer(123.0), 123)
@@ -145,6 +163,50 @@ class Source(unittest.TestCase):
         self.assertAlmostEqual(sum(s["dur"] for s in stints), 90.0, places=6)
         self.assertEqual({(s["n_h"], s["n_a"]) for s in stints}, {(11, 11)})
         self.assertEqual(lineage["design_version"], DESIGN_VERSION)
+
+    def _history(self, second, *, card_delay=None):
+        # Exercise the private feed's real F24 projection and completed-row validation.
+        teams = {side: side * 24 for side in "ha"}
+        squads = [
+            dict(team=team, player=f"{side}{i:023d}", opta_player_key=f"{side}{i:023d}",
+                 position="Goalkeeper" if i == 0 else "Defender", formation_place=i + 1,
+                 is_starter=i < 11, sub_on_minute=0 if i < 11 else 60)
+            for side, team in teams.items() for i in range(12)
+        ]
+        match = dict(match_id="m" * 24, home_team_id=teams["h"], away_team_id=teams["a"],
+                     competition="EPL", venue_neutral="False", match_date="2026-12-09",
+                     home_score=1, away_score=0)
+
+        def action(kind, player, at, period=2, minute=60):
+            return dict(team_id=teams["h"], player_id=f"h{player:023d}", type_id=kind, period_id=period,
+                        minute=minute, second=at, x=85, y=50,
+                        qualifier_json='{"33":1}' if kind == 17 else '{}')
+
+        actions = [action(30, 0, 0, 1, 45), action(16, 1, second), action(18, 1, second), action(19, 11, second)]
+        if card_delay is not None:
+            actions.append(action(17, 1, second + card_delay))
+        actions.extend([action(13, 11, second + 1), action(30, 0, 0, minute=90)])
+        config = dict(geometric_xg={"2026-H2": dict(trained_through="2026-06-30", coefficients=[0.0] * 12)})
+        return feed.history(match, actions, squads, config, datetime(2026, 12, 15, tzinfo=UTC))
+
+    def test_a_withdrawn_players_card_in_the_same_change_group_is_off_the_pitch(self):
+        for delay in range(7):
+            with self.subTest(delay=delay):
+                row, _ = self._history(0, card_delay=delay)
+                before, after = row["match"]["stints"]
+                self.assertEqual((before["n_h"], after["n_h"]), (11, 11))
+                self.assertNotIn(f"h{1:023d}", after["h_players"])
+                self.assertIn(f"h{11:023d}", after["h_players"])
+
+    def test_the_shot_at_a_change_belongs_to_the_ending_stint_before_rounding(self):
+        for second in range(6):
+            with self.subTest(second=second):
+                row, _ = self._history(second)
+                before, after = row["match"]["stints"]
+                self.assertEqual(before["t1"], round(60 + second / 60, 3))
+                self.assertEqual((before["hg"], after["hg"]), (1, 0))
+                self.assertEqual((before["h_shots"], after["h_shots"]), (1, 1))
+                self.assertEqual(row["stint_xg_clean"], [[0.5, 0.0], [0.5, 0.0]])
 
     def test_sent_off_after_substitution(self):
         # A red to an already withdrawn starter must leave the on-field eleven intact.

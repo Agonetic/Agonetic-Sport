@@ -176,17 +176,30 @@ globalThis.window?.addEventListener?.("storage", () => {
  */
 let held = null,
   asking = null,
+  expiry,
+  sessionVersion = 0,
   askedAt = 0;
+function clearLevel() {
+  sessionVersion++;
+  clearTimeout(expiry);
+  held = asking = null;
+}
 /** What the account holds, as /account/session and /account/match answer it. */
 function take(answer, accountId) {
   if (state.user?.id !== accountId || state.status !== "signed-in") return null;
   const patch = {};
-  if (Number.isInteger(answer?.level))
-    Object.assign(patch, {
-      level: answer.level,
-      levelFailed: false,
-      weekly: answer.weekly?.match ? answer.weekly : null,
-    });
+  if (Number.isInteger(answer?.level)) {
+    clearTimeout(expiry);
+    const remaining = Date.parse(answer.weekly?.until) - Date.now();
+    const weekly = answer.weekly?.match && remaining > 0 ? answer.weekly : null;
+    Object.assign(patch, { level: answer.level, levelFailed: false, weekly });
+    if (weekly)
+      expiry = setTimeout(() => {
+        if (state.weekly !== weekly) return;
+        held = null;
+        set({ weekly: null });
+      }, remaining);
+  }
   if (typeof answer?.isOnboarded === "boolean")
     patch.isOnboarded = answer.isOnboarded;
   held =
@@ -206,16 +219,20 @@ export const accountApi = () => current?.api ?? createAccountApi();
 
 function readLevel(api = accountApi()) {
   const accountId = state.user?.id;
+  if (!accountId) return Promise.resolve(null);
   if (asking?.accountId === accountId) return asking.answer;
   askedAt = Date.now();
-  const read = { accountId };
+  const read = { accountId, sessionVersion };
   read.answer = api.session().then(
     (answer) => {
-      if (asking === read) asking = null;
+      if (asking !== read)
+        return read.sessionVersion === sessionVersion ? held : null;
+      asking = null;
       return take(answer, accountId);
     },
     () => {
-      if (asking === read) asking = null;
+      if (asking !== read) return null;
+      asking = null;
       if (state.user?.id === accountId && state.level === null)
         set({ levelFailed: true });
       return null;
@@ -241,12 +258,23 @@ providePass({ pass: accountPass });
 export async function openWeeklyMatch(match) {
   const accountId = state.user?.id;
   if (!accountId) return { ok: false };
+  const started = sessionVersion;
   try {
     const api = accountApi();
-    take(await api.openMatch(match), accountId);
+    const answer = await api.openMatch(match);
+    if (started !== sessionVersion) return { ok: false };
+    // A session read started before this choice can still report an unused week.
+    asking = null;
+    take(answer, accountId);
     return { ok: true };
   } catch (error) {
-    if (error?.status === 409 || error?.status === 401) await readLevel();
+    if (
+      started === sessionVersion &&
+      (error?.status === 409 || error?.status === 401)
+    ) {
+      asking = null;
+      await readLevel();
+    }
     return { ok: false };
   }
 }
@@ -372,13 +400,14 @@ function signedOut(why = null) {
   if (waits) setPreferencesSync(null);
   waits = false;
   apart = why;
-  held = asking = null;
+  clearLevel();
   if (!why) opened = null;
   set({
     status: "signed-out",
     user: null,
     session: null,
     level: null,
+    weekly: null,
     levelFailed: false,
     isOnboarded: null,
     sync: { state: accountSyncOn() ? "idle" : "unavailable" },
@@ -412,6 +441,7 @@ export function refreshSession({ force = false } = {}) {
         return failedReturn(here, error);
       if (user && typeof user.id === "string") {
         const same = state.user?.id === user.id;
+        if (!same) clearLevel();
         const rawSession =
           data?.session && typeof data.session === "object"
             ? data.session
@@ -434,7 +464,12 @@ export function refreshSession({ force = false } = {}) {
           session,
           ...(same
             ? {}
-            : { level: null, levelFailed: false, isOnboarded: null }),
+            : {
+                level: null,
+                weekly: null,
+                levelFailed: false,
+                isOnboarded: null,
+              }),
         });
       } else {
         clearHint(storage());

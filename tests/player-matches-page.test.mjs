@@ -9,6 +9,7 @@ import { preparePlayerMatches } from "../dashboard/frontend/src/server/player-ma
 import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
 import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
 import { publicPathname } from "../dashboard/frontend/src/services/route-data.js";
+import * as relay from "../dashboard/frontend/src/services/relay.js";
 import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
 import * as visitorOffer from "../dashboard/frontend/src/services/visitor-offer.js";
 import { compile, React, renderToStaticMarkup } from "./support/render-component.mjs";
@@ -24,6 +25,7 @@ const { proxy } = await compile("../proxy.js", {
   "./src/services/account-switch.js": await import("../dashboard/frontend/src/services/account-switch.js"),
   "./src/services/assistant-country.js": await import("../dashboard/frontend/src/services/assistant-country.js"),
   "./src/services/assistant-path.js": await import("../dashboard/frontend/src/services/assistant-path.js"),
+  "./src/services/relay.js": relay,
   "./src/services/view-pages.js": viewPages,
   "./src/services/visitor-offer.js": visitorOffer,
 });

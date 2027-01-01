@@ -16,7 +16,7 @@ globalThis.React = React; // Next's own compiler needs no import of it to draw
 /** The whole page, its head left out. `parts` stands for the layout's client components, `plans` for the plans' setting. */
 async function page(lang, children, { parts = {}, plans = "" } = {}) {
   const from = "../../../../src/";
-  const real = ["i18n/config.js", "i18n/engine.js", "brand-config.js", "services/code-retry.js", "services/early-tap.js", "services/route-skeleton.js", "services/account-switch.js", "services/assistant-country.js"];
+  const real = ["i18n/config.js", "i18n/engine.js", "brand-config.js", "services/code-retry.js", "services/early-tap.js", "services/route-skeleton.js", "services/account-switch.js", "services/assistant-country.js", "services/relay.js"];
   const component = (name) => ({ __esModule: true, default: parts[name] || never });
   const { default: Layout } = await compile("../app/(locale)/loc/[lang]/layout.jsx", {
     ...Object.fromEntries(await Promise.all(real.map(async (file) => [from + file, await site(file)]))),

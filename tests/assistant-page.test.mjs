@@ -129,6 +129,7 @@ test("M1 the proxy leaves the MCP server's addresses alone, and only while it is
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/account-switch.js": accountSwitch,
+    "./src/services/relay.js": await import("../dashboard/frontend/src/services/relay.js"),
     "./src/services/assistant-country.js": await import("../dashboard/frontend/src/services/assistant-country.js"),
     "./src/services/assistant-path.js": assistantPath,
     "./src/services/player-matches-page.js": await import("../dashboard/frontend/src/services/player-matches-page.js"),

@@ -20,10 +20,13 @@ const POS_GOAL_FPL = { G: 10, D: 6, M: 5, F: 4 };
 const POS_GOAL_LALIGA = { G: 6, D: 6, M: 5, F: 4 };
 const POS_GOAL_MLS = { G: 6, D: 6, M: 5, F: 5 };
 const POS_GOAL = { laliga_stats: POS_GOAL_LALIGA, mls_bonus: POS_GOAL_MLS };
+const FIXED_GOAL = { kickbase_actions: 100, fantavoto: 3, cartola_scouts: 8 };
+const ASSIST = { kickbase_actions: 60, fantavoto: 1, cartola_scouts: 5 };
+export const assistPoints = (rulesetId) => ASSIST[rulesetId] ?? 3;
 
 /** What a goal is worth for a position under a ruleset. */
 export const goalPoints = (rulesetId, position) =>
-  (POS_GOAL[rulesetId] || POS_GOAL_FPL)[position] || 5;
+  FIXED_GOAL[rulesetId] ?? (POS_GOAL[rulesetId] || POS_GOAL_FPL)[position] ?? 5;
 
 const PROVIDER_TO_RULESET = Object.freeze({
   fpl: "fpl_standard",
@@ -252,8 +255,9 @@ export function scoreFantasyPlayer(providerId, squadPlayer, directoryRow) {
 
     function scoreWithGoals(base) {
       const weight = goalPoints(ruleset.id, position);
-      perMatch = (base + goals * weight + assists * 3) / matches;
-      expectedPerMatch = (base + xg * weight + xa * 3) / matches;
+      const assist = assistPoints(ruleset.id);
+      perMatch = (base + goals * weight + assists * assist) / matches;
+      expectedPerMatch = (base + xg * weight + xa * assist) / matches;
     }
 
     if (ruleset.id === "fpl_standard") {
@@ -288,9 +292,7 @@ export function scoreFantasyPlayer(providerId, squadPlayer, directoryRow) {
         duelsWon * 7.5 +
         defensiveActions * 5.5 +
         (position === "G" ? saves * 15 : 0);
-      const totalPts = actionPts + goals * 100 + assists * 60;
-      perMatch = totalPts / matches;
-      expectedPerMatch = (actionPts + xg * 100 + xa * 60) / matches;
+      scoreWithGoals(actionPts);
     } else if (ruleset.id === "mls_bonus") {
       const bonus =
         chancesCreated * 0.45 +
@@ -301,8 +303,7 @@ export function scoreFantasyPlayer(providerId, squadPlayer, directoryRow) {
     } else if (ruleset.id === "fantavoto") {
       const baseVote = grade10 ?? 6.0;
       const gkBonus = position === "G" ? (saves / 3) * 0.5 : 0;
-      perMatch = baseVote + (goals * 3 + assists * 1 + gkBonus) / matches;
-      expectedPerMatch = baseVote + (xg * 3 + xa * 1 + gkBonus) / matches;
+      scoreWithGoals(baseVote * matches + gkBonus);
     } else if (ruleset.id === "cartola_scouts") {
       const scouts =
         shotsOnTarget * 1.2 +
@@ -310,9 +311,7 @@ export function scoreFantasyPlayer(providerId, squadPlayer, directoryRow) {
         (position === "G" ? saves * 1.0 : 0) +
         wasFouled * 0.5 -
         fouls * 0.3;
-      const totalPts = goals * 8 + assists * 5 + scouts;
-      perMatch = totalPts / matches;
-      expectedPerMatch = (xg * 8 + xa * 5 + scouts) / matches;
+      scoreWithGoals(scouts);
     }
   }
 

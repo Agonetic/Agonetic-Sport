@@ -235,6 +235,22 @@ test("importance: the nations' scale is a row, changed without touching a functi
   }
 });
 
+test("the Champions League round of 16 keeps its weight across provider labels", { skip }, async () => {
+  const setRound = (name, stage) =>
+    x("UPDATE core.rounds SET name=$1, stage=$2 WHERE id=(SELECT round_id FROM core.matches WHERE id=980001)", [name, stage]);
+  // 1.15 × 1.05 × 4.5 plus the same balance as the final (6.52).
+  const weights = [];
+  try {
+    for (const name of ["1/8", "1/8 finale", "1/8 - Final"]) {
+      await setRound(name, "knockout");
+      weights.push((await get(home)).body.data.billboard.find((r) => r.fixture.id === id(980001)).weight);
+    }
+  } finally {
+    await setRound("Final", "final");
+  }
+  assert.deepEqual(weights, [6, 6, 6]);
+});
+
 test("importance: the round's multiplier follows power.round_of", { skip }, async () => {
   // I3, I4: the SQL classification against power.py's own, on its words and its edge cases.
   const cases = [
@@ -244,6 +260,7 @@ test("importance: the round's multiplier follows power.round_of", { skip }, asyn
     ["knockout", "Halbfinale"], ["knockout", "Demi-finales"], ["knockout", "quarts de finale"], ["final", "finale"],
     ["final", "Finals"], ["final", "The Final"], ["final", "Championship Round - Final"], ["playoff", "Third place"],
     ["qualifying", "Qualifying round 2"], ["group", "Group A"], [null, "Final"], [null, null], ["knockout", "  1/4  "],
+    ["knockout", "1/8 - Final"], ["knockout", "1/2 Finale"], ["knockout", "1/4 Finals"], ["regular", "1/8 finale"],
   ];
   const python = spawnSync(
     "python3",

@@ -77,6 +77,29 @@ WINDOW w AS (PARTITION BY r.competition_id, r.role)
 """
 
 
+# Track corrections to measurements even when the head counts are unchanged.
+# The same season reading supplies the writes, stale-row check and totals.
+_FIELDS = ", ".join(COLUMNS[2:])
+_PRIOR = ", ".join(f"a.{column}" for column in COLUMNS[2:])
+_NEW = ", ".join(f"EXCLUDED.{column}" for column in COLUMNS[2:])
+APPLY = f"""
+WITH reading({', '.join(COLUMNS)}) AS ({SELECT}),
+written AS (
+  INSERT INTO agg.player_action_values AS a({', '.join(COLUMNS)})
+  SELECT * FROM reading
+  ON CONFLICT (season_id, player_id) DO UPDATE SET ({_FIELDS}) = ({_NEW})
+  WHERE ({_PRIOR}) IS DISTINCT FROM ({_NEW})
+  RETURNING 1),
+retired AS (
+  DELETE FROM agg.player_action_values a
+  WHERE a.season_id = %(season)s AND NOT EXISTS (SELECT 1 FROM reading r WHERE r.player_id = a.player_id)
+  RETURNING 1)
+SELECT count(*), count(*) FILTER (WHERE vaep_percentile IS NOT NULL),
+       EXISTS(SELECT 1 FROM written) OR EXISTS(SELECT 1 FROM retired)
+FROM reading
+"""
+
+
 def parameters(season):
     return {"season": season, "minutes": MIN_MINUTES, "peers": MIN_PEERS, "excluded": list(EXCLUDED_ROLES), "prior_minutes": EB_PRIOR_MINUTES}
 
@@ -85,30 +108,37 @@ def refresh(conn, season):
     """Read the season's action values (after its ranking, which gives each player's role);
     returns (players read, players placed)."""
     with conn.transaction():
-        conn.execute("DELETE FROM agg.player_action_values WHERE season_id = %s", (season,))
-        players = conn.execute(f"INSERT INTO agg.player_action_values({', '.join(COLUMNS)}) {SELECT}", parameters(season)).rowcount
-        placed = conn.execute(
-            "SELECT count(*) FROM agg.player_action_values WHERE season_id = %s AND vaep_percentile IS NOT NULL", (season,)
-        ).fetchone()[0]
+        # Keep the publication whose positions we read until the action values
+        # are visible. A new ranking supersedes it before publishing its own.
+        publication = conn.execute(
+            """SELECT coalesce(finished_at, started_at) FROM agg.level_runs
+               WHERE season_id = %s AND status = 'published' FOR NO KEY UPDATE""", (season,)
+        ).fetchone()
+        if publication is None:
+            return 0, 0
+        players, placed, changed = conn.execute(APPLY, parameters(season)).fetchone()
         conn.execute(
-            """INSERT INTO agg.action_value_runs(season_id, version, players, placed) VALUES (%s, %s, %s, %s)
-               ON CONFLICT (season_id) DO UPDATE SET version = EXCLUDED.version, computed_at = now(),
-                 players = EXCLUDED.players, placed = EXCLUDED.placed""",
-            (season, MODEL_VERSION, players, placed),
+            """INSERT INTO agg.action_value_runs AS a(season_id, version, players, placed, computed_at)
+               VALUES (%s, %s, %s, %s, clock_timestamp())
+               ON CONFLICT (season_id) DO UPDATE SET version = EXCLUDED.version, computed_at = EXCLUDED.computed_at,
+                 players = EXCLUDED.players, placed = EXCLUDED.placed
+               WHERE (a.version, a.players, a.placed) IS DISTINCT FROM (EXCLUDED.version, EXCLUDED.players, EXCLUDED.placed)
+                  OR a.computed_at < %s OR %s""",
+            (season, MODEL_VERSION, players, placed, publication[0], changed),
         )
     return players, placed
 
 
 def pending(conn):
-    """The seasons with a published player ranking and no reading of the present version,
-    the most recent first: a reading is one statement, so such a season gets it without
-    waiting for a whole pass of its models."""
+    """Seasons missing action values for the current model or published roles, newest first."""
     return [
         season
         for (season,) in conn.execute(
-            """SELECT DISTINCT r.season_id FROM agg.level_runs r
+            """SELECT r.season_id FROM agg.level_runs r
                WHERE r.status = 'published'
-                 AND NOT EXISTS (SELECT 1 FROM agg.action_value_runs a WHERE a.season_id = r.season_id AND a.version = %s)
+                 AND NOT EXISTS (SELECT 1 FROM agg.action_value_runs a
+                                 WHERE a.season_id = r.season_id AND a.version = %s
+                                   AND a.computed_at >= coalesce(r.finished_at, r.started_at))
                ORDER BY 1 DESC""",
             (MODEL_VERSION,),
         ).fetchall()

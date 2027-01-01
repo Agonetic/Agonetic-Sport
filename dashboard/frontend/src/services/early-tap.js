@@ -206,9 +206,10 @@ function keep(never, closed, fields, keptMs) {
   addEventListener(
     "input",
     (event) => {
+      if (!event.isTrusted) return;
+      drop();
       const field = event.target;
-      if (!event.isTrusted || !field.matches?.(fields) || field.closest(never))
-        return;
+      if (!field.matches?.(fields) || field.closest(never)) return;
       if (taken(field) && !typed.has(field)) return;
       typed.set(field, {
         name: name(field),

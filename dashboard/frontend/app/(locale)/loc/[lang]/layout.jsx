@@ -7,6 +7,7 @@ import { codeRetryScript } from "../../../../src/services/code-retry.js";
 import { earlyTapScript } from "../../../../src/services/early-tap.js";
 import { routeSkeletonScript } from "../../../../src/services/route-skeleton.js";
 import { pageShownScript } from "../../../../src/services/route-skeleton.js";
+import { relayScript } from "../../../../src/services/relay.js";
 import {
   DEFAULT_LANGUAGE,
   LANGUAGE_META,
@@ -136,6 +137,12 @@ export default async function LocaleRootLayout({ params, children }) {
             dangerouslySetInnerHTML={{ __html: earlyTapScript }}
           />
         )}
+        {/* Where the API's distribution is cut, its reads and images come through the site (services/relay.js). Before
+            anything that reads or draws. */}
+        <script
+          id="vega-relay"
+          dangerouslySetInnerHTML={{ __html: relayScript }}
+        />
         {/* The reads go to the API's distribution: open both CORS (fetch) and no-CORS (images) connections. */}
         {apiOrigin && (
           <link rel="preconnect" href={apiOrigin} crossOrigin="anonymous" />

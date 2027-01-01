@@ -12,13 +12,14 @@ import { withoutCompanionReds } from "../../../shared/player-discipline.js";
  * Pass now explicitly when replaying a historical matchday.
  */
 import {
+  assistPoints,
   goalPoints,
   rulesetForProvider,
   scoreFantasyPlayer,
 } from "./fantasy-scoring.js";
 import { eventTally } from "./fantasy-live.js";
 import { foldText } from "./fold-text.js";
-import { placeOf } from "./match-clock.js";
+import { minuteOf, placeOf } from "./match-clock.js";
 import { navRounds } from "./match-nav.js";
 import { playerRows } from "./match-tabs.js";
 
@@ -707,6 +708,7 @@ export function playedMatch(events, players, fallback) {
                 : "goal"
               : CARDS[e.event_type],
           player: e.player?.id,
+          scorerTeam: e.team_id,
           cancelled: e.cancelled,
           period: placeOf(e),
         }),
@@ -744,23 +746,35 @@ export function estimateLiveFantasyFromVega({
       state = stateOf(fx, liveScores);
     const [sh, sa] = fixtureScore(fx, liveScores);
     const events = played[fx.id]?.events ?? live?.events;
-    // A player's measured line can already be correct while another goal or
-    // assist is still missing. Publish the squad total only once the score ties out.
+    // Core reports the scorer's team for an own goal. Live reports the beneficiary.
+    let homeGoals = 0,
+      awayGoals = 0;
+    const identified = events?.every((e) => {
+      if (
+        e.cancelled ||
+        e.period === "penalties" ||
+        !["goal", "penalty_goal", "own_goal"].includes(e.type)
+      )
+        return true;
+      const team = e.scorerTeam ?? e.teamId;
+      if (!e.player || (team !== home.id && team !== away.id)) return false;
+      const own = e.type === "own_goal" && e.scorerTeam != null;
+      if ((team === home.id) !== own) homeGoals++;
+      else awayGoals++;
+      return true;
+    });
     const complete =
-      state !== "finished" ||
-      (sh != null &&
-        sa != null &&
-        events?.filter(
-          (e) =>
-            !e.cancelled &&
-            e.period !== "penalties" &&
-            ["goal", "penalty_goal", "own_goal"].includes(e.type),
-        ).length ===
-          sh + sa);
+      state === "upcoming" ||
+      (identified &&
+        (state === "live" && sh == null && sa == null
+          ? homeGoals + awayGoals === 0
+          : homeGoals === sh && awayGoals === sa));
     return {
       state,
       score: sh != null && sa != null ? `${sh}–${sa}` : "",
       minute: live?.minute ?? null,
+      clock: live && minuteOf(live),
+      halfTime: live?.status === "half_time",
       opponentShort: shortClubCode((isHome ? away : home).name),
       isHome,
       goalsAgainst: isHome ? sa : sh,
@@ -792,7 +806,7 @@ export function estimateLiveFantasyFromVega({
     const row = fx?.players?.get(p.vegaPlayerId);
     // Keep independently observed figures. A live assist can also be present
     // in the player's totals. Missing minutes never stand for a full game.
-    const goals = row?.goals ?? tally?.goals ?? null;
+    const goals = row?.goals ?? (fx?.complete ? tally?.goals : null) ?? null;
     const disputed =
       (row?.goals != null && tally && row.goals !== tally.goals) ||
       (row?.assists != null &&
@@ -826,6 +840,7 @@ export function estimateLiveFantasyFromVega({
       !upcoming &&
       observed &&
       !disputed &&
+      goals !== null &&
       mins !== null &&
       assists !== null &&
       cleanSheets !== null
@@ -835,7 +850,7 @@ export function estimateLiveFantasyFromVega({
       rawPts =
         appPts +
         goals * goalPoints(ruleset.id, pos) +
-        assists * 3 +
+        assists * assistPoints(ruleset.id) +
         csPts -
         yellowCards -
         redCards * 3;
@@ -883,7 +898,8 @@ export function estimateLiveFantasyFromVega({
       bps: 0,
       fixtureState: state,
       fixtureScore: fx?.score || "",
-      fixtureMinute: fx?.minute || 0,
+      fixtureMinute: fx?.clock ?? null,
+      halfTime: fx?.halfTime,
       opponentShort: fx?.opponentShort || "",
       isHome: fx?.isHome ?? true,
     };

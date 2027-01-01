@@ -19,8 +19,19 @@ import {
  * The choice being made in a competitions picker (the home's settings panel, the account's window): the chosen ids,
  * the search, the competitions it leaves, and whether the choice is the Top 7 Europe + UEFA preset.
  */
-export function useCompetitionDraft(competitions, initialIds) {
+export function useCompetitionDraft(choices, initialIds, allCatalog) {
   const { lang } = useI18n();
+  const competitions = useMemo(() => {
+    const catalog = allCatalog || [];
+    const byId = new Map(catalog.map((item) => [item.id, item]));
+    const byName = new Map();
+    for (const item of catalog)
+      byName.set(item.name, byName.has(item.name) ? null : item);
+    return choices.map((competition) => {
+      const metadata = byId.get(competition.id) || byName.get(competition.name);
+      return metadata ? { ...metadata, ...competition } : competition;
+    });
+  }, [choices, allCatalog]);
   const [selected, setSelected] = useState(() => new Set(initialIds));
   const [query, setQuery] = useState("");
   const indexed = useMemo(

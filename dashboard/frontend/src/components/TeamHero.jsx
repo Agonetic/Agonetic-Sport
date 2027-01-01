@@ -6,14 +6,7 @@
 import React from "react";
 import useCrestColours from "../hooks/useCrestColours.js";
 import IfOld from "./IfOld.jsx";
-
-const grey = (width, height) => (
-  <span
-    className="skeleton-line"
-    aria-hidden="true"
-    style={{ width, height }}
-  />
-);
+import { line as grey } from "./skeleton-line.jsx";
 
 /** What a page kept too long shows in grey before its code, else `shown`. */
 const dated = ({ key, until }, shown, instead) =>

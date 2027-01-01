@@ -111,7 +111,9 @@ for (const width of [640, 641, 1280]) {
 }
 
 test("the name waits below each crest on phones and beside it on wider match pages", async () => {
-  const { default: Match } = await compile("components/MatchSkeleton.jsx", {});
+  const { default: Match } = await compile("components/MatchSkeleton.jsx", {
+    "./skeleton-line.jsx": await compile("components/skeleton-line.jsx", {}),
+  });
   await render("light", renderToStaticMarkup(React.createElement(Match)));
   for (const width of [641, 320, 390, 640]) {
     await page.setViewportSize({ width, height: 900 });

@@ -3,13 +3,13 @@
 from collections import defaultdict
 from datetime import date
 import json
-import os
 import subprocess
 import sys
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from template_base import repair_env
 from test_panna_halves_e2e import A, DSN, GOAL, H, MISS, SAVED, OptaFilesCase, raw_file, shots_file
 
 
@@ -55,10 +55,7 @@ class ShotClocks(OptaFilesCase):
                   WHERE season_id=2026 AND match_id=%s AND provider_shot_key IN ('101','103')""", (self.mid,))
 
     def command(self, *args, status="ok"):
-        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
-                   V2_CALC_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_calc")
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        env = repair_env(DSN, dry_run="--dry-run" in args)
         call = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-shot-clocks",
                                "--opta-shot-events", str(self.source), *args],
                               env=env, capture_output=True, text=True, timeout=30)

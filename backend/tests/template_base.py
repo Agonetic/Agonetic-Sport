@@ -15,11 +15,12 @@ Failure modes: backend/tests/test_template_base.py.
 import atexit
 from datetime import datetime, timezone
 import hashlib
+import os
 from pathlib import Path
 import re
 import sys
 import time
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 SQL = Path(__file__).resolve().parents[1] / "sql"
 PREFIX = "vega_v2_template_"
@@ -63,6 +64,20 @@ def is_disposable_local_dsn(dsn: str, *, exact: tuple[str, ...] = (), prefixes: 
     if not exact and not prefixes:
         return True
     return (name in exact) or any(name.startswith(p) for p in prefixes)
+
+
+def role_dsn(dsn, role="vega_collect", *, dry_run=False):
+    """libpq ignores PGOPTIONS when the role already sets options in the URL."""
+    options = f"-c role={role}"
+    if dry_run:
+        options += " -c default_transaction_read_only=on"
+    return dsn + ("&" if "?" in dsn else "?") + "options=" + quote(options)
+
+
+def repair_env(dsn, *, dry_run):
+    """A two-role repair opens the calculator separately from the collector."""
+    return dict(os.environ, V2_DATABASE_URL=role_dsn(dsn, dry_run=dry_run),
+                V2_CALC_DATABASE_URL=role_dsn(dsn, "vega_calc", dry_run=dry_run))
 
 
 def migrations_key(directory=SQL):

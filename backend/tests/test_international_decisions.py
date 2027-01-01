@@ -7,7 +7,7 @@ import subprocess
 import sys
 import unittest
 
-from template_base import fresh, is_disposable_local_dsn
+from template_base import fresh, is_disposable_local_dsn, role_dsn
 from vega.sources import cups, SourceError
 
 
@@ -52,9 +52,7 @@ class InternationalDecisions(unittest.TestCase):
             return cups.save(self.db, "nations-results", *edition, {"name": title, "matches": rows}, datetime.now(timezone.utc))
 
     def command(self, *args, status="ok"):
-        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect")
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        env = dict(os.environ, V2_DATABASE_URL=role_dsn(DSN, dry_run="--dry-run" in args))
         result = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-international-results", *args],
                                 env=env, text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, int(status != "ok"), result.stderr[-400:] or result.stdout)

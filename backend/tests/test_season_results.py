@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from urllib.parse import urlparse
 
-from template_base import fresh
+from template_base import fresh, role_dsn
 from vega.store import Store
 
 DSN = os.getenv("VEGA_V2_SOURCES_TEST_DSN")
@@ -105,11 +105,9 @@ class SeasonResults(unittest.TestCase):
         (self.base / "vega/sources/data/season_results.json").write_text(json.dumps([self.review]))
         env = dict(
             os.environ,
-            V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect",
+            V2_DATABASE_URL=role_dsn(DSN, dry_run="--dry-run" in args),
             PYTHONPATH=os.pathsep.join((str(self.base), str(ROOT))),
         )
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
         scope = [] if mode == "resolve-item" else ["--season", str(self.year)]
         res = subprocess.run(
             [sys.executable, "-m", "vega.panna", "--mode", mode, *scope, *args],

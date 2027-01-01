@@ -9,6 +9,7 @@ from datetime import date
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from template_base import role_dsn
 from test_panna_halves_e2e import A, DSN, GOAL, H, MISS, SAVED, OptaFilesCase, shots_file
 
 
@@ -203,9 +204,7 @@ class ReportedShotNames(OptaFilesCase):
                                      ("core.players", "id"), ("ops.resource_versions", "resource_kind,resource_id"))]
 
     def command(self, *args, status="ok"):
-        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect")
-        if "--dry-run" in args:
-            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        env = dict(os.environ, V2_DATABASE_URL=role_dsn(DSN, dry_run="--dry-run" in args))
         proc = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-shot-names",
                                "--opta-shot-events", str(self.dir / "opta_shot_events.parquet"), *args],
                               env=env, capture_output=True, text=True, timeout=30)

@@ -356,6 +356,18 @@ class FreshTest(unittest.TestCase):
     def template(self):
         return self.admin.execute("SELECT oid, datname FROM pg_database WHERE datname LIKE 'vega\\_v2\\_template\\_migrated\\_%'").fetchall()
 
+    def test_preview_urls_keep_both_the_role_and_the_read_only_setting(self):
+        import psycopg
+
+        template_base.fresh(DSN).close()
+        for dry_run in (True, False):
+            env = template_base.repair_env(DSN, dry_run=dry_run)
+            for key, role in (("V2_DATABASE_URL", "vega_collect"), ("V2_CALC_DATABASE_URL", "vega_calc")):
+                with self.subTest(role=role, dry_run=dry_run):
+                    with psycopg.connect(env[key], autocommit=True) as db:
+                        self.assertEqual(db.execute("SELECT current_user, current_setting('transaction_read_only')").fetchone(),
+                                         (role, "on" if dry_run else "off"))
+
     def test_F1_a_fresh_base_is_what_the_migrations_leave_on_a_new_one(self):
         from vega.store import migrate
 

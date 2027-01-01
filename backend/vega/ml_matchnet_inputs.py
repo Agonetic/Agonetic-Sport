@@ -30,8 +30,17 @@ _FIXTURE = {"home_team_id", "away_team_id", "competition", "is_neutral"}
 _REQUIRED = {"match_id", "horizon", "kickoff", "latest", "fixture_asof", "fixture", "completed", "history_through"}
 _T60 = {"h_starters", "a_starters", "xi_published"}
 _TIMELINE_TOLERANCE = .002 + 1e-12  # minutes, including binary64 roundoff
-_ROLES = {"Goalkeeper", "Defender", "Wing Back", "Defensive Midfielder", "Midfielder",
-          "Attacking Midfielder", "Striker", "Forward"}
+# Inverse of the starter slots in core.opta_position_id (212). The frozen
+# feature builder consumes the provider ID and role, not the Sport integer ID.
+STARTER_ROLES = {
+    11: "Goalkeeper", 32: "Defender", 34: "Defender", 35: "Defender", 36: "Defender", 38: "Defender",
+    51: "Wing Back", 59: "Wing Back", 64: "Defensive Midfielder", 65: "Defensive Midfielder",
+    66: "Defensive Midfielder", 72: "Midfielder", 74: "Midfielder", 75: "Midfielder", 76: "Midfielder",
+    78: "Midfielder", 85: "Attacking Midfielder", 92: "Attacking Midfielder", 98: "Attacking Midfielder",
+    102: "Striker", 105: "Striker", 108: "Striker",
+}
+
+_ROLES = frozenset(STARTER_ROLES.values()) | {"Forward"}
 _SIDES = {"Left", "Centre", "Right", "Left/Centre", "Centre/Left", "Centre/Right", "Right/Centre"}
 _OPTA_ID = re.compile(r"[a-z0-9]{20,25}")
 _MATCH_ID = re.compile(r"[A-Za-z0-9_-]+")

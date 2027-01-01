@@ -543,8 +543,8 @@ test("a list whose first page the edge kept from an older publication is read ag
 test("official and provisional starters are chosen separately on each side as the team sheets arrive", async () => {
   const match = "m_aaaaa3", f = { id: match, home_team_id: "t_aaaaa1", away_team_id: "t_aaaaa3", home_internal_id: 1, away_internal_id: 3 };
   const probable = probableLineupsBody(f,
-    ["home", "away"].map((side) => ({ side, team_key: side, computed_at: "2026-12-27" })),
-    ["home", "away"].map((team_key) => ({ team_key, name: "Probable " + team_key, role: "starter" })));
+    ["home", "away"].map((side) => ({ side, players: [{ name: "Probable " + side, role: "starter" }] })),
+    "2026-12-27T00:00:00.000Z");
   for (const confirmed of [true, false, null]) {
     const published = lineupsBody(f,
       [{ internal_team_id: 1, retained_team_id: "t_aaaaa1", coach: "Coach", confirmed }],

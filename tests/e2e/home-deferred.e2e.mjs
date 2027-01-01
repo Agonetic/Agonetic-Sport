@@ -363,16 +363,19 @@ test("the last crest remains visible after a correction of the match day, in the
     .filter({ has: page.locator('[title="House 11"]') });
   await last.waitFor({ timeout: 6000 });
   await last.scrollIntoViewIfNeeded();
-  const img = last.locator("img").first();
-  await img.waitFor({ timeout: 5000 });
-  await page.waitForFunction(
-    () =>
-      [...document.querySelectorAll(".home-tick")]
-        .find((el) => el.querySelector('[title="House 11"]'))
-        ?.querySelector("img")?.naturalWidth > 0,
-    null,
-    { timeout: 5000 },
-  );
+  const bothCrests = () =>
+    page.waitForFunction(
+      () => {
+        const images = document
+          .querySelector('[title="House 11"]')
+          ?.closest(".home-tick")
+          ?.querySelectorAll(".home-tick-club img");
+        return images?.length === 2 && [...images].every((i) => i.naturalWidth);
+      },
+      null,
+      { timeout: 5000 },
+    );
+  await bothCrests();
   const first = await page
     .locator(".home-tick-top")
     .evaluateAll((a) => a.map((t) => t.href));
@@ -384,13 +387,5 @@ test("the last crest remains visible after a correction of the match day, in the
     .evaluateAll((a) => a.map((t) => t.href));
   assert.deepEqual(next, first);
   await last.scrollIntoViewIfNeeded();
-  await img.waitFor({ timeout: 5000 });
-  await page.waitForFunction(
-    () =>
-      [...document.querySelectorAll(".home-tick")]
-        .find((el) => el.querySelector('[title="House 11"]'))
-        ?.querySelector("img")?.naturalWidth > 0,
-    null,
-    { timeout: 5000 },
-  );
+  await bothCrests();
 });

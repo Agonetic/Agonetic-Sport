@@ -193,7 +193,6 @@ test("a missing tool pack leaves a named retry and usable player analysis tabs a
     "components/PlanGate.jsx": empty,
     "components/HomeCommon.jsx": {},
     "components/analysis-boards.jsx": {},
-    "components/analysis-kit.jsx": { Analysis: children },
     "components/SelectPill.jsx": empty,
   })("components/PlayerAnalysis.jsx").default;
   const props = {

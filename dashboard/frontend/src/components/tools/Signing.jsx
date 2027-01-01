@@ -27,6 +27,7 @@ import {
 import { json, useResource } from "../../services/resources.js";
 import SelectPill from "../SelectPill.jsx";
 import ToolView, { ToolFailed } from "../ToolView.jsx";
+import Range from "./Range.jsx";
 import { Empty, Skeleton } from "../UI.jsx";
 import {
   Block,
@@ -352,41 +353,28 @@ function SigningTool({ club }) {
             onChange={(joueur) => patch({ joueur })}
           />
         )}
-        <label className="tool-range">
-          <span>
-            {tl("signing.budget")} <b>{fmt(budget, 0)} M€</b>
-          </span>
-          <input
-            type="range"
-            min="5"
-            max="200"
-            step="5"
-            value={budget}
-            style={{ "--v": `${((budget - 5) / 195) * 100}%` }}
-            onChange={(e) => patch({ budget: +e.target.value })}
-          />
-        </label>
-        <label className="tool-range">
-          <span>
-            {tl("signing.age")}{" "}
-            <b>
-              {age >= AGES.most
-                ? tl("signing.anyAge")
-                : tl("signing.years", { age })}
-            </b>
-          </span>
-          <input
-            type="range"
-            min={AGES.least}
-            max={AGES.most}
-            step="1"
-            value={age}
-            style={{
-              "--v": `${((age - AGES.least) / (AGES.most - AGES.least)) * 100}%`,
-            }}
-            onChange={(e) => patch({ age: +e.target.value })}
-          />
-        </label>
+        <Range
+          label={tl("signing.budget")}
+          text={`${fmt(budget, 0)} M€`}
+          min={5}
+          max={200}
+          step={5}
+          value={budget}
+          onChange={(budget) => patch({ budget })}
+        />
+        <Range
+          label={tl("signing.age")}
+          text={
+            age >= AGES.most
+              ? tl("signing.anyAge")
+              : tl("signing.years", { age })
+          }
+          min={AGES.least}
+          max={AGES.most}
+          step={1}
+          value={age}
+          onChange={(age) => patch({ age })}
+        />
       </div>
       {broken.length ? (
         <ToolFailed onRetry={() => broken.forEach((read) => read.retry())} />

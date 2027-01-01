@@ -14,6 +14,7 @@ import {
 } from "../../services/bench.js";
 import { clubLabel } from "../HomeCommon.jsx";
 import ToolView, { Verdict } from "../ToolView.jsx";
+import Range from "./Range.jsx";
 import { Segments } from "../UI.jsx";
 import {
   Block,
@@ -45,25 +46,6 @@ const COLOR = {
   open: "var(--an-a)",
 };
 const held = (gap) => Math.max(-3, Math.min(3, gap));
-
-function Range({ label, value, min, max, step, text, onChange }) {
-  return (
-    <label className="tool-range">
-      <span>
-        {label} <b>{text}</b>
-      </span>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        style={{ "--v": `${((value - min) / (max - min)) * 100}%` }}
-        onChange={(e) => onChange(+e.target.value)}
-      />
-    </label>
-  );
-}
 
 /** The best plan at every minute and score; the present moment is ringed, the real score drawn over. */
 function Policy({ plan, steps, minute, gap, onPick }) {

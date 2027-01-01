@@ -7,29 +7,26 @@ import { HOME_PRIORITY, isLocal } from "./home-priority.js";
 import { involvesFavourite, preferenceOrder } from "./preference-effects.js";
 import { ahead } from "./home-upcoming.js";
 import { LIVE_SPAN_MS } from "./live-client.js";
+import {
+  EUROPE_FOCUS,
+  EUROPE_FOCUS_IDS,
+} from "../../../shared/competition-scope.js";
 import { forecastPercentages, matchForecast } from "./cup-matches.js";
 import { byClock, halfOf, placeOf } from "./match-clock.js";
 import {
+  shotBlocked,
   shotCurveLabel,
   shotOnTarget,
   shotTrajectoryPath,
 } from "./match-shots.js";
+import { shotSituation } from "./season-shots.js";
 
-const CHAMPIONS_LEAGUE_ID = "l_0bfbkO";
-const EUROPA_LEAGUE_ID = "l_38d9HA";
-const CONFERENCE_LEAGUE_ID = "l_2WZ2tt";
-const UEFA_IDS = [CHAMPIONS_LEAGUE_ID, EUROPA_LEAGUE_ID, CONFERENCE_LEAGUE_ID];
+const UEFA_IDS = EUROPE_FOCUS.filter((c) => c.country === "UEFA").map(
+  (c) => c.id,
+);
+const [CHAMPIONS_LEAGUE_ID] = UEFA_IDS;
 /** Premier League, LaLiga, Bundesliga, Serie A, Ligue 1. */
-const TOP_FIVE_IDS = [
-  "l_4WFCIZ",
-  "l_0ErfuF",
-  "l_1Isor4",
-  "l_0ALvwF",
-  "l_3FJFUl",
-];
-/** The seven domestic leagues of the Top 7 Europe scope, in display order. */
-const TOP_SEVEN_IDS = [...TOP_FIVE_IDS, "l_4QexZg", "l_4H43wr"];
-const TOP_TICKER_LEAGUES = new Set([...UEFA_IDS, ...TOP_SEVEN_IDS]);
+const TOP_FIVE_IDS = EUROPE_FOCUS.slice(0, 5).map((c) => c.id);
 
 export const leagueOf = (record) =>
   record?.leagueId || record?.league?.id || "";
@@ -231,7 +228,7 @@ export function scoreboardTicker(
   }
   if (!byDay.size) return none;
   const heavier = (a, b) => (b.weight ?? 0) - (a.weight ?? 0);
-  const isTopLeague = (m) => TOP_TICKER_LEAGUES.has(leagueOf(m.fixture || m));
+  const isTopLeague = (m) => EUROPE_FOCUS_IDS.has(leagueOf(m.fixture || m));
   const isLocalTop = (m) => isLocal(m, leagues) && isTopLeague(m);
   const isLiveTop = (m) => m.tick === "live" && isTopLeague(m);
   const isFav = (m) => involvesFavourite(m, favourites);
@@ -351,7 +348,7 @@ export function xgTimeline(match) {
           playerId: shot.playerId || "",
           shotId: shot.id || "",
           ownGoal: Boolean(shot.isOwnGoal),
-          penalty: shot.situation === "Penalty",
+          penalty: shotSituation(shot.situation) === "penalty",
           xg: total[scorer],
         },
       ]);
@@ -367,31 +364,40 @@ export function xgTimeline(match) {
   return { lines, total, goals, events, end };
 }
 const SITUATIONS = {
-  RegularPlay: "Jeu placé",
-  FastBreak: "Contre-attaque",
-  SetPiece: "Coup de pied arrêté",
-  FromCorner: "Sur corner",
-  FreeKick: "Coup franc direct",
-  Penalty: "Penalty",
+  regularPlay: "Jeu placé",
+  fastBreak: "Contre-attaque",
+  setPiece: "Coup de pied arrêté",
+  corner: "Sur corner",
+  freeKick: "Coup franc direct",
+  penalty: "Penalty",
+  individual: "Action individuelle",
+  throwIn: "Touche",
 };
 const BODY_PARTS = {
-  RightFoot: "pied droit",
-  LeftFoot: "pied gauche",
-  Header: "de la tête",
-  OtherBodyParts: "autre surface",
+  rightFoot: "pied droit",
+  leftFoot: "pied gauche",
+  header: "de la tête",
+  other: "autre surface",
 };
+function shotDetails(s, td) {
+  const body = SHOT_BODY[s.shotType ?? s.bodyPart];
+  const situation = shotSituation(s.situation);
+  return {
+    body: !body ? "" : td ? td(`chart.body.${body}`) : BODY_PARTS[body],
+    situation:
+      situation === "other"
+        ? ""
+        : td
+          ? td(`chart.sit.${situation}`)
+          : SITUATIONS[situation],
+  };
+}
 export function shotOutcome(shot, t) {
   if (shot.isOwnGoal) return t ? t("home.shotOwn") : "Contre son camp";
   if (shot.isGoal) return t ? t("common.goal") : "But";
   if (shot.type === "Post" || shot.type === "post")
     return t ? t("home.shotPost") : "Sur le poteau";
-  if (
-    shot.isBlocked ||
-    shot.type === "BlockedShot" ||
-    shot.type === "Blocked" ||
-    (shot.type === "AttemptSaved" && shot.isOnTarget === false)
-  )
-    return t ? t("home.shotBlocked") : "Contré";
+  if (shotBlocked(shot)) return t ? t("home.shotBlocked") : "Contré";
   const framed = shotOnTarget(shot);
   if (framed == null) return "—";
   if (framed) return t ? t("home.shotSaved") : "Arrêté";
@@ -399,20 +405,14 @@ export function shotOutcome(shot, t) {
 }
 
 const SHOT_BODY = {
-  RightFoot: "chart.body.rightFoot",
-  LeftFoot: "chart.body.leftFoot",
-  Header: "chart.body.header",
-  OtherBodyParts: "chart.body.other",
-};
-const SHOT_SITUATION = {
-  RegularPlay: "chart.sit.regularPlay",
-  FromCorner: "chart.sit.corner",
-  SetPiece: "chart.sit.setPiece",
-  FastBreak: "chart.sit.fastBreak",
-  FreeKick: "chart.sit.freeKick",
-  ThrowInSetPiece: "chart.sit.throwIn",
-  Penalty: "chart.sit.penalty",
-  IndividualPlay: "chart.sit.individual",
+  RightFoot: "rightFoot",
+  right_foot: "rightFoot",
+  LeftFoot: "leftFoot",
+  left_foot: "leftFoot",
+  Header: "header",
+  header: "header",
+  OtherBodyParts: "other",
+  other: "other",
 };
 
 /** One event identity for the list, pitch and xG trace. A shot can have a
@@ -458,14 +458,7 @@ export function homeShotReview(match, t, td) {
         period: s.period ?? null,
         player: s.playerName,
         playerId: s.playerId,
-        body:
-          td && SHOT_BODY[s.shotType]
-            ? td(SHOT_BODY[s.shotType])
-            : BODY_PARTS[s.shotType] || "",
-        situation:
-          td && SHOT_SITUATION[s.situation]
-            ? td(SHOT_SITUATION[s.situation])
-            : SITUATIONS[s.situation] || "",
+        ...shotDetails(s, td),
         outcome: shotOutcome(s, t),
         xg: !s.isOwnGoal && Number.isFinite(s.xg) ? s.xg : null,
         score: score.home + "–" + score.away,
@@ -555,8 +548,7 @@ export function shotMapPoints(match) {
         playerId: s.playerId || "",
         id: s.id || "",
         outcome: shotOutcome(s),
-        situation: SITUATIONS[s.situation] || "",
-        body: BODY_PARTS[s.shotType] || "",
+        ...shotDetails(s),
         curveLabel: shotCurveLabel(s),
         verticalLabel: s.verticalLabel ?? s.vertical_label ?? null,
         isDeflected: Boolean(s.isDeflected ?? s.is_deflected),

@@ -111,6 +111,46 @@ const total = (r) =>
   r.clock +
   Object.values(r.causes).reduce((t, [h, a]) => t + h + a, 0);
 
+test("matching totals cannot stand in for the model minute and credited side of each goal", () => {
+  const home = goal("home", 46, 0.2, {period:"FirstHalf"});
+  const away = goal("away", 46, 0.2);
+  const events = (a,b) => [{kind:"goal",side:"away",minute:b}, {kind:"goal",side:"home",minute:a}];
+  assert.equal(read([home,away],{ events:events(46,45) }) === null,true);
+  assert.ok(read([home,away],{ events:events(45,46) }));
+  assert.ok(read([goal("home",46,0.2),away],{ events:events(46,46) }));
+});
+
+test("a late dismissal after the last shot is reached by the chart", () => {
+  const game = read([shot("home",40,0.1)],{ reds:[{...RED("away",90),added:6}] });
+  const line = curve(game,play(game,0),0);
+  assert.equal(line.filter(([minute])=>minute===96).length,2);
+  assert.ok(game.length>96);
+});
+
+test("zero on target is retained when a save is turned into a goal", () => {
+  const saved = shot("home",12,0.4,{type:"AttemptSaved",isOnTarget:true,xgot:0});
+  const flipped = play(read([saved]),0,{flips:new Set([saved.id])}).rows[0];
+  assert.equal(flipped.xgot,0);
+});
+
+test("the shot panel distinguishes an on-target zero from a miss", async (t) => {
+  const { tree } = await import("./support/render-tree.mjs");
+  const { openPage } = await import("./support/drive-component.mjs");
+  const { renderToStaticMarkup } = await import("./support/render-component.mjs");
+  const Turns = tree({
+    "i18n/I18nProvider.jsx": {useI18n:()=>({t:String, td:String})},
+    "components/HomeCommon.jsx": {clubLabel:String},
+    "components/Hint.jsx": {},
+    "components/UI.jsx": {},
+    "components/analysis-kit.jsx": {Crest:()=>null, Face:()=>null, fmt:String, percent:String,signed:String,toneOf:()=>""},
+  })("components/MatchTurns.jsx").default;
+  const item = goal("home",12,0.4,{agoneticXgot:0});
+  const board = await openPage(t).mount(Turns,{match:{home:{name:"A"},away:{name:"B"}},game:read([item]),players:[],images:new Map()});
+  const panel = renderToStaticMarkup(board.find(({type})=>type?.name==="ShotPanel"));
+  assert.ok(panel.includes("xGOT 0") && panel.includes("analysis.turns.conceded"));
+  assert.ok(!panel.includes("club.shots.outcome.off"));
+});
+
 test("MT-1: the probabilities are the page's own before the 90th", () => {
   const game = read(busy(), { reds: [RED("home", 55)] });
   const { past } = match(busy(), { reds: [RED("home", 55)] });

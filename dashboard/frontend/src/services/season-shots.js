@@ -1,10 +1,14 @@
-import { shotOnTarget } from "./match-shots.js";
+import {
+  shotBlocked,
+  shotOnTarget,
+  shotPeriod,
+  SHOOTOUT,
+} from "./match-shots.js";
 
 export function shotOutcome(s) {
   if (s.isOwnGoal) return "Contre son camp";
   if (s.isGoal) return "But";
-  if (s.isBlocked || ["BlockedShot", "Blocked"].includes(s.type))
-    return "Bloqué";
+  if (shotBlocked(s)) return "Bloqué";
   if (s.type === "Post" || s.type === "post") return "Poteau";
   if (shotOnTarget(s)) return "Cadré sans but";
   if (["miss", "Miss", "MissedShots", "MissedShot"].includes(s.type))
@@ -33,7 +37,8 @@ export function shotSituation(value) {
 export function matchedShotGames(rows, shots) {
   const byGame = new Map();
   for (const shot of shots) {
-    if (shot.isOwnGoal || !shot.matchId) continue;
+    if (shot.isOwnGoal || !shot.matchId || shotPeriod(shot) === SHOOTOUT)
+      continue;
     if (!byGame.has(shot.matchId)) byGame.set(shot.matchId, []);
     byGame.get(shot.matchId).push(shot);
   }
@@ -92,14 +97,19 @@ export function strikeQuality(shots) {
     counted = 0,
     onTarget = 0;
   for (const shot of shots || []) {
-    if (!shot || shot.isOwnGoal || !Number.isFinite(shot.xg)) continue;
+    if (
+      !shot ||
+      shot.isOwnGoal ||
+      !Number.isFinite(shot.xg) ||
+      shotPeriod(shot) === SHOOTOUT
+    )
+      continue;
     const framed = shotOnTarget(shot);
     if (framed !== false && !Number.isFinite(shot.xgot)) continue;
     const after = framed === false ? 0 : shot.xgot;
     value += after - shot.xg;
     counted++;
-    // The source also marks a blocked shot as on target, with an xGOT of 0: it never reached the goal.
-    if (framed && !shot.isBlocked && after > 0) onTarget++;
+    if (framed) onTarget++;
   }
   return counted ? { value, shots: counted, onTarget } : null;
 }

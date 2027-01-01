@@ -241,6 +241,44 @@ class ModelsTest(unittest.TestCase):
         return self.one("""SELECT id, version, reference_season, players, settings, measured FROM agg.level_runs
                            WHERE season_id = %s AND status = 'published'""", season)
 
+    def test_a_players_club_sets_the_ranking_even_after_more_national_minutes(self):
+        from vega import power
+
+        self.enterContext(self.db.transaction(force_rollback=True))
+        x = self.db.execute
+        x("""INSERT INTO core.competitions(id,name,kind) VALUES(970,'Qualifiers','international');
+             INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(970,970,2025,'2025/2026');
+             INSERT INTO core.teams(id,name,is_national) VALUES(971,'Nation A',true),(972,'Nation B',true);
+             INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
+             SELECT n,970,2025,'pitchapi','finished',971,972,1,1,'2026-03-01'::date + (n-9701) FROM generate_series(9701,9715) n;
+             INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played,position_id,touches,tackles,recoveries)
+             SELECT 2025,n,971,101,90,32,40,2,3 FROM generate_series(9701,9715) n""")
+        # All 29 appearances count for eligibility. The 15 internationals cannot choose a league.
+        for universe, linked in (("women", False), ("men", True)):
+            with self.subTest(universe=universe), self.db.transaction(force_rollback=True):
+                x("UPDATE agg.league_levels SET universe=%s, linked=%s WHERE competition_id=1", (universe, linked))
+                power.refresh_players(self.db, 2025)
+                self.assertEqual(self.one("""SELECT team_id, universe, linked, top_division, in_league, eligible, minutes
+                                            FROM agg.player_power WHERE season_id=2025 AND player_id=101"""),
+                                 (1, universe, linked, linked, True, True, 29 * 90))
+                self.assertEqual(self.one("""SELECT team_id, universe, minutes FROM agg.player_level
+                                            WHERE season_id=2025 AND player_id=101"""), (1, universe, 14 * 90))
+                self.assertEqual(101 in self.award_rows(), linked)
+
+    def test_the_next_season_keeps_measured_league_elo_without_a_club_elo(self):
+        from vega import level, power
+
+        self.enterContext(self.db.transaction(force_rollback=True))
+        x = self.db.execute
+        x("UPDATE agg.league_levels SET level=1826 WHERE competition_id=1")
+        x("UPDATE agg.league_level_seasons SET level=1826 WHERE competition_id=1 AND season_id=2025")
+        x("DELETE FROM agg.team_elo WHERE team_id=1")
+        power.refresh_players(self.db, 2025)
+        elo, minutes = level.read_inputs(self.db, 2026, 2025)["before_league_elo"][101]
+        self.assertAlmostEqual(elo, 1826., places=4)
+        self.assertEqual(minutes, 14 * 90)
+        self.assertEqual(self.one("SELECT dominance FROM agg.player_level WHERE season_id=2025 AND player_id=101"), (0.,))
+
     def test_player_levels_beside_the_ranking(self):
         # Score Agonetic v9 (issue #82, FAILURE_MODES §49, 49p and 49q) and v9.1 (issue #90, §54, 54h): the level is
         # computed by the ranking's run, beside it. Expected values are recomputed here from the rows the run

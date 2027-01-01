@@ -22,9 +22,11 @@ export default function WebVitalsReporter() {
 
     const initialPath = window.location.pathname || "/";
     const metrics = {};
-    const observers = [];
-    let clsValue = 0;
-    let maxInp = 0;
+    const observers = new Map();
+    const interactions = new Map();
+    let firstShift, lastShift;
+    let burst = 0;
+    let worst = 0;
     let flushed = false;
 
     try {
@@ -40,7 +42,7 @@ export default function WebVitalsReporter() {
           onEntries(list.getEntries()),
         );
         obs.observe({ type, buffered: true, ...extra });
-        observers.push(obs);
+        observers.set(obs, onEntries);
       } catch {}
     };
 
@@ -60,32 +62,58 @@ export default function WebVitalsReporter() {
       }
     });
     observe("layout-shift", (entries) => {
-      for (const entry of entries) {
-        if (!entry.hadRecentInput && Number.isFinite(entry.value))
-          clsValue += entry.value;
+      for (const { hadRecentInput, startTime, value } of entries) {
+        if (hadRecentInput || !Number.isFinite(value)) continue;
+        if (
+          firstShift === undefined ||
+          startTime - lastShift >= 1000 ||
+          startTime - firstShift >= 5000
+        ) {
+          firstShift = startTime;
+          burst = 0;
+        }
+        lastShift = startTime;
+        burst += value;
+        worst = Math.max(worst, burst);
       }
-      metrics.CLS = Math.round(clsValue * 1000) / 1000;
+      metrics.CLS = Math.round(worst * 1000) / 1000;
     });
     observe(
       "event",
       (entries) => {
-        for (const entry of entries) {
+        for (const { interactionId, duration } of entries) {
           if (
-            entry.interactionId &&
-            Number.isFinite(entry.duration) &&
-            entry.duration > maxInp
-          ) {
-            maxInp = entry.duration;
-            metrics.INP = Math.round(maxInp);
-          }
+            interactionId &&
+            Number.isFinite(duration) &&
+            duration > (interactions.get(interactionId) ?? 0)
+          )
+            interactions.set(interactionId, duration);
         }
       },
-      { durationThreshold: 40 },
+      { durationThreshold: 16 },
     );
 
     const flush = () => {
-      if (flushed || !Object.keys(metrics).length) return;
+      if (flushed) return;
       flushed = true;
+      for (const [obs, add] of observers) {
+        const pending = obs.takeRecords();
+        if (pending.length) add(pending);
+        obs.disconnect();
+      }
+      observers.clear();
+      if (interactions.size) {
+        // The native count includes interactions faster than the observer threshold.
+        const count = Math.max(
+          performance.interactionCount ?? 0,
+          interactions.size,
+        );
+        const times = [...interactions.values()].sort((a, b) => b - a);
+        const value = times[Math.floor(count / 50)];
+        if (value !== undefined) metrics.INP = Math.round(value);
+        interactions.clear();
+      }
+      if (!Object.keys(metrics).length) return;
       try {
         const payload = JSON.stringify({ path: initialPath, metrics });
         navigator.sendBeacon(
@@ -104,7 +132,7 @@ export default function WebVitalsReporter() {
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", flush);
-      for (const obs of observers) {
+      for (const obs of observers.keys()) {
         try {
           obs.disconnect();
         } catch {}

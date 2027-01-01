@@ -239,6 +239,12 @@ class ReturnsClubStreamTest(unittest.TestCase):
                 with self.subTest(held=held):
                     x("UPDATE ops.reep_links SET status=%s WHERE target_key='old'", ('quarantined' if held else 'superseded',))
                     x("UPDATE ops.provider_links SET quarantined_at=CASE WHEN %s THEN now() END WHERE provider_key='303'", (held,))
+                    if held:
+                        # Even yesterday's saved return must stop claiming a cause now.
+                        x("SET LOCAL ROLE vega_read")
+                        cached = x("SELECT player_key,absence_source FROM api.player_returns").fetchall()
+                        x("RESET ROLE")
+                        self.assertEqual(dict(cached), {7001: "lineup_gap", 7003: "lineup_gap", 7004: "lineup_gap"})
                     self.refresh(WEEK[18])
                     self.assertEqual(dict(x("SELECT player_key,absence_source FROM api.player_returns")),
                                      {7001: "lineup_gap" if held else "injury", 7003: "lineup_gap" if held else "suspension",

@@ -133,6 +133,42 @@ class BreakoutPercentiles(unittest.TestCase):
                 self.assertEqual({p for p, in self.x("SELECT player_id FROM agg.player_breakouts WHERE season_id=2030")},
                                  {604} if held else {603, 604, 605})
 
+    def test_published_season_follows_birth_evidence_without_rebuilding_it(self):
+        x = self.x
+        x("""
+            UPDATE core.players SET birth_date=NULL WHERE id>600 AND id<>607;
+            INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+              ('player','transfermarkt','603',603), ('player','opta','604',604),
+              ('player','transfermarkt','605',605), ('player','opta','1605',605),
+              ('player','transfermarkt','606',606), ('player','transfermarkt','607',607);
+            INSERT INTO core.provider_players(provider,provider_key,birth_date,read_on)
+              SELECT provider,provider_key,'2007-08-02','2030-01-01' FROM core.provider_ids WHERE entity_type='player'""")
+        x("SET LOCAL ROLE vega_calc")
+        breakout.refresh(self.db, 2030)
+        x("RESET ROLE")
+        def published():
+            x("SET LOCAL ROLE vega_read")
+            rows = x("SELECT player_key,rank FROM api.player_breakouts WHERE season_id=2030 ORDER BY rank").fetchall()
+            total = x("SELECT flagged FROM api.breakout_runs WHERE season_id=2030").fetchone()[0]
+            x("RESET ROLE")
+            self.assertEqual(total, len(rows))
+            self.assertEqual([r for _, r in rows], list(range(1, total+1)))
+            return [p for p, _ in rows]
+        initial = published()
+        self.assertEqual(set(initial), {603, 604, 605, 606, 607})
+        x("""
+            INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at)
+              VALUES ('player','transfermarkt','retired',603,'fixture',now()),
+                     ('player','opta','604',604,'fixture',now()),
+                     ('player','transfermarkt','605',501,'fixture',now()),
+                     ('player','transfermarkt','607',607,'fixture',now());
+            INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+                    release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+              VALUES ('player','transfermarkt','606',502,'b','s',repeat('0',64),'forward','tier0a','opta','p','quarantined')""")
+        self.assertEqual(published(), [p for p in initial if p in (605, 607)])
+        x("UPDATE ops.provider_links SET quarantined_at=NULL; UPDATE ops.reep_links SET status='superseded'")
+        self.assertEqual(published(), initial)
+
     def test_linked_birth_dates_and_rollback(self):
         self.x("""
             UPDATE core.players SET birth_date=NULL WHERE id>600;

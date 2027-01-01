@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { React, compile, renderToStaticMarkup } from "./support/render-component.mjs";
 import {
-  DEFAULT_HOME_STATE,
   normalizeHomeState,
   encodeHomeState,
   decodeHomeState,
@@ -14,6 +13,16 @@ import {
 } from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
 const id = (prefix, n) => `${prefix}_${String(n).padStart(6, "0")}`;
 const SITE = "2026/2027";
+function preserveGlobals(t, ...names) {
+  for (const name of names) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, name);
+    t.after(() => {
+      if (saved) Object.defineProperty(globalThis, name, saved);
+      else delete globalThis[name];
+    });
+  }
+}
+
 // The home the server makes for a cookie and an address (src/server/home-bootstrap.js).
 function served(cookie = "", search = "") {
   const state = decodeHomeState(cookie.slice("vega.home.v1=".length)) || normalizeHomeState({});
@@ -134,7 +143,8 @@ test("guard matches actual local preference and research selections, with URL se
   assert.equal(guard({ preferences: "{" }), "true");
 });
 
-test("annual seasons survive cookie and browser bootstrap comparison", () => {
+test("annual seasons survive cookie and browser bootstrap comparison", (t) => {
+  preserveGlobals(t, "window", "localStorage", "sessionStorage");
   const state = normalizeHomeState({ season: "2026" });
   assert.equal(decodeHomeState(encodeHomeState(state)).season, "2026");
   globalThis.window = { location: { search: "?season=2026" } };
@@ -154,9 +164,6 @@ test("annual seasons survive cookie and browser bootstrap comparison", () => {
     ),
     false,
   );
-  delete globalThis.window;
-  delete globalThis.localStorage;
-  delete globalThis.sessionStorage;
 });
 
 // The visitor's country (VI-48): their choice is one more preference (orion.preferences.v1 homeCountry),
@@ -250,7 +257,8 @@ test("RH-3 an older page is compared with what it was made for, not with the coo
   assert.equal(guard({ ...now, made: served() }), "true");
 });
 
-test("RH-4 the guard answers what the page answers once started", () => {
+test("RH-4 the guard answers what the page answers once started", (t) => {
+  preserveGlobals(t, "window", "localStorage", "sessionStorage");
   const choices = [
     { preferences: { favoriteLeagueIds: leagues(1, 2) } },
     { preferences: { homeCountry: "none", homePriority: "location" } },
@@ -272,29 +280,23 @@ test("RH-4 the guard answers what the page answers once started", () => {
   ];
   for (const choice of choices)
     cases.push([choice, choice, "", true], [{}, choice, "", false], [choice, {}, explicit, false]);
-  try {
-    for (const [server, browser, search, expected] of cases) {
-      const made = served(cookieOf(server), search);
-      const stored = {
-        preferences: JSON.stringify(browser.preferences || {}),
-        research: list([
-          ...(browser.personalTeams || []).map((entry) => ({ kind: "clubs", id: entry })),
-          ...(browser.personalPlayers || []).map((entry) => ({ kind: "players", id: entry })),
-        ]),
-        pages: JSON.stringify(browser.season ? { "/": browser.season } : {}),
-      };
-      globalThis.window = { location: { search } };
-      globalThis.localStorage = { getItem: (key) => (key === "orion.preferences.v1" ? stored.preferences : stored.research) };
-      globalThis.sessionStorage = { getItem: () => stored.pages };
-      const started = browserHomeBootstrapMatches(made.state, made.resources.manifest);
-      const label = JSON.stringify([server, browser, search]);
-      assert.equal(started, expected, label);
-      assert.equal(guard({ ...stored, search, made }), expected ? undefined : "true", label);
-    }
-  } finally {
-    delete globalThis.window;
-    delete globalThis.localStorage;
-    delete globalThis.sessionStorage;
+  for (const [server, browser, search, expected] of cases) {
+    const made = served(cookieOf(server), search);
+    const stored = {
+      preferences: JSON.stringify(browser.preferences || {}),
+      research: list([
+        ...(browser.personalTeams || []).map((entry) => ({ kind: "clubs", id: entry })),
+        ...(browser.personalPlayers || []).map((entry) => ({ kind: "players", id: entry })),
+      ]),
+      pages: JSON.stringify(browser.season ? { "/": browser.season } : {}),
+    };
+    globalThis.window = { location: { search } };
+    globalThis.localStorage = { getItem: (key) => (key === "orion.preferences.v1" ? stored.preferences : stored.research) };
+    globalThis.sessionStorage = { getItem: () => stored.pages };
+    const started = browserHomeBootstrapMatches(made.state, made.resources.manifest);
+    const label = JSON.stringify([server, browser, search]);
+    assert.equal(started, expected, label);
+    assert.equal(guard({ ...stored, search, made }), expected ? undefined : "true", label);
   }
 });
 
@@ -370,7 +372,8 @@ test("RH-6 full native and mixed lists fit without changing the existing cookie 
   assert.deepEqual(decodeHomeState(encodeHomeState({ personalTeams: ["t_v0000000"] })).personalTeams, ["t_v0000000"]);
 });
 
-test("RH-7 the cookie follows a choice made on any page, and none is given to who has chosen nothing", async () => {
+test("RH-7 the cookie follows a choice made on any page, and none is given to who has chosen nothing", async (t) => {
+  preserveGlobals(t, "window", "document", "location", "localStorage", "sessionStorage");
   const stored = new Map();
   const ready = { preferencesReady: true, preferences: {}, season: "" };
   const { default: PreferencesSync } = await compile("components/PreferencesSync.jsx", {
@@ -382,33 +385,30 @@ test("RH-7 the cookie follows a choice made on any page, and none is given to wh
     "../services/fantasy-squads.js": {},
     "../services/home-bootstrap-preferences.js": { mirrorHomeState, readBrowserHomeState },
   });
-  try {
-    globalThis.window = { setTimeout: () => 0, clearTimeout() {}, location: { search: "" } };
-    globalThis.document = { cookie: "", addEventListener() {}, visibilityState: "visible" };
-    globalThis.location = { protocol: "https:" };
-    globalThis.localStorage = { getItem: (key) => stored.get(key) ?? null };
-    globalThis.sessionStorage = { getItem: () => null };
-    PreferencesSync();
-    assert.equal(document.cookie, "", "nothing chosen");
-    stored.set("statarena.research.v1", list(stars(1, 1)));
-    PreferencesSync();
-    const cookie = document.cookie.split(";")[0];
-    assert.equal(guard({ cookie, research: stored.get("statarena.research.v1") }), undefined);
-    assert.deepEqual(decodeHomeState(cookie.slice("vega.home.v1=".length)).personalTeams, [id("t", 0)]);
-    stored.clear();
-    PreferencesSync();
-    assert.equal(guard({ cookie: document.cookie.split(";")[0] }), undefined, "the last star taken back");
-    stored.set("orion.preferences.v1", JSON.stringify({ homeCountry: "BRA" }));
-    sessionStorage.getItem = () => { throw new Error("session storage unavailable"); };
-    PreferencesSync();
-    assert.equal(served(document.cookie.split(";")[0]).homeReady, false);
-    assert.deepEqual(decodeHomeState(encodeHomeState({ clientOnly: true })), { clientOnly: true });
-  } finally {
-    for (const name of ["window", "document", "location", "localStorage", "sessionStorage"]) delete globalThis[name];
-  }
+  globalThis.window = { setTimeout: () => 0, clearTimeout() {}, location: { search: "" } };
+  globalThis.document = { cookie: "", addEventListener() {}, visibilityState: "visible" };
+  globalThis.location = { protocol: "https:" };
+  globalThis.localStorage = { getItem: (key) => stored.get(key) ?? null };
+  globalThis.sessionStorage = { getItem: () => null };
+  PreferencesSync();
+  assert.equal(document.cookie, "", "nothing chosen");
+  stored.set("statarena.research.v1", list(stars(1, 1)));
+  PreferencesSync();
+  const cookie = document.cookie.split(";")[0];
+  assert.equal(guard({ cookie, research: stored.get("statarena.research.v1") }), undefined);
+  assert.deepEqual(decodeHomeState(cookie.slice("vega.home.v1=".length)).personalTeams, [id("t", 0)]);
+  stored.clear();
+  PreferencesSync();
+  assert.equal(guard({ cookie: document.cookie.split(";")[0] }), undefined, "the last star taken back");
+  stored.set("orion.preferences.v1", JSON.stringify({ homeCountry: "BRA" }));
+  sessionStorage.getItem = () => { throw new Error("session storage unavailable"); };
+  PreferencesSync();
+  assert.equal(served(document.cookie.split(";")[0]).homeReady, false);
+  assert.deepEqual(decodeHomeState(encodeHomeState({ clientOnly: true })), { clientOnly: true });
 });
 
-test("RH-8 the guard comes just before the server's home, and only with one", async () => {
+test("RH-8 the guard comes just before the server's home, and only with one", async (t) => {
+  preserveGlobals(t, "React");
   const made = served(cookieOf({ season: SITE }));
   globalThis.React = React; // the pages do not import it
   for (const file of ["home/[country]/page.jsx", "home-dynamic/page.jsx"]) {
@@ -431,5 +431,4 @@ test("RH-8 the guard comes just before the server's home, and only with one", as
     assert.ok(at > 0 && at < html.indexOf("<main"), file);
     for (bootstrap of [null, { ...made, homeReady: false }]) assert.ok(!(await draw()).includes("homeBootstrapMismatch"), file);
   }
-  delete globalThis.React;
 });

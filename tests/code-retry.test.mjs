@@ -78,7 +78,8 @@ test("LC-2 a line that is down gets one request at a time for all the files, mor
   const files = Array.from({ length: 70 }, (_, i) => `/_next/static/chunks/${i}.js`), p = page({ files, site: () => 0 });
   for (const url of files) p.lose(url);
   await p.pass(30_000);
-  assert.ok(p.sent.length <= 9, `${p.sent.length} requests in 30 s`);
+  const attempts = p.sent.filter(({ url }) => url !== "/robots.txt");
+  assert.ok(attempts.length <= 9, `${attempts.length} file attempts in 30 s`);
   await p.pass(3_600_000);
   assert.equal(p.sent.length, PAUSES.length + 1);
   // Beside the pauses, one question at the fifth: does the site answer at all?

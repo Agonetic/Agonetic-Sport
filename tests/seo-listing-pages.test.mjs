@@ -10,8 +10,7 @@
 //  L2 A competition's page is served the directory's title and canonical. Expected: a title and a description
 //     with its name, in each of the 8 languages, and its own canonical `/competitions?id=<id>`.
 //  L3 A nation's page: the same, `/nations?id=<id>`; its name in French where the site has one (« Espagne »).
-//  L4 An id the catalogue does not hold (or a catalogue that could not be read): no invented title. Expected:
-//     null, so the route answers the directory's own metadata (canonical = the directory).
+//  L4 An unknown name or unread catalogue yields no title. L8 covers the canonical address.
 //  L5 The proxy sends every /competitions and /nations document to the one directory page. Expected: a document
 //     with a well-formed id goes to its own static page `/loc/<lang>/<section>/e/<id>`; a soft navigation
 //     (`RSC: 1`) and an address without a well-formed id keep the directory page; `?league=` is not an id.
@@ -126,18 +125,22 @@ test("SEO-L2/L3: a competition's and a nation's page have their own title, descr
   assert.equal(titles.size, LANGS.length);
 });
 
-test("SEO-L4: no name, no invented title", () => {
-  assert.equal(listingMetadata("competitions", "l_3FJFUl", null, "fr"), null);
-  assert.equal(listingMetadata("competitions", "", "Ligue 1", "fr"), null);
-  assert.equal(listingMetadata("nations", "t_486gYN", "", "en"), null);
-  assert.equal(listingMetadata("clubs", "t_486gYN", "Spain", "en"), null);
-  const bootstrap = {
+function listingBootstrap() {
+  return {
     state: { season: "2026/2027" },
     resources: {
       manifest: { competitions: [{ id: "l_3FJFUl", name: "Ligue 1" }] },
       "nations:2026/2027": { nations: [{ id: "t_486gYN", name: "Spain" }] },
     },
   };
+}
+
+test("SEO-L4: no name, no invented title", () => {
+  assert.equal(listingMetadata("competitions", "l_3FJFUl", null, "fr"), null);
+  assert.equal(listingMetadata("competitions", "", "Ligue 1", "fr"), null);
+  assert.equal(listingMetadata("nations", "t_486gYN", "", "en"), null);
+  assert.equal(listingMetadata("clubs", "t_486gYN", "Spain", "en"), null);
+  const bootstrap = listingBootstrap();
   assert.equal(listingName("competitions", "l_3FJFUl", bootstrap), "Ligue 1");
   assert.equal(listingName("competitions", "l_000000", bootstrap), null);
   assert.equal(listingName("nations", "t_486gYN", bootstrap), "Spain");
@@ -208,13 +211,7 @@ test("SEO-L6/L7: the internal address never shows, and stays a directory for the
 });
 
 test("SEO-L8: a catalogue that could not be read never makes a page a copy of the directory", () => {
-  const read = {
-    state: { season: "2026/2027" },
-    resources: {
-      manifest: { competitions: [{ id: "l_3FJFUl", name: "Ligue 1" }] },
-      "nations:2026/2027": { nations: [{ id: "t_486gYN", name: "Spain" }] },
-    },
-  };
+  const read = listingBootstrap();
   // Read, and it holds the id: its own address.
   assert.equal(listingCanonical("competitions", "l_3FJFUl", read), "/competitions?id=l_3FJFUl");
   assert.equal(listingCanonical("nations", "t_486gYN", read), "/nations?id=t_486gYN");
@@ -342,7 +339,6 @@ test("SEO-L11: a name two competitions share carries its country", () => {
   const russian = listingMetadata("competitions", "l_2Mh0jT", "Premier League", "en", listingDetails("competitions", "l_2Mh0jT", withCups, "en"));
   assert.ok(english.title.startsWith("Premier League (England) — "), english.title);
   assert.ok(russian.title.startsWith("Premier League (Russia) — "), russian.title);
-  assert.notEqual(english.title, russian.title);
   assert.notEqual(english.description, russian.description);
   assert.equal(english.alternates.canonical, "/competitions?id=l_4WFCIZ");
   // The same competition under two sources (the collected cup, no country, and its archive) is not two

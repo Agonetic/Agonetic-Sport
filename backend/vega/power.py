@@ -581,9 +581,9 @@ def elo_matches(rows):
 # continental/world tournaments, qualifiers, and friendlies while never matching domestic leagues.
 _NON_LEAGUE_NAME_RE = re.compile(
     r"(?:^|[^a-zA-ZÀ-ÿ0-9])("
-    r"fa\s+cup|efl\s+cup|carabao\s+cup|league\s+cup|checkatrade|efl\s+trophy|"
+    r"fa\s+cup|efl\s+cup|carabao\s+cup|league\s+cup|checkatrade|(?:fa|efl)\s+trophy|"
     r"dfb[- ]?pokal|pokal|coupe|coppa|copa|ta[cç]a|beker|kupa|kupas[iı]|"
-    r"poh[aá]r|puchar|cupa|cupen|nm\s+cup|scottish\s+cup|"
+    r"poh[aá]r|puchar|cupa|cupen|(?:nm|scottish|swiss|öfb)\s+cup|"
     r"super\s*cup|supercup|supercopa|supercoppa|superta[cç]a|supercoupe|"
     r"community\s+shield|troph[eé]e\s+des\s+champions|johan\s+cru(?:ij|y)ff|finalissima|"
     r"champions\s+league|europa\s+league|conference\s+league|nations\s+league|"

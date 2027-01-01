@@ -2118,7 +2118,7 @@ def refresh(conn, season, *, editions=None):
         # What the forecast is published with (§92.1): the Elo's expected goals at the two strengths alone times the
         # hybrid's scales, and the rho of its grid. Every reader after this pass starts from them (the confirmed
         # line-ups, the kept forecast, the reads), so none rebuilds the Elo's forecast in the hybrid's place.
-        # A cup source's edition is told by its key: « FA Trophy » has no kind, and the names' guard does not know it.
+        # A cup source's key also covers competitions whose names we do not recognize.
         cup = comp_id in cups or (r[11] and not r[9])
         terms = match_terms(model, ratings(is_nat) if hybrid else None, comp_id, r[2], r[3], strengths[r[2]], strengths[r[3]], bool(r[4]),
                             weight=cup_weight(own, r[2], r[3]) if cup else AD_HYBRID_WEIGHT)

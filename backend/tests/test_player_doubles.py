@@ -393,6 +393,25 @@ class Undo(Base):
         from vega.panna.reconcile import unmerge_incompatible_merges
         return unmerge_incompatible_merges(self.db, since="2020-01-01", **kwargs)
 
+    def test_undo_refreshes_both_players_and_only_the_match_whose_detail_moves(self):
+        other, restored = self._disputed_redirects()
+        self.stamp(self.tie, restored)
+        changed = {("player", p) for p in (self.stays, other, restored)} | {
+            ("match", self.told), ("competition_season", self.league_),
+        }
+        untouched = {("player", self.gone), ("match", self.tie), ("competition_season", self.cup)}
+        for kind, key in changed | untouched:
+            self.x("INSERT INTO ops.resource_versions(resource_kind, resource_id) VALUES (%s, %s)", kind, key)
+        for dry, undone in ((True, 0), (False, 2), (False, 0)):
+            with self.roles():
+                self.assertEqual(self.undo(dry_run=dry)["unmerged"], undone)
+            versions = {(kind, key): version for kind, key, version in self.x(
+                "SELECT resource_kind,resource_id,version FROM ops.resource_versions WHERE resource_kind <> 'home'")}
+            self.assertEqual(versions, {pair: 1 if dry or pair in untouched else 2 for pair in changed | untouched})
+        self.assertEqual(set(self.x("""SELECT player_id, team_id, competition_season_id FROM ops.dirty_scopes
+                                      WHERE scope_kind='player_season'""")),
+                         {(p, self.home, self.league_) for p in (self.stays, restored)})
+
     def test_merge_and_undo_agree_on_supported_names_and_one_day_birth_differences(self):
         from vega.panna.reconcile import repair_duplicate_players
 

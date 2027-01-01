@@ -15,7 +15,12 @@ const browser = await chromium.launch({
 });
 after(() => browser.close());
 
-for (const mode of ["first frame", "late content", "hidden tab"]) {
+for (const mode of [
+  "first frame",
+  "late content",
+  "hidden tab",
+  "hidden before paint",
+]) {
   test(`server home is ready without an extra paint or grace period — ${mode}`, async (t) => {
     const page = await browser.newPage({
       viewport: { width: 1350, height: 940 },
@@ -50,23 +55,42 @@ for (const mode of ["first frame", "late content", "hidden tab"]) {
         if (delay <= 0) timers.push(() => fn(...args));
         return timers.length;
       };
+      window.resumeHome = frame;
       window.advanceHome = () => {
+        if (mode === "hidden before paint") {
+          Object.defineProperty(document, "visibilityState", {
+            value: "hidden",
+            configurable: true,
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+        }
         if (mode === "first frame") frame();
         else for (const tick of timers.splice(0)) tick();
       };
     }, mode);
     const response = await page.goto(home, { waitUntil: "domcontentloaded" });
     assert.equal(response.status(), 200);
-    const result = await page.evaluate(() => {
+    const result = await page.evaluate((mode) => {
       const match = document.querySelector("[data-server-home] .home-motw");
       const player = document.querySelector("[data-server-home] .home-potw-id");
       if (!match || !player)
         throw new Error("Missing server-rendered match or player");
       window.advanceHome();
-      return [match, player].map(
-        (node) => node.isConnected && node.getClientRects().length > 0,
-      );
-    });
+      const shown = () =>
+        [match, player].every(
+          (node) => node.isConnected && node.getClientRects().length > 0,
+        );
+      const ready = shown();
+      if (mode === "hidden before paint") {
+        delete document.visibilityState;
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.resumeHome();
+      }
+      return [
+        ready,
+        shown() && document.querySelectorAll("[data-server-home]").length === 1,
+      ];
+    }, mode);
     assert.deepEqual(
       result,
       [true, true],

@@ -27,13 +27,24 @@ from unittest.mock import patch
 from urllib.parse import urlsplit, urlunsplit
 
 import deploy_fakes
-from deploy_repo import ROOT, SOURCE, Repo
+from deploy_repo import ROOT, SOURCE, CapturedRun, Repo, option_values, package_bundle, read_calls, stack_parameters, write_package
 from prerequisites import required
 
 try:
     import psycopg
 except ImportError:  # pragma: no cover
     psycopg = None
+
+TEST_CERT = "-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n"
+OFFLINE_HANDLERS = {
+    "api": "export async function handler() { return { statusCode: 404 }; }\n",
+    "live": "export async function handler() { return { statusCode: 404 }; }\n",
+    "account-front": "export async function handler() { return { statusCode: 503, body: JSON.stringify({ error: { code: 'NOT_CONFIGURED' } }) }; }\n",
+    "account-store": "export async function handler() { return { ok: false, code: 'NOT_CONFIGURED' }; }\n",
+    "account-assistant": "export const handler = awslambda.streamifyResponse(async (event, out) => { const s = awslambda.HttpResponseStream.from(out, "
+                         "{ statusCode: 503 }); s.write(JSON.stringify({ error: { code: 'NOT_CONFIGURED' } })); s.end(); });\n",
+    "account-mcp": "export async function handler() { return { statusCode: 503, body: JSON.stringify({ error: { code: 'NOT_CONFIGURED' } }) }; }\n",
+}
 
 ACCOUNT = "361769570630"
 RELEASES = f"vega-v2-releases-{ACCOUNT}-us-east-2"
@@ -83,14 +94,7 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-class Run:
-    def __init__(self, done, calls, state):
-        self.code, self.out, self.err, self.calls, self.state = done.returncode, done.stdout, done.stderr, calls, state
-        self.log = done.stdout + done.stderr
-
-    def aws(self, service, op):
-        return [c["argv"] for c in self.calls if c["tool"] == "aws" and c["argv"][:2] == [service, op]]
-
+class Run(CapturedRun):
     def tasks(self):
         """The migrate tasks the run started: (command, exit)."""
         return [(c["argv"][2:], c.get("exit")) for c in self.calls if c["tool"] == "ecs-task" and c["argv"][0] == "vega-v2-migrate"]
@@ -109,18 +113,10 @@ class Run:
             if c["tool"] != "aws" or "--stack-name" not in a or a[a.index("--stack-name") + 1] != "vega-v2-worker":
                 continue
             if a[:2] == ["cloudformation", "deploy"]:
-                given = {}
-                for pair in a[a.index("--parameter-overrides") + 1:]:
-                    if pair.startswith("--"):
-                        break
-                    k, _, v = pair.partition("=")
-                    given[k] = v
-                out.append((i, "deploy", given))
+                out.append((i, "deploy", stack_parameters(a)))
             elif a[:2] == ["cloudformation", "update-stack"]:
                 given = {}
-                for pair in a[a.index("--parameters") + 1:]:
-                    if pair.startswith("--"):
-                        break
+                for pair in option_values(a, "--parameters"):
                     fields = dict(item.split("=", 1) for item in pair.split(","))
                     if "ParameterValue" in fields:
                         given[fields["ParameterKey"]] = fields["ParameterValue"]
@@ -282,8 +278,7 @@ class DeployFlowTest(unittest.TestCase):
         return self.finish(done, tmp, state, env)
 
     def finish(self, done, tmp, state, env):
-        log = (tmp / "calls.log").read_text() if (tmp / "calls.log").exists() else ""
-        calls = [json.loads(line) for line in log.splitlines()]
+        calls = read_calls(tmp)
         after = json.loads(Path(env["FAKE_STATE"]).read_text())
         EVIDENCE.mkdir(parents=True, exist_ok=True)
         runs = sorted(EVIDENCE.glob(f"{self.id()}.*.json"))
@@ -1495,36 +1490,14 @@ class DeployFlowTest(unittest.TestCase):
         """D10-2/3/4 & C7-2: deploy.sh preserves relative PREBUILT_PACKAGES_DIR across git archive re-exec,
         reuses verified CI ZIPs (skipping npm ci & package_api build), falls back cleanly on commit mismatch or
         tamper, and wires WAF_PROBES safely without ever setting Mode=Block."""
-        import zipfile
         first = self.deployed(self.granted3(self.production_state()), {"DEPLOY_COMPONENTS": "all"})
         self.assert_done(first)
         target_sha = self.repo.head
 
-        def make_bundle(root, commit, tamper=None):
-            pkgs = {}
-            for kind, extra_files in (("api", ("rds-ca.pem",)), ("live", ()), ("account-front", ()), ("account-store", ("rds-ca.pem",))):
-                folder = root / kind
-                folder.mkdir(parents=True, exist_ok=True)
-                buf_path = folder / "tmp.zip"
-                with zipfile.ZipFile(buf_path, "w", compression=zipfile.ZIP_DEFLATED) as z:
-                    z.writestr("index.mjs", f"export async function handler() {{ return {{ statusCode: 404, ok: false, code: 'NOT_CONFIGURED' }}; }}\n// {kind}\n")
-                    for f in extra_files:
-                        z.writestr(f, "-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n")
-                data = buf_path.read_bytes()
-                digest = hashlib.sha256(data).hexdigest()
-                final = folder / f"{digest}.zip"
-                buf_path.replace(final)
-                pkgs[kind] = {"filename": final.name, "path": f"{kind}/{final.name}", "sha256": digest, "size": len(data)}
-            (root / "manifest.json").write_text(json.dumps({"schema": 1, "commit": commit, "packages": pkgs}, indent=2))
-            if tamper:
-                p = root / pkgs[tamper]["path"]
-                p.write_bytes(p.read_bytes() + b"TAMPERED")
-            return pkgs
-
         # 1. Valid prebuilt bundle passed via RELATIVE path inside repo parent (survives git archive re-exec D10-4).
         rel_dir = Path("prebuilt-ok")
         abs_dir = self.repo.path / rel_dir
-        pkgs = make_bundle(abs_dir, target_sha)
+        pkgs = package_bundle(abs_dir, target_sha, certificate=TEST_CERT)
         # Note: abs_dir is untracked so git archive does not export it; deploy.sh must canonicalize before cd $export_dir.
         reused = self.deploy(first.state, {"DEPLOY_COMPONENTS": "api", "PREBUILT_PACKAGES_DIR": str(rel_dir), "WAF_PROBES": "off"})
         self.assert_done(reused)
@@ -1543,7 +1516,7 @@ class DeployFlowTest(unittest.TestCase):
 
         # 2. Commit mismatch (D10-2) -> falls back to local npm ci + package_api.py build.
         wrong_dir = self.tmp / "prebuilt-wrong-commit"
-        make_bundle(wrong_dir, "0" * 40)
+        package_bundle(wrong_dir, "0" * 40, certificate=TEST_CERT)
         mismatch = self.deploy(reused.state, {"DEPLOY_COMPONENTS": "api", "PREBUILT_PACKAGES_DIR": str(wrong_dir)})
         self.assert_done(mismatch)
         self.assertIn("building locally", mismatch.log)
@@ -1552,7 +1525,9 @@ class DeployFlowTest(unittest.TestCase):
 
         # 3. Tampered ZIP (D10-3) -> falls back to local npm ci + package_api.py build.
         tampered_dir = self.tmp / "prebuilt-tampered"
-        make_bundle(tampered_dir, target_sha, tamper="api")
+        bad = package_bundle(tampered_dir, target_sha, certificate=TEST_CERT)
+        path = tampered_dir / bad["api"]["path"]
+        path.write_bytes(path.read_bytes() + b"TAMPERED")
         tampered = self.deploy(mismatch.state, {"DEPLOY_COMPONENTS": "api", "PREBUILT_PACKAGES_DIR": str(tampered_dir)})
         self.assert_done(tampered)
         self.assertIn("building locally", tampered.log)
@@ -1609,42 +1584,13 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
     """Offline tests for D10 package_api.py bundle/verify & DEP-W2-1 ssm_versions."""
 
     def test_GH203_package_api_verify_valid_offline_tamper_mismatch_and_traversal(self):
-        import zipfile
         pkg_script = str(SOURCE / "infra/aws/package_api.py")
         commit = "a" * 40
         node = shutil.which("node")
 
-        def make_valid_dir(root):
-            handlers = {
-                "api": "export async function handler() { return { statusCode: 404 }; }\n",
-                "live": "export async function handler() { return { statusCode: 404 }; }\n",
-                "account-front": "export async function handler() { return { statusCode: 503, body: JSON.stringify({ error: { code: 'NOT_CONFIGURED' } }) }; }\n",
-                "account-store": "export async function handler() { return { ok: false, code: 'NOT_CONFIGURED' }; }\n",
-                "account-assistant": "export const handler = awslambda.streamifyResponse(async (event, out) => { const s = awslambda.HttpResponseStream.from(out, "
-                                     "{ statusCode: 503 }); s.write(JSON.stringify({ error: { code: 'NOT_CONFIGURED' } })); s.end(); });\n",
-                "account-mcp": "export async function handler() { return { statusCode: 503, body: JSON.stringify({ error: { code: 'NOT_CONFIGURED' } }) }; }\n",
-            }
-            extras = {"api": ("rds-ca.pem",), "live": (), "account-front": (), "account-store": ("rds-ca.pem",), "account-assistant": (), "account-mcp": ()}
-            pkgs = {}
-            for kind, code in handlers.items():
-                d = root / kind
-                d.mkdir(parents=True, exist_ok=True)
-                tmpz = d / "release.zip"
-                with zipfile.ZipFile(tmpz, "w", compression=zipfile.ZIP_DEFLATED) as z:
-                    z.writestr("index.mjs", code)
-                    for extra in extras[kind]:
-                        z.writestr(extra, "CERT\n")
-                raw = tmpz.read_bytes()
-                digest = hashlib.sha256(raw).hexdigest()
-                final = d / f"{digest}.zip"
-                tmpz.replace(final)
-                pkgs[kind] = {"filename": final.name, "path": f"{kind}/{final.name}", "sha256": digest, "size": len(raw)}
-            (root / "manifest.json").write_text(json.dumps({"schema": 1, "commit": commit, "packages": pkgs}, indent=2))
-            return pkgs
-
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "pkgs"
-            pkgs = make_valid_dir(root)
+            pkgs = package_bundle(root, commit, handlers=OFFLINE_HANDLERS)
             # Valid all-kinds + offline check.
             cmd = [sys.executable, pkg_script, "verify", str(root), "--commit", commit] + (["--offline"] if node else [])
             ok = subprocess.run(cmd, capture_output=True, text=True)
@@ -1661,7 +1607,7 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
         # Path traversal refused.
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "pkgs"
-            pkgs = make_valid_dir(root)
+            pkgs = package_bundle(root, commit, handlers=OFFLINE_HANDLERS)
             escape = Path(td) / pkgs["api"]["filename"]
             shutil.copyfile(root / pkgs["api"]["path"], escape)
             m = json.loads((root / "manifest.json").read_text())
@@ -1673,16 +1619,9 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
         # Missing required rds-ca.pem member refused.
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "pkgs"
-            pkgs = make_valid_dir(root)
-            bad_zip = root / "api" / "tmp.zip"
-            with zipfile.ZipFile(bad_zip, "w", compression=zipfile.ZIP_DEFLATED) as z:
-                z.writestr("index.mjs", "export async function handler() { return { statusCode: 404 }; }\n")
-            raw = bad_zip.read_bytes()
-            digest = hashlib.sha256(raw).hexdigest()
-            final = root / "api" / f"{digest}.zip"
-            bad_zip.replace(final)
+            package_bundle(root, commit, handlers=OFFLINE_HANDLERS)
             m = json.loads((root / "manifest.json").read_text())
-            m["packages"]["api"] = {"filename": final.name, "path": f"api/{final.name}", "sha256": digest, "size": len(raw)}
+            m["packages"]["api"] = write_package(root, "api", OFFLINE_HANDLERS["api"])
             (root / "manifest.json").write_text(json.dumps(m))
             bad = subprocess.run([sys.executable, pkg_script, "verify", str(root), "--commit", commit, "--kind", "api"], capture_output=True, text=True)
             self.assertNotEqual(bad.returncode, 0)
@@ -1692,19 +1631,14 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
         if node:
             with tempfile.TemporaryDirectory() as td:
                 root = Path(td) / "pkgs"
-                pkgs = make_valid_dir(root)
-                bad_zip = root / "live" / "tmp.zip"
-                with zipfile.ZipFile(bad_zip, "w", compression=zipfile.ZIP_DEFLATED) as z:
-                    z.writestr("index.mjs", "export async function handler() { return { statusCode: 200 }; }\n")
-                raw = bad_zip.read_bytes()
-                digest = hashlib.sha256(raw).hexdigest()
-                final = root / "live" / f"{digest}.zip"
-                bad_zip.replace(final)
+                package_bundle(root, commit, handlers=OFFLINE_HANDLERS)
                 m = json.loads((root / "manifest.json").read_text())
-                m["packages"]["live"] = {"filename": final.name, "path": f"live/{final.name}", "sha256": digest, "size": len(raw)}
+                bad_handler = "export async function handler() { return { statusCode: 200 }; }\n"
+                m["packages"]["live"] = write_package(root, "live", bad_handler)
                 (root / "manifest.json").write_text(json.dumps(m))
                 bad = subprocess.run([sys.executable, pkg_script, "verify", str(root), "--commit", commit, "--kind", "live", "--offline"], capture_output=True, text=True)
                 self.assertNotEqual(bad.returncode, 0)
+                self.assertIn("live: offline handler check failed", bad.stderr)
 
     def test_DEP_W2_1_ssm_versions_get_parameter_only(self):
         """DEP-W2-1: deploy.sh ssm_versions() reads each parameter with `aws ssm get-parameter` (NEVER get-parameters nor

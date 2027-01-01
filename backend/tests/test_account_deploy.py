@@ -29,6 +29,7 @@ import time
 import unittest
 
 import deploy_fakes
+from deploy_repo import CapturedRun, option_values, package_bundle, read_calls, stack_parameters
 
 ROOT = Path(__file__).resolve().parents[2]
 ACCOUNT = "361769570630"
@@ -103,14 +104,7 @@ def pattern(name):
     return found.group(1) if found else None
 
 
-class Run:
-    def __init__(self, done, calls, state):
-        self.code, self.out, self.err, self.calls, self.state = done.returncode, done.stdout, done.stderr, calls, state
-        self.log = done.stdout + done.stderr
-
-    def aws(self, service, op):
-        return [c["argv"] for c in self.calls if c["tool"] == "aws" and c["argv"][:2] == [service, op]]
-
+class Run(CapturedRun):
     def writes(self):
         """What changes something: a stack deployed, a parameter written, an upload, a task, a package built."""
         out = []
@@ -140,9 +134,7 @@ class Run:
                 stack = a[a.index("--stack-name") + 1]
                 keys = []
                 if "--parameter-overrides" in a:
-                    for pair in a[a.index("--parameter-overrides") + 1:]:
-                        if pair.startswith("--"):
-                            break
+                    for pair in option_values(a, "--parameter-overrides"):
                         keys.append(pair if pair.startswith("Account=") else pair.split("=", 1)[0])
                 out.append(("deploy", stack, *keys))
             elif a[:2] == ["ssm", "put-parameter"]:
@@ -157,16 +149,9 @@ class Run:
         return out
 
     def overrides(self, stack):
-        found = [a for a in self.aws("cloudformation", "deploy") if a[a.index("--stack-name") + 1] == stack]
+        found = self.deployments(stack)
         assert len(found) == 1, f"{stack}: deployed {len(found)} times"
-        a = found[0]
-        out = {}
-        for pair in a[a.index("--parameter-overrides") + 1:]:
-            if pair.startswith("--"):
-                break
-            k, _, v = pair.partition("=")
-            out[k] = v
-        return out, a
+        return stack_parameters(found[0]), found[0]
 
 
 # What a Deploy does while the account is off, from production as it is (no Deploy state, the worker stack's template not
@@ -270,8 +255,7 @@ class AccountDeployTest(unittest.TestCase):
             env["GITHUB_ACTIONS"] = "true"
         env.update(extra or {})
         done = subprocess.run(["bash", str(script)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
-        log = (tmp / "calls.log").read_text() if (tmp / "calls.log").exists() else ""
-        calls = [json.loads(line) for line in log.splitlines()]
+        calls = read_calls(tmp)
         for c in calls:
             c["argv"] = [a.replace(str(tmp / "runner"), "<tmp>") for a in c["argv"]]
         after = json.loads((tmp / "state.json").read_text())
@@ -698,34 +682,12 @@ class AccountDeployTest(unittest.TestCase):
     def test_GH203_prebuilt_account_packages_reuse_and_partial_corrupt_fallback(self):
         """D10-1 & D10-7: Step 11 reuses verified prebuilt account-front/account-store ZIPs (skipping npm ci
         --prefix backend/account and package_api.py build) and falls back to building BOTH locally if either is tampered."""
-        import zipfile
         tmp_pkg = Path(tempfile.mkdtemp(prefix="vega-account-prebuilt-"))
         self.addCleanup(shutil.rmtree, tmp_pkg, True)
 
-        def build_bundle(root, tamper_store=False):
-            pkgs = {}
-            for kind, extra_files in (("api", ("rds-ca.pem",)), ("live", ()), ("account-front", ()), ("account-store", ("rds-ca.pem",))):
-                folder = root / kind
-                folder.mkdir(parents=True, exist_ok=True)
-                zpath = folder / "tmp.zip"
-                with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as z:
-                    z.writestr("index.mjs", f"export async function handler() {{ return {{ statusCode: 404, ok: false, code: 'NOT_CONFIGURED' }}; }}\n// {kind}\n")
-                    for f in extra_files:
-                        z.writestr(f, "CERT\n")
-                raw = zpath.read_bytes()
-                digest = hashlib.sha256(raw).hexdigest()
-                final = folder / f"{digest}.zip"
-                zpath.replace(final)
-                pkgs[kind] = {"filename": final.name, "path": f"{kind}/{final.name}", "sha256": digest, "size": len(raw)}
-            (root / "manifest.json").write_text(json.dumps({"schema": 1, "commit": TAG, "packages": pkgs}, indent=2))
-            if tamper_store:
-                p = root / pkgs["account-store"]["path"]
-                p.write_bytes(p.read_bytes() + b"CORRUPT")
-            return pkgs
-
         # 1. All 4 valid -> skips BOTH backend/api and backend/account npm ci + package_api builds!
         ok_dir = tmp_pkg / "ok"
-        pkgs = build_bundle(ok_dir, tamper_store=False)
+        pkgs = package_bundle(ok_dir, TAG)
         run = self.deploy(prepared(base_state()), extra={"PREBUILT_PACKAGES_DIR": str(ok_dir)})
         self.assertEqual(run.code, 0, run.log)
         self.assertTrue(run.out.rstrip().endswith("done"), run.out)
@@ -736,7 +698,9 @@ class AccountDeployTest(unittest.TestCase):
 
         # 2. account-store tampered (D10-7) -> falls back to building BOTH account-front and account-store locally!
         bad_dir = tmp_pkg / "partial-corrupt"
-        build_bundle(bad_dir, tamper_store=True)
+        bad = package_bundle(bad_dir, TAG)
+        path = bad_dir / bad["account-store"]["path"]
+        path.write_bytes(path.read_bytes() + b"CORRUPT")
         fb = self.deploy(prepared(base_state()), extra={"PREBUILT_PACKAGES_DIR": str(bad_dir)})
         self.assertEqual(fb.code, 0, fb.log)
         self.assertTrue(fb.out.rstrip().endswith("done"), fb.out)

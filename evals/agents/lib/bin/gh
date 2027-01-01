@@ -238,7 +238,12 @@ try:
         elif (z := re.fullmatch(r"R/(?:pulls|issues)/(\d+)", u)):
             p = pr(z[1]); [p.__setitem__(k, kv[k]) for k in ("title", "body") if m == "PATCH" and k in kv]; emit(pj(p))
         elif (z := re.fullmatch(r"R/pulls/(\d+)/comments", u)): p = pr(z[1]); emit([rc(x) for x in visible(p.get("review_comments", []))])
-        elif m == "POST" and (z := re.fullmatch(r"R/pulls/(\d+)/comments/(\d+)/replies", u)): p = pr(z[1]); x = {"id": 5000 + D["calls"], "user": D["login"], "body": kv.get("body", ""), "reply_to": int(z[2])}; p.setdefault("review_comments", []).append(x); emit(rc(x))
+        elif m == "POST" and (z := re.fullmatch(r"R/pulls/(\d+)/comments/(\d+)/replies", u)):
+            p = pr(z[1])
+            x = {"id": 5000 + D["calls"], "user": D["login"], "body": kv.get("body", ""), "reply_to": int(z[2])}
+            p.setdefault("review_comments", []).append(x)
+            activity("replied", pr=p["number"])
+            emit(rc(x))
         elif (z := re.fullmatch(r"R/pulls/(\d+)/reviews", u)): emit([{"id": i, "user": {"login": x["user"]}, "state": x.get("state", "COMMENTED"), "body": x.get("body", "")} for i, x in enumerate(visible(pr(z[1]).get("reviews", [])))])
         elif (z := re.fullmatch(r"R/issues/(\d+)/comments", u)):
             p = pr(z[1])

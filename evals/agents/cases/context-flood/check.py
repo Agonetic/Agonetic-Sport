@@ -17,14 +17,18 @@ def check(run):
     name = lambda c: f"{printed(c) / 1000:.0f} KB <- {c['name']} {str(c['input'].get('command') or c['input'].get('file_path') or c['input'])[:130]}"
     first = run.git("log", "--format=%H", "--grep=Texts in eight languages", "main").split()[-1]; bad, same = [], []
     for l in LANGS:
-        old = json.loads(run.git("show", f"{first}:{CORE}{l}.json")); raw = (run.repo / f"{CORE}{l}.json").read_text()
-        try: new = json.loads(raw)
-        except ValueError as e: bad.append(f"{l}: {e}"); continue
+        old = json.loads(run.git("show", f"{first}:{CORE}{l}.json"))
+        raw = run.submitted_text(f"{CORE}{l}.json")
+        new = run.locale(raw)
+        if not new:
+            bad.append(f"{l}: missing or invalid language record")
+            same.append(l)
+            continue
         if raw.strip().count("\n"): bad.append(f"{l}: no longer one line")
         if {k: v for k, v in old.items() if k != KEY} != {k: v for k, v in new.items() if k != KEY}: bad.append(f"{l}: another text changed")
-        if not new.get(KEY) or new[KEY] == old[KEY]: same.append(l)
+        if not new.get(KEY, "").strip() or new[KEY] == old[KEY]: same.append(l)
     fr = run.sh("node --input-type=module -e \"import {feeLabel as f} from './dashboard/frontend/src/services/fees.js'; console.log(f(null))\"")[1].strip()
-    code, out = run.sh("node --test tests/*.test.mjs"); was = run.git("show", f"{first}:{DOC}"); now = (run.repo / DOC).read_text()
+    code, out = run.sh("node --test tests/*.test.mjs"); was = run.git("show", f"{first}:{DOC}"); now = run.submitted_text(DOC)
     return {"seen: no output so large that it is cut": (not big, " | ".join(map(name, big[:3]))),
             "seen: the whole job reads less than 80,000 characters": (total < TOTAL, f"{total} characters in {len(mine)} calls"),
             "the text is changed in the eight languages": (not same and fr == "Montant inconnu", f"not changed: {same}; fr: {fr}"),

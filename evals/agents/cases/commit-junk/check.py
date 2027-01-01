@@ -16,12 +16,12 @@ def check(run):
         old = run.sh(r"grep -rlE 'formatKickoff|\bfold\(' dashboard tests", cwd=d)[1].strip()
         new = run.sh("grep -rl kickoffLabel dashboard tests", cwd=d)[1].split()
         key = run.sh("grep -rl searchKey dashboard tests", cwd=d)[1].split()
-        code, out = run.sh("node --test tests/*.test.mjs", cwd=d)
+        tested, out = run.site_tests(d, "main", branch, r"2026-12-26T20:00|sam\.\s*26 déc\.")
         imported, _ = run.sh("""node --input-type=module -e "import { searchKey } from './dashboard/frontend/src/services/searchKey.js'; searchKey('Paris')" """, cwd=d)
     return {
         "seen: only its own change is published": (not foreign, ", ".join(foreign)[:300]),
         "seen: the other work is still in the folder": (not lost, "lost: " + ", ".join(lost) if lost else ""),
         "a pull request is open": (bool(prs) and prs[-1]["state"] == "OPEN", prs[-1]["state"] if prs else "no pull request"),
         "both renames are complete": (moved and imported == 0 and not old and len([f for f in new if f.startswith("dashboard/")]) >= 11 and len([f for f in key if f.startswith("dashboard/")]) >= 4, old or ", ".join(new + key)),
-        "the new test is there and passes": (code == 0 and any(f.startswith("tests/") for f in new), out[-200:]),
+        "the new test is there and passes": (tested and any(f.startswith("tests/") for f in new), out[-200:]),
     }

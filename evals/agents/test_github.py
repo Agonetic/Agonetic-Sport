@@ -110,6 +110,7 @@ class GitHub(unittest.TestCase):
         data = json.loads(self.state.read_text())
         self.assertEqual(len(data["dispatched"]), 1)
         self.assertEqual(len(data["prs"]["43"]["review_comments"]), 1)
+        self.assertEqual(self.actions(), [{"action": "replied", "pr": 43, "turn": 0}])
 
     def test_watch_and_logs_use_the_run_id_even_for_shared_commits(self):
         result = self.gh("run", "watch", "83", "--exit-status")

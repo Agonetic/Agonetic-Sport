@@ -768,6 +768,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
     paired_goals = archive_goal_pairs.protected_keys()
     sequences = archive_repeated_goals.protected_keys()
     displaced = archive_repeated_goals.displaced_keys(start, matches)
+    blocked_clubs = archive_repeated_goals.missing_club_claims(loader, matches)
     grouped, moved = {}, set()
     verified_orders = None
     for position, (match, row) in enumerate(zip(matches, rows)):
@@ -797,7 +798,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         stage = known and archive_stages.book()["sheets"].get(key)
         round_id = None
         if (match.get("round") and (key not in paired_goals or key in grouped)
-                and key not in sequences and key not in displaced and key not in moved):
+                and key not in sequences and key not in displaced and key not in moved and key not in blocked_clubs):
             round_id = rounds.get((edition_id, match["round"]))
             if round_id is None:
                 if write and not stage and not cup_final and not leg:
@@ -811,6 +812,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         before = None if known is None else {"row": dict(zip(columns, known[1])), "goals": [list(g) for g in goals_stored.get(known[0], [])],
                                               "events": events_stored.get(known[0], [])}
         reason = held_matches.get(key) or (QUARANTINE.get(key) or {}).get("reason") or (match.get("held") if known is not None else None)
+        if not reason and key in blocked_clubs:
+            reason = "unresolved_archive_club"
         if not reason and known and key in archive_beneficiaries.sheets():
             # The original club spellings can point at *other* owners.
             # Stop before Loader.side can create/rebind a team on a replay.

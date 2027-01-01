@@ -162,6 +162,35 @@ def displaced_keys(season, matches):
     return held
 
 
+def _disputed(conn, aliases):
+    return {key for key, in conn.execute(
+        """SELECT provider_key FROM ops.identity_guard_blocks WHERE entity_type='team'
+           AND provider='vega' AND provider_key=ANY(%s::text[])""", (sorted(aliases),))}
+
+
+def missing_club_claims(loader, matches):
+    """Keep ordinary fixtures from recreating a retired or disputed alias as a new club."""
+    from .archive_club_proof import _REGISTRY
+
+    pending = {m["key"]: {sides._alias(m.get("country"), m[field]) for field in ("team1", "team2") if m.get(field)}
+               for m in matches if not m.get("held") and not m.get("sides")}
+    aliases = set().union(*pending.values())
+    if not aliases:
+        return set()
+    existing = {key for key, in loader.conn.execute(
+        """SELECT provider_key FROM core.provider_ids WHERE entity_type='team'
+           AND provider='vega' AND provider_key=ANY(%s::text[])""", (sorted(aliases),))}
+    missing = sorted(aliases - existing)
+    if not missing:
+        return set()
+    blocked = _disputed(loader.conn, missing)
+    for _, key, owner, _, correction, _, _, conflict, linked in loader.conn.execute(
+            _REGISTRY, (["vega"] * len(missing), missing)):
+        if owner is not None or correction or conflict or linked is not None:
+            blocked.add(key)
+    return {key for key, teams in pending.items() if not teams.isdisjoint(blocked)}
+
+
 def clear_owners(loader, season, keys, aliases, lock):
     """Local aliases must be distinct, usable and free from retired or disputed claims."""
     from .archive_club_proof import _REGISTRY
@@ -171,7 +200,7 @@ def clear_owners(loader, season, keys, aliases, lock):
             AND archive_key=ANY(%s::text[]) LIMIT 1""", (season, list(keys))).fetchone():
         return False
     existing = {k: owner for k in aliases if (owner := loader._key("team", k)) is not None}
-    if len(set(existing.values())) != len(existing):
+    if len(set(existing.values())) != len(existing) or _disputed(loader.conn, aliases):
         return False
     # Missing is not synonymous with new. A removed alias can retain a
     # baseline, a correction or a disputed claim without a live binding.

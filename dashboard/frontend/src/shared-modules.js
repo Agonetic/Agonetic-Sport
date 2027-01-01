@@ -17,7 +17,6 @@ export * as award from "./services/ballon-dor.js";
 export * as pageCode from "./services/page-code.js";
 export * as half from "./services/public-half.js";
 export * as cards from "../../shared/player-discipline.js";
-export * as shots from "./services/shot.js";
 export { default as useCompactRead } from "./hooks/useCompactRead.js";
 export * as taken from "./services/points-deducted.js";
 export * as toolLink from "./components/ToolLink.jsx";

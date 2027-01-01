@@ -65,7 +65,7 @@ import {
   localizeMatchStatLabel,
 } from "../i18n/details-client.js";
 import s from "./MatchTabs.module.css";
-import tip from "./HoverCard.module.css";
+import tip from "./UI.module.css";
 import o from "./MatchPlayerOpen.module.css";
 
 const loadViews = () => import("./MatchAnalysisViews.jsx");

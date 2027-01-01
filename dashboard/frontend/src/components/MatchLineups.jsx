@@ -39,7 +39,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 import { formatShortIsoDate } from "../i18n/formatters.js";
 import s from "./MatchTabs.module.css";
-import tip from "./HoverCard.module.css";
+import tip from "./UI.module.css";
 import o from "./MatchPlayerOpen.module.css";
 
 // A surname's particle stays with it: « Théo Le Bris » → « Le Bris », « Kevin De Bruyne » → « De Bruyne ».

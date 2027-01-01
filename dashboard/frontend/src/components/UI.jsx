@@ -6,7 +6,7 @@ import DirectMediaImage from "./DirectMediaImage.jsx";
 import { directMediaCopy } from "../services/resolved-media.js";
 import { dialogOpener } from "../services/dialog-opener.js";
 import { useHydrated } from "../hooks/useStaticRender.js";
-import mediaStyles from "./Media.module.css";
+import mediaStyles from "./UI.module.css";
 import React, { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeServiceError } from "../i18n/domain.js";
@@ -53,6 +53,7 @@ const MEDIA_CLASS = { player: "player-avatar", club: "crest" };
  * decides as before. `size`: a side of MEDIA_SIZES, else the CSS of its place sets it.
  * `label`: the name for screen readers when it is not written beside the image (true = `name`).
  * Order: the image, then `fallbackUrl`, then initials; while an image loads, the shell only.
+ * `defer="parent"`: its row observes several images together and removes the flag when nearby.
  * `afterCode`: for the many rows of a table in the page's HTML. On a slow line their images come before the page's code,
  * which then answers a tap later: they wait for it. "phone": only as wide as a phone, for what is off its first screen
  * and on a computer's.
@@ -81,6 +82,15 @@ export function Media({
   ]
     .filter(Boolean)
     .join(" ");
+  if (defer === "parent" && !priority && !label) {
+    return (
+      <span
+        aria-hidden="true"
+        className={classes}
+        style={size ? { width: size, height: size, flex: "none" } : undefined}
+      />
+    );
+  }
   // Source changes remount the attempt state.
   const image = (
     <MediaSource
@@ -151,8 +161,17 @@ function MediaSource({
   const [served] = useState(!hydrated);
   const source = failed ? fallbackUrl : url;
   const direct = directMediaCopy(source);
-  const legacy = mediaImageSource(url, fallbackUrl, failed, fallbackFailed);
-  const src = !directFailed && direct && legacy ? direct : legacy;
+  const src = mediaImageSource(
+    url,
+    fallbackUrl,
+    failed,
+    fallbackFailed,
+    !directFailed && direct,
+  );
+  // Only the matching viewport needs a head start. Let native lazy loading
+  // (or the API's visibility observer on failure) handle the actual image.
+  const media = priority?.media;
+  const eager = media ? false : priority;
   return (
     <span
       className={`${className} ${mediaStyles.media}${!initials && (!src || loaded !== src) ? " " + mediaStyles.empty : ""}${later && !hydrated ? " " + mediaStyles.later : ""}`}
@@ -182,7 +201,9 @@ function MediaSource({
           crossOrigin={
             sampleColours && src === direct ? "anonymous" : undefined
           }
-          priority={priority}
+          priority={eager}
+          {...(!eager &&
+            className.includes("home-crest-xs") && { fetchPriority: "low" })}
           dimension={
             size ||
             (/season-player-portrait|pc-portrait/.test(className)
@@ -200,7 +221,7 @@ function MediaSource({
           }
           src={src}
           alt=""
-          loading={priority ? "eager" : "lazy"}
+          loading={eager ? "eager" : "lazy"}
           decoding="async"
           referrerPolicy="no-referrer"
           onLoad={() => setLoaded(src)}
@@ -213,6 +234,17 @@ function MediaSource({
           }}
         />
       ) : null}
+      {media && src && src === direct && (
+        <link
+          rel="preload"
+          as="image"
+          href={src}
+          media={media}
+          fetchPriority="high"
+          crossOrigin={sampleColours ? "anonymous" : undefined}
+          referrerPolicy="no-referrer"
+        />
+      )}
     </span>
   );
 }

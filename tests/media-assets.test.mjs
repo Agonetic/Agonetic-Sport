@@ -7,7 +7,10 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { createPublicApiTransport } from "../dashboard/frontend/src/services/public-api-fetch.js";
 import { apiUrl } from "../dashboard/frontend/src/data-url.js";
-import { defaultI18nStub, resolveI18nStub } from "./support/render-component.mjs";
+import {
+  defaultI18nStub,
+  resolveI18nStub,
+} from "./support/render-component.mjs";
 import * as i18nEngine from "../dashboard/frontend/src/i18n/engine.js";
 import { compileSource } from "./support/compile.mjs";
 
@@ -93,7 +96,7 @@ async function imageComponent(
         return transport.imagePermit(options);
       },
     },
-    "./Media.module.css": {
+    "./UI.module.css": {
       __esModule: true,
       default: {
         media: "media",

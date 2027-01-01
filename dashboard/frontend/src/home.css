@@ -858,8 +858,11 @@ a.home-tick-team:hover span:not(.crest),
   }
 }
 
-/* OPT-5D: defer off-screen layout/paint for below-the-fold home sections while keeping LCP cards eager. */
-.home-bento > :nth-child(n + 4) {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 340px;
+/* Keep the stacked layout's existing off-screen deferral. In the wide grid
+   the next rows are close enough for the browser to size them twice. */
+@media (max-width: 979px) {
+  .home-bento > :nth-child(n + 4) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 340px;
+  }
 }

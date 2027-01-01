@@ -81,6 +81,15 @@ for (const width of [390, 1280]) {
         isMobile: width < 500,
       });
       t.after(() => page.close());
+      await page.addInitScript(() => {
+        const observe = IntersectionObserver.prototype.observe;
+        window.crestWatches = 0;
+        IntersectionObserver.prototype.observe = function (target) {
+          if (target.closest(".home-tick-club") && target.matches(".crest"))
+            window.crestWatches++;
+          return observe.call(this, target);
+        };
+      });
       await page.goto(home);
       const ticker = page.locator(".home-ticker");
       await ticker.waitFor();
@@ -96,11 +105,19 @@ for (const width of [390, 1280]) {
         const far = [...el.querySelectorAll(".home-tick-club img")].filter(
           (i) => {
             const card = i.closest(".home-tick").getBoundingClientRect();
-            return card.right < area.left - 440 || card.left > area.right + 440;
+            // Leave room for an adjacent partially shown card. A phone
+            // should not download another screen of matches on each side.
+            const margin = area.width < 480 ? card.width / 2 : 440;
+            const distant =
+              card.right < area.left - margin ||
+              card.left > area.right + margin;
+            if (!distant) other.add(i.src);
+            return distant;
           },
         );
         return {
           overflow: el.scrollWidth - el.clientWidth,
+          watches: window.crestWatches,
           early: far.filter(
             (i) => !other.has(i.src) && i.complete && i.naturalWidth,
           ).length,
@@ -145,7 +162,36 @@ for (const width of [390, 1280]) {
           { timeout: 8000 },
         );
       }
+      if (width === 390) {
+        await page.setViewportSize({ width: 1280, height: 844 });
+        await page.waitForFunction(
+          () => {
+            const nav = document.querySelector(".home-ticker");
+            const area = nav.getBoundingClientRect();
+            const visible = [...nav.querySelectorAll(".home-tick-club")].filter(
+              (link) => {
+                const box = link.getBoundingClientRect();
+                return box.left >= area.left && box.right <= area.right;
+              },
+            );
+            return (
+              visible.length > 4 &&
+              visible.every((link) => {
+                const img = link.querySelector("img");
+                return img?.naturalWidth && img.getBoundingClientRect().width;
+              })
+            );
+          },
+          null,
+          { timeout: 8000 },
+        );
+      }
       assert.equal(start.early, 0, "offscreen crests downloaded on first load");
+      assert.equal(
+        start.watches,
+        0,
+        "watch each match once instead of both of its crests",
+      );
     },
   );
 }
@@ -268,8 +314,10 @@ test("the last crest remains visible after a correction of the match day, in the
       .slice(0, 10);
   let move = false;
   await page.route(/\/api\/read\/home\?/, (r) => {
-    const results = Array.from({ length: 6 }, (_, i) => {
-      const date = move && i === 5 ? weekday(0) : weekday(1);
+    // Two days of six keep the last pair beyond the initial ten games.
+    const results = Array.from({ length: 12 }, (_, i) => {
+      const date =
+        i < 6 ? weekday(2) : move && i === 11 ? weekday(0) : weekday(1);
       return {
         id: "m_same" + i,
         season: manifest.defaultSeason,
@@ -310,37 +358,34 @@ test("the last crest remains visible after a correction of the match day, in the
     });
   await page.waitForFunction(() => window.refreshes.size);
   await refresh();
-  const last = page.locator(".home-tick").filter({ hasText: "House 5" });
+  const last = page
+    .locator(".home-tick")
+    .filter({ has: page.locator('[title="House 11"]') });
   await last.waitFor({ timeout: 6000 });
   await last.scrollIntoViewIfNeeded();
-  const img = last.locator("img").first();
-  await img.waitFor({ timeout: 5000 });
-  await page.waitForFunction(
-    () =>
-      [...document.querySelectorAll(".home-tick")]
-        .find((el) => el.textContent.includes("House 5"))
-        ?.querySelector("img")?.naturalWidth > 0,
-    null,
-    { timeout: 5000 },
-  );
+  const bothCrests = () =>
+    page.waitForFunction(
+      () => {
+        const images = document
+          .querySelector('[title="House 11"]')
+          ?.closest(".home-tick")
+          ?.querySelectorAll(".home-tick-club img");
+        return images?.length === 2 && [...images].every((i) => i.naturalWidth);
+      },
+      null,
+      { timeout: 5000 },
+    );
+  await bothCrests();
   const first = await page
     .locator(".home-tick-top")
     .evaluateAll((a) => a.map((t) => t.href));
   move = true;
   await refresh();
-  await page.locator(".home-ticker-day").nth(1).waitFor({ timeout: 6000 });
+  await page.locator(".home-ticker-day").nth(2).waitFor({ timeout: 6000 });
   const next = await page
     .locator(".home-tick-top")
     .evaluateAll((a) => a.map((t) => t.href));
   assert.deepEqual(next, first);
   await last.scrollIntoViewIfNeeded();
-  await img.waitFor({ timeout: 5000 });
-  await page.waitForFunction(
-    () =>
-      [...document.querySelectorAll(".home-tick")]
-        .find((el) => el.textContent.includes("House 5"))
-        ?.querySelector("img")?.naturalWidth > 0,
-    null,
-    { timeout: 5000 },
-  );
+  await bothCrests();
 });

@@ -380,6 +380,21 @@ html[data-theme="light"]
   justify-content: end;
   margin: -2px 0 6px;
 }
+/* The streamed strip reserves the arrows, a score row and its bottom gap.
+   Keep the same margins and toolbar width as when its links arrive. */
+.home-page .ticker-controls[aria-hidden="true"] {
+  height: calc(29px + 87px + 17px);
+}
+@media (max-width: 640px) {
+  .home-page .ticker-controls[aria-hidden="true"] {
+    height: calc(29px + 79.5px + 13px);
+  }
+}
+@media (max-width: 359px) {
+  .home-page .ticker-controls[aria-hidden="true"] {
+    height: calc(29px + 77px + 13px);
+  }
+}
 .home-page .ticker-controls button,
 .home-page .match-shot-reader > button {
   display: grid;

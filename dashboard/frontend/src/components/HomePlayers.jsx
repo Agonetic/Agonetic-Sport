@@ -7,7 +7,7 @@ import { FollowPlayer } from "./HomeFollowing.jsx";
 import useImageIntent from "../hooks/useImageIntent.js";
 import { useHoverBubble } from "./HoverCard.jsx";
 import { json, useResource } from "../services/resources.js";
-import tip from "./HoverCard.module.css";
+import tip from "./UI.module.css";
 import { Term } from "./Hint.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { number } from "../services/format.js";
@@ -220,6 +220,7 @@ function RecentForm({ performance: p, recent, matchIndex, match }) {
 /** Poster-style card of the week's best performance, with its recent form and season. */
 export function PlayerOfTheWeek({
   performance,
+  belowMatch = false,
   match,
   competition,
   matchIndex,
@@ -241,7 +242,9 @@ export function PlayerOfTheWeek({
         name={p.name}
         url={p.imageUrl}
         className="player-avatar home-avatar-xl"
-        priority
+        priority={
+          belowMatch ? { media: "not all and (max-width: 979px)" } : true
+        }
       />
       <span>
         <strong>{p.name}</strong>

@@ -261,15 +261,26 @@ function useCondensed(header, path, visits) {
       syncObserver();
       schedule();
     };
-    // Recording the initial address triggers another render. Wait for it
-    // to measure once, with a frame fallback if the address isn't ready.
-    if (visits) measure();
-    else schedule();
+    // Chart sizing can invalidate layout during hydration. Read the initial
+    // scroll position after layout, including when restoring a previous visit.
+    let initial;
+    if (
+      header.current &&
+      phone.matches &&
+      typeof ResizeObserver !== "undefined"
+    ) {
+      initial = new ResizeObserver(() => {
+        initial.disconnect();
+        if (!frame) measure();
+      });
+      initial.observe(header.current);
+    } else schedule();
     syncObserver();
     window.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule);
     phone.addEventListener("change", onPhoneChange);
     return () => {
+      initial?.disconnect();
       cancelAnimationFrame(frame);
       watch?.disconnect();
       window.removeEventListener("scroll", schedule);

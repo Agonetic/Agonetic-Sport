@@ -5,6 +5,7 @@
  * computer and on a phone alike, so nothing is read that the page would not have read. The page holds them, and lets
  * them go when it leaves (GH129-j): a read no component holds is then cancelled, its slot freed.
  */
+import { readFootballResponse } from "./football-response.js";
 import { playerRecordKey } from "./player-resources.js";
 import { apiUrl } from "../data-url.js";
 import { publicApiFetch } from "./public-api-fetch.js";
@@ -30,25 +31,7 @@ export const playerRecordResource = (id) => [
       { headers: { Accept: "application/json" }, signal },
     );
     if (response.status === 404) return null;
-    let body;
-    try {
-      body = await response.json();
-    } catch {
-      const error = new Error(
-        "La connexion aux données est momentanément indisponible.",
-      );
-      error.status = response.status;
-      throw error;
-    }
-    if (!response.ok || body.error) {
-      const error = new Error(
-        body.error?.message || "Les données ne sont pas disponibles.",
-      );
-      error.code = body.error?.code;
-      error.status = response.status;
-      throw error;
-    }
-    return body.data;
+    return (await readFootballResponse(response, signal)).data;
   },
 ];
 

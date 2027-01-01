@@ -55,3 +55,35 @@ test("GH129-j A's reads released with A's page, a block's read goes on, B's each
   await turn();
   assert.ok(b.every((r) => r.signal.aborted), "B's reads cancelled once both leave");
 });
+
+test("the player record preserves body cancellation even after a successful HTTP response", async (t) => {
+  const [, read] = playerRecordResource("p_test01");
+  const cancelled = new DOMException("body cancelled", "AbortError");
+  const controller = new AbortController();
+  const stopped = new Error("left the page");
+  t.mock.method(globalThis, "fetch", async (_url, { signal }) => ({
+    ok: true, status: 200,
+    async json() {
+      if (!signal) throw cancelled;
+      controller.abort(stopped);
+      throw new TypeError("disconnected");
+    },
+  }));
+  await assert.rejects(read(), (error) => error === cancelled);
+  await assert.rejects(read({ signal: controller.signal }), (error) => error === stopped);
+});
+
+test("the player record skips missing players and keeps the error details of other replies", async (t) => {
+  const [, read] = playerRecordResource("p_test01");
+  const replies = [
+    { status: 404 },
+    Response.json({ error: { code: "MISSING", message: "No data" } }, { status: 422 }),
+    new Response("broken", { status: 200 }),
+    Response.json({ data: { id: "p_test01" } }),
+  ];
+  t.mock.method(globalThis, "fetch", async () => replies.shift());
+  assert.equal(await read(), null);
+  await assert.rejects(read(), { status: 422, code: "MISSING", message: "No data" });
+  await assert.rejects(read(), { status: 200, message: "La connexion aux données est momentanément indisponible." });
+  assert.deepEqual(await read(), { id: "p_test01" });
+});

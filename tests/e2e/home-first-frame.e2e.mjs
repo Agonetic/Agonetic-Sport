@@ -84,6 +84,8 @@ for (const [mode, width = 1350] of [
           : [
               "[data-server-home] .home-motw",
               "[data-server-home] .home-potw-id",
+              // The strip can arrive in its own completed server segment.
+              ".home-ticker .home-tick-top",
             ];
       const nodes = selectors.map((s) => document.querySelector(s));
       if (nodes.some((node) => !node))
@@ -91,7 +93,10 @@ for (const [mode, width = 1350] of [
       window.advanceHome();
       const shown = () =>
         nodes.every(
-          (node) => node.isConnected && node.getClientRects().length > 0,
+          (node) =>
+            node.isConnected &&
+            (mode === "calendar" || node.closest("[data-server-home]")) &&
+            node.getClientRects().length > 0,
         );
       const ready = shown();
       if (mode === "hidden before paint") {

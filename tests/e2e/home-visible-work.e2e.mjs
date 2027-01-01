@@ -259,7 +259,7 @@ test("a missing photo copy falls back once without taking priority on a phone", 
       decodeURIComponent(r.url()).includes(id),
   );
   await page.reload({ waitUntil: "domcontentloaded" });
-  await picture.scrollIntoViewIfNeeded();
+  await page.locator(".home-potw-id .home-avatar-xl").scrollIntoViewIfNeeded();
   await fallback;
   await page.setViewportSize({ width: 390, height: 823 });
   release();

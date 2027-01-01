@@ -69,6 +69,23 @@ for (const [name, url, options] of [
     const filters = scripts.some((script) =>
       script.includes("players-filter-body"),
     );
+    const grade = page.locator(".home-potw-bar").first();
+    await grade.focus();
+    const tip = page.getByRole("tooltip");
+    await tip.waitFor();
+    assert.ok(
+      await tip.evaluate((box) => {
+        const rect = box.getBoundingClientRect();
+        return (
+          getComputedStyle(box).position === "fixed" &&
+          rect.left >= 0 &&
+          rect.right <= innerWidth &&
+          box.innerText.trim().length > 0
+        );
+      }),
+    );
+    await grade.blur();
+    await tip.waitFor({ state: "hidden" });
     await card.click();
     const scoreboard = page.locator(".scoreboard-main").first();
     await scoreboard.waitFor();

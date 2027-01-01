@@ -114,12 +114,13 @@ test("daily regrading in either award year invalidates dated pages without evict
   const grade = result => result.body.data.players.find(p => p.id === "p_aaaab1").profile.grade;
   const generation = async () => (await owner.query("SELECT generation FROM api.publication")).rows[0].generation;
   const before = await generation();
+  const pages = [...dated, dated[1] + "&generation=" + before];
   for (const season of [2024, 2025]) {
-    const prior = await Promise.all(dated.map(url => get(url)));
+    const prior = await Promise.all(pages.map(url => get(url)));
     const held = i => ({ "if-none-match": prior[i].response.headers.get("etag") });
     const { rows: [run] } = await owner.query(`INSERT INTO agg.power_runs(kind,season_id,method_version,status)
       VALUES ('players',$1,'grade-test','running') RETURNING id`, [season]);
-    for (const [i, url] of dated.entries()) {
+    for (const [i, url] of pages.entries()) {
       const cached = await get(url, held(i));
       assert.equal(cached.response.status, 304, "an unpublished run cannot change the response");
       assert.equal(queries(cached.response), 1);
@@ -137,17 +138,20 @@ test("daily regrading in either award year invalidates dated pages without evict
       await owner.query("ROLLBACK");
       throw error;
     }
-    for (const [i, url] of dated.entries()) {
+    for (const [i, url] of pages.entries()) {
       const current = await get(url, held(i));
       assert.equal(current.response.status, 200, url);
-      assert.notEqual(current.body.meta.version, prior[i].body.meta.version);
+      assert.notEqual(current.response.headers.get("etag"), prior[i].response.headers.get("etag"));
       assert.notEqual(grade(current), grade(prior[i]));
-      assert.equal((await get(url + "&v=" + prior[i].body.meta.version)).response.status, 409);
+      if (!url.includes("generation=")) {
+        assert.notEqual(current.body.meta.version, prior[i].body.meta.version);
+        assert.equal((await get(url + "&v=" + prior[i].body.meta.version)).response.status, 409);
+      }
     }
   }
-  const prior = await Promise.all(dated.map(url => get(url)));
+  const prior = await Promise.all(pages.map(url => get(url)));
   await owner.query("INSERT INTO agg.power_runs(kind,season_id,method_version,status,finished_at) VALUES ('players',2023,'grade-test','published',now())");
-  for (const [i, url] of dated.entries())
+  for (const [i, url] of pages.entries())
     assert.equal((await get(url, { "if-none-match": prior[i].response.headers.get("etag") })).response.status, 304);
   assert.equal(await generation(), before);
 });

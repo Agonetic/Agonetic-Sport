@@ -115,11 +115,27 @@ export function idScopeWhere(alias, scope, editions, values) {
   return scope.leagueIds === null ? pin : `${pin} AND ${alias}.competition_season_id=ANY(${bindValue(values, editions.ids)}::int[])`;
 }
 
+// A daily run can change player scores without changing the generation or
+// minute totals. Each award year writes grades for its season and the next.
+// Read the published runs even when a run has no eligible players.
+export const playerRunColumns = `
+   (SELECT json_agg(r.id ORDER BY r.id) FROM api.power_run_times r
+     WHERE r.kind='players' AND r.status='published' AND r.season_id IN(ed.season_id,ed.season_id-1)) AS grade_runs,
+   (SELECT r.id FROM api.level_run_times r WHERE r.status='published' AND r.season_id=ed.season_id) AS level_run`;
+
+export const playerRuns = (_, season) => `(SELECT row_to_json(runs)
+    FROM api.season_keys ed CROSS JOIN LATERAL (SELECT ${playerRunColumns}) runs WHERE ed.season=${season})`;
+
 // A dependency written outside publication (e.g. confirmed line-ups) must travel with both the validator and the payload.
-export function publicationSql(scope, values, extra = null) {
+export function publicationSql(scope, values, extra = null, generation = null) {
+  const season = `$${values.length + 1}`; // scopeWhere binds the season first.
   const predicate = scopeWhere("p", scope, values);
+  let stamp = extra?.(values, season);
+  // A stale request needs only the generation, even for an expensive ranking check.
+  if (stamp && generation !== null)
+    stamp = `CASE WHEN g.generation::text=${bindValue(values, generation)} THEN ${stamp} END`;
   return `SELECT g.generation::text AS generation,g.published_at,
-    s.source_retrieved_at,s.latest_source_retrieved_at,s.start_date,s.end_date,s.partition_count,s.missing_watermarks${extra ? `,${extra(values)} AS validator_extra` : ""}
+    s.source_retrieved_at,s.latest_source_retrieved_at,s.start_date,s.end_date,s.partition_count,s.missing_watermarks${stamp ? `,${stamp} AS validator_extra` : ""}
     FROM api.publication g
     CROSS JOIN LATERAL (SELECT CASE WHEN count(p.retrieved_at)=count(*) THEN min(p.retrieved_at) END source_retrieved_at,
       max(p.retrieved_at) latest_source_retrieved_at,
@@ -205,7 +221,7 @@ export function checkReadGeneration(params, generation) {
     reject(409, "Les données ont été actualisées. Rechargez la première page.");
 }
 
-/** The current publication's generation, one row (currentGeneration; the home's version statement when pinned). */
+/** The current publication's generation, one row. */
 export const GENERATION_SQL = "SELECT generation::text AS generation FROM api.publication";
 
 /**
@@ -256,10 +272,12 @@ function readEtag(req, params, snapshot, periodKey) {
 }
 
 /** A conditional hit or a HEAD needs only the publication, never the payload query. */
-export async function readValidator(req, params, scope, read, { periodKey = null, ttl = 30, stale = null, personal = false, extra = null } = {}) {
+export async function readValidator(req, params, scope, read, {
+  periodKey = null, ttl = 30, stale = null, personal = false, extra = null, snapshot = null,
+} = {}) {
   if (req.method !== "HEAD" && !req.headers.get("if-none-match")) return null;
   const values = [];
-  const [snapshot] = await read(publicationSql(scope, values, extra), values);
+  if (!snapshot) [snapshot] = await read(publicationSql(scope, values, extra, params.get("generation")), values);
   checkReadGeneration(params, snapshot?.generation);
   COMPARED.add(req);
   // Defer selection-specific lookups until the publication is known to be current.

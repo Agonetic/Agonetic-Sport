@@ -31,9 +31,11 @@ test("the pool: Top 7 leagues, UEFA cups, clubs with coefficient and Elo level",
 });
 
 test("the women's clubs: named beside the levels, left out of the men's ranking", { skip }, async () => {
-  const pool = async (path = "/api/clubs/europe") => (await get(`${path}?season=2025/2026`)).body.data;
+  const paths = ["", "/summary"].flatMap(suffix => ["", "&generation=7"].map(pin =>
+    "/api/clubs/europe" + suffix + "?season=2025/2026" + pin));
+  const held = await Promise.all(paths.map(path => get(path)));
   const ranking = async () => (await get("/api/rankings/power?kind=clubs&season=2025/2026")).body.rows.map((r) => r.teamId);
-  const before = [await pool(), await ranking()];
+  const before = [held[0].body.data, await ranking()];
   assert.deepEqual(before[0].women, []);
   const owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
   await owner.connect();
@@ -41,8 +43,10 @@ test("the women's clubs: named beside the levels, left out of the men's ranking"
     owner.query("UPDATE agg.team_power p SET women=$1 FROM core.provider_ids k WHERE k.entity_type='team' AND k.entity_id=p.team_id AND k.provider_key='t_aaaaa2'", [women]);
   try {
     await mark(true);
-    for (const path of ["/api/clubs/europe", "/api/clubs/europe/summary"]) {
-      const { women, levels } = await pool(path);
+    for (const [i, path] of paths.entries()) {
+      const current = await get(path, { "if-none-match": held[i].response.headers.get("etag") });
+      assert.equal(current.response.status, 200, path);
+      const { women, levels } = current.body.data;
       assert.deepEqual(women, ["t_aaaaa2"], path);
       assert.deepEqual(levels, before[0].levels, path); // her Elo is still read, for an opponent's level
     }

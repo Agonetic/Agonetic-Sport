@@ -27,6 +27,7 @@ import {
   editionsVersion,
   parseReadScope,
   pinnedGeneration,
+  playerRuns,
   publicationSql,
   readPageArgs,
   readResponse,
@@ -109,10 +110,13 @@ export async function resolveActor(read, kind, scope, actor, { now = Date.now } 
 const PREVIEW_APPEARANCE_COLUMNS = `a.season_id,a.match_id,a.player_id,a.team_id,a.league_id,a.team,a.league,a.season,a.date,
   a.player_name,a.image_url,a.position_number,a.shirt_number,a.starter,a.minutes,a.grade,a.grade_z,a.goals,a.assists,a.xg,a.xa`;
 
+const appearanceRanks = (kind, includes) =>
+  kind === "player" || (kind === "club" && includes.has("appearances")) ? playerRuns : null;
+
 /** `played`: finished matches only (league and club). `detail`: "full", "summary", or "preview" (club). */
 export function actorQuery(kind, scope, actor, includes, pagination, generation, resolved, { played = false, detail = "full" } = {}) {
   const values = [],
-    publication = publicationSql(scope, values);
+    publication = publicationSql(scope, values, generation === null ? null : appearanceRanks(kind, includes));
   const fence = generation === null ? "" : ` AND EXISTS(SELECT 1 FROM publication WHERE generation=${bindValue(values, generation)})`;
   const season = `${bindValue(values, resolved.seasonId)}::smallint`,
     // Bound only when used: an unused parameter has no type for PostgreSQL.
@@ -307,7 +311,9 @@ export function createActorRoute(read, { clock = Date.now } = {}) {
     // named by its publication is validated by its answer, whose forecasts change under the
     // same publication (GH139), as the presence read is.
     const versioned = versionParam(params);
-    const cached = versioned || (kind === "club" && !playedOnly) ? null : await readValidator(req, params, scope, read);
+    const cached = versioned || (kind === "club" && !playedOnly) ? null : await readValidator(req, params, scope, read, {
+      extra: appearanceRanks(kind, includes),
+    });
     if (cached) return cached;
     // Pinned to another publication: refused before the read is planned (publication.mjs, currentGeneration); a club's
     // HEAD and conditional GET too, which readValidator does not answer.

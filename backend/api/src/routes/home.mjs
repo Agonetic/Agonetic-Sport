@@ -39,9 +39,9 @@ import { assembleMatch, matchRecordColumns } from "../match-record.mjs";
 import {
   bindValue,
   checkReadGeneration,
+  editionValidator,
   editionsVersion,
   finiteSql,
-  GENERATION_SQL,
   normalizedSql,
   parseReadScope,
   peekEditions,
@@ -1074,11 +1074,9 @@ export async function homeVersion(read, filters, now, { pinned = false, snapshot
   const held = snapshot
     ? `,(SELECT json_build_object('version',h.version,'read',h.read_at,'at',h.validated_at) FROM api.home_snapshots h WHERE h.scope_key=${bindValue(params, homeScopeKey(filters))} AND h.form=${bindValue(params, REPRESENTATION)}) AS kept`
     : "";
-  const { version, row } = await editionsVersion(
-    read,
+  const { sql, versionOf } = editionValidator(
     [`home-v4:${filters.archive ? 1 : 0}`, filters.scope.season],
     ahead ? `${editionSource} UNION ALL ${aheadSource}` : editionSource,
-    params,
     now,
     {
       extra,
@@ -1086,15 +1084,16 @@ export async function homeVersion(read, filters, now, { pinned = false, snapshot
         ahead
           ? `coalesce(json_agg(json_build_array(e.season_id,e.league_id,e.id,coalesce(p.finished_count,0)>0) ORDER BY e.id),'[]'::json) AS seasons`
           : `${seasonId} AS season_id, coalesce(array_agg(DISTINCT e.id ORDER BY e.id), '{}') AS ids`
-      }${pinned ? `,(${GENERATION_SQL}) AS generation` : ""}${held}`,
+      }${held}`,
     },
   );
-  const generation = row?.generation ?? null,
-    kept = row?.kept ?? null;
-  if (ahead) return { version, editions: twoSeasons(row?.seasons || [], ahead), generation, kept };
-  const editions = { seasonId: row?.season_id ?? null, ids: (row?.ids || []).map(Number) };
-  rememberEditions(read, filters.scope, editions, { now: () => now });
-  return { version, editions, generation, kept };
+  // A pinned home needs both the publication watermarks and the fixture version.
+  // Read them in one snapshot so a conditional hit never needs another statement.
+  const query = pinned ? `SELECT v.*,p.* FROM (${sql}) v CROSS JOIN (${publicationSql(filters.scope, params)}) p` : sql;
+  const [row] = await read(query, params);
+  const editions = ahead ? twoSeasons(row?.seasons || [], ahead) : { seasonId: row?.season_id ?? null, ids: (row?.ids || []).map(Number) };
+  if (!ahead) rememberEditions(read, filters.scope, editions, { now: () => now });
+  return { version: versionOf(row), editions, publication: pinned ? row : null, kept: row?.kept ?? null };
 }
 
 /** The key of a home's scope: the season, the competitions (sorted, parseReadScope; null, all) and the archive flag. */
@@ -1153,10 +1152,10 @@ export function createHomeReadRoute(read, clock = Date.now, { graceMs = HOME_SNA
     // Both versioned and generation-pinned homes use the semantic version so kickoffs and
     // horizon crossings invalidate conditional ETags immediately without 5-min polling churn.
     const pinned = params.has("generation");
-    const { version: semVersion, editions, generation, kept } = await homeVersion(read, filters, now, { pinned, snapshot: !pinned });
+    const { version: semVersion, editions, publication, kept } = await homeVersion(read, filters, now, { pinned, snapshot: !pinned });
     // Pinned to another publication: refused on the generation the version read gave, before the home is planned
     // (publication.mjs, currentGeneration).
-    if (pinned) checkReadGeneration(params, generation);
+    if (pinned) checkReadGeneration(params, publication?.generation);
     const periodKey = versioned ? parisDateKey(now) : semVersion;
     const gateOf = (version, ttl = baseTtl, stale = HOME_STALE) => versionGate(req, params, version, { ttl, stale });
     // An older home may answer a request that holds nothing, or that same home. One that holds another, a newer one most often (the
@@ -1170,7 +1169,9 @@ export function createHomeReadRoute(read, clock = Date.now, { graceMs = HOME_SNA
     let ready = usable && (usable.version === semVersion || (!params.has("v") && since(usable.at) < graceMs && mayBeOlder(usable.version))) ? usable : null;
     let gate = versioned ? gateOf(ready ? ready.version : semVersion) : null;
     if (gate?.unchanged) return gate.unchanged;
-    const validated = versioned ? null : await readValidator(req, params, filters.scope, read, { periodKey, ttl: baseTtl, stale: HOME_STALE });
+    const validated = versioned ? null : await readValidator(req, params, filters.scope, read, {
+      periodKey, ttl: baseTtl, stale: HOME_STALE, snapshot: publication,
+    });
     if (validated) return validated;
     let answered = null,
       source = null,

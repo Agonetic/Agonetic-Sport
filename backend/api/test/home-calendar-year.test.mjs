@@ -327,6 +327,21 @@ test("C2 a country without a calendar-year league: the same statement and answer
   assert.ok(sent.values.includes(2025) && !/smallint\[\]/.test(sent.sql));
 });
 
+test("a pinned home spanning two seasons reuses its publication for HEAD and revalidation", { skip }, async () => {
+  const ask = on(FEBRUARY);
+  const path = home("all");
+  const { generation } = JSON.parse((await ask(path)).text).meta;
+  const pinned = path + "&generation=" + generation;
+  const first = await ask(pinned);
+  assert.ok(first.etag);
+  const hit = await ask(pinned, { "if-none-match": first.etag });
+  const head = await ask(pinned, {}, "HEAD");
+  const miss = await ask(pinned, { "if-none-match": 'W/"older"' });
+  assert.deepEqual([first, hit, head, miss].map(r => [r.status, r.statements.length]), [[200, 2], [304, 1], [200, 1], [200, 2]]);
+  for (const r of [hit, head, miss]) assert.equal(r.etag, first.etag);
+  assert.deepEqual(miss.data, first.data);
+});
+
 test("B4 C1 C3 the three homes that name the publication answer as without it; another one is refused before their statement", { skip }, async () => {
   const ask = on(FEBRUARY);
   for (const path of [

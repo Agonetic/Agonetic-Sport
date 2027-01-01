@@ -5,13 +5,10 @@ section 25). Written before the implementation.
     PYTHONPATH=backend:backend/tests python3 -m unittest -v test_panna_shoot_outs_e2e
 """
 
-import contextlib
 from datetime import timedelta
-import io
-import json
 
 from test_panna_extra_time_e2e import CupFilesCase, card, goal, shot
-from test_panna_halves_e2e import A, CARD, DSN, GOAL, H, MISS, TODAY
+from test_panna_halves_e2e import A, CARD, GOAL, H, MISS, TODAY
 
 
 def kicks(match, order, minute=120, first=50, per_minute=1):
@@ -50,14 +47,6 @@ class ShootOutTest(CupFilesCase):
             self.db.execute("INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, period) VALUES (2026, %s, %s, %s, 'goal', %s, %s)",
                             (mid, self.team[side], i + 1, at, period))
         return mid
-
-    def command(self, mode, *argv):
-        from vega.panna.__main__ import main
-
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.assertEqual(main(["--mode", mode, "--database-url", DSN, *argv]), 0)
-        return json.loads(out.getvalue())
 
     def test_a_goalless_extra_time_and_its_shoot_out(self):
         """PN-190, PN-193, PN-194, PN-196: 1-1 after 120 minutes, 3-0 on kicks; a second night writes nothing."""

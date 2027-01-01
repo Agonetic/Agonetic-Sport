@@ -1419,6 +1419,62 @@ class ModelsTest(unittest.TestCase):
             x("UPDATE core.match_coverage SET events = 'pending' WHERE season_id = 2025 AND match_id = 17")
             award.reread(self.db, 2025)
 
+    def test_a_card_for_an_unused_substitute_does_not_change_fair_play(self):
+        from vega import award
+
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            mid = x("""SELECT min(match_id) FROM core.player_match_stats
+                       WHERE season_id=2025 AND player_id=302 AND match_id<>17""").fetchone()[0]
+            x("UPDATE core.match_coverage SET events='ok' WHERE season_id=2025 AND match_id IN (17,%s)", (mid,))
+            x("UPDATE core.lineup_players SET is_starter=false WHERE season_id=2025 AND match_id=%s AND player_id=302", (mid,))
+            x("DELETE FROM core.player_match_stats WHERE season_id=2025 AND match_id=%s AND player_id=302", (mid,))
+            x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, player_id)
+                 VALUES (2025,17,3,1,'red_card',30,302)""")
+            award.reread(self.db, 2025)
+            before = self.award_rows()[302]
+            self.assertEqual((before["card_points"], before["fair_play_minutes"]), (4, 90))
+            x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, player_id)
+                 VALUES (2025,%s,3,1,'yellow_card',60,302)""", (mid,))
+            award.reread(self.db, 2025)
+            self.assertEqual(self.award_rows()[302], before)
+            self.assertEqual(x("SELECT player_id FROM core.match_events WHERE season_id=2025 AND match_id=%s", (mid,)).fetchall(),
+                             [(302,)])
+
+            # The award spans two partitions. Restrict additional sheet/appearance
+            # checks to the actors in the two covered cards.
+            window = {"start": date(2025, 8, 1), "end": date(2026, 8, 1),
+                      "seasons": [2025, 2026], "friendlies": award.friendlies(self.db)}
+            plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + award.CARDS, window).fetchone()[0][0]["Plan"]
+            self.assertEqual((plan["Actual Rows"], plan["Temp Written Blocks"]), (1, 0))
+            nodes = [plan]
+            for node in nodes:
+                nodes += node.get("Plans", [])
+            for table in ("lineup_players", "player_match_stats", "match_events"):
+                reads = [n for n in nodes if n.get("Relation Name", "").startswith(table) and n["Actual Loops"]]
+                self.assertTrue(reads, table)
+                for read in reads:
+                    self.assertTrue(read["Relation Name"].endswith(("2025", "2026")), read["Relation Name"])
+                    self.assertLessEqual(read["Actual Rows"] * read["Actual Loops"], 2, read)
+
+            def conduct():
+                return award.read_inputs(self.db, 2025)["cards"][302]
+
+            # Real entry or measured minutes override a bench listing.
+            with self.db.transaction(force_rollback=True):
+                x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, player_id, related_player_id)
+                     VALUES (2025,%s,3,2,'substitution',45,301,302)""", (mid,))
+                self.assertEqual(conduct(), (5, 90))
+            with self.db.transaction(force_rollback=True):
+                x("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played)
+                     VALUES (2025,%s,3,302,0)""", (mid,))
+                self.assertEqual(conduct(), (4, 90))
+                x("UPDATE core.player_match_stats SET minutes_played=30 WHERE season_id=2025 AND match_id=%s AND player_id=302", (mid,))
+                self.assertEqual(conduct(), (5, 120))
+            # An incomplete sheet alone is insufficient to disqualify an identified card.
+            x("DELETE FROM core.lineup_players WHERE season_id=2025 AND match_id=%s AND player_id=302", (mid,))
+            self.assertEqual(conduct(), (5, 90))
+
     def test_60j_a_season_without_covered_events(self):
         from vega import award  # noqa: F401
 

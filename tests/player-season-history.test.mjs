@@ -12,33 +12,19 @@ import {
 
 test("date windows narrow displayed totals without changing a cached season", () => {
   const id = "p_123456";
+  const dated = (matchId, date, stats) => ({
+    playerId: id,
+    matchId,
+    date,
+    teamId: "club",
+    leagueId: "league",
+    minutes: 90,
+    ...stats,
+  });
   const appearances = [
-    {
-      playerId: id,
-      matchId: "one",
-      date: "2026-10-01",
-      teamId: "club",
-      leagueId: "league",
-      minutes: 90,
-      goals: 1,
-    },
-    {
-      playerId: id,
-      matchId: "two",
-      date: "2026-10-31",
-      teamId: "club",
-      leagueId: "league",
-      minutes: null,
-    },
-    {
-      playerId: id,
-      matchId: "three",
-      date: "2026-11-01",
-      teamId: "club",
-      leagueId: "league",
-      minutes: 90,
-      goals: 3,
-    },
+    dated("one", "2026-10-01", { goals: 1 }),
+    dated("two", "2026-10-31", { minutes: null }),
+    dated("three", "2026-11-01", { goals: 3 }),
   ];
   const original = [
     {
@@ -72,43 +58,26 @@ test("date windows narrow displayed totals without changing a cached season", ()
 
 test("history groups competitions under one team total per season", () => {
   const id = "p_123456";
+  const clubAppearance = (matchId, minutes, details) => ({
+    playerId: id,
+    matchId,
+    minutes,
+    teamId: "a",
+    team: "Club A",
+    leagueId: "l1",
+    league: "Ligue",
+    ...details,
+  });
+  const inCup = { leagueId: "l2", league: "Coupe" };
   const appearances = [
-    {
-      playerId: id,
-      matchId: "m1",
-      minutes: 90,
-      teamId: "a",
-      team: "Club A",
-      leagueId: "l1",
-      league: "Ligue",
-      goals: 1,
-      assists: 0,
-      xg: 0.4,
-      gradeZ: 1,
-    },
-    {
-      playerId: id,
-      matchId: "m2",
-      minutes: 60,
-      teamId: "a",
+    clubAppearance("m1", 90, { goals: 1, assists: 0, xg: 0.4, gradeZ: 1 }),
+    clubAppearance("m2", 60, {
       team: "FC Club A",
-      leagueId: "l1",
-      league: "Ligue",
       goals: 0,
       assists: 1,
       gradeZ: -1,
-    },
-    {
-      playerId: id,
-      matchId: "m3",
-      minutes: 30,
-      teamId: "a",
-      team: "Club A",
-      leagueId: "l2",
-      league: "Coupe",
-      goals: 2,
-      gradeZ: 2,
-    },
+    }),
+    clubAppearance("m3", 30, { ...inCup, goals: 2, gradeZ: 2 }),
     {
       playerId: id,
       matchId: "m4",
@@ -119,15 +88,7 @@ test("history groups competitions under one team total per season", () => {
       league: "Mondial",
       goals: 1,
     },
-    {
-      playerId: id,
-      matchId: "m5",
-      minutes: null,
-      teamId: "a",
-      team: "Club A",
-      leagueId: "l2",
-      league: "Coupe",
-    },
+    clubAppearance("m5", null, inCup),
   ];
   appearances.push({ ...appearances[0], leagueId: "duplicate" });
   const seasons = [

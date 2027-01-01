@@ -25,25 +25,26 @@ const entry = (rows, matches = []) => ({
   data: { appearances: rows, matches },
 });
 
+const clubFixture = (matchId, date, lineup) => ({
+  match: match(matchId, date, "A"),
+  season: "2025/2026",
+  teamId: "A",
+  lineup,
+});
+const eleven = (complete) => ({
+  confirmed: true,
+  complete,
+  starters: Array.from({ length: 11 }, (_, i) => "s" + i),
+  subs: [],
+});
+
 test("date windows preserve full-history affiliation anchors before narrowing calendar and totals", () => {
   const history = entry([
     appearance("first", "A", "2025-01-01"),
     appearance("last", "A", "2025-01-31"),
     appearance("bench", "A", "2025-01-16", { minutes: 0, starter: false }),
   ]);
-  const evidence = [
-    {
-      match: match("middle", "2025-01-15", "A"),
-      season: "2025/2026",
-      teamId: "A",
-      lineup: {
-        confirmed: true,
-        complete: true,
-        starters: Array.from({ length: 11 }, (_, i) => "s" + i),
-        subs: [],
-      },
-    },
-  ];
+  const evidence = [clubFixture("middle", "2025-01-15", eleven(true))];
   const filtered = playerCompetitionHistory([history], id, league, evidence, {
     from: "2025-01-10",
     to: "2025-01-20",
@@ -79,29 +80,9 @@ test("fixtures confined to observed team spells, confirmed lineups, no inferred 
     appearance("4", "B", "2025-02-01"),
   ];
   const evidence = [
-    {
-      match: match("x", "2025-01-05", "A"),
-      teamId: "A",
-      season: "2025/2026",
-      lineup: {
-        confirmed: true,
-        complete: true,
-        starters: Array.from({ length: 11 }, (_, i) => "s" + i),
-        subs: [],
-      },
-    },
-    {
-      match: match("y", "2025-01-06", "A"),
-      teamId: "A",
-      season: "2025/2026",
-      lineup: null,
-    },
-    {
-      match: match("z", "2025-01-07", "A"),
-      teamId: "A",
-      season: "2025/2026",
-      lineup: { confirmed: true, starters: [], subs: [id] },
-    },
+    clubFixture("x", "2025-01-05", eleven(true)),
+    clubFixture("y", "2025-01-06", null),
+    clubFixture("z", "2025-01-07", { confirmed: true, starters: [], subs: [id] }),
     {
       match: match("bad", "2025-01-20", "A"),
       teamId: "A",
@@ -211,12 +192,12 @@ test("sections expose exact season/team rows and the same played totals", () => 
 
 test("outside observed spell explicit lineup admits substitute without inventing minutes", () => {
   const base = entry([appearance("a", "A", "2025-01-10")]);
-  const list = {
-    match: match("before", "2025-01-01", "A"),
-    season: "2025/2026",
-    teamId: "A",
-    lineup: { confirmed: true, complete: false, starters: [], subs: [id] },
-  };
+  const list = clubFixture("before", "2025-01-01", {
+    confirmed: true,
+    complete: false,
+    starters: [],
+    subs: [id],
+  });
   const result = playerCompetitionHistory([base], id, league, [list]);
   const row = result.rows.find((x) => x.match.id === "before");
   assert.equal(row.statusLabel, "Remplaçant, temps inconnu");
@@ -230,23 +211,13 @@ test("empty or incomplete lineup does not prove non-presence; zero unknown start
     appearance("zero", "A", "2025-01-06", { minutes: 0, starter: null }),
   ]);
   const evidence = [
-    {
-      match: match("empty", "2025-01-05", "A"),
-      teamId: "A",
-      season: "2025/2026",
-      lineup: { confirmed: true, complete: true, starters: [], subs: [] },
-    },
-    {
-      match: match("incomplete", "2025-01-07", "A"),
-      teamId: "A",
-      season: "2025/2026",
-      lineup: {
-        confirmed: true,
-        complete: false,
-        starters: Array.from({ length: 11 }, (_, i) => "s" + i),
-        subs: [],
-      },
-    },
+    clubFixture("empty", "2025-01-05", {
+      confirmed: true,
+      complete: true,
+      starters: [],
+      subs: [],
+    }),
+    clubFixture("incomplete", "2025-01-07", eleven(false)),
   ];
   const result = playerCompetitionHistory([base], id, league, evidence);
   const byId = Object.fromEntries(result.rows.map((x) => [x.match.id, x]));

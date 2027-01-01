@@ -581,9 +581,9 @@ def elo_matches(rows):
 # continental/world tournaments, qualifiers, and friendlies while never matching domestic leagues.
 _NON_LEAGUE_NAME_RE = re.compile(
     r"(?:^|[^a-zA-ZÀ-ÿ0-9])("
-    r"fa\s+cup|efl\s+cup|carabao\s+cup|league\s+cup|checkatrade|efl\s+trophy|"
+    r"fa\s+cup|efl\s+cup|carabao\s+cup|league\s+cup|checkatrade|(?:fa|efl)\s+trophy|"
     r"dfb[- ]?pokal|pokal|coupe|coppa|copa|ta[cç]a|beker|kupa|kupas[iı]|"
-    r"poh[aá]r|puchar|cupa|cupen|nm\s+cup|scottish\s+cup|"
+    r"poh[aá]r|puchar|cupa|cupen|(?:nm|scottish|swiss|öfb)\s+cup|"
     r"super\s*cup|supercup|supercopa|supercoppa|superta[cç]a|supercoupe|"
     r"community\s+shield|troph[eé]e\s+des\s+champions|johan\s+cru(?:ij|y)ff|finalissima|"
     r"champions\s+league|europa\s+league|conference\s+league|nations\s+league|"
@@ -1548,11 +1548,22 @@ def refresh_elo(conn):
 
 # Players: the role-relative method (§§ 4–8) --------------------------------
 
+# A joined match can retain a PitchAPI source and a current Opta key. Test
+# that before any per-player lookup, including arrival_grades' role fallback.
+OPTA_POSITION = """
+LEFT JOIN LATERAL (
+  SELECT d.position, d.position_side, d.sub_position FROM core.opta_lineup_details d
+  WHERE d.season_id = s.season_id AND d.match_id = s.match_id AND d.player_id = s.player_id
+    AND (m.source = 'opta' OR EXISTS (
+      SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match' AND p.provider='opta' AND p.is_current AND p.entity_id=m.id))
+  LIMIT 1
+) od ON true"""
+
 # The first parameters: the seasons read (the award year spans two), then the year's first
 # day and the day after its last. A row whose team is neither side of its match (in_match
 # false) joins no opponent: it would join both sides, two rows for one player-match, and the
 # publication stopped on 23505 (FAILURE_MODES §38); refresh_players records it ungraded.
-PLAYER_MATCHES = """
+PLAYER_MATCHES = f"""
 SELECT s.match_id, s.player_id, s.season_id AS edition, s.team_id, s.minutes_played,
   CASE WHEN (lp.pitch_x IS NULL OR (lp.pitch_x = 0 AND lp.pitch_y = 0)) AND od.position IS NOT NULL
        THEN coalesce(core.opta_position_id(od.position, od.position_side, od.sub_position, l.formation), lp.position_id, s.position_id)
@@ -1560,7 +1571,7 @@ SELECT s.match_id, s.player_id, s.season_id AS edition, s.team_id, s.minutes_pla
   lp.is_starter,
   l.formation, cs.competition_id, m.competition_season_id, s.touches IS NOT NULL AS measured, t.is_national IS TRUE AS national,
   s.team_id IN (m.home_team_id, m.away_team_id) AS in_match,
-  own.elo_before AS own_elo, opp.elo_before AS opponent_elo,
+  own.elo_before AS own_elo, opp.elo_before AS opponent_elo, s.goals,
   CASE WHEN mc.events = 'ok' THEN s.goals - (SELECT count(*) FROM core.match_events e
     WHERE e.season_id = s.season_id AND e.match_id = s.match_id AND e.player_id = s.player_id
       AND e.event_type = 'goal' AND e.is_penalty AND e.is_own_goal IS NOT TRUE
@@ -1584,7 +1595,7 @@ JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archi
 JOIN core.teams t ON t.id = s.team_id
 LEFT JOIN core.match_coverage mc ON mc.season_id = s.season_id AND mc.match_id = s.match_id
 LEFT JOIN core.lineup_players lp ON lp.season_id = s.season_id AND lp.match_id = s.match_id AND lp.player_id = s.player_id
-LEFT JOIN core.opta_lineup_details od ON od.season_id = s.season_id AND od.match_id = s.match_id AND od.player_id = s.player_id
+{OPTA_POSITION}
 LEFT JOIN core.opta_player_match_extra ox ON ox.season_id = s.season_id AND ox.match_id = s.match_id AND ox.player_id = s.player_id
 LEFT JOIN core.lineups l ON l.season_id = s.season_id AND l.match_id = s.match_id AND l.team_id = s.team_id
 LEFT JOIN core.player_match_advanced a ON a.season_id = s.season_id AND a.match_id = s.match_id AND a.player_id = s.player_id
@@ -1613,7 +1624,6 @@ WITH marks AS MATERIALIZED (
   m.match_date AS day
 FROM core.player_match_stats s
 LEFT JOIN core.lineup_players lp ON lp.season_id = ANY(%(seasons)s) AND lp.season_id = s.season_id AND lp.match_id = s.match_id AND lp.player_id = s.player_id
-LEFT JOIN core.opta_lineup_details od ON od.season_id = ANY(%(seasons)s) AND od.season_id = s.season_id AND od.match_id = s.match_id AND od.player_id = s.player_id
 LEFT JOIN core.opta_player_match_extra ox ON ox.season_id = ANY(%(seasons)s) AND ox.season_id = s.season_id AND ox.match_id = s.match_id AND ox.player_id = s.player_id
 LEFT JOIN core.player_match_advanced a ON a.season_id = ANY(%(seasons)s) AND a.season_id = s.season_id AND a.match_id = s.match_id AND a.player_id = s.player_id
 LEFT JOIN marks ON marks.season_id = s.season_id AND marks.match_id = s.match_id AND marks.player_id = s.player_id
@@ -1623,6 +1633,9 @@ LEFT JOIN agg.team_elo own ON own.match_id = s.match_id AND own.team_id = s.team
 JOIN core.teams t ON t.id = s.team_id
 JOIN core.matches m ON m.id = s.match_id AND m.season_id = s.season_id AND m.status = 'finished'
 JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
+LEFT JOIN core.provider_ids p ON p.entity_type='match' AND p.provider='opta' AND p.is_current AND p.entity_id=m.id
+LEFT JOIN core.opta_lineup_details od ON od.season_id = ANY(%(seasons)s) AND od.season_id = s.season_id
+  AND od.match_id = s.match_id AND od.player_id = s.player_id AND (m.source = 'opta' OR p.entity_id IS NOT NULL)
 LEFT JOIN agg.team_elo opp ON opp.match_id = s.match_id AND opp.team_id <> s.team_id AND s.team_id IN (m.home_team_id, m.away_team_id)
 WHERE s.season_id = ANY(%(seasons)s) AND s.minutes_played > 0 AND m.match_date >= %(start)s AND m.match_date < %(end)s"""
 _KEPT = ("match_id", "player_id", "edition", "team_id", "position_id", "is_starter", "formation", "competition_id", "competition_season_id", "measured", "national",
@@ -1668,6 +1681,9 @@ def restore_zeros(rows, editions=None):
                 restored += 1
         seen = in_edition.get(r.get("competition_season_id"), ())
         for name in ZERO_IN_EDITION:
+            # A scorer without event coverage has an unknown penalty split.
+            if name == "np_goals" and r.get("goals"):
+                continue
             if r.get(name) is None and name in seen:
                 r[name] = 0.0
                 restored += 1

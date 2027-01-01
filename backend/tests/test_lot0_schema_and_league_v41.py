@@ -128,6 +128,9 @@ class Lot0LeagueLevelsV41Test(unittest.TestCase):
         # Every known domestic cup, league cup, supercup, and international tournament MUST be excluded even with kind=None.
         must_exclude = [
             "FA Cup",
+            "FA Trophy",
+            "Swiss Cup",
+            "ÖFB Cup",
             "EFL Cup",
             "Carabao Cup",
             "League Cup",
@@ -185,6 +188,7 @@ class Lot0LeagueLevelsV41Test(unittest.TestCase):
 
         # Explicit kind='league' (non-international) is always respected.
         self.assertFalse(power.is_non_league_competition("Custom Cup League", kind="league"))
+        self.assertFalse(power.is_non_league_competition("Swiss Cup", kind="league"))
         # Explicit is_international=True is always non-league.
         self.assertTrue(power.is_non_league_competition("Premier League", kind="league", is_international=True))
 
@@ -327,6 +331,13 @@ class Lot0LivePgE2ETest(unittest.TestCase):
                 }
                 # 1. FA Cup (kind IS NULL) MUST NOT appear in agg.league_levels!
                 self.assertNotIn(c_cup, levels)
+                for alias in ("FA Trophy", "Swiss Cup", "ÖFB Cup"):
+                    with self.subTest(alias=alias), conn.transaction(force_rollback=True):
+                        conn.execute("UPDATE core.competitions SET name=%s WHERE id=%s", (alias, c_cup))
+                        power.refresh_elo(conn)
+                        self.assertFalse(conn.execute("SELECT 1 FROM agg.league_levels WHERE competition_id=%s", (c_cup,)).fetchall())
+                        self.assertNotIn(c_cup, {row[0] for row in conn.execute(
+                            "SELECT competition_key FROM api.league_level_seasons WHERE season_id=2025")})
                 # 2. Women's Super League (via core.competitions.is_women=true, NOT hardcoded WOMEN!) MUST be universe='women'
                 self.assertIn(c_wom, levels)
                 self.assertEqual(levels[c_wom][2], "women")

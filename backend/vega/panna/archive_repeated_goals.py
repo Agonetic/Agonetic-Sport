@@ -21,7 +21,7 @@ from .missing_shot_periods import _LOCK
 
 
 BOOK = sides.BOOK.with_name("reviewed_archive_repeated_goals.json")
-_PROOF = "360728fdefbbdf77ba27322d6c79ce898908340687df5e5c7a4bd2e863d00808"
+_PROOF = "803ec1aee41861fe4dff37c72529f12db81b04896772d9ff2688d3cbc9656e16"
 
 
 @cache
@@ -110,16 +110,59 @@ def _events(sheet, rows, known):
     return True
 
 
-def _target(sheet, before):
-    score, kept = [0, 0], []
-    for seq, idx in enumerate(sheet["keep"]):
+def _retained(sheet):
+    score = [0, 0]
+    for idx in sheet["keep"]:
         score[int(sheet["goals"][idx][3] == "a")] += 1
-        kept.append(before["events"][idx] | dict(seq=seq, score_home=score[0], score_away=score[1],
-                                                score_disagreement=None))
-    fields = dict(home_score=score[0], away_score=score[1], revision=sheet["revision"]+1)
+        yield idx, score.copy()
+
+
+def _result(sheet):
+    home, away = sheet["final"]
+    fields = dict(home_score=home, away_score=away)
     if shootout := sheet["shootout"]:
-        fields.update(home_score_90=score[0], away_score_90=score[1],
+        fields.update(home_score_90=home, away_score_90=away,
                       home_penalty_score=shootout[0], away_penalty_score=shootout[1])
+    return fields
+
+
+def first_import(loader, season, edition, match, row, provider, lock):
+    """Project a verified raw sheet only into an empty archive season.
+
+    The seal includes the edition, original header, club order, every goal
+    and its source coordinates. IDs from an existing database are not
+    portable. Check any local bindings before the normal loader creates sides.
+    """
+    sheet = _book()[match["key"]]
+    if (season != sheet["season"] or provider != sheet["source"]
+            or sides._digest([edition, match]) != sheet["input_sha256"]):
+        return
+    if loader.conn.execute("""
+            SELECT 1 FROM ops.archive_removals
+            WHERE season_id=%s AND ((kind='match' AND archive_key=%s)
+                OR (kind='edition' AND archive_key=%s)) LIMIT 1""",
+            (season, match["key"], sheet["edition"])).fetchone():
+        return
+    aliases = {sides._alias(sheet["country"], label): (label, name) for _, label, name, _ in sheet["clubs"]}
+    existing = {k: owner for k in aliases if (owner := loader._key("team", k)) is not None}
+    if len(aliases) != 2 or len(set(existing.values())) != len(existing):
+        return
+    if existing:
+        links = loader.conn.execute(sides._LINKS + (" FOR SHARE OF p,t" if lock else ""),
+                                    (sorted(existing.values()),))
+        valid = {key for key, owner, current, name, source, _, _, blocked in links
+                 if source == "vega" and current and not blocked and existing.get(key) == owner
+                 and name in aliases[key]}
+        if valid != existing.keys():
+            return
+    goals = [match["goals"][i] | dict(score=score, scoreDisagreement=False) for i, score in _retained(sheet)]
+    return match | dict(goals=goals, score=sheet["final"].copy()), row | _result(sheet)
+
+
+def _target(sheet, before):
+    kept = [before["events"][idx] | dict(seq=seq, score_home=h, score_away=a, score_disagreement=None)
+            for seq, (idx, (h, a)) in enumerate(_retained(sheet))]
+    fields = _result(sheet) | dict(revision=sheet["revision"]+1)
     return dict(before=before, keep=sheet["keep"], fields=fields, events=kept)
 
 

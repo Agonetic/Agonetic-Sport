@@ -816,7 +816,16 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         if not reason and key in paired_goals:
             reason = "reviewed_goal_pair"
         if not reason and key in sequences:
-            reason = "reviewed_goal_sequence"
+            # A replay must never replace a reviewed sequence. On a first
+            # load, however, there is no stored parent for a repair to update.
+            first = None
+            if not stored and not stored_editions and not removed and not editions_out:
+                comp = next(c for c in competitions if c["id"] == match["competitionId"])
+                first = archive_repeated_goals.first_import(loader, start, comp, match, row, provider_of(match), write)
+            if first is None:
+                reason = "reviewed_goal_sequence"
+            else:
+                match, row = first
         if not reason and key.startswith("g:") and key not in historical:
             existing = known and goal_rows(match, known[3], known[4])
             reason = archive_sides.replay_hold(match, before, loader, edition_id,

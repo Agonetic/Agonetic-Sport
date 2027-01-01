@@ -29,9 +29,13 @@ const THEME_COLORS = { dark: "#0E0F12", light: "#F2F1ED" };
 export function readTheme() {
   try {
     const saved = window.localStorage.getItem(THEME_KEY);
+    // A failed write can leave the old value readable. Prefer the local
+    // choice until storage changes again, including from another tab.
+    if (saved === window.__vegaThemeBeforeFailure) return readMemoryTheme();
+    delete window.__vegaThemeBeforeFailure;
     return CHOICES.includes(saved) ? saved : null;
   } catch {
-    return null;
+    return readMemoryTheme();
   }
 }
 
@@ -81,7 +85,12 @@ export function applyTheme(theme) {
   try {
     if (CHOICES.includes(theme)) localStorage.setItem(THEME_KEY, theme);
     else localStorage.removeItem(THEME_KEY);
-  } catch {}
+    delete window.__vegaThemeBeforeFailure;
+  } catch {
+    try {
+      window.__vegaThemeBeforeFailure = localStorage.getItem(THEME_KEY);
+    } catch {}
+  }
   window.dispatchEvent(new CustomEvent(THEME_EVENT, { detail: next }));
 }
 
@@ -90,7 +99,7 @@ export function applyTheme(theme) {
 export function restoreTheme() {
   if (typeof window === "undefined" || typeof document === "undefined")
     return "dark";
-  const next = shownTheme(readTheme() ?? readMemoryTheme());
+  const next = shownTheme(readTheme());
   const root = document.documentElement;
   if (root.dataset.theme !== next) root.dataset.theme = next;
   const meta = document.getElementById("vega-theme-color");

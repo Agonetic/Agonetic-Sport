@@ -3,6 +3,7 @@
  * shared/pages.json so both stay in step with it. */
 import { pages } from "../../../shared/pages.js";
 import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
+import { requestedPlayerView } from "../services/duel.js";
 
 const page = (key) => pages.find((candidate) => candidate.key === key);
 const link = (key, label) => ({
@@ -184,9 +185,11 @@ export function activePowerTab(searchParams) {
 const asks = (item, searchParams) =>
   item.query.tab
     ? activePowerTab(searchParams) === item.query.tab
-    : Object.entries(item.query).every(
-        ([key, value]) => searchParams?.get?.(key) === value,
-      );
+    : item.query.playersView
+      ? requestedPlayerView(searchParams) === item.query.playersView
+      : Object.entries(item.query).every(
+          ([key, value]) => searchParams?.get?.(key) === value,
+        );
 /** Whether a link points at the page shown, or at its view when the item names one. */
 export function isCurrent(path, item, searchParams = null) {
   if (bare(currentPage(path)?.path) !== bare(item.path)) return false;

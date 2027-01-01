@@ -40,9 +40,8 @@ import {
 import { chooseUpcoming } from "../dashboard/frontend/src/services/home-upcoming.js";
 import { weekTicker } from "../dashboard/frontend/src/services/home-insights.js";
 
-const at = (iso) => Date.parse(iso);
 const ids = (list) => list.map((m) => m.fixture.id);
-const NOW = at("2026-11-24T07:00:00Z"); // Tuesday, 08:00 in Paris
+const NOW = Date.parse("2026-11-24T07:00:00Z"); // Tuesday, 08:00 in Paris
 const WINDOW = { start: "2026-11-23", end: "2026-11-27" };
 const UCL = "l_0bfbkO", L1 = "l_3FJFUl", L2 = "l_0275VP", PL = "l_4WFCIZ", BRA = "l_1D8Xrl";
 const COMPETITIONS = new Map([
@@ -52,7 +51,7 @@ const COMPETITIONS = new Map([
 ]);
 // A window record (windowRecord of routes/home.mjs).
 const entry = (id, league, iso, weight, status = "not_started", day = iso.slice(0, 10)) => ({
-  fixture: { id, status, league: { id: league } }, time: at(iso), day, weight,
+  fixture: { id, status, league: { id: league } }, time: Date.parse(iso), day, weight,
 });
 // The scope's billboard on Tuesday: Champions League nights, one Ligue 1 match on Friday.
 const BILLBOARD = [
@@ -114,14 +113,14 @@ test("L1 location: two places for the country, one at least for the big matches"
     ["ars-bvb", "bre-pfc", "lyo-mon", "psg-rom", "bru-liv"]);
   // Favourites keep their places: three of them, then one local, then one big match.
   const favourites = ["a", "b", "c"].map((teamId) => ({ teamId, strength: 1 }));
-  const matches = ["a", "b", "c"].map((t, i) => ({ fixture: { id: `fav-${t}`, status: "not_started" }, time: at(`2026-12-0${i + 3}T20:00:00Z`), favourites: [t] }));
+  const matches = ["a", "b", "c"].map((t, i) => ({ fixture: { id: `fav-${t}`, status: "not_started" }, time: Date.parse(`2026-12-0${i + 3}T20:00:00Z`), favourites: [t] }));
   const withFavourites = chooseUpcoming({ billboard: BILLBOARD, local: localOf(FRA), favourites, matches, priority: "location", now: NOW });
   assert.deepEqual(ids(withFavourites), ["ars-bvb", "fav-a", "fav-b", "fav-c", "bre-pfc"]);
   // A favourite's match that is also local counts once, as the favourite's.
   const shared = chooseUpcoming({
     billboard: BILLBOARD, local: localOf(FRA), priority: "location", now: NOW,
     favourites: [{ teamId: "t_brest", strength: 1 }],
-    matches: [{ fixture: { id: "bre-pfc", status: "not_started" }, time: at("2026-11-27T19:45:00Z"), favourites: ["t_brest"] }],
+    matches: [{ fixture: { id: "bre-pfc", status: "not_started" }, time: Date.parse("2026-11-27T19:45:00Z"), favourites: ["t_brest"] }],
   });
   assert.equal(ids(shared).filter((id) => id === "bre-pfc").length, 1);
   assert.equal(shared.find((m) => m.fixture.id === "bre-pfc").favourite, true);

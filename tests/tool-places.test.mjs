@@ -20,6 +20,18 @@ test("PL-1 the tools of the players and clubs pages are in the menus", () => {
   assert.equal(playerDirectoryView("anything"), "table");
 });
 
+test("the players menu follows the effective comparison, including links without a view", () => {
+  const pair = "duel=p_217YMB,p_0pG7uM";
+  for (const [query, expected] of [
+    [pair, "compare"],
+    [pair + "&playersView=finds", "compare"],
+    ["duel=p_217YMB", "compare"],
+    ["duel=p_217YMB&playersView=transfer", "transfer"],
+    ["duel=bad&playersView=finds", "finds"],
+    [pair + "&id=p_217YMB&playersView=compare", "players"],
+  ]) assert.deepEqual(lit("/joueurs/", query), [expected], query);
+});
+
 test("PL-2 one page is lit, and each link opens its own view", () => {
   assert.deepEqual(lit("/joueurs/", ""), ["players"]);
   assert.deepEqual(lit("/joueurs/", "playersView=finds"), ["finds"]);

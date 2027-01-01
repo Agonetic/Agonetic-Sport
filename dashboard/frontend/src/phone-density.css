@@ -137,17 +137,10 @@
     display: none;
   }
 
-  /* ---------- Home: the week's matches, 172 × ~73px three-line cards ---------- */
+  /* ---------- Home: the week's matches ---------- */
   :root main.home-page .home-ticker-day {
-    padding: 5px 3px;
     font-size: 9px;
     letter-spacing: 0.04em;
-  }
-  :root main.home-page .home-tick {
-    gap: 0;
-    width: 172px;
-    padding: 8px 10px 8px;
-    border-radius: 14px;
   }
   :root main.home-page .home-tick-top {
     gap: 5px;
@@ -163,7 +156,6 @@
     gap: 5px;
     min-height: 20px;
     padding-block: 0;
-    font-size: 13px;
   }
   :root main.home-page .home-tick-club {
     gap: 5px;
@@ -183,7 +175,6 @@
     margin-block: -1px -3px;
     border-block-width: 1px 3px;
   }
-  :root main.home-page .home-tick-xg,
   :root main.home-page .home-tick-prob {
     font-size: 10px;
   }
@@ -192,11 +183,8 @@
     font-size: 13px;
   }
 
-  /* The match of the week: its heading on one line, a 36px score. */
   :root main.home-page .home-motw-top {
     flex-wrap: nowrap;
-    align-items: center;
-    gap: 8px;
   }
   :root main.home-page .home-motw-top .home-kicker {
     font-size: 11px;
@@ -208,32 +196,6 @@
     font-size: 12px;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  :root main.home-page .home-score-value {
-    font-size: 36px;
-  }
-  :root main.home-page .home-score-value i {
-    font-size: 22px;
-  }
-  :root main.home-page .home-crest-lg {
-    width: var(--media-40);
-    height: var(--media-40);
-  }
-  :root main.home-page .home-match-side strong {
-    font-size: 13px;
-  }
-  /* Its verdict and « Détail du match » inside the card's 14px gutters, like the rest of it, apart from
-     each other (they ran edge to edge, the button glued under a square slab). */
-  :root main.home-page .home-motw > .home-verdict {
-    margin: 2px 14px 0;
-    padding: 10px 12px;
-    border-radius: 12px;
-    font-size: 13px;
-    line-height: 1.4;
-  }
-  :root main.home-page .home-motw > .phone-fold-toggle {
-    width: auto;
-    margin: 10px 14px 0;
   }
   :root main.home-page .phone-fold-toggle {
     height: 36px;

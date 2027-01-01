@@ -98,7 +98,12 @@ export async function renderEntityRoute(
   ]);
   const ahead = v ? null : matchReadsAhead(bootstrap);
   const page = v ? null : matchPageAhead(bootstrap);
-  const ld = entityJsonLd(kind, safeId, bootstrap?.entityReady || null);
+  const ld = entityJsonLd(
+    kind,
+    safeId,
+    bootstrap?.entityReady || null,
+    safeLang,
+  );
   // Only the id and season belong to the cached route. A tab or date filter
   // from the request that regenerated the page must not be served to later visits.
   const staticQuery =

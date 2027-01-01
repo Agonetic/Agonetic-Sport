@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mount, tree } from "./support/render-tree.mjs";
 import { React, defaultI18nStub } from "./support/render-component.mjs";
+import { PUBLICATION_UNAVAILABLE } from "../dashboard/frontend/src/services/publication-change.js";
 import { buildFantasyIndex } from "../dashboard/frontend/src/services/fantasy-squads.js";
 import { EMPTY_ADVANCED } from "../dashboard/frontend/src/services/advanced-filters.js";
 import {
@@ -28,8 +29,24 @@ const synced = [
   { id: "fantasy-fpl", entries: [{ kind: "players", id: rosters[1][0] }] },
 ];
 
-async function directory(t, squads, lists = []) {
+async function directory(t, squads, lists = [], publication) {
   const { render, act } = await mount(t);
+  if (publication) {
+    class Entry {
+      state = { __NA: true };
+      replaceState(next) {
+        this.state = structuredClone(next);
+      }
+    }
+    const before = Object.getOwnPropertyDescriptor(globalThis, "History");
+    globalThis.History = Entry;
+    window.history = new Entry();
+    t.after(() =>
+      before
+        ? Object.defineProperty(globalThis, "History", before)
+        : delete globalThis.History,
+    );
+  }
   const params = new URLSearchParams(),
     index = buildFantasyIndex(squads, lists);
   const f = {
@@ -66,9 +83,6 @@ async function directory(t, squads, lists = []) {
     "i18n/I18nProvider.jsx": defaultI18nStub,
     "next/navigation": { useSearchParams: () => params },
     "hooks/usePreselect.js": none,
-    "hooks/useEntryState.js": {
-      useEntryState: (_, value) => React.useState(value),
-    },
     "hooks/useAccess.js": { useAccess: () => "open" },
     "hooks/useFantasySquads.js": () => ({ ...index, hasFantasyPlayers: true }),
     "hooks/FootballContext.jsx": {
@@ -84,6 +98,11 @@ async function directory(t, squads, lists = []) {
       assert.equal(kind, "players");
       page.query = query;
       page.allPages = options.allPages;
+      if (publication) {
+        publication.calls.push([query.page, query.v, query.generation]);
+        if (query.v && query.v !== publication.version)
+          return { error: PUBLICATION_UNAVAILABLE };
+      }
       const players = rosters
         .filter(
           ([, team, league]) =>
@@ -113,7 +132,9 @@ async function directory(t, squads, lists = []) {
                 power: score == null ? null : { score },
               };
         });
-      return { value: { data: { players } } };
+      return {
+        value: { data: { players }, meta: { version: publication?.version } },
+      };
     },
     "components/Layout.jsx": ({ children }) => children,
     "components/ResearchUI.jsx": { ResearchComparisonTray: none },
@@ -125,7 +146,11 @@ async function directory(t, squads, lists = []) {
   })("views/PlayersPage.jsx").default;
   page.show = () => render(React.createElement(View));
   page.toggle = () => act(() => page.table.onFantasyOnly(true));
-  page.next = () => act(() => page.table.onPage(2));
+  page.next = (number = 2) => act(() => page.table.onPage(number));
+  page.back = async () => {
+    await render(null);
+    await page.show();
+  };
   page.scores = () => page.table.rows.map(({ id, score }) => [id, score]);
   await page.show();
   return page;
@@ -204,4 +229,33 @@ test("Fantrax members from another league survive a synced FPL list", async (t) 
     ["p_000002", 81],
     ["p_000001", 73],
   ]);
+});
+
+test("returning to a directory page remembers its recovered publication", async (t) => {
+  const stale = "a".repeat(16),
+    current = "b".repeat(16);
+  const publication = { version: stale, calls: [] };
+  const page = await directory(t, {}, [], publication);
+  await page.next(3);
+  assert.equal(page.query.v, stale);
+  publication.version = current;
+  page.f.manifest.publicationVersion = "2";
+  await page.back();
+  assert.ok(publication.calls.some(([n, v]) => n === 3 && v === stale));
+  assert.equal(page.query.page, 3);
+  assert.equal(page.query.v, undefined);
+  for (const clock of ["3", "4", "5"]) {
+    page.f.manifest.publicationVersion = clock;
+    publication.calls.length = 0;
+    await page.back();
+    assert.equal(page.query.page, 3);
+    assert.ok(publication.calls.every(([n, v]) => n === 3 && v !== stale));
+  }
+  await page.next(4);
+  assert.equal(page.query.v, current);
+  assert.equal(window.history.state.__NA, true);
+  page.f.manifest.explicitPublication = true;
+  await page.back();
+  assert.equal(page.query.v, undefined);
+  assert.equal(page.query.generation, "5");
 });

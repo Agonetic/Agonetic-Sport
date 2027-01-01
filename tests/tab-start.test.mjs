@@ -15,8 +15,22 @@ import { React, src } from "./support/render-component.mjs";
 import { TAB_START } from "../dashboard/frontend/src/services/secondary-nav.js";
 import { holdStart, showFromStart } from "../dashboard/frontend/src/services/tab-start.js";
 
+const initial = ["window", "document", "getComputedStyle"].map((name) =>
+  [name, Object.getOwnPropertyDescriptor(globalThis, name)],
+);
+test.beforeEach(() => {
+  for (const [name, descriptor] of initial) assert.deepEqual(Object.getOwnPropertyDescriptor(globalThis, name), descriptor, name);
+});
+
+function restoreBrowser() {
+  for (const [name, descriptor] of initial) {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else delete globalThis[name];
+  }
+}
+
 function page(t, { bar, panel }) {
-  const kept = ["window", "document", "getComputedStyle"].map((name) => [name, globalThis[name]]);
+  t.after(restoreBrowser);
   const seen = { moves: [], told: 0, panel };
   globalThis.window = {
     scrollBy: (options) => seen.moves.push(options),
@@ -26,7 +40,6 @@ function page(t, { bar, panel }) {
   globalThis.document = {
     getElementById: (id) => (id === "panel" ? { getBoundingClientRect: () => ({ top: seen.panel }) } : null),
   };
-  t.after(() => kept.forEach(([name, value]) => (globalThis[name] = value)));
   seen.start = showFromStart({ getBoundingClientRect: () => ({ bottom: bar }) }, "panel");
   return seen;
 }
@@ -74,9 +87,8 @@ test("T5: the start is held once the chosen tab is drawn, and only then", async 
   window.scrollBy = (move) => moves.push(move.top);
   window.dispatchEvent = () => {};
   window.document.getElementById = () => ({ getBoundingClientRect: () => ({ top }) });
-  const style = globalThis.getComputedStyle;
+  t.after(restoreBrowser);
   globalThis.getComputedStyle = () => ({ marginBottom: "12px" });
-  t.after(() => (globalThis.getComputedStyle = style));
   const bar = { current: { getBoundingClientRect: () => ({ bottom: 88 }) } };
   const render = place();
   const Tabs = ({ open }) => ((startAt = useTabStart(bar, "panel", open)), null);
@@ -111,9 +123,8 @@ test("T6: a view starts under the whole row that holds its tabs, whatever its li
   window.scrollBy = (move) => (scroll += move.top);
   window.dispatchEvent = () => {};
   window.document.getElementById = () => ({ getBoundingClientRect: () => ({ top: rowTop + height + 14 - scroll }) });
-  const style = globalThis.getComputedStyle;
+  t.after(restoreBrowser);
   globalThis.getComputedStyle = (node) => ({ marginBottom: node === row ? "14px" : "0px" });
-  t.after(() => (globalThis.getComputedStyle = style));
   const render = place();
   const Tabs = ({ open }) => ((startAt = useTabStart(tabs, "panel", open)), null);
   const choose = async (tab, lines) => {

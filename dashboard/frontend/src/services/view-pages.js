@@ -1,6 +1,6 @@
 // The views with a static page of their own (proxy.js): made with the view, where the directory's page was
 // drawn first and replaced under the reader's eyes (docs/FAILURE_MODES_TOOLS.md, SP-1 to SP-3).
-import { readDuel } from "./duel.js";
+import { requestedPlayerView } from "./duel.js";
 
 // `example`: a view that opens on the site's example has a second page, with that example in its HTML
 // (joueurs/v/transfer-example), for an address without any of these settings: one that names a player, a club or a
@@ -21,9 +21,10 @@ export function viewPage(section, params) {
   const page = Object.hasOwn(VIEW_PAGES, section) && VIEW_PAGES[section];
   // An archived World Cup match is named by `cdm`: a page of its own, like an id.
   if (!page || params.get("id") || params.get("cdm")) return "";
-  const asked = params.get(page.name) || "",
-    duel = section === "/joueurs" ? readDuel(params.get("duel")).length : 0,
-    view = duel >= 2 || (duel && !asked) ? "compare" : asked;
+  const view =
+    section === "/joueurs"
+      ? requestedPlayerView(params)
+      : params.get(page.name);
   if (!page.views.includes(view)) return "";
   const settings = page.example?.[view];
   return settings && !settings.some((name) => params.has(name))

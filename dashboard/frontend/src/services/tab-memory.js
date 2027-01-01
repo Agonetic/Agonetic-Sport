@@ -71,22 +71,30 @@ export function isRootPage(publicPath, search) {
 export const isTabPlace = (publicPath, section) =>
   Boolean(section) || ["/compte", "/rapport"].includes(bare(publicPath));
 
-function read(lang) {
+function read() {
   try {
-    const value = JSON.parse(window.sessionStorage.getItem(STORE) || "null");
-    if (value && value.lang === lang && value.last && value.owners)
-      return value;
+    const saved = JSON.parse(window.sessionStorage.getItem(STORE));
+    // Earlier sessions held just the last language at the top level.
+    if (saved?.lang) return { [saved.lang]: saved };
+    if (saved && typeof saved === "object" && !Array.isArray(saved))
+      return saved;
   } catch {
     // Blocked storage: every tab opens its root.
   }
-  return { lang, active: "", last: {}, owners: [] };
+  return {};
 }
 
-function write(state) {
+function forLanguage(tabs, lang) {
+  const state = tabs[lang];
+  if (state?.last && Array.isArray(state.owners)) return state;
+  return (tabs[lang] = { active: "", last: {}, owners: [] });
+}
+
+function write(tabs) {
   try {
-    window.sessionStorage.setItem(STORE, JSON.stringify(state));
+    window.sessionStorage.setItem(STORE, JSON.stringify(tabs));
   } catch {
-    // Private windows: the memory lasts as long as the page.
+    // A private window may refuse session storage.
   }
 }
 
@@ -110,7 +118,8 @@ export function visit({
   kept = true,
   entryKey = "",
 }) {
-  const state = read(lang);
+  const tabs = read();
+  const state = forLanguage(tabs, lang);
   const ownerKey = entryKey || url;
   const owned =
     (entryKey && state.owners.find((entry) => entry[0] === entryKey)?.[1]) ||
@@ -128,24 +137,25 @@ export function visit({
   state.owners = state.owners.filter((entry) => entry[0] !== ownerKey);
   state.owners.push([ownerKey, active]);
   state.owners = state.owners.slice(-OWNERS_KEPT);
-  write(state);
+  write(tabs);
   return active;
 }
 
 /** A tab chosen in the bar: the page it opens belongs to it, whatever that page is. */
 export function chooseTab(lang, section, entryKey = "") {
-  const state = read(lang);
+  const tabs = read();
+  const state = forLanguage(tabs, lang);
   state.active = section;
   if (entryKey) {
     state.owners = state.owners.filter((entry) => entry[0] !== entryKey);
     state.owners.push([entryKey, section]);
     state.owners = state.owners.slice(-OWNERS_KEPT);
   }
-  write(state);
+  write(tabs);
   for (const listener of tabListeners) listener(lang, section);
 }
 
 /** The page a tab reopens: the one it was left on, if any. */
 export function lastPage(lang, section) {
-  return read(lang).last[section] || "";
+  return read()[lang]?.last?.[section] || "";
 }

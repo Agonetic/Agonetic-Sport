@@ -52,3 +52,27 @@ test("a match, the account and a report are still found where they were left", (
   assert.equal(lastPage("fr", "players"), "/rapport/?id=m_1");
   assert.equal(lastPage("fr", "overview"), "/compte/");
 });
+
+test("each language keeps the tab and the page that opened a detail", () => {
+  store.clear();
+  show("/joueurs/", "players", { root: true });
+  show("/matchs/?id=m_1", "calendar", { entryKey: "fromPlayers" });
+  show("/en/clubs/", "teams", { lang: "en", root: true });
+  show("/en/matchs/?id=m_2", "calendar", { lang: "en", entryKey: "fromTeams" });
+  assert.equal(lastPage("fr", "players"), "/matchs/?id=m_1");
+  assert.equal(lastPage("en", "teams"), "/en/matchs/?id=m_2");
+  assert.equal(lastPage("en", "players"), "");
+  chooseTab("fr", "teams");
+  assert.equal(show("/matchs/?id=m_1", "calendar", { entryKey: "fromPlayers", traversed: true }), "players");
+  assert.equal(lastPage("en", "teams"), "/en/matchs/?id=m_2");
+  assert.deepEqual([...store.keys()], ["vega:tabs"]);
+});
+
+test("a saved single language survives the first visit in another language", () => {
+  store.clear();
+  store.set("vega:tabs", JSON.stringify({ lang: "fr", active: "calendar", last: { calendar: "/matchs/" }, owners: [] }));
+  chooseTab("en", "players");
+  assert.equal(lastPage("fr", "calendar"), "/matchs/");
+  assert.equal(show("/joueurs/?id=p_1", "players"), "calendar");
+  assert.equal(show("/en/clubs/?id=t_1", "teams", { lang: "en" }), "players");
+});

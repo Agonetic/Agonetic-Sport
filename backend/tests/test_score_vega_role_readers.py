@@ -333,16 +333,14 @@ class Pg18ScoreVegaRoleReadersTest(unittest.TestCase):
             self.assertNotEqual(digest(), before, "a changed agg.player_level.position must change the facts' digest")
         # 2. actions.pending + actions.refresh
         self.assertEqual(actions.pending(self.db), [2025, 2024])
-        try:
+        with self.db.transaction(force_rollback=True):
             self.assertEqual(actions.refresh(self.db, 2025), (1, 0))
             self.assertEqual(
                 x("SELECT player_id, role FROM agg.player_action_values WHERE season_id = 2025").fetchall(),
                 [(1, "centre_forward")],
             )
             self.assertEqual(actions.pending(self.db), [2024])
-        finally:
-            x("DELETE FROM agg.player_action_values")
-            x("DELETE FROM agg.action_value_runs")
+        self.assertEqual(actions.pending(self.db), [2025, 2024])
         # 3. team_fit._ROLES
         tf_roles = {pid: (pos, univ) for pid, pos, univ in x(team_fit._ROLES, {"season": 2025}).fetchall()}
         self.assertEqual(tf_roles[1], ("centre_forward", "men"))

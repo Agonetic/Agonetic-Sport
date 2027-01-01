@@ -25,14 +25,14 @@ _PHASES = ("home_score_90", "away_score_90", "home_score_et", "away_score_et",
            "home_penalty_score", "away_penalty_score")
 
 
-def _groups(season):
+def _groups(season=None):
     """The books bind each key to its reviewed companion and decision."""
     for pair in archive_goal_pairs._book()["pairs"]:
-        if pair["season"] == season:
+        if season is None or pair["season"] == season:
             yield (pair["origin"]["key"], pair["target"]["key"]), pair
     sheets = archive_cup_legs.book()["sheets"]
     for key, leg in sheets.items():
-        if leg.season == season and leg.kicks:
+        if leg.kicks and (season is None or leg.season == season):
             yield ((leg.first, key) if leg.first else (key,)), None
 
 
@@ -72,14 +72,16 @@ def _fixture_index(groups):
     return index
 
 
-def _displaced(groups, matches, goal_rows):
+def _displaced(matches, goal_rows):
     """A raw sheet can return under a changed date, row number or season.
 
     A name or minute alone cannot identify a goal. In particular Mainz and
     Bayern had the same final score and scorer in minute eight in different years.
     Compare the running score too, or the complete signed cup chronology.
     """
-    fixtures = _fixture_index(groups)
+    # A results file's directory can disagree with the actual match date.
+    # Cross-season lookup can only hold a copy. Publication stays season-local.
+    fixtures = _fixture_index(_groups())
     days = {day for day, _, _ in fixtures}
     pairs, legs, physical = {}, {}, {}
     for pair in archive_goal_pairs._book()["pairs"]:
@@ -148,7 +150,7 @@ def prepare(loader, season, competitions, matches, rows, provider_of, empty, loc
     """Decide whole groups before any normal team or round creation, in preview and write."""
     ready = {}
     groups = list(_groups(season))
-    held = _displaced(groups, matches, goal_rows)
+    held = _displaced(matches, goal_rows)
     if not groups:
         return ready, held
     counts = Counter(m["key"] for m in matches)

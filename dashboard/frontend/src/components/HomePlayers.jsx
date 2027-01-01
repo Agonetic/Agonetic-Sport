@@ -144,9 +144,10 @@ function RecentForm({ performance: p, recent, matchIndex, match }) {
       <ol>
         {form.map((r) => {
           const day = matchDay(r.match || r);
-          const clubId = r.teamId || p.teamId;
-          const opponent =
-            r.match?.home?.id === clubId
+          const clubId = r.teamId || (r.id && r.id === p.id ? p.teamId : null);
+          const opponent = !clubId
+            ? null
+            : r.match?.home?.id === clubId
               ? r.match.away
               : r.match?.away?.id === clubId
                 ? r.match.home

@@ -83,7 +83,7 @@ const LATEST_WEEK_LOOKBACK_DAYS = 3650;
 // Agonetic grade >= 70 (GRADE_HIGH, top ~7% of full matches: 100 / (1 + 10^(-z/4)) >= 70).
 const WORTH_SHOWING_GRADE_Z = 1.4719;
 // The statuses « À l'affiche » and home-local show: played, playing, to play.
-const SHOWN = "('finished','in_play','not_started')";
+const SHOWN = "('finished','in_play','suspended','not_started')";
 // Paris today, from the read's instant.
 const parisToday = (instant) => `((${instant} AT TIME ZONE 'Europe/Paris')::date)`;
 const PARIS_DAY_FMT = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit" });
@@ -1106,9 +1106,7 @@ export async function composeHome(read, filters, params, now, editions) {
   const { sql, values } = homeReadQuery(filters, params, now, editions);
   const [snapshot] = await read(sql, values);
   checkReadGeneration(params, snapshot?.generation);
-  const raw = homeReadRecord(snapshot);
-  if (raw.period) raw.period = { ...raw.period, asOf: now };
-  return { snapshot, data: presentHome(raw) };
+  return { snapshot, data: presentHome(homeReadRecord(snapshot)) };
 }
 
 /** The answer kept under a key (a home's, or europe.mjs's summary): its version and what its live read gave. Null without one, and
@@ -1264,14 +1262,9 @@ export function homeFavouritesQuery(filters, params, now, editions) {
   const teamRows = filters.personalTeams.length > 1
     ? `SELECT id AS team_id,1 strength,'club' reason,NULL::text player_key FROM api.batch_internal_ids('team',${teams})`
     : `SELECT api.internal_id('team',k) team_id,1 strength,'club' reason,NULL::text player_key FROM unnest(${teams}) k`;
-  // The followed players' ids, given to each read of their appearances as an array (FAILURE_MODES_OPTIMISATIONS.md,
-  // GH220): both branches of api.player_appearances (statistics rows, line-up rows without them) take it at their tables
-  // (player_match_stats_player_season_match, lineup_players_player_season). Only joined to the list, the line-up branch (an
-  // anti-join) could not take the id: the view was computed for whole seasons before the join, 14.7 million buffers for
-  // one player on a base of 240 000 appearances a season, and 503 after 8 s in production (GH #220). The keys become ids
-  // in this statement (followed_players): the ids and the appearances are read in one snapshot.
-  // « Vos joueurs » of the week (GH #220 reopened, FAILURE_MODES_OPTIMISATIONS.md GH220.4): the followed players'
-  // appearances are cut to the displayed week first (your_apps), then the fixtures of those matches only are read, by
+  // GH220: resolve followed players and read api.home_player_played by player id in one snapshot.
+  // Expanding the old appearances view first cost 14.7 million buffers for one player and timed out at 8 s.
+  // Filter to the displayed week (your_week) before looking up fixtures by
   // their ids, as appearanceJson does. Joined on the appearances of the whole season, the planner rebuilt api.fixtures for
   // the season once an appearance (687 984 provider lookups for one player, 7 s a followed player on production).
   const followedRows = "a.player_id=ANY(ARRAY(SELECT y.player_id FROM followed_players y WHERE y.player_id IS NOT NULL))";

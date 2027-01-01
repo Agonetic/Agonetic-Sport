@@ -39,7 +39,7 @@ import sys
 import tempfile
 
 from . import scope
-from .panna import archive_cup_legs, archive_initial_groups
+from .panna import archive_cup_legs, archive_goal_gaps, archive_initial_groups
 from .store import Store
 
 from . import archive_attestations, archive_regulation
@@ -114,6 +114,7 @@ def code_manifest():
                  HERE / "panna/archive_initial_groups.py",
                  HERE / "panna/archive_stages.py", archive_stages.BOOK, HERE / "panna/archive_stage_proof.py",
                  HERE / "panna/archive_goal_order.py", archive_goal_order.BOOK,
+                 HERE / "panna/archive_goal_gaps.py", archive_goal_gaps.BOOK,
                  HERE / "panna/archive_plans.py", HERE / "panna/archive_repeated_goals.py", archive_repeated_goals.BOOK,
                  HERE / "panna/archive_decision_proof.py", HERE / "panna/archive_decisions.py",
                  HERE / "panna/archive_regulation.py", archive_decision_proof.BOOK):
@@ -164,7 +165,7 @@ QUARANTINE = {
 
 
 def _protected_sequences():
-    return archive_repeated_goals.protected_keys() | archive_goal_order.decisions().keys()
+    return archive_repeated_goals.protected_keys() | archive_goal_order.decisions().keys() | archive_goal_gaps.book().keys()
 
 
 def twin_keep():
@@ -766,8 +767,9 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         "SELECT competition_season_id, name, id FROM core.rounds WHERE competition_season_id = ANY(%s)", (known_ids,)).fetchall()}
     stored = goals_stored = events_stored = columns = None
     paired_goals = archive_goal_pairs.protected_keys()
-    sequences = archive_repeated_goals.protected_keys()
-    displaced = archive_repeated_goals.displaced_keys(start, matches)
+    linked = archive_goal_gaps.book()
+    sequences = archive_repeated_goals.protected_keys() | linked.keys()
+    displaced = archive_repeated_goals.displaced_keys(start, matches, linked=linked)
     blocked_clubs = archive_repeated_goals.missing_club_claims(loader, matches)
     grouped, moved = {}, set()
     verified_orders = None
@@ -841,7 +843,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
             first = None
             if not stored and not stored_editions and not removed and not editions_out:
                 comp = next(c for c in competitions if c["id"] == match["competitionId"])
-                first = archive_repeated_goals.first_import(loader, start, comp, match, row, provider_of(match), write)
+                first = archive_repeated_goals.first_import(
+                    loader, start, comp, match, row, provider_of(match), write, linked=linked.get(key))
             if first is None:
                 reason = "reviewed_goal_sequence"
             else:

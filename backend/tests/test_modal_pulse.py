@@ -1,35 +1,8 @@
 """Private live pulse from the rolling report to the served forecast.
 
-Reproduce a halftime gap where the next observation lands four seconds after
-the worker reads. A lagging detail, stale clock, incomplete xG or transient
-read must have one shared chance to recover. Never skip other games, retry a
-model, trust a regressed revision, mix fixtures, or serve expired probabilities.
-A persistent failure must leave a sanitized reason, never a payload or URL.
-
-Every started match without a forecast must also leave its cause after the next
-pulse replaces the report. Absent from the board, not live, suspended, rejected,
-failed in the model, a total outage and a worker that did not run all count.
-A repeated cause must not grow the log. A flapping match and old matches must
-stay bounded. A broken log must never stop a forecast.
-
-In play, TacticRL keeps MatchNet's goal rates and uses the production clock. A red card
-must change the forecast. Missing cards must withhold it, never count as zero. Halftime
-keeps its trained calibration. If the clock parameters are unreachable, of another
-version, or the grid is incomplete, that match has no forecast, the old red-blind formula
-never replaces it, and a sibling at halftime keeps its own.
-
-The chances created so far move the running rates only from the tenth minute, and only with
-both teams' live xG. Missing, stale, foreign or invalid xG leaves the plain clock, never zero
-xG and never a gap. The halftime model is unaffected. Each ten minutes the first forecast is
-kept beside the plain clock for a later comparison. That record must not be public, must not
-change once written, and must never stop a forecast.
-
-A confirmed line-up adds a second pre-match forecast. A failed or missing line-up must leave
-the original row as it was. After kickoff neither the grid nor the line-up forecast is served.
-
-The blend collector writes only its private ledger. It must not use a stale preview. It also
-reads the match's own public forecast in the last hour, then its expected goals. If the first
-read fails, the pair stays and the second is not tried.
+A live observation can arrive just after the worker reads. Only reads share the
+retry, never inference. Check that the gap log and comparison ledger stay private
+and that a single failed fixture cannot interrupt the others.
 """
 
 import contextlib
@@ -250,7 +223,6 @@ class LivePulse(unittest.TestCase):
                 self.assertEqual(self.causes("m_a"), [("live", "scored")])
         # Another match, 31 days later. The first one leaves the log.
         self.now = START + timedelta(days=31)
-        self.app.publish("rolling", {}, {})
         self.app._log_gaps({"m_b": {"kickoff": self.now.isoformat()}}, {}, {}, self.now)
         self.assertEqual(self.causes("m_a"), [])
         self.assertEqual(self.causes("m_b"), [("board", "unknown")])
@@ -387,6 +359,59 @@ class LivePulse(unittest.TestCase):
         self.assertEqual(out["errors"], 1)
         self.assertEqual(len(self.calls), 1)
         self.sleep.assert_not_called()
+
+    def test_bad_match_payloads_leave_other_forecasts_intact(self):
+        good = self.half("m_a", 1)
+        bad = self.half("m_b", 2)
+        self.games = {
+            "m_a": [(good, good)] * 2,
+            "m_b": [(bad, ["private"])] * 2,
+            "m_c": [(["private"], None)] * 2,
+        }
+        out, rows = self.run_pulse()
+        self.assertEqual(set(rows), {"m_a"})
+        self.assertEqual((out["errors"], len(self.calls)), (2, 1))
+        self.assertEqual(self.causes("m_b"), [("detail", "invalid_detail")])
+        self.assertEqual(self.causes("m_c"), [("board", "invalid_score")])
+        self.assertNotIn("private", str(self.app.gaps()))
+        self.assertNotIn("private", self.output.getvalue())
+
+    def test_bad_retry_board_keeps_the_first_pass_success(self):
+        good = self.half("m_a", 1)
+        late = self.half("m_b", 2)
+        self.games = {"m_a": [(good, good)] * 2, "m_b": [(late, TimeoutError())] * 2}
+
+        def broken_retry(path):
+            if path == "scores" and self.now > START:
+                return {"matches": None}
+            return self.fetch(path)
+
+        with patch.object(sport_stream, "fetch", side_effect=broken_retry):
+            out, rows = self.run_pulse()
+        self.sleep.assert_called_once()
+        self.assertEqual(set(rows), {"m_a"})
+        self.assertEqual((out["errors"], len(self.calls)), (1, 1))
+        self.assertEqual(self.causes("m_b"), [("detail", "TimeoutError")])
+
+    def test_malformed_board_cannot_replace_the_last_report(self):
+        good = self.half("m_a", 1)
+        self.games = {"m_a": [(good, good)] * 2}
+        self.run_pulse()
+        old = self.app.read_state("pulse")
+        for board in (None, [], "bad"):
+            with self.subTest(board=board), patch.object(sport_stream, "fetch", return_value={"matches": board}):
+                with self.assertRaisesRegex(sport_stream.LiveRejected, "invalid_board"):
+                    self.run_pulse()
+                self.assertEqual(self.app.read_state("pulse"), old)
+
+    def test_quiet_poll_expires_old_gap_entries(self):
+        good = self.half("m_a", 1)
+        self.games = {"m_a": [(good, good)] * 2}
+        self.run_pulse()
+        self.assertEqual(self.causes("m_a"), [("live", "scored")])
+        self.now += timedelta(days=31)
+        self.assertEqual(self.app.pulse()["active"], 0)
+        self.assertEqual(self.app.gaps(), {})
 
     def test_initial_board_timeout_recovers_once(self):
         good = self.half("m_a", 100)
@@ -562,8 +587,7 @@ class LivePulse(unittest.TestCase):
         self.assertEqual([c["match_id"] for c in self.calls], ["om_d"])
 
     def test_chances_match_the_tested_formula(self):
-        # Worked by hand from the frozen coefficients. A flat profile leaves 2/7 at 70 minutes,
-        # less a third of the fifth quarter-hour... so the share played is 1 - (1/7)(2/3 + 2).
+        # At 65 minutes a flat profile has two thirds of the fifth quarter-hour and two full bins left.
         from math import exp, log
 
         played = 1 - (2 / 3 + 1 + 1) / 7

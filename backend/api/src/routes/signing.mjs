@@ -152,7 +152,7 @@ async function everyClub(read, { model, row, ideas }) {
 
 async function oneClub(read, { model, row, to }) {
   if (!row) reject(404, "Donnée indisponible.");
-  const [there] = await read(`SELECT c.* FROM api.signing_clubs c WHERE c.team_id = $1`, [to]);
+  const [there] = await read(`SELECT c.* FROM api.signing_clubs c WHERE c.team_key = api.internal_id('team', $1)`, [to]);
   if (!there || there.team_key === row.team_key) reject(404, "Donnée indisponible.");
   const winter = isWinter(model.as_of), { payload } = model, { data } = row;
   const z = logit(payload, data, there.data, winter);

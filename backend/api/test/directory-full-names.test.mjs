@@ -121,6 +121,39 @@ test("A disputed alias cannot reject a plausible search until both owners are cl
   }
 });
 
+test("A saved search and the directory follow changed aliases between publications", { skip }, async () => {
+  const handler = createHandler({ read: reader.read, clock: () => context.now, versions: { strict: true } });
+  const query = `season=${S}&q=bruno%20whitel`;
+  const directory = `/api/read/players?depth=full&limit=100&minutes=0&${query}`;
+  const generation = (await owner.query("SELECT generation::text AS n FROM api.publication")).rows[0].n;
+  for (const path of [`/api/search?${query}`, directory, `${directory}&generation=${generation}`]) {
+    const fetch = async (tag) => handler(new Request(`https://api.test${path}`, {
+      headers: tag ? { "if-none-match": tag } : {},
+    }));
+    const expectPlayers = async (res, wanted) => {
+      assert.equal(res.status, 200, path);
+      const body = await res.json();
+      assert.deepEqual(who((body.data ?? body).players), wanted, path);
+      const tag = res.headers.get("etag");
+      assert.ok(tag);
+      assert.equal((await fetch(tag)).status, 304, path);
+      return tag;
+    };
+    const before = await expectPlayers(await fetch(), []);
+    let held;
+    try {
+      await owner.query(`INSERT INTO ops.reep_links(entity_type,target_provider,target_key,entity_id,reep_id,release_stamp,
+          release_sha256,direction,anchor_tier,anchor_provider,anchor_key,status)
+        VALUES ('player','transfermarkt','old-alias',$1,'prior','release',repeat('0',64),'forward','tier0a','opta','o','quarantined')`,
+        [id.benjamin]);
+      held = await expectPlayers(await fetch(before), ["benjamin"]);
+    } finally {
+      await owner.query("DELETE FROM ops.reep_links WHERE target_provider='transfermarkt' AND target_key='old-alias'");
+    }
+    assert.equal(await expectPlayers(await fetch(held), []), before);
+  }
+});
+
 test("A6: a club's name is the club's", { skip }, async () => {
   const { players } = await ask("stade vermeil");
   assert.ok(players.length > 0);

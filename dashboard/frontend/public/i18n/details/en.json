@@ -479,7 +479,7 @@
   "club.passing.triangle": "Most-used triangle",
   "club.perMatchSuffix": " / match",
   "club.perf.foldToggle": "Phases of play, strengths & weaknesses",
-  "club.perf.phasesHeading": "Percentiles by phase of play",
+  "club.perf.phasesHeading": "Average percentile by phase of play",
   "club.perf.seeStyle": "View playing style",
   "club.perf.strengths": "Strengths",
   "club.perf.text": "Percentiles against the {total} clubs in the benchmark ({league}). Conceded metrics are inverted: the larger the slice, the better.",

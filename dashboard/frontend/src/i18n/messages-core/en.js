@@ -937,7 +937,9 @@ export default {
     "The customer portal did not open. Try again in a moment.",
   "account.plan.upgrade": "Go {plan}",
   "account.plan.month": "{price} / month",
-  "account.plan.only": "{plan} plan only",
+  "account.plan.only": "{plan} or higher",
+  "account.plan.weekly":
+    "{plan} or higher, or one free match per week with an account",
   "account.plan.failed": "Your plan could not be read.",
   "account.unsavedWarning":
     "Your latest changes could not be saved to your account.",

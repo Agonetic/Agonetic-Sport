@@ -485,7 +485,7 @@
   "lock.exact": "De waarschijnlijkste uitslagen en de verwachte goals van elk team",
   "lock.season": "De kansen van elke club op elke eindplaats",
   "lock.level": "En het cijfer naar de sterkte van de tegenstander",
-  "lock.scouting": "Afwerking, creatie, passes en spel zonder bal, op het veld",
+  "lock.scouting": "Afwerking, kansen creëren en spel zonder bal. Passkaarten vereisen Pro.",
   "lock.advanced": "Elk cijfer naast spelers op dezelfde positie",
   "lock.contexts": "De cijfers per periode, competitie en rust",
   "lock.fit": "De clubs waarvan hij het niveau heeft",

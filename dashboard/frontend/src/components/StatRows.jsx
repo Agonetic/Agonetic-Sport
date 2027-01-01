@@ -7,6 +7,12 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeMatchStatLabel } from "../i18n/details-client.js";
 /** Two-team comparison rows shared by the match overview and its context. */
 const SHARE_KEYS = new Set(["BallPossesion"]);
+function matchTerm({ key, label }) {
+  if (key === "player_throws") return "Remises en touche";
+  if (key === "shots_inside_box") return "Tirs du match dans la surface";
+  return key?.startsWith("physical_metrics_") ? "Suivi de la période" : label;
+}
+
 export function StatRow({ match, stat: s }) {
   const { t, td } = useI18n();
   const home = s.home ?? s.homeValue,
@@ -45,7 +51,9 @@ export function StatRow({ match, stat: s }) {
   return (
     <div className={`stat-row${share ? " is-share" : ""}`}>
       <dt>
-        <Term label={s.label}>{localizeMatchStatLabel(s.label, t, td)}</Term>
+        <Term label={matchTerm(s)}>
+          {localizeMatchStatLabel(s.label, t, td)}
+        </Term>
         {s.reliable === false && (
           <span title={td("match.unreliableValue")}>
             <Icon name="info" />

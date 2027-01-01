@@ -64,6 +64,7 @@ const toolsFor = (lang) => JSON.parse(fs.readFileSync(new URL(`../public/i18n/to
 test("O1 O5 plan rows use the site’s titles and locations in each language, ordered from Free to Pro", async () => {
   const features = new Set(Object.values(ROWS).filter(Boolean));
   assert.deepEqual([...features].sort(), Object.keys(FEATURES).sort());
+  assert.deepEqual(PLAN_PLACES.fit, [PLAN_PLACES.alike[0], "player.tab.projection"]);
   const reference = plansCopy("fr");
   for (const lang of SUPPORTED_LANGUAGES) {
     const copy = plansCopy(lang);
@@ -139,4 +140,13 @@ test("O3 O6 every paid feature has a lock and each lock describes its plan row",
 test("O4 the page's texts stay out of the client's code", () => {
   for (const { dir, file, code } of client)
     assert.doesNotMatch(code, /plans-server/, `${dir}/${file}`);
+});
+
+test("Plus scouting keeps pass maps on Pro in every language", () => {
+  assert.ok(FEATURES[ROWS.scouting].level < FEATURES[ROWS.passMaps].level);
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const { scouting, passMaps } = plansCopy(lang).rows;
+    assert.match(scouting[1], /\bPro\b/, lang);
+    assert.ok(passMaps[1].length > 0, lang);
+  }
 });

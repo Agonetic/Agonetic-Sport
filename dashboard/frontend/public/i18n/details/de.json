@@ -479,7 +479,7 @@
   "club.passing.triangle": "Häufigstes Dreieck",
   "club.perMatchSuffix": " / Spiel",
   "club.perf.foldToggle": "Spielphasen, Stärken & Schwächen",
-  "club.perf.phasesHeading": "Perzentile nach Spielphase",
+  "club.perf.phasesHeading": "Mittlerer Perzentilwert je Spielphase",
   "club.perf.seeStyle": "Spielstil ansehen",
   "club.perf.strengths": "Stärken",
   "club.perf.text": "Perzentile gegenüber den {total} Clubs der Vergleichsgruppe ({league}). Zugelassene Werte sind invertiert: größer = besser.",

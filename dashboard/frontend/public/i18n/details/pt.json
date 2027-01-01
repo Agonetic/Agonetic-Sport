@@ -479,7 +479,7 @@
   "club.passing.triangle": "Triângulo mais usado",
   "club.perMatchSuffix": " / jogo",
   "club.perf.foldToggle": "Fases de jogo, pontos fortes e fracos",
-  "club.perf.phasesHeading": "Percentis por fase de jogo",
+  "club.perf.phasesHeading": "Percentil médio por fase de jogo",
   "club.perf.seeStyle": "Ver estilo de jogo",
   "club.perf.strengths": "Pontos fortes",
   "club.perf.text": "Percentis frente aos {total} clubes de referência ({league}). Indicadores sofridos invertidos: quanto maior a fatia, melhor.",

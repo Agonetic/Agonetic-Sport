@@ -1,5 +1,6 @@
 "use client";
 
+import { recordOf } from "../../../shared/europe-pool.js";
 import { CompetitionPicker } from "./CompetitionPicker.jsx";
 import React, { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -86,7 +87,6 @@ import {
   goalsBesideXg,
   pairedPoints,
   pairedXg,
-  partOf,
   seasonTotal,
 } from "../services/club-supported.js";
 import { clubSeason } from "../services/club-season.js";
@@ -109,29 +109,17 @@ import { useAccess } from "../hooks/useAccess.js";
 import { useSeasonRead } from "../services/season-read.js";
 
 function competitionRecords(dossier) {
-  const out = new Map();
+  const groups = new Map();
   for (const row of dossier.allRows) {
-    const key = row.match.leagueId;
-    const entry = out.get(key) || {
-      id: key,
-      name: row.match.league,
-      w: 0,
-      d: 0,
-      l: 0,
-      gf: 0,
-      ga: 0,
-      matches: 0,
-    };
-    entry.matches++;
-    entry[row.result === "V" ? "w" : row.result === "N" ? "d" : "l"]++;
-    entry.gf += row.gf;
-    entry.ga += row.ga;
-    out.set(key, entry);
+    const id = row.match.leagueId;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(row);
   }
-  return [...out.values()].map((entry) => ({
-    ...entry,
-    imageUrl: dossier.competitions.find((comp) => comp.id === entry.id)
-      ?.imageUrl,
+  return Array.from(groups, ([id, rows]) => ({
+    id,
+    name: rows[0].match.league,
+    imageUrl: dossier.competitions.find((comp) => comp.id === id)?.imageUrl,
+    ...recordOf(rows),
   }));
 }
 
@@ -276,11 +264,7 @@ export function EarlyFigures({ club, ranked = false }) {
   );
 }
 
-/**
- * The club's head (FAILURE_MODES § 86, piste B): what the identity column said first, across the page. `segments`:
- * the bar's season and referential; then « Favoris » and « Rapport »; under them the league's rank, the Agonetic index,
- * the record, the goals, the xPts and the form. `ranked`: as EarlyFigures, for the dossier of the first view.
- */
+/** As in EarlyFigures, ranked figures wait for the first dossier (§ 86). */
 export function ClubHero({ dossier, segments, ranked }) {
   const f = useFootball();
   const { td } = useI18n();
@@ -344,7 +328,6 @@ export function ClubHero({ dossier, segments, ranked }) {
   );
 }
 
-/** The competitions the club played this season: matches, record, goals (the column's list, § 86). */
 export function ClubCompetitions({ dossier }) {
   const { td } = useI18n();
   return (
@@ -354,16 +337,7 @@ export function ClubCompetitions({ dossier }) {
           <Crest club={comp} />
           <span>
             {comp.name}
-            <small>
-              {td("club.compRowMeta", {
-                matches: comp.matches,
-                w: comp.w,
-                d: comp.d,
-                l: comp.l,
-                gf: comp.gf,
-                ga: comp.ga,
-              })}
-            </small>
+            <small>{td("club.compRowMeta", comp)}</small>
           </span>
         </li>
       ))}
@@ -371,11 +345,7 @@ export function ClubCompetitions({ dossier }) {
   );
 }
 
-/**
- * The squad's value and average age as the club's record gives them today (shown for the season in progress only),
- * and the age weighted by the minutes played when the ages known cover enough of them. « Le club en bref » shows
- * them (§ 86; the identity column did before).
- */
+/** Squad value and current age apply to this season only. The weighted age needs enough known minutes. */
 function useSquadFacts(dossier) {
   const f = useFootball();
   const { td, lang, locale } = useI18n();
@@ -448,15 +418,10 @@ function readings(dossier) {
 }
 
 function dossierCompetitionId(target) {
-  if (!target) return null;
-  if (target.referential) {
-    return (
-      target.referential.leagueId ||
-      target.self?.rows?.[0]?.match?.leagueId ||
-      null
-    );
-  }
-  return target.league?.id || target.self?.rows?.[0]?.match?.leagueId || null;
+  const leagueId = target.referential
+    ? target.referential.leagueId
+    : target.league?.id;
+  return leagueId || target.self?.rows?.[0]?.match?.leagueId || null;
 }
 
 /**
@@ -472,9 +437,9 @@ export function ExpectedCard({ dossier, base = dossier }) {
     () => expectedCompetitions(base, dossier),
     [base, dossier],
   );
-  const defaultCompId =
-    dossierCompetitionId(dossier) || competitions[0]?.id || null;
-  const scopeKey = `${base?.id || dossier?.id || ""}|${base?.season || dossier?.season || ""}|${defaultCompId || ""}`;
+  const dossierId = dossierCompetitionId(dossier);
+  const defaultCompId = dossierId || competitions[0]?.id || null;
+  const scopeKey = `${base.id}|${base.season}|${defaultCompId || ""}`;
   const [picked, setPicked] = useState({ scopeKey: null, id: null });
   const activeCompId =
     picked.scopeKey === scopeKey &&
@@ -483,12 +448,9 @@ export function ExpectedCard({ dossier, base = dossier }) {
       : defaultCompId;
   const selectedComp =
     competitions.find((comp) => comp.id === activeCompId) || null;
-  const matchesDossier =
-    !activeCompId || activeCompId === dossierCompetitionId(dossier);
+  const matchesDossier = !activeCompId || activeCompId === dossierId;
   const matchesBase =
-    !matchesDossier &&
-    Boolean(base) &&
-    activeCompId === dossierCompetitionId(base);
+    !matchesDossier && activeCompId === dossierCompetitionId(base);
   const needsCohort = Boolean(selectedComp && !matchesDossier && !matchesBase);
   const cohortState = useLeagueCohort(needsCohort ? selectedComp : null);
   const rebased = useMemo(() => {
@@ -504,10 +466,7 @@ export function ExpectedCard({ dossier, base = dossier }) {
     return rebase(base, [cohortState.value], selectedComp.name);
   }, [needsCohort, cohortState.status, cohortState.value, base, selectedComp]);
   const localSelf = useMemo(
-    () =>
-      needsCohort && selectedComp
-        ? competitionSelf(base, selectedComp.id)
-        : null,
+    () => (needsCohort ? competitionSelf(base, selectedComp.id) : null),
     [needsCohort, base, selectedComp],
   );
   const activeDossier = matchesDossier ? dossier : matchesBase ? base : rebased;
@@ -523,7 +482,7 @@ export function ExpectedCard({ dossier, base = dossier }) {
     goals = goalsBesideXg(self),
     keeper = seasonTotal(self, "keeper").value;
   const on = (matches) =>
-    matches > 0 && partOf(matches, self.record.matches)
+    matches > 0 && matches < self.record.matches
       ? td(pluralKey("club.hero.onMatches", matches), { count: matches })
       : "";
   const tone = (value, better = 1) =>
@@ -624,15 +583,13 @@ export function ExpectedCard({ dossier, base = dossier }) {
             <p className={c.muted}>
               {td("club.expected.tableUnavailable", { league: leagueName })}
             </p>
-            {cohortState.retry && (
-              <button
-                type="button"
-                className={s.cardLink}
-                onClick={cohortState.retry}
-              >
-                {t("errors.retry")}
-              </button>
-            )}
+            <button
+              type="button"
+              className={s.cardLink}
+              onClick={cohortState.retry}
+            >
+              {t("errors.retry")}
+            </button>
           </div>
         ) : activeDossier || cohortState.status === "ready" ? (
           <p className={c.muted}>
@@ -691,7 +648,6 @@ export function Overview({ dossier, onTab, base = dossier, levels }) {
     signed: METRICS[key].signed,
     unit: METRICS[key].unit,
     rank: self.ranks[key],
-    peers: total,
   }));
   return (
     <div className={c.stack}>
@@ -1350,7 +1306,9 @@ export function Style({ dossier, detailState }) {
                         <Term label="V-N-D">{td("club.style.colWdl")}</Term>
                       </th>
                       <th scope="col">
-                        <Term label="Buts">{td("club.shots.fig.goals")}</Term>
+                        <Term label="Buts par système">
+                          {td("club.shots.fig.goals")}
+                        </Term>
                       </th>
                       <th scope="col">
                         <Term label="Pts / match">{td("club.metric.ppm")}</Term>

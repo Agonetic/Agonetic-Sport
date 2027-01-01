@@ -284,7 +284,7 @@ export async function handleWithdrawal(
     isLate: outcome === "late",
     received:
       sender.status === "fulfilled"
-        ? copy.received.replace("{at}", date).replace("{email}", receipt)
+        ? copy.received.replace("{at}", date).replace("{email}", () => receipt)
         : copy.noReceipt.replace("{at}", date),
     next,
   });

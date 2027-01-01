@@ -13,7 +13,7 @@ export const terms = {
   title: "Conditions d’utilisation",
   description:
     "Les conditions d'utilisation d'Agonetic Sport : le service, le compte, la gratuité, les données, notes et prévisions, les sources, la propriété intellectuelle et la responsabilité.",
-  updated: "2026-12-26",
+  updated: "2027-01-01",
   // The other legal pages, linked in the banner.
   siblings: [
     { path: "/confidentialite/", title: "Confidentialité" },
@@ -37,7 +37,8 @@ export const terms = {
     },
     {
       label: "Compte",
-      value: "Facultatif, supprimable à tout moment depuis « Mon compte ».",
+      value:
+        "Facultatif. Pour le supprimer, désactivez d’abord tout renouvellement automatique.",
       section: "compte",
     },
   ],
@@ -107,8 +108,9 @@ export const terms = {
               connu d'un autre, changez-le avec « Mot de passe oublié ».
             </li>
             <li>
-              Vous pouvez exporter vos données et supprimer votre compte à tout
-              moment, depuis « Mon compte ».
+              Dans « Mon compte », vous pouvez exporter vos données à tout
+              moment. Pour supprimer le compte, désactivez d'abord le
+              renouvellement automatique de votre abonnement s'il est actif.
             </li>
           </ul>
         </>

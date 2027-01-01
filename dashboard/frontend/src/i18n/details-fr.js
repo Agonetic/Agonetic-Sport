@@ -1304,7 +1304,7 @@ const detailsFr = {
   "club.perf.text":
     "Centiles face aux {total} clubs du référentiel ({league}). Indicateurs concédés inversés : plus la part est grande, mieux c’est.",
   "club.perf.foldToggle": "Phases de jeu, points forts et faibles",
-  "club.perf.phasesHeading": "Centiles par phase de jeu",
+  "club.perf.phasesHeading": "Centile moyen par phase de jeu",
   "club.perf.strengths": "Points forts",
   "club.perf.watchOut": "À surveiller",
   "club.perf.seeStyle": "Voir le style de jeu",

@@ -52,9 +52,15 @@ for (const query of ["", "?league=all"]) {
         const marker = hint.match(/href="#([^"]+)"/)[1];
         const end = html.indexOf(`id="${marker}"`);
         assert.ok(html.indexOf('class="home-potw-id"') > cut);
+        // A marker inside the still hidden player segment can unblock
+        // rendering before its final packet calls React's reveal script.
+        const release = html.indexOf(
+          '$RC("',
+          html.indexOf('class="home-potw-id"'),
+        );
         assert.ok(
-          end > html.indexOf('class="home-potw-id"') &&
-            end < html.indexOf("self.__next_f"),
+          release > cut && end > release && end < html.indexOf("self.__next_f"),
+          "the cards must have their reveal queued before the hint is satisfied",
         );
       }
       const server = http.createServer((req, res) => {

@@ -267,7 +267,7 @@ export function seasonStart(matches, official = []) {
     if (!m.home?.id || !m.away?.id) return null;
     const h = at(m.home),
       a = at(m.away);
-    if (m.status === "finished") {
+    if (m.status === "finished" || m.status === "awarded") {
       const gh = m.home.score,
         ga = m.away.score;
       if (!finite(gh) || !finite(ga)) continue;

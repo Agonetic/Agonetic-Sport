@@ -209,7 +209,10 @@ function Replays({ spread, points }) {
   const H = 158;
   const from = Math.max(
       0,
-      spread.findIndex((p) => p > 0.0008),
+      Math.min(
+        points,
+        spread.findIndex((p) => p > 0.0008),
+      ),
     ),
     last =
       spread.length - 1 - [...spread].reverse().findIndex((p) => p > 0.0008),
@@ -311,8 +314,18 @@ function MatchCard({ match, club, href }) {
   );
 }
 
+function SwapEstimate({ pending, ...props }) {
+  const { t } = useI18n();
+  const level = usePlayerPower(props.season, props.out);
+  return pending || level === undefined ? (
+    <Skeleton label={t("ui.loading")} lines={7} />
+  ) : (
+    <SwapBoard {...props} position={level?.positionKey} />
+  );
+}
+
 function Swaps({ dossier, pending, onView }) {
-  const { t, td } = useI18n();
+  const { td } = useI18n();
   const squad = useMemo(
     () => dossier.squad.profiles.filter((p) => p.minutes >= 270).slice(0, 18),
     [dossier.squad],
@@ -323,7 +336,6 @@ function Swaps({ dossier, pending, onView }) {
     keeper = [...(selected?.positions?.values() ?? [])].find(
       (p) => p.line.group === "G",
     );
-  const level = usePlayerPower(dossier.season, out);
   const own = useMemo(
     () =>
       squad
@@ -358,17 +370,13 @@ function Swaps({ dossier, pending, onView }) {
           )
         }
       >
-        {pending || level === undefined ? (
-          <Skeleton label={t("ui.loading")} lines={7} />
-        ) : (
-          <SwapBoard
-            season={dossier.season}
-            out={out}
-            position={level?.positionKey}
-            own={own}
-            club={dossier.id}
-          />
-        )}
+        <SwapEstimate
+          pending={pending}
+          season={dossier.season}
+          out={out}
+          own={own}
+          club={dossier.id}
+        />
         <p className="an-note">{td("analysis.swap.note")}</p>
         {selected &&
           selected.minutes - (keeper?.minutes ?? 0) >= SIGNING_MINUTES && (

@@ -307,7 +307,6 @@ function Table({
   const text = useMatchText();
   const body = useRef(null);
   const charted = all.some((r) => r.xpts != null);
-  const hasOdds = all.some((r) => r.nextXpts != null);
   const hasPlaces = all.some((r) => r.places || r.place);
   // A column keeps its place, empty, while its read runs: added after, it pushed the whole table aside.
   // Meanwhile the chart shows the points, already known.
@@ -324,7 +323,7 @@ function Table({
     rank: true,
     xpts: charted,
     gap: charted,
-    next: hasOdds,
+    next: rows.some((r) => r.nextXpts != null),
     final: hasPlaces,
   };
   const key = available[sort] ? sort : "rank";

@@ -913,17 +913,22 @@ export function likeliestPlace(shares) {
   return best > 0 ? shares.indexOf(best) + 1 : null;
 }
 
+const LATEST_EDITION = "SELECT competition_season_id FROM api.edition_keys WHERE league_id=$1 AND season=$2 ORDER BY competition_season_id DESC LIMIT 1";
+
+function editionParams(params) {
+  const competition = params.get("competition"), season = params.get("season");
+  if (!LEAGUE.test(competition || "") || !/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+  return { competition, season };
+}
+
 async function seasonProjection(read, params) {
   validateParams(params, ["competition", "season", "depth"]);
   const full = fullDepth(params);
-  const competition = params.get("competition"), season = params.get("season");
-  if (!LEAGUE.test(competition || "") || !/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+  const { competition, season } = editionParams(params);
   // Batched into one SQL snapshot (PERF-API-3: 7-8 serial/parallel queries -> 1).
   const [snap] = await read(
     `WITH ed AS MATERIALIZED (
-       SELECT competition_season_id FROM api.edition_keys
-       WHERE league_id=$1 AND season=$2
-       ORDER BY competition_season_id DESC LIMIT 1
+       ${LATEST_EDITION}
      ),
      teams AS MATERIALIZED (
        SELECT t.* FROM api.season_projections t
@@ -1538,9 +1543,8 @@ async function awardPlayer(read, params) {
 
 /** A league edition's competition_season_id from its public id and season, or a 404. */
 async function editionOf(read, params) {
-  const competition = params.get("competition"), season = params.get("season");
-  if (!LEAGUE.test(competition || "") || !/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
-  const [edition] = await read("SELECT competition_season_id FROM api.edition_keys WHERE league_id=$1 AND season=$2 ORDER BY competition_season_id DESC LIMIT 1", [competition, season]);
+  const { competition, season } = editionParams(params);
+  const [edition] = await read(LATEST_EDITION, [competition, season]);
   if (!edition) reject(404, "Donnée indisponible.");
   return { competition, season, edition: edition.competition_season_id };
 }
@@ -1588,13 +1592,10 @@ async function leagueRound(read, params) {
   if (key !== null && !/^(r\d{1,9}|w\d{4}-\d{2}-\d{2})$/.test(key)) reject(400, "Paramètre invalide.");
   const mode = params.get("race");
   roundRace([], mode);
-  const competition = params.get("competition"), season = params.get("season");
-  if (!LEAGUE.test(competition || "") || !/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+  const { competition, season } = editionParams(params);
   const [current] = await read(
     `WITH ed AS MATERIALIZED (
-       SELECT competition_season_id FROM api.edition_keys
-       WHERE league_id=$1 AND season=$2
-       ORDER BY competition_season_id DESC LIMIT 1
+       ${LATEST_EDITION}
      ),
      cur AS MATERIALIZED (
        ${key

@@ -30,6 +30,7 @@ import { everyScoreJoinSql, fullDepth, playerScoreJoinSql } from "./rankings.mjs
 import {
   EDITIONS_SQL,
   bindValue,
+  checkReadVersion,
   finiteSql,
   foldSql,
   idScopeWhere,
@@ -1675,7 +1676,7 @@ function selectionGate(req, params, filters, version, ttl) {
     params.set("shape", key);
   }
   if (!filters.profiles) return versionGate(req, params, version, { ttl });
-  if (filters.pin && filters.pin !== version) reject(409, "Les données ont été actualisées. Rechargez la première page.");
+  checkReadVersion(filters.pin, version);
   const signature = [[...params].sort(([a], [b]) => a.localeCompare(b)), version];
   const etag = `W/"players-profile-${createHash("sha256").update(JSON.stringify(signature)).digest("hex")}"`;
   const held = req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag);
@@ -1698,16 +1699,19 @@ export function createPlayerReadRoute(read, { clock = Date.now } = {}) {
       const state = await resolveDirectoryState(read, filters.scope, now, { profiles: filters.profiles, validate });
       editions = state.editions;
       if (validate) {
+        checkReadVersion(filters.pin, state.version);
         filters.named = await resolveNames();
         const { unchanged } = selectionGate(req, params, filters, state.version, ttl);
         if (unchanged) return unchanged;
       }
     } else {
-      if (usesFullName(filters.q) && (req.method === "HEAD" || req.headers.has("if-none-match"))) {
-        editions = await resolveEditions(read, filters.scope);
-        filters.named = await resolveNames();
-      }
-      const validated = await readValidator(req, params, filters.scope, read, { ttl, periodKey: selectionKey(filters) });
+      const validated = await readValidator(req, params, filters.scope, read, { ttl, periodKey: async () => {
+        if (usesFullName(filters.q)) {
+          editions = await resolveEditions(read, filters.scope);
+          filters.named = await resolveNames();
+        }
+        return selectionKey(filters);
+      } });
       if (validated) return validated;
       // Pinned to another publication: refused before the selection is planned (publication.mjs, currentGeneration).
       await pinnedGeneration(req, params, read);

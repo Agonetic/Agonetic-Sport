@@ -180,14 +180,13 @@ export async function editionsVersion(read, key, source, values, now, options) {
   return options?.returnMeta ? { version, row } : version;
 }
 
-/**
- * What a read validated by its version answers before working anything out: 409 when
- * `v` (the version a first page gave) is no longer the version, and "unchanged" to
- * whoever holds the answer. Gives the answer's validator, and that response if any.
- */
-export function versionGate(req, params, version, { ttl = 30, stale = null } = {}) {
-  const pin = params.get("v");
+export function checkReadVersion(pin, version) {
   if (pin !== null && pin !== version) reject(409, "Les données ont été actualisées. Rechargez la première page.");
+}
+
+/** Reject an outdated first page and return the validator and any unchanged response. */
+export function versionGate(req, params, version, { ttl = 30, stale = null } = {}) {
+  checkReadVersion(params.get("v"), version);
   const etag = `W/"versioned-${sha([new URL(req.url).pathname, [...params].sort(([a], [b]) => a.localeCompare(b)), version])}"`;
   const held = req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag);
   return { version, etag, unchanged: held ? send(req, null, 200, { etag, ttl, stale }) : null };
@@ -263,6 +262,8 @@ export async function readValidator(req, params, scope, read, { periodKey = null
   const [snapshot] = await read(publicationSql(scope, values, extra), values);
   checkReadGeneration(params, snapshot?.generation);
   COMPARED.add(req);
+  // Defer selection-specific lookups until the publication is known to be current.
+  if (typeof periodKey === "function") periodKey = await periodKey();
   const etag = readEtag(req, params, snapshot, periodKey);
   if (req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag))
     return readResponse(req, params, snapshot, null, { periodKey, ttl, stale, personal });

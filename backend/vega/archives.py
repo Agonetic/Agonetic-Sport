@@ -39,7 +39,8 @@ import sys
 import tempfile
 
 from . import scope
-from .panna import archive_cup_legs, archive_goal_gaps, archive_initial_groups
+from .panna import (archive_club_proof, archive_cup_legs, archive_goal_gaps,
+                    archive_initial_groups, archive_reviewed_periods)
 from .store import Store
 
 from . import archive_attestations, archive_regulation
@@ -102,13 +103,14 @@ def code_manifest():
     files.update({f"shared/{name}": shared / name for name in SHARED_FILES})
     for path in (HERE / "archive_regulation.py", archive_regulation.BOOK,
                  HERE / "panna/archive_austria.py", archive_austria.BOOK,
-                 HERE / "panna/archive_club_proof.py", HERE / "panna/catalog.py",
+                 HERE / "panna/archive_club_proof.py", archive_club_proof.BOOK, HERE / "panna/catalog.py",
                  HERE / "panna/archive_sides.py", archive_sides.BOOK,
                  HERE / "panna/archive_beneficiaries.py", archive_beneficiaries.BOOK,
                  HERE / "panna/archive_cup_ties.py", archive_cup_ties.BOOK,
                  HERE / "panna/archive_cup_finals.py", archive_cup_finals.BOOK,
                  HERE / "panna/archive_cup_legs.py", archive_cup_legs.BOOK,
-                 HERE / "panna/archive_club_proof.py",
+                 HERE / "panna/archive_reviewed_periods.py", archive_reviewed_periods.BOOK,
+                 HERE / "panna/reviewed_results.py",
                  HERE / "panna/archive_knockouts.py", archive_knockouts.BOOK,
                  HERE / "panna/archive_goal_pairs.py", archive_goal_pairs.BOOK,
                  HERE / "panna/archive_initial_groups.py",
@@ -179,6 +181,7 @@ def twin_keep():
                     out[part["key"]] = "ledger"
     out.update(dict.fromkeys(QUARANTINE, "quarantine"))
     out.update(dict.fromkeys(archive_cup_legs.book()["sheets"], "reviewed_cup_leg"))
+    out.update(dict.fromkeys(archive_reviewed_periods.book()["replays"], "reviewed_periods"))
     out.update(dict.fromkeys(archive_goal_pairs.protected_keys(), "reviewed_goal_pair"))
     out.update(dict.fromkeys(archive_austria.protected_keys(), "reviewed_archive_edition"))
     out.update(dict.fromkeys(_protected_sequences(), "reviewed_goal_sequence"))
@@ -586,6 +589,7 @@ class Loader:
         start = int(label[:4])
         keep, kept = {m["key"] for m in matches} | set(QUARANTINE), {c["id"] for c in competitions}
         keep.update(archive_cup_legs.book()["sheets"])
+        keep.update(archive_reviewed_periods.book()["replays"])
         keep.update(archive_goal_pairs.protected_keys())
         keep.update(_protected_sequences())
         candidates, held, refused, twins = [], [], [], []
@@ -796,6 +800,10 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
         if key in grouped:
             match, row = grouped[key]
         leg = None if key in grouped else archive_cup_legs.book()["sheets"].get(key)
+        # A first import may create the ordinary source result. Once an
+        # edition exists, only a bounded review can add its missing periods.
+        period = (archive_reviewed_periods.book()["replays"].get(key)
+                  if known or match["competitionId"] in stored_editions else None)
         cup_final = known and archive_cup_finals.book()["sheets"].get(key)
         stage = known and archive_stages.book()["sheets"].get(key)
         round_id = None
@@ -803,7 +811,7 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                 and key not in sequences and key not in displaced and key not in moved and key not in blocked_clubs):
             round_id = rounds.get((edition_id, match["round"]))
             if round_id is None:
-                if write and not stage and not cup_final and not leg:
+                if write and not stage and not cup_final and not leg and not period:
                     round_id = rounds[(edition_id, match["round"])] = conn.execute(
                         """INSERT INTO core.rounds(competition_season_id, name) VALUES (%s,%s)
                            ON CONFLICT (competition_season_id, name) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
@@ -867,6 +875,8 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                 reason = "fixture_change"
         if not reason and leg and (not known or not archive_cup_legs.source_matches(leg, match, known, loader)):
             reason = "reviewed_cup_leg"
+        if not reason and period and not archive_reviewed_periods.source_matches(period, match, known, loader):
+            reason = "reviewed_periods"
         if not reason and stage and known[2] > stage.revision and key in archive_goal_order.decisions():
             if verified_orders is None:
                 # The loader projection omits annotations and external keys.
@@ -874,17 +884,19 @@ def _season(conn, label, data, provider_of, excluded, created, write, digest=Non
                 verified_orders = archive_goal_order.verified_replays(conn, stored.keys())
             if known[0] not in verified_orders:
                 reason = "reviewed_goal_sequence"
-        if not reason and (stage or leg):
+        if not reason and (stage or leg or period):
             # Verify against the stored owners before Loader.side can create a
             # club. Only the bounded command can publish the reviewed phases.
             values = candidate_values(match, row, edition_id, start, round_id, known[3], known[4],
                                       before["row"]["archive_position"], provider_of)
             incoming = [[_pg_text(v) for v in g] for g in goal_rows(match, known[3], known[4])]
             clubs = archive_cup_legs.book()["clubs"] if leg else None
-            if archive_stages.same_replay(leg or stage, known, before, {k: _pg_text(v) for k, v in values.items()},
+            if period:
+                clubs = archive_reviewed_periods.book()["clubs"]
+            if archive_stages.same_replay(period or leg or stage, known, before, {k: _pg_text(v) for k, v in values.items()},
                                           incoming, match.get("country"), clubs=clubs):
                 continue
-            reason = "reviewed_cup_leg" if leg else "reviewed_stages"
+            reason = "reviewed_periods" if period else "reviewed_cup_leg" if leg else "reviewed_stages"
         if not reason and cup_final:
             # Compare before binding a club. A replay may supply the old
             # regulation total even after publication of the result.

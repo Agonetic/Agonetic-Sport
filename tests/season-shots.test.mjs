@@ -157,5 +157,12 @@ test("the tabs of a player's shot map are in the visitor's language", async () =
   const draw = shots => renderToStaticMarkup(React.createElement(SeasonShots, { shots, rows: [{ matchId: "m1", shots: 1, xg: 0.2, date: "2026-12-01" }] }));
   const html = draw([shot]);
   assert.equal(draw([shot,{...shot,id:"kick",period:"penalties"}]) === html,true);
+  const miss = { ...shot, id: "miss", isGoal: false, type: "Miss", xg: 0.1 };
+  const partial = draw([shot, miss]);
+  assert.match(partial, /xGOT − xG · 1 aufs Tor/);
+  assert.match(partial, /1 \/ 2 erfasste Schüsse/);
+  const complete = draw([{ ...shot, xgot: 0.8 }, miss]);
+  assert.match(complete, /xGOT − xG · 1 aufs Tor/);
+  assert.doesNotMatch(complete, /erfasste Schüsse/);
   assert.match(html, new RegExp(`Situationen \\| ${de["player.x.xgGap"]}`));
 });

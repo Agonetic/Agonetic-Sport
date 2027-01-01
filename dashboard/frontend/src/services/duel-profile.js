@@ -1,3 +1,4 @@
+import { formatLocalizedNumber } from "../i18n/formatters.js";
 import { advancedMetric, median, roleAssessments } from "./scouting.js";
 import { percentile } from "./player-profile.js";
 
@@ -90,7 +91,11 @@ function styleProfile(profile, cohorts) {
   return values?.every(Number.isFinite) ? { id: best.id, values } : null;
 }
 
-export function duelProfile(profile, cohorts) {
+export function signalValue({ unit }, value, locale) {
+  return formatLocalizedNumber(value, unit ? 1 : 2, locale, { unit });
+}
+
+export function duelProfile(profile, cohorts, locale) {
   const group = profile.role?.group;
   const peers = cohorts.groups.get(group)?.profiles;
   if (
@@ -135,7 +140,7 @@ export function duelProfile(profile, cohorts) {
   const signals = traits
     .filter(
       (m) =>
-        m.value.toFixed(m.unit ? 1 : 2) !== m.median.toFixed(m.unit ? 1 : 2),
+        signalValue(m, m.value, locale) !== signalValue(m, m.median, locale),
     )
     .sort((a, b) => b.percentile - a.percentile);
   return {

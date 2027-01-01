@@ -8,6 +8,7 @@ import { officialRace } from "../services/home-race.js";
 import { usePointsTaken } from "../hooks/usePointsTaken.js";
 import { number } from "../services/format.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import {
   Kicker,
   clubLabel,
@@ -240,7 +241,7 @@ function WinStreak({ streak, competitions, next, now, tables }) {
             {clubLabel(streak.name)}
           </Link>
           <small>
-            {t("home.winsInARow")}
+            {t(pluralKey("home.winsInARow", streak.streak))}
             {c?.name && ` · ${c.name}`}
           </small>
         </div>
@@ -374,10 +375,8 @@ function BestDefence({ defence, contenders = [], competitions, tables }) {
                 <span className="home-table-club" title={team.name}>
                   {clubLabel(team.name)}
                   <span className="sr-only">
-                    {t("home.defenceRivalMeta", {
-                      goals: team.goalsAgainst,
-                      played: team.played,
-                    })}
+                    {countLabel(t, "common.goal", team.goalsAgainst)} ·{" "}
+                    {countLabel(t, "common.match", team.played)}
                   </span>
                 </span>
                 <span className="home-defence-rate">

@@ -176,6 +176,23 @@ test("an unmeasured match adds no covered minutes", () => {
   assert.equal(buildClubReport({ id: clubKey, season, read }, today).players[0].xa, null);
 });
 
+test("the player report labels successful passes and duels, even when every attempt failed", async () => {
+  const data = reportSeason();
+  Object.assign(data.appearances[0], { passes: 3, passesAccurate: 0, duels: 2, duelsWon: 0 });
+  const report = buildPlayerReport({ id: playerKey, season, read: { data } }, today);
+  const row = report.appearances.find((a) => a.matchId === "detailed");
+  assert.deepEqual([row.passesAccurate, row.duelsWon], [0, 0]);
+  for (const lang of ["en", "de", "es"]) {
+    const text = pack("core", lang);
+    const html = await reportPage(report, lang);
+    const table = html.split("</table>").find((part) => part.includes("Visitors</td>"));
+    const headers = Array.from(table.matchAll(/<th scope="col">([^<]+)<\/th>/g), (match) => match[1]);
+    assert.deepEqual(headers.slice(-2), [text["metrics.passesAccurate"], text["metrics.duelsWon"]], lang);
+    const rows = table.split("</tr>").filter((part) => part.includes("Visitors</td>"));
+    assert.ok(rows.some((part) => part.endsWith("<td>0</td><td>0</td>")));
+  }
+});
+
 test("a player's images use the exact grade for display and keep the published tenth", () => {
   const r = buildPlayerReport({ id: playerKey, season, read: { data: reportSeason() } }, today);
   assert.equal(r.best.find((a) => a.matchId === "detailed").grade, 48.5);
@@ -235,6 +252,22 @@ test("a player's value curve: the clubs he joined, from his transfers or else hi
   // Neither transfers nor a club on the valuations, or no valuation at all.
   assert.deepEqual(build({ values: { data: { history: history.map(({ date, valueEur }) => ({ date, valueEur })) } }, transfers: null }).clubs, []);
   assert.deepEqual(build({ values: null, transfers }).clubs, []);
+});
+
+test("the technical club table shows the reader’s win, draw and loss codes and keeps missing results blank", async () => {
+  const matches = [[2, 1], [1, 1], [0, 1], [null, 1]].map(([goals, against], i) => ({
+    id: "m" + i, status: "finished", date: "2026-09-0" + (i + 1),
+    home: side("t1", "Home", goals), away: side("t2", "Away", against),
+  }));
+  const read = { data: { teams: [{ id: "t1", name: "Home" }], matches } };
+  const report = buildClubReport({ id: "t1", season: "2026/2027", read }, today);
+  for (const [lang, codes] of [["en", "WDL—"], ["fr", "VND—"], ["de", "SUN—"]]) {
+    const page = await reportPage(report, lang);
+    assert.match(page, /<td>2026-09-04<\/td>(?:<td>[^<]*<\/td>){2}<td>—<\/td><td>—<\/td>/);
+    for (const [i, code] of [...codes].entries()) {
+      assert.match(page, new RegExp(`<td>2026-09-0${i + 1}</td>(?:<td>[^<]*</td>){3}<td>${code}</td>`));
+    }
+  }
 });
 
 test("a club's season: record, top players, projection and coming matches", () => {
@@ -467,6 +500,26 @@ test("a fixture with no score shows its actual status in the report", async () =
       else assert.doesNotMatch(caption,/\(Paris\)/);
     }
   }
+});
+
+test("the printable report directs readers to the current guide in every language", async () => {
+  const report = buildMatchReport({ id: "m_aaaaa1", match: { data: {
+    date: "2027-03-05", home_team: { name: "North" }, away_team: { name: "South" },
+  } } }, today);
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const page = await reportPage(report, lang);
+    assert.match(page, /<p class="card-note">[^<]*\/wiki\//, lang);
+    assert.ok(page.includes(today.toLocaleDateString(lang)), lang);
+  }
+});
+
+test("the Russian technical report numbers only numeric rounds", async () => {
+  const show = (round_name) => reportPage(buildMatchReport({ id: "m_aaaaa1", match: { data: {
+    round_name, date: "2027-03-05", home_team: { name: "North" }, away_team: { name: "South" },
+  } } }, today), "ru");
+  assert.match(await show("Final"), />Final<\/td>/);
+  assert.match(await show("12"), />12-й тур<\/td>/);
+  assert.doesNotMatch(await show(null), /-й тур/);
 });
 
 test("one drawn opener has one match and one point, without placing the club by its forecast",async()=>{

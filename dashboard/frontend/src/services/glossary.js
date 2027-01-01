@@ -4,6 +4,9 @@
  * docs/calculs hold the calculations.
  */
 
+const recordedAbsences =
+  "Absences relevées sur les 12 derniers mois, y compris les suspensions et les absences de cause inconnue.";
+
 const TERMS = {
   /* ------------------------------------------------------------ general */
   matchs: "Nombre de matchs disputés.",
@@ -42,9 +45,8 @@ const TERMS = {
     "Part des minutes de son équipe qu'il a jouées sur la sélection.",
   "valeur marchande": "Prix de transfert estimé.",
   "postes occupés": "Répartition des minutes par poste cette saison.",
-  disponibilité:
-    "Ses absences pour blessure ou maladie sur les 12 derniers mois.",
-  absences: "Blessures et maladies relevées sur les 12 derniers mois.",
+  disponibilité: recordedAbsences,
+  absences: recordedAbsences,
   "d'arrêt cumulé": "Semaines d'absence additionnées sur les 12 derniers mois.",
   "matchs en club": "Matchs en club sur sa carrière connue.",
   "minutes en club": "Minutes en club sur sa carrière connue.",

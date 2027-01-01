@@ -39,7 +39,8 @@ export default {
   "signin.removeClub": "{name} verwijderen",
   "signin.followedOnCreate": "Meteen gevolgd",
   "signin.passwordLength": "{count} van 8 tekens",
-  "follow.standing": "{rank}, {points} punten",
+  "follow.standing_one": "{rank}, {points} punt",
+  "follow.standing_other": "{rank}, {points} punten",
   "follow.title": "Kampioen",
   "follow.top4": "Bij de eerste vier",
   "follow.bottom3": "Bij de laatste drie",
@@ -271,8 +272,10 @@ export default {
   "account.ai.connectAction": "Koppelen",
   "account.fantasy.syncedSummary":
     "Selectie gesynchroniseerd ({matched}/{total} spelers gekoppeld).",
-  "account.fantasy.squadSavedSummary":
-    "Selectie opgeslagen ({count} spelers toegevoegd aan je lijst).",
+  "account.fantasy.squadSavedSummary_one":
+    "Selectie opgeslagen ({count} speler).",
+  "account.fantasy.squadSavedSummary_other":
+    "Selectie opgeslagen ({count} spelers).",
   "account.fantasy.syncFailed":
     "Dit fantasy-team kan nu niet worden gesynchroniseerd.",
   "account.fantasy.teamNotFound": "Team niet gevonden of competitie is privé.",
@@ -288,7 +291,6 @@ export default {
   "account.fantasy.captainLabel": "Aanvoerder",
   "account.fantasy.benchShort": "Bank",
   "account.fantasy.showLess": "Minder tonen",
-  "account.fantasy.playersBadge": "{count} spelers",
   "account.fantasy.squadImportBadge": "Selectie importeren",
   "account.fantasy.searchLeaguesPlaceholder":
     "Land, competitie of spel (USA, Scorito, MPG…)",

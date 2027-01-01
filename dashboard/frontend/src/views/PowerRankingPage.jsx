@@ -46,6 +46,7 @@ import { Term } from "../components/Hint.jsx";
 import { defaultRankingTab, rankingTabs } from "../services/route-data.js";
 import { powerRankingTarget } from "../services/preference-effects.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 
 function roleLabelFor(id, fallback, t) {
   if (!id) return t("ranking.allPositions");
@@ -228,7 +229,10 @@ function PowerTable({ season, role, players = false, roleFilter }) {
           .join(" · ")}
       </>
     ) : (
-      [r.country, fmt(r.matches, 0) + " " + t("ranking.matches").toLowerCase()]
+      [
+        r.country,
+        t(pluralKey("common.match", r.matches), { count: fmt(r.matches, 0) }),
+      ]
         .filter(Boolean)
         .join(" · ")
     ));

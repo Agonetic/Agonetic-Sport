@@ -31,7 +31,7 @@ import PlanGate, { LockMark } from "./PlanGate.jsx";
 import PlayerPassing from "./PlayerPassing.jsx";
 import Icon from "./Icon.jsx";
 import { DistributionStrip, chartTokens } from "./PlayerScoutCharts.jsx";
-import { formatOrdinal } from "../i18n/engine.js";
+import { formatOrdinal, pluralKey } from "../i18n/engine.js";
 import {
   formatShortIsoDate,
   localizePlayerMetricShort,
@@ -1087,7 +1087,9 @@ export default function PlayerScouting({
                 </b>
               </>
             ) : (
-              w("matches", { count: measured.length })
+              t(pluralKey("common.match", measured.length), {
+                count: measured.length,
+              })
             )
           }
           className={s.stripTile}

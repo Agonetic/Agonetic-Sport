@@ -272,7 +272,7 @@ function ClubRow({ entry, href, onKnown, onDrop }) {
           <b>{clubLabel(entry.name)}</b>
           {figures?.rank != null && (
             <small>
-              {t("follow.standing", {
+              {t(pluralKey("follow.standing", figures.points), {
                 rank: formatOrdinal(figures.rank),
                 points: figures.points,
               })}

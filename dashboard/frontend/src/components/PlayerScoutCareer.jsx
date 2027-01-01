@@ -32,6 +32,7 @@ import PlayerMarketValueCard from "./PlayerMarketValueCard.jsx";
 import { PlayerInjuries, VegaIndexHistory } from "./PlayerCareerCards.jsx";
 import { matchGrade10 } from "../services/grades.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import { localizeCountry } from "../i18n/countries.js";
 import {
   formatLocalizedNumber,
@@ -394,10 +395,16 @@ export default function PlayerScoutCareer({
       "Sélection",
       td("player.bio.selection"),
       selections.length
-        ? td("player.career.selectionSummary", {
-            caps: show(selectionTotals.matches),
-            goals: show(selectionTotals.goals),
-          })
+        ? td(
+            pluralKey(
+              "player.career.selectionSummary",
+              selectionTotals.matches,
+            ),
+            {
+              caps: show(selectionTotals.matches),
+              goals: show(selectionTotals.goals),
+            },
+          )
         : "—",
     ],
   ];

@@ -130,19 +130,29 @@ function AwardCriteriaCard({ entry, criteria }) {
 }
 
 const labels = {
-  fr: ["Course", "Évolution du score", "Titulaires", "Points par critère"],
-  en: ["Race", "Score change", "Regulars", "Points by criterion"],
-  de: ["Rennen", "Punktetrend", "Stammspieler", "Punkte je Kriterium"],
-  it: ["Corsa", "Variazione del punteggio", "Titolari", "Punti per criterio"],
+  fr: ["Course", "Évolution du score", "Classés", "Points par critère"],
+  en: ["Race", "Score change", "Ranked", "Points by criterion"],
+  de: ["Rennen", "Punktetrend", "Platzierte", "Punkte je Kriterium"],
+  it: [
+    "Corsa",
+    "Variazione del punteggio",
+    "In classifica",
+    "Punti per criterio",
+  ],
   es: [
     "Carrera",
     "Evolución de la puntuación",
-    "Titulares",
+    "Clasificados",
     "Puntos por criterio",
   ],
-  nl: ["Race", "Scoreverloop", "Basisspelers", "Punten per criterium"],
-  pt: ["Corrida", "Variação da pontuação", "Titulares", "Pontos por critério"],
-  ru: ["Гонка", "Изменение баллов", "Основные игроки", "Баллы по критериям"],
+  nl: ["Race", "Scoreverloop", "Geklasseerd", "Punten per criterium"],
+  pt: [
+    "Corrida",
+    "Variação da pontuação",
+    "Classificados",
+    "Pontos por critério",
+  ],
+  ru: ["Гонка", "Изменение баллов", "В рейтинге", "Баллы по критериям"],
 };
 function useLabels() {
   const { lang } = useI18n();
@@ -1216,8 +1226,8 @@ function Breakouts({ entries }) {
 // This published top 30 was retained with the gallery on 14 Dec 2026.
 // /api/rankings/award?season=2026%2F2027&limit=30 has no historical query.
 // Compare by stable IDs only, within the same season and model version.
-// v3 made it. v3.1 only leaves the friendlies out and none of these thirty had
-// played one: the rows are the same, so the file carries v3.1.
+// The v3.1 exclusion of friendlies can change the reference population
+// even for players who did not play one. Keep the saved v3 scores as published.
 export default function PlayerRankingPage({ archive }) {
   const reference = React.useMemo(
     () => new Map(archive.rows.map((row) => [row.playerId, row])),
@@ -1247,17 +1257,19 @@ export default function PlayerRankingPage({ archive }) {
     params.get("awardDate") === archive.method.computedAt.slice(0, 10);
   const published = isPublishedAwardRanking(rows);
   const method = rows?.[0]?.awardMethod;
-  const comparable =
+  const hasArchive =
     view !== "breakouts" &&
     published &&
     !settled &&
     season === archive.season &&
-    method?.version === archive.method.version &&
+    Boolean(method?.version) &&
     Number.isFinite(Date.parse(method.computedAt)) &&
     method.computedAt?.slice(0, 10) > archive.method.computedAt.slice(0, 10);
-  const isPast = comparable && past;
+  const differentMethods =
+    hasArchive && method.version !== archive.method.version;
+  const isPast = hasArchive && past;
   const ranking = isPast ? archive.rows : rows;
-  const previous = comparable && !past ? reference : null;
+  const previous = hasArchive && !differentMethods && !past ? reference : null;
   const formatter = new Intl.DateTimeFormat(locale, {
     day: "numeric",
     month: "short",
@@ -1306,10 +1318,10 @@ export default function PlayerRankingPage({ archive }) {
               />
             </div>
           )}
-          {comparable && (
+          {hasArchive && (
             <div className="award-dates">
               <Segments
-                label={l.trend}
+                label={differentMethods ? t("report.dateCol") : l.trend}
                 value={past ? "past" : "latest"}
                 items={[
                   ["past", from],
@@ -1342,6 +1354,11 @@ export default function PlayerRankingPage({ archive }) {
             </div>
           ) : (
             <div className="rb">
+              {differentMethods && (
+                <span className="rb-sub">
+                  {t("ballonDor.differentMethods")}
+                </span>
+              )}
               {!published && (
                 <span className="rb-sub">
                   {t("ranking.playersFallbackNote")}

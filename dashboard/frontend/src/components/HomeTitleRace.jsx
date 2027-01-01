@@ -10,6 +10,7 @@ import { officialRace } from "../services/home-race.js";
 import { usePointsTaken } from "../hooks/usePointsTaken.js";
 
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import { ChartTip, clubLabel, FormDots, Kicker } from "./HomeCommon.jsx";
 import { shortCompetition } from "../services/home-insights.js";
 const RACE_SIZE = 6;
@@ -101,7 +102,7 @@ function RaceChart({ teams, played, focus, onFocus }) {
         className="home-race-chart"
         viewBox={`0 0 ${W} ${H}`}
         role="img"
-        aria-label={t("home.titleRaceAria", {
+        aria-label={t(pluralKey("home.titleRaceAria", played), {
           count: teams.length,
           played,
         })}

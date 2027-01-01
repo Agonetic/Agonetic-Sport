@@ -39,7 +39,8 @@ export default {
   "signin.removeClub": "{name} entfernen",
   "signin.followedOnCreate": "Von Anfang an gefolgt",
   "signin.passwordLength": "{count} von 8 Zeichen",
-  "follow.standing": "{rank}, {points} Punkte",
+  "follow.standing_one": "{rank}, {points} Punkt",
+  "follow.standing_other": "{rank}, {points} Punkte",
   "follow.title": "Meister",
   "follow.top4": "Unter den ersten vier",
   "follow.bottom3": "Unter den letzten drei",
@@ -273,8 +274,10 @@ export default {
   "account.ai.connectAction": "Verbinden",
   "account.fantasy.syncedSummary":
     "Kader synchronisiert ({matched}/{total} Spieler zugeordnet).",
-  "account.fantasy.squadSavedSummary":
-    "Kader gespeichert ({count} Spieler in deiner Beobachtungsliste).",
+  "account.fantasy.squadSavedSummary_one":
+    "Kader gespeichert ({count} Spieler).",
+  "account.fantasy.squadSavedSummary_other":
+    "Kader gespeichert ({count} Spieler).",
   "account.fantasy.syncFailed":
     "Dieses Fantasy-Team konnte gerade nicht synchronisiert werden.",
   "account.fantasy.teamNotFound": "Team nicht gefunden oder Liga ist privat.",
@@ -290,7 +293,6 @@ export default {
   "account.fantasy.captainLabel": "Kapitän",
   "account.fantasy.benchShort": "Bank",
   "account.fantasy.showLess": "Weniger",
-  "account.fantasy.playersBadge": "{count} Spieler",
   "account.fantasy.squadImportBadge": "Kader-Import",
   "account.fantasy.searchLeaguesPlaceholder":
     "Land, Liga oder Spiel (USA, Kickbase, MPG…)",

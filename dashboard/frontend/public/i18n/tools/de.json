@@ -5,7 +5,6 @@
   "truth.likely": "Wahrscheinlich",
   "truth.average": "Schnitt der Position",
   "truth.firstMatch": "Erstes Spiel",
-  "truth.matches": "{count} Spiele",
   "truth.road": "Was man glauben durfte, Spiel für Spiel",
   "truth.roadOf": "{stat}: was man glauben durfte, Spiel für Spiel",
   "truth.legendShown": "{stat}, gezeigter Schnitt",
@@ -35,9 +34,8 @@
   "duel.row": "{stat}: {player} vorn mit {chance}",
   "duel.chance": "Chance, dass {player} wirklich vorn liegt: {stat}",
   "duel.settled": "Der Abstand reicht für ein Urteil.",
-  "duel.wait": "Für ein Urteil müsste jeder noch {count} volle Spiele machen.",
   "duel.never": "Selbst eine weitere ganze Saison würde nicht reichen.",
-  "duel.note": "Pro 90 Minuten, ohne den Zufall. Ein Wert gilt ab 90 % als entschieden.",
+  "duel.note": "Passquote und Zweikampfquote in Prozent, alle anderen Werte pro 90 Minuten. Ab 90 % Wahrscheinlichkeit gilt der Vergleich als entschieden.",
   "truth.withLast": "Die letzte Saison zählt mit, zu 60 % ihrer Minuten.",
   "truth.noLast": "Nur aus dieser Saison berechnet.",
   "finds.role.O": "Angreifer",
@@ -311,7 +309,6 @@
   "scout.part.passing": "Passspiel",
   "scout.part.ball": "Ohne Ball",
   "scout.none": "Kein Schuss in dieser Saison erfasst.",
-  "scout.matches": "{count} Spiele",
   "scout.keepMatch": "Dieses Spiel zeigen",
   "scout.stripFinishing": "xG und Tore, Spiel für Spiel",
   "scout.stripSupply": "Sein Anteil am xG des Teams, Spiel für Spiel",
@@ -506,5 +503,7 @@
   "lock.free": "{count} Tabs kostenlos",
   "lock.preStyle": "Vor dem Spiel: wo jedes Team angreift, und was das andere zulässt",
   "scout.passesUnknown": "Passkarten erfordern Pro. Es ist unklar, ob für diesen Spieler Pässe erfasst wurden.",
-  "record.intervals": "Orange markiert Bereiche, in denen die Prognose außerhalb des beobachteten 95-%-Konfidenzintervalls liegt."
+  "record.intervals": "Orange markiert Bereiche, in denen die Prognose außerhalb des beobachteten 95-%-Konfidenzintervalls liegt.",
+  "duel.wait_one": "Für ein Urteil müsste jeder noch {count} volles Spiel machen.",
+  "duel.wait_other": "Für ein Urteil müsste jeder noch {count} volle Spiele machen."
 }

@@ -851,9 +851,16 @@ class ReepBridgeE2ETest(unittest.TestCase):
                 self.assertEqual(self.db.execute("SELECT name FROM core.teams WHERE id=%s", (t_wol,)).fetchone()[0],
                                  "Wolves U19" if change == "renamed" else "Wolves")
         with self.db.transaction():
+            self.db.execute("SET TRANSACTION READ ONLY")
+            preview, counts = reconcile_teams(self.db, fixtures, country_cache, dry_run=True, reep_index=idx)
+        with self.db.transaction():
             linked, stats = reconcile_teams(self.db, fixtures, country_cache, reep_index=idx)
 
         # 1) Wolves linked via Stage 0 WITHOUT renaming core.teams.name!
+        self.assertEqual(preview[key], t_wol)
+        self.assertGreater(counts["reep_stage0"], 0)
+        self.assertEqual(counts["reep_stage0"], stats["reep_stage0"])
+        self.assertEqual(counts["newly_linked"], stats["newly_linked"])
         self.assertEqual(linked["optatwol0000000000000001"], t_wol)
         self.assertEqual(self.db.execute("SELECT name FROM core.teams WHERE id = %s", (t_wol,)).fetchone()[0], "Wolves")
         self.assertEqual(

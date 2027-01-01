@@ -478,6 +478,21 @@ def _claim_provider_key(conn, entity_type, provider, key, target, *, current=Tru
         raise psycopg.Rollback()
 
 
+_TIER3_COMPETITIONS = """
+    JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
+    JOIN core.competitions c ON c.id = cs.competition_id
+    WHERE m.season_id >= 2021 AND (
+        (coalesce(c.kind::text, 'league') <> 'cup' AND coalesce(c.tier, 99) <= 3)
+        OR c.country_code IS NULL
+        OR EXISTS (
+            SELECT 1 FROM core.provider_ids pc
+            WHERE pc.entity_type = 'competition' AND pc.provider = 'pitchapi'
+              AND pc.entity_id = c.id AND pc.is_current
+        )
+    )
+"""
+
+
 @guarded_repair
 def resolve_pending_team_reviews(conn, *, provider: str = "opta", resolved_by: str = "hugo-rule-20261129") -> dict:
     """Apply deterministic arbitration rules (PN-34) to pending team reviews and materialize linked/created rows."""
@@ -528,35 +543,11 @@ def resolve_pending_team_reviews(conn, *, provider: str = "opta", resolved_by: s
         tier3_cand_ids = {
             r[0]
             for r in conn.execute(
-                """SELECT DISTINCT tid FROM (
-                     SELECT m.home_team_id AS tid FROM core.matches m
-                     JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-                     JOIN core.competitions c ON c.id = cs.competition_id
-                     WHERE m.season_id >= 2021 AND m.home_team_id = ANY(%s)
-                       AND (
-                         (coalesce(c.kind::text, 'league') <> 'cup' AND coalesce(c.tier, 99) <= 3)
-                         OR c.country_code IS NULL
-                         OR EXISTS (
-                           SELECT 1 FROM core.provider_ids pc
-                           WHERE pc.entity_type = 'competition' AND pc.provider = 'pitchapi'
-                             AND pc.entity_id = c.id AND pc.is_current
-                         )
-                       )
-                     UNION
-                     SELECT m.away_team_id AS tid FROM core.matches m
-                     JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-                     JOIN core.competitions c ON c.id = cs.competition_id
-                     WHERE m.season_id >= 2021 AND m.away_team_id = ANY(%s)
-                       AND (
-                         (coalesce(c.kind::text, 'league') <> 'cup' AND coalesce(c.tier, 99) <= 3)
-                         OR c.country_code IS NULL
-                         OR EXISTS (
-                           SELECT 1 FROM core.provider_ids pc
-                           WHERE pc.entity_type = 'competition' AND pc.provider = 'pitchapi'
-                             AND pc.entity_id = c.id AND pc.is_current
-                         )
-                       )
-                   ) t""",
+                f"""SELECT m.home_team_id FROM core.matches m
+                    {_TIER3_COMPETITIONS} AND m.home_team_id = ANY(%s)
+                    UNION
+                    SELECT m.away_team_id FROM core.matches m
+                    {_TIER3_COMPETITIONS} AND m.away_team_id = ANY(%s)""",
                 (all_cand_ids, all_cand_ids),
             )
         }
@@ -1143,35 +1134,13 @@ def reconcile_teams(
         tier3_team_ids = {
             r[0]
             for r in conn.execute(
-                """SELECT DISTINCT tid FROM (
-                     SELECT coalesce(th.merged_into, m.home_team_id) AS tid FROM core.matches m
-                     LEFT JOIN core.teams th ON th.id = m.home_team_id
-                     JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-                     JOIN core.competitions c ON c.id = cs.competition_id
-                     WHERE m.season_id >= 2021 AND m.home_team_id IS NOT NULL
-                       AND (
-                         (coalesce(c.kind::text, 'league') <> 'cup' AND coalesce(c.tier, 99) <= 3)
-                         OR c.country_code IS NULL
-                         OR EXISTS (
-                           SELECT 1 FROM core.provider_ids pc
-                           WHERE pc.entity_type = 'competition' AND pc.provider = 'pitchapi' AND pc.entity_id = c.id AND pc.is_current
-                         )
-                       )
-                     UNION
-                     SELECT coalesce(ta.merged_into, m.away_team_id) AS tid FROM core.matches m
-                     LEFT JOIN core.teams ta ON ta.id = m.away_team_id
-                     JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-                     JOIN core.competitions c ON c.id = cs.competition_id
-                     WHERE m.season_id >= 2021 AND m.away_team_id IS NOT NULL
-                       AND (
-                         (coalesce(c.kind::text, 'league') <> 'cup' AND coalesce(c.tier, 99) <= 3)
-                         OR c.country_code IS NULL
-                         OR EXISTS (
-                           SELECT 1 FROM core.provider_ids pc
-                           WHERE pc.entity_type = 'competition' AND pc.provider = 'pitchapi' AND pc.entity_id = c.id AND pc.is_current
-                         )
-                       )
-                   ) t"""
+                f"""SELECT coalesce(th.merged_into, m.home_team_id) FROM core.matches m
+                    LEFT JOIN core.teams th ON th.id = m.home_team_id
+                    {_TIER3_COMPETITIONS} AND m.home_team_id IS NOT NULL
+                    UNION
+                    SELECT coalesce(ta.merged_into, m.away_team_id) FROM core.matches m
+                    LEFT JOIN core.teams ta ON ta.id = m.away_team_id
+                    {_TIER3_COMPETITIONS} AND m.away_team_id IS NOT NULL"""
             )
         }
         for opta_tid, vega_tid in linked.items():
@@ -1488,55 +1457,46 @@ def reconcile_teams(
         selected_props.sort(key=lambda p: (int(p.vega_tid), p.opta_tid))
         for prop in selected_props:
             opta_tid = prop.opta_tid
-            if opta_tid in stage0_done or prop.vega_tid in used_vega_ids:
-                continue
-            cname = traits[opta_tid]["name"]
-            if dry_run:
-                stats["newly_linked"] += 1
-                stats["reep_stage0"] = stats.get("reep_stage0", 0) + 1
-                linked[opta_tid] = prop.vega_tid
-                used_vega_ids.add(prop.vega_tid)
-                stage0_done.add(opta_tid)
-                continue
-            profile = vega_teams[prop.vega_tid]
-            claim = claim_reep_link(
-                conn,
-                entity_type="team",
-                target_provider="opta",
-                target_key=opta_tid,
-                entity_id=prop.vega_tid,
-                reep_id=prop.reep_id,
-                release_stamp=reep_index.stamp,
-                release_sha256=reep_index.release_sha256,
-                direction="forward",
-                anchor_tier=prop.anchor_tier,
-                anchor_provider=prop.anchor_provider,
-                anchor_key=prop.anchor_key,
-                evidence=max(1, prop.schedule_votes),
-                entity_name=cname,
-                check_pn55_team=True,
-                expected_team=(profile["name"], profile["country"], profile["is_national"]),
-            )
-            # A refusal under lock can invalidate the cached team for other keys too.
-            # Leave both sides out of ordinary matching until the next fresh read.
+            # Even a refusal under lock can invalidate both sides for later matching.
             stage0_done.add(opta_tid)
             used_vega_ids.add(prop.vega_tid)
-            if claim.claimed:
-                stats["newly_linked"] += 1
-                stats["reep_stage0"] = stats.get("reep_stage0", 0) + 1
-                linked[opta_tid] = prop.vega_tid
+            if not dry_run:
+                cname = traits[opta_tid]["name"]
+                profile = vega_teams[prop.vega_tid]
+                claim = claim_reep_link(
+                    conn,
+                    entity_type="team",
+                    target_provider="opta",
+                    target_key=opta_tid,
+                    entity_id=prop.vega_tid,
+                    reep_id=prop.reep_id,
+                    release_stamp=reep_index.stamp,
+                    release_sha256=reep_index.release_sha256,
+                    direction="forward",
+                    anchor_tier=prop.anchor_tier,
+                    anchor_provider=prop.anchor_provider,
+                    anchor_key=prop.anchor_key,
+                    evidence=max(1, prop.schedule_votes),
+                    entity_name=cname,
+                    check_pn55_team=True,
+                    expected_team=(profile["name"], profile["country"], profile["is_national"]),
+                )
+                if not claim.claimed:
+                    if claim.reason == "already_claimed_same_entity" and claim.entity_id == prop.vega_tid:
+                        linked[opta_tid] = prop.vega_tid
+                        stats["already_linked"] += 1
+                    else:
+                        stats["ambiguous"] += 1
+                    continue
                 # Zero Stage 0 renames: preserve core.teams.name; record Opta spelling in entity_names only on confirmed claim!
                 conn.execute(
                     """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
                        VALUES ('team', %s, %s, %s, 'official', 'opta') ON CONFLICT DO NOTHING""",
                     (prop.vega_tid, cname, team_name_key(cname)),
                 )
-            else:
-                if claim.reason == "already_claimed_same_entity" and claim.entity_id == prop.vega_tid:
-                    linked[opta_tid] = prop.vega_tid
-                    stats["already_linked"] += 1
-                else:
-                    stats["ambiguous"] += 1
+            stats["newly_linked"] += 1
+            stats["reep_stage0"] = stats.get("reep_stage0", 0) + 1
+            linked[opta_tid] = prop.vega_tid
         if stage0_done:
             remaining = [t for t in remaining if t not in stage0_done]
 

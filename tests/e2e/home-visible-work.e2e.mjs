@@ -242,7 +242,8 @@ test("the first cards keep their place when the weekly strip arrives later", asy
   const cards = html.indexOf('class="home-bento"');
   assert.ok(cards > 0 && strip > 0);
   const cut = html.lastIndexOf("<div hidden id=", strip);
-  const slow = cut > cards ? html.slice(0, cut) + "</body></html>" : html;
+  assert.ok(cut > cards, "use a long week with a separate streamed strip");
+  const slow = html.slice(0, cut) + "</body></html>";
   const positions = [];
   for (const body of [slow, html]) {
     await page.route("**/*", (route) => {
@@ -255,6 +256,8 @@ test("the first cards keep their place when the weekly strip arrives later", asy
     });
     await page.goto(home);
     await page.locator(".home-bento").waitFor();
+    if (body === slow)
+      assert.equal(await page.locator(".home-ticker").count(), 0);
     await page.evaluate(() => document.fonts.ready);
     const tops = [];
     for (const width of [320, 412, 768, 1350]) {
@@ -350,53 +353,55 @@ test("the title race stays available to navigation on a short phone", async (t) 
   await race.locator(`[data-league="${league}"][aria-pressed=true]`).waitFor();
 });
 
-test("a missing photo copy falls back once without taking priority on a phone", async (t) => {
-  const page = await browser.newPage({
-    viewport: { width: 412, height: 823 },
-    isMobile: true,
-    hasTouch: true,
-  });
-  t.after(() => page.close());
-  const picture = page.locator(".home-potw-id .home-avatar-xl img");
-  await page.goto(home, { waitUntil: "networkidle" });
-  const source = await picture.evaluate((img) => img.src);
-  const id = new URL(source).pathname.split("/").pop().split(".")[0];
-  let attempts = 0;
-  let release;
-  const delayed = new Promise((resolve) => {
-    release = resolve;
-  });
-  await page.route(source, (route) => route.abort());
-  await page.route("**/api/assets?*", async (route) => {
-    if (!decodeURIComponent(route.request().url()).includes(id))
-      return route.continue();
-    attempts++;
-    await delayed;
-    await route.fulfill({
-      contentType: "image/svg+xml",
-      body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15"/></svg>',
+for (const [label, selector, expected] of [
+  ["photo", ".home-potw-id .home-avatar-xl", "auto"],
+  ["badge", ".home-motw .home-meta .home-crest-xs", "low"],
+])
+  test(`a missing ${label} copy falls back once without taking priority on a phone`, async (t) => {
+    const page = await browser.newPage({
+      viewport: { width: 412, height: 823 },
+      isMobile: true,
+      hasTouch: true,
     });
+    t.after(() => page.close());
+    const picture = page.locator(`${selector} img`);
+    await page.goto(home, { waitUntil: "networkidle" });
+    const source = await picture.evaluate((img) => img.src);
+    const id = new URL(source).pathname.split("/").pop().split(".")[0];
+    let attempts = 0;
+    let release;
+    const delayed = new Promise((resolve) => {
+      release = resolve;
+    });
+    await page.route(source, (route) => route.abort());
+    await page.route("**/api/assets?*", async (route) => {
+      if (!decodeURIComponent(route.request().url()).includes(id))
+        return route.continue();
+      attempts++;
+      await delayed;
+      await route.fulfill({
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15"/></svg>',
+      });
+    });
+    const fallback = page.waitForRequest(
+      (r) =>
+        r.url().includes("/api/assets?") &&
+        decodeURIComponent(r.url()).includes(id),
+    );
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator(selector).scrollIntoViewIfNeeded();
+    await fallback;
+    await page.setViewportSize({ width: 390, height: 823 });
+    release();
+    await page.locator(`${selector}[data-media-state=ready] img`).waitFor();
+    const result = await picture.evaluate((img) => [
+      img.naturalWidth,
+      img.fetchPriority,
+    ]);
+    assert.deepEqual(result, [32, expected]);
+    assert.equal(attempts, 1);
   });
-  const fallback = page.waitForRequest(
-    (r) =>
-      r.url().includes("/api/assets?") &&
-      decodeURIComponent(r.url()).includes(id),
-  );
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await page.locator(".home-potw-id .home-avatar-xl").scrollIntoViewIfNeeded();
-  await fallback;
-  await page.setViewportSize({ width: 390, height: 823 });
-  release();
-  await page
-    .locator(".home-potw-id .home-avatar-xl[data-media-state=ready] img")
-    .waitFor();
-  const result = await picture.evaluate((img) => [
-    img.naturalWidth,
-    img.fetchPriority,
-  ]);
-  assert.deepEqual(result, [32, "auto"]);
-  assert.equal(attempts, 1);
-});
 
 test("the visible second row joins the first desktop layout", async (t) => {
   const p = await browser.newPage({ viewport: { width: 1350, height: 940 } });

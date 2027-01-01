@@ -233,6 +233,21 @@ class MatchReportsTest(OptaFilesCase):
         mr.settle_match_reports(self.db)
         self.assertEqual(x("SELECT match_id FROM ops.match_reports WHERE applied_at IS NOT NULL").fetchall(), [(mids[0],)])
 
+    def test_a_relisted_game_cannot_pair_a_stored_disputed_club(self):
+        x = self.db.execute
+        self.match("om", score=(1, 0))
+        self.sync(events=self.EVENTS)
+        former = x("INSERT INTO core.teams(name) VALUES ('Former club') RETURNING id").fetchone()[0]
+        self._dispute("reep", former, "99999")
+        # A new list refreshed the score but changed the clubs. The report
+        # will still be checked against the original clubs of this game.
+        x("""INSERT INTO ops.provider_games(game_key,competition_code,season_year,played_on,home_club,
+             away_club,home_score,away_score,minutes,shoot_out)
+             VALUES ('4646290','FR1',2026,%s,'99999',%s,0,0,90,false)""", (self.DAY, AWAY))
+        self.read(self.provider())
+        self.assertEqual(x("SELECT home_club,home_score,match_id FROM ops.provider_games").fetchall(),
+                         [("99999", 1, None)])
+
     def test_a_past_pair_cannot_restore_a_disputed_key_to_the_club_fixture_queue(self):
         x = self.db.execute
         old = self.match("older", score=(1, 0), days=35)

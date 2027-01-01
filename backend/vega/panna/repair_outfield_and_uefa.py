@@ -18,10 +18,17 @@ import sys
 import psycopg
 
 from .. import calculator, forecast, models
-from .reconcile import _in_transaction, _queue_repair_editions, _run_tx_with_retry, filter_safe_rebuild_editions
+from .reconcile import (
+    UEFA_OPTA_KEYS,
+    UEFA_PITCHAPI_KEYS,
+    _UEFA_COMPETITIONS,
+    _in_transaction,
+    _qualifying_round_id,
+    _queue_repair_editions,
+    _run_tx_with_retry,
+    filter_safe_rebuild_editions,
+)
 
-
-UEFA_PITCHAPI_KEYS = ("l_0bfbkO", "l_38d9HA", "l_2WZ2tt")
 DAILY_LOCK_NAME = "vega_v2_daily_pass"
 
 _OUTFIELD_POLLUTED_PREDICATE = """
@@ -338,23 +345,18 @@ def repair_uefa_qualifying_rounds(
     transactions to preserve 017_roles.sql privilege isolation and prevent AB/BA deadlocks vs store.save_matches.
     """
     season_filter = ""
-    params: list = [list(UEFA_PITCHAPI_KEYS)]
+    params: list = [list(UEFA_PITCHAPI_KEYS), list(UEFA_OPTA_KEYS)]
     if seasons is not None:
         season_filter = " AND cs.season_id = ANY(%s)"
         params.append(sorted({int(s) for s in seasons}))
 
     with conn.transaction():
         editions = conn.execute(
-            f"""SELECT cs.id, cs.season_id, p.provider_key, c.name
+            f"""SELECT cs.id, cs.season_id, p.provider, p.provider_key, c.name
                 FROM core.competition_seasons cs
                 JOIN core.competitions c ON c.id = cs.competition_id
-                JOIN core.provider_ids p
-                  ON p.entity_type = 'competition'
-                 AND p.entity_id = cs.competition_id
-                 AND p.provider = 'pitchapi'
-                 AND p.is_current
-                WHERE p.provider_key = ANY(%s)
-                  AND cs.season_id >= 2021
+                JOIN ({_UEFA_COMPETITIONS}) p ON p.entity_id = cs.competition_id
+                WHERE cs.season_id >= 2021
                   AND cs.cup_key IS NULL
                   AND cs.archive_key IS NULL
                   {season_filter}
@@ -368,7 +370,7 @@ def repair_uefa_qualifying_rounds(
     touched_seasons: set[int] = set()
     details: list[dict] = []
 
-    for cs_id, sid, pkey, cname in editions:
+    for cs_id, sid, provider, pkey, cname in editions:
         cs_i, sid_i = int(cs_id), int(sid)
         with conn.transaction():
             targets = conn.execute(
@@ -392,28 +394,17 @@ def repair_uefa_qualifying_rounds(
                 ]
                 if not locked_mids:
                     return 0
-                existing_r = conn.execute(
-                    "SELECT id FROM core.rounds WHERE competition_season_id = %s AND name = 'Qualifying' AND stage = 'qualifying'",
-                    (cs_,),
-                ).fetchone()
-                if existing_r:
-                    qual_rid = int(existing_r[0])
-                else:
-                    upserted_r = conn.execute(
-                        """INSERT INTO core.rounds(competition_season_id, name, seq, stage)
-                           VALUES (%s, 'Qualifying', 0, 'qualifying')
-                           ON CONFLICT (competition_season_id, name) DO UPDATE
-                           SET stage = 'qualifying', updated_at = now()
-                           WHERE core.rounds.stage IS DISTINCT FROM 'qualifying'
-                           RETURNING id""",
-                        (cs_,),
-                    ).fetchone()
-                    if upserted_r is None:
-                        upserted_r = conn.execute(
-                            "SELECT id FROM core.rounds WHERE competition_season_id = %s AND name = 'Qualifying'",
-                            (cs_,),
-                        ).fetchone()
-                    qual_rid = int(upserted_r[0])
+                # The selected competition key can retire between preview and the edition lock.
+                if not conn.execute(
+                    """SELECT 1 FROM core.competition_seasons cs
+                       JOIN core.provider_ids p ON p.entity_type='competition' AND p.entity_id=cs.competition_id
+                       WHERE cs.id=%s AND cs.season_id=%s AND cs.cup_key IS NULL AND cs.archive_key IS NULL
+                         AND p.provider=%s AND p.provider_key=%s AND p.is_current
+                       FOR SHARE OF cs, p""",
+                    (cs_, sid_, provider, pkey),
+                ).fetchone():
+                    return 0
+                qual_rid = _qualifying_round_id(conn, cs_)
                 n_upd = conn.execute(
                     """UPDATE core.matches
                        SET round_id = %s, revision = revision + 1, updated_at = now()

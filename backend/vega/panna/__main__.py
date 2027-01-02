@@ -273,6 +273,12 @@ def _can_settle_fixtures(result, *, native, reep):
     return result.get("identity_source") == "disabled" and result.get("identity_status", "disabled") == "disabled"
 
 
+def _report_error(exc: Exception) -> int:
+    print(str(exc), file=sys.stderr, flush=True)
+    print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
+    return 1
+
+
 def _report_repair(summary: dict) -> int:
     print(json.dumps(summary, indent=2, default=str))
     return 0 if summary.get("status", "ok") == "ok" else 1
@@ -722,9 +728,7 @@ def main(argv=None) -> int:
                     limit=args.limit,
                 )
             except (ValueError, psycopg.Error) as exc:
-                print(str(exc), file=sys.stderr, flush=True)
-                print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
-                return 1
+                return _report_error(exc)
             print(json.dumps(summary, indent=2, default=str))
             return 0
 
@@ -749,9 +753,7 @@ def main(argv=None) -> int:
                     dry_run=args.dry_run,
                 )
             except (ValueError, psycopg.Error) as exc:
-                print(str(exc), file=sys.stderr, flush=True)
-                print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
-                return 1
+                return _report_error(exc)
             print(json.dumps(summary, indent=2, default=str))
             return 0
 
@@ -777,9 +779,7 @@ def main(argv=None) -> int:
                     dry_run=args.dry_run,
                 )
             except (ValueError, psycopg.Error) as exc:
-                print(str(exc), file=sys.stderr, flush=True)
-                print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
-                return 1
+                return _report_error(exc)
             print(json.dumps(summary, indent=2, default=str))
             return 0
 
@@ -812,9 +812,7 @@ def main(argv=None) -> int:
                         dry_run=args.dry_run,
                     )
             except (ValueError, psycopg.Error) as exc:
-                print(str(exc), file=sys.stderr, flush=True)
-                print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
-                return 1
+                return _report_error(exc)
             return _report_repair(summary)
 
         if args.mode == "repair-match-pairs":
@@ -844,9 +842,7 @@ def main(argv=None) -> int:
                         dry_run=args.dry_run,
                     )
             except (ValueError, RuntimeError, psycopg.Error) as exc:
-                print(str(exc), file=sys.stderr, flush=True)
-                print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
-                return 1
+                return _report_error(exc)
             return _report_repair(summary)
 
         if args.mode in ("repair-fixture-doubles", "repair-club-doubles", "repair-player-doubles"):
@@ -892,9 +888,7 @@ def main(argv=None) -> int:
                         dry_run=args.dry_run,
                     )
             except (ValueError, RuntimeError, psycopg.Error) as exc:
-                print(str(exc), file=sys.stderr, flush=True)
-                print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
-                return 1
+                return _report_error(exc)
             return _report_repair(summary)
 
         if args.mode == "resolve-reviews":

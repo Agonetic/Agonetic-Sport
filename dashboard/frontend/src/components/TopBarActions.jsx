@@ -8,15 +8,13 @@
  * The top bar renders <TopBarSlot />; a page renders <TopBarActions>…</TopBarActions> anywhere in its tree, and
  * its children are drawn in the slot through a portal. The slot is kept in a tiny store, so a page mounted
  * before or after the bar finds it either way. */
+import { subscribeTo } from "../services/browser-state.js";
 import { createPortal } from "react-dom";
 import { useCallback, useSyncExternalStore } from "react";
 
 let slot = null;
 const listeners = new Set();
-const subscribe = (listener) => {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-};
+const subscribe = subscribeTo(listeners);
 const read = () => slot;
 const readOnServer = () => null;
 const setSlot = (node) => {

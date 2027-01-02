@@ -12,15 +12,14 @@
  *
  * Kept for the browser tab's session (sessionStorage), per language.
  */
+import { subscribeTo } from "./browser-state.js";
+
 const STORE = "vega:tabs";
 const OWNERS_KEPT = 60;
 const tabListeners = new Set();
 
 /** Subscribes to explicit tab selections (including same-URL tab switches where no navigation occurs). */
-export function subscribeTab(listener) {
-  tabListeners.add(listener);
-  return () => tabListeners.delete(listener);
-}
+export const subscribeTab = subscribeTo(tabListeners);
 
 /** Each tab's root, by section key (navigation.js). */
 export const TAB_ROOTS = {

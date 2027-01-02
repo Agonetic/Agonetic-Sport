@@ -10,8 +10,9 @@ import { resolveI18nStub, resolvePlanStub } from "./support/render-component.mjs
 process.env.NODE_ENV = "development";
 const React = local("react");
 const { renderToStaticMarkup } = local("react-dom/server");
-const { createBrowserStateStore, useBrowserState } =
+const { createBrowserStateStore } =
   await import("../dashboard/frontend/src/services/browser-state.js");
+const { useBrowserState } = await import("../dashboard/frontend/src/hooks/useStaticRender.js");
 const h = React.createElement;
 const season = "2026/2027";
 const preferenceKey = "orion.preferences.v1";

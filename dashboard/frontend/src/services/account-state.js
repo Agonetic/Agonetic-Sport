@@ -12,6 +12,11 @@
  * The preferences adapter (account-sync.js) is set once the person is signed in, sync is on and AccountSync.jsx
  * gives the browser's contract (both stores loaded); it is removed when the session ends.
  */
+import {
+  browserStorage as storage,
+  notifyListeners,
+  subscribeTo,
+} from "./browser-state.js";
 import { accountsOn, accountSyncOn } from "./account-switch.js";
 import { LEVELS } from "../../../shared/plan-access.js";
 import { signInHref } from "./account-links.js";
@@ -62,27 +67,12 @@ let leaving = false;
 
 function set(patch) {
   state = { ...state, ...patch };
-  for (const listener of listeners) {
-    try {
-      listener();
-    } catch {}
-  }
+  notifyListeners(listeners);
   attach();
 }
 export const getAccountState = () => state;
 export const getServerAccountState = () => SERVER_STATE;
-export function subscribeAccount(listener) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
-const storage = () => {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
-};
+export const subscribeAccount = subscribeTo(listeners);
 
 function detach() {
   if (!current) return;

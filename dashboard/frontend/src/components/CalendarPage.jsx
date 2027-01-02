@@ -37,6 +37,7 @@ import {
   fixtureCompetition,
 } from "../services/competition-identity.js";
 import { orderedCompetitions } from "../services/competition-selector.js";
+import { subscribeTo } from "../services/browser-state.js";
 import { involvesFavourite } from "../services/preference-effects.js";
 import { nextParisMidnightMs } from "../hooks/useParisDay.js";
 import { parisDay, shiftDay } from "../services/fixtures.js";
@@ -122,10 +123,7 @@ function useClock(active, wakeAt, entries) {
     return {
       sample: null,
       boundary: null,
-      subscribe(listener) {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
+      subscribe: subscribeTo(listeners),
       tick() {
         listeners.forEach((listener) => listener());
       },
@@ -697,10 +695,7 @@ function readFolded() {
   );
   return folded;
 }
-function subscribeFolded(listener) {
-  foldListeners.add(listener);
-  return () => foldListeners.delete(listener);
-}
+const subscribeFolded = subscribeTo(foldListeners);
 function toggleFolded(id) {
   const next = new Set(readFolded());
   if (next.has(id)) next.delete(id);

@@ -1,5 +1,27 @@
-"use client";
-import { useMemo, useSyncExternalStore } from "react";
+/** The available store can change between visits or be denied by the browser. */
+export function browserStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeTo(listeners) {
+  return (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+}
+
+/** A failing listener must not prevent the others from hearing about the change. */
+export function notifyListeners(listeners) {
+  for (const listener of listeners) {
+    try {
+      listener();
+    } catch {}
+  }
+}
 
 /** SSR never populates the document store; client fallbacks commit explicitly. */
 export function createBrowserStateStore({
@@ -165,26 +187,4 @@ export function createBrowserStateStore({
       return persisted;
     },
   };
-}
-
-/** Hydration sees exactly its server request; client navigation reads storage. */
-export function useBrowserState(store, serverValue) {
-  const serverSnapshot = useMemo(
-    () => ({ value: serverValue, ready: false }),
-    [serverValue],
-  );
-  const client = useMemo(() => {
-    const requestFallback = { value: serverValue, ready: true };
-    return {
-      getSnapshot: () => store.getSnapshot(requestFallback),
-      subscribe: (listener) => store.subscribe(listener, requestFallback),
-      set: (action) => store.set(action, requestFallback),
-    };
-  }, [store, serverValue]);
-  const snapshot = useSyncExternalStore(
-    client.subscribe,
-    client.getSnapshot,
-    () => serverSnapshot,
-  );
-  return [snapshot.value, client.set, snapshot.ready];
 }

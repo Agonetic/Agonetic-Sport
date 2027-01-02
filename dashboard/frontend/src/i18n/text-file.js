@@ -1,4 +1,5 @@
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "./config.js";
+import { notifyListeners, subscribeTo } from "../services/browser-state.js";
 
 /**
  * The address of a language's text file (public/i18n), with the version of the texts (next.config.mjs). Without it a
@@ -20,18 +21,11 @@ export function packRegistry(request, canRead) {
   const untold = new Set();
   let active = false;
 
-  function subscribe(listener) {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  }
+  const subscribe = subscribeTo(listeners);
 
   function notify() {
     untold.clear();
-    for (const listener of listeners) {
-      try {
-        listener();
-      } catch {}
-    }
+    notifyListeners(listeners);
   }
 
   function mark() {

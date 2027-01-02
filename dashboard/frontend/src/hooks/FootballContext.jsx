@@ -1,6 +1,6 @@
 "use client";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useStaticQuery } from "./useStaticRender.js";
+import { useBrowserState, useStaticQuery } from "./useStaticRender.js";
 import { keptState } from "./useEntryState.js";
 import React, {
   createContext,
@@ -64,10 +64,7 @@ import {
   slimManifestLacks,
 } from "../services/bootstrap-manifest.js";
 import usePublishedDataRefresh from "./usePublishedDataRefresh.js";
-import {
-  createBrowserStateStore,
-  useBrowserState,
-} from "../services/browser-state.js";
+import { createBrowserStateStore } from "../services/browser-state.js";
 import {
   compactGeneration,
   compactCatalogue,

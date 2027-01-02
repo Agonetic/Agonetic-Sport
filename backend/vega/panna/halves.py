@@ -12,6 +12,7 @@ from typing import NamedTuple
 from .. import match_reports
 from . import reviewed_own_goals, shot_boundaries
 from . import shot_clock_proof as clocks
+from ._repair_lock import repair_lock
 from .catalog import normalize_opta_shot_coords, safe_bigint, safe_real, safe_smallint, safe_str
 from .own_goals import Evidence, other_side, own_goals
 from .shot_evidence import (PERIODS, has_review, recheck_taker, reviewed_fixtures, reviewed_goal_keys,
@@ -1616,10 +1617,9 @@ def repair_opta_halves(conn, paths: list[Path] | None = None, *, events_path: Pa
 
     if scratch_dir is not None:
         Path(scratch_dir).mkdir(parents=True, exist_ok=True)
-    lock = "hashtextextended('vega_v2_panna_sync', 0)"
-    if not conn.execute(f"SELECT pg_try_advisory_lock({lock})").fetchone()[0]:
-        return {"status": "skipped_locked", "dry_run": dry_run}
-    try:
+    with repair_lock(conn) as acquired:
+        if not acquired:
+            return {"status": "skipped_locked", "dry_run": dry_run}
         if _pending(conn, periods_only=True):
             return {"status": "pending_calculations", "dry_run": dry_run}
         match_map = _opta_effective_match_map(conn)
@@ -1664,6 +1664,3 @@ def repair_opta_halves(conn, paths: list[Path] | None = None, *, events_path: Pa
         status = "incomplete" if not dry_run and _pending(conn, periods_only=True) else "ok"
         return {"status": status, "dry_run": dry_run, "matches_read": len(read) + len(rest),
                 "from_stored_actions": sum(map(len, lost.values())), **total}
-    finally:
-        if not conn.closed:
-            conn.execute(f"SELECT pg_advisory_unlock({lock})")

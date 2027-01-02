@@ -7,6 +7,7 @@ score, the others come after it. A match they do not prove keeps the file's scor
 from collections import Counter
 from typing import NamedTuple
 
+from ._repair_lock import repair_lock
 from .halves import (EXTRA_ACTION, Row, _by_season, _events, _last_shots, _own_goal_evidence, _without_raw, credit_own_goals, event_rank, facts_of,
                      seat_events, went_to_extra_time)
 from .own_goals import _by_figures, _named
@@ -330,11 +331,10 @@ def repair_opta_extra_time(conn, *, dry_run: bool = False, chunk_size: int = 500
     """Deduce the scores of every stored Opta match, from the database alone (PN-156). Safe to stop and to run again."""
     from .reconcile import _run_tx_with_retry
 
-    lock = "hashtextextended('vega_v2_panna_sync', 0)"
-    if not conn.execute(f"SELECT pg_try_advisory_lock({lock})").fetchone()[0]:
-        return {"status": "skipped_locked", "dry_run": dry_run}
-    total: Counter = Counter(matches_read=0, matches=0, goals=0, goalless=0, shoot_outs=0, unproven=0)
-    try:
+    with repair_lock(conn) as acquired:
+        if not acquired:
+            return {"status": "skipped_locked", "dry_run": dry_run}
+        total: Counter = Counter(matches_read=0, matches=0, goals=0, goalless=0, shoot_outs=0, unproven=0)
         for (sid,) in conn.execute("SELECT id FROM core.seasons ORDER BY id").fetchall():
             season = [mid for mid, in conn.execute(
                 f"""SELECT m.id FROM core.matches m
@@ -352,6 +352,3 @@ def repair_opta_extra_time(conn, *, dry_run: bool = False, chunk_size: int = 500
 
                 total.update(_run_tx_with_retry(conn, _settle, label=f"repair_opta_extra_time:{sid}:{start}"))
         return {"status": "ok", "dry_run": dry_run, **total}
-    finally:
-        if not conn.closed:
-            conn.execute(f"SELECT pg_advisory_unlock({lock})")

@@ -25,6 +25,7 @@ import {
   inExtraTime,
   liveRunning,
   liveShootout,
+  scorePair,
 } from "./match-live.js";
 import { useEffect, useReducer } from "react";
 
@@ -155,16 +156,6 @@ function hasShootoutScore(live) {
   );
 }
 
-function reportedReds(live) {
-  const { home, away } = live.reds || {};
-  return Number.isInteger(home) &&
-    home >= 0 &&
-    Number.isInteger(away) &&
-    away >= 0
-    ? [home, away]
-    : null;
-}
-
 /**
  * Live win/draw/loss probabilities for ticker and calendar cards (GH #399, LP-06):
  * carries the match's pre-match expected-goal rates (`rates: { home, away }`) forward with
@@ -195,11 +186,8 @@ export function liveForecast(
     return null;
   }
   if (!liveRunning(liveData)) return { ...base, isLive: false };
-  const sh = liveData.score?.home;
-  const sa = liveData.score?.away;
-  if (!Number.isInteger(sh) || sh < 0 || !Number.isInteger(sa) || sa < 0) {
-    return { ...base, isLive: false };
-  }
+  const score = scorePair(liveData.score);
+  if (!score) return { ...base, isLive: false };
   const rh = rates?.home;
   const ra = rates?.away;
   const profile = inplayModel?.profile;
@@ -223,7 +211,7 @@ export function liveForecast(
   );
   const minute = liveClock(liveData, events, extra, now, minMinute);
   if (minute === null) return { ...base, isLive: false };
-  let reds = reportedReds(liveData);
+  let reds = scorePair(liveData.reds);
   if (!reds) {
     reds = [0, 0];
     for (const e of events) {
@@ -234,7 +222,7 @@ export function liveForecast(
     rh,
     ra,
     minute,
-    [sh, sa, ...reds],
+    [...score, ...reds],
     inplayModel,
     inplayModel.rho ?? 0,
     extra,
@@ -503,7 +491,7 @@ export function withLive(
     answer.rho ?? 0,
     last,
     extra,
-    { live: running, reds: running ? reportedReds(live) : null },
+    { live: running, reds: running ? scorePair(live.reds) : null },
   );
   if (finished) {
     const end = points.at(-1),

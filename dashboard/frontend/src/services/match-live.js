@@ -187,7 +187,7 @@ function abandonedStatusInfo(statusReason) {
 }
 
 const count = (n) => Number.isInteger(n) && n >= 0;
-const scorePair = (pair) =>
+export const scorePair = (pair) =>
   count(pair?.home) && count(pair?.away) ? [pair.home, pair.away] : null;
 
 /** The words of the state: { label, clock, tone } with tone "live" (in play), "pause", "stale" or "over". */

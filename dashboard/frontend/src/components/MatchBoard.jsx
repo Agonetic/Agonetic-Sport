@@ -23,6 +23,7 @@ import { minuteOf } from "../services/match-clock.js";
 import { probabilityLines } from "../services/forecasts.js";
 import {
   goalChanges,
+  reviewedGoalClocks,
   shotRecord,
   shotSumName,
   shotTotalsDiffer,
@@ -1072,17 +1073,21 @@ export default function MatchBoard({ match, review, past, leaderPool }) {
     [match, review, told, extra],
   );
   const end = boardEnd(moments, extra);
+  const chart = useMemo(
+    () => reviewedGoalClocks(probabilityLines(past, extra), review),
+    [past, extra, review],
+  );
   const chances = useMemo(
-    () => boardChances(past?.points, moments),
-    [past?.points, moments],
+    () => boardChances(chart?.series ?? past?.points, moments),
+    [chart, past?.points, moments],
   );
   const changes = useMemo(
     () =>
       goalChanges(
         moments.filter((m) => m.kind === "goal"),
-        probabilityLines(past, extra),
+        chart,
       ),
-    [moments, past, extra],
+    [moments, chart],
   );
   const measured = useMemo(() => shotRecord(review), [review]);
   const coverage = {

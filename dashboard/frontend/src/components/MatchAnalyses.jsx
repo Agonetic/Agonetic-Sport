@@ -25,6 +25,7 @@ import useMatchAnalysis, {
 import { clubLabel } from "./HomeCommon.jsx";
 import {
   hasBench,
+  probabilityLines,
   shareTriplet,
   winProbabilityResource,
 } from "../services/forecasts.js";
@@ -50,7 +51,11 @@ import ShotZones from "./ShotZones.jsx";
 export { default as MatchRewind } from "./MatchRewind.jsx";
 import { lensStyles } from "./match-lens-styles.js";
 import { eventLens, windowOf, passing } from "../services/match-lens.js";
-import { replayShots } from "../services/match-summary.js";
+import {
+  needsGoalClocks,
+  replayShots,
+  reviewedGoalClocks,
+} from "../services/match-summary.js";
 import { matchTurns } from "../services/match-turns.js";
 import { useResource } from "../services/resources.js";
 import { studioStyles } from "./match-studio-styles.js";
@@ -507,6 +512,7 @@ const rangeKey = (params) =>
 export default function MatchAnalyses({
   match,
   review,
+  extra,
   network,
   passView,
   past,
@@ -625,6 +631,27 @@ export default function MatchAnalyses({
     !!review,
     shown,
     waits,
+  );
+  // A direct link to the forecast can skip the summary. Only read events
+  // for it if both clocks are available and disagree.
+  const forecast = useMemo(
+    () =>
+      current === "models" && review ? probabilityLines(past, extra) : null,
+    [current, review, past, extra],
+  );
+  const events = useMatchSection(
+    match,
+    "events",
+    !review?.events && needsGoalClocks(forecast, review),
+  );
+  const chart = useMemo(
+    () =>
+      reviewedGoalClocks(
+        forecast,
+        review,
+        review?.events ?? events.data?.events,
+      ),
+    [forecast, review, events.data],
   );
   const topicReads = [
     ...(reads[current] || []),
@@ -858,6 +885,7 @@ export default function MatchAnalyses({
               key={match.id}
               {...{ match, past }}
               scorers={review.goals}
+              chart={chart}
               waiting={askedOdds && probabilities.loading}
               onReplay={lens ? rewind : undefined}
             />

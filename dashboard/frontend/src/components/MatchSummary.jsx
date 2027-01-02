@@ -11,6 +11,7 @@ import { playerOf } from "../services/match-grades.js";
 import { probabilityLines } from "../services/forecasts.js";
 import {
   goalChanges,
+  reviewedGoalClocks,
   reviewShots,
   withGoalDetails,
   shotWindow,
@@ -271,8 +272,8 @@ export default function MatchSummary({
   const [picked, setPicked] = useState(null);
   const [choice, setMode] = useState(null);
   const chart = useMemo(
-    () => probabilityLines(probabilities, extra),
-    [probabilities, extra],
+    () => reviewedGoalClocks(probabilityLines(probabilities, extra), review),
+    [probabilities, extra, review],
   );
   const changes = useMemo(() => goalChanges(goals, chart), [goals, chart]);
   const players = useMatchPlayerStats(match);

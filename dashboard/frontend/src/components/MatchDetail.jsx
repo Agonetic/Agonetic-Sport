@@ -1781,6 +1781,7 @@ export default function MatchDetail({ match: initialMatch }) {
           )}
           {view === "analyses" && (
             <MatchAnalyses
+              extra={extra}
               past={past}
               network={search.get("network")}
               passView={search.get("passView")}

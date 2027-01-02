@@ -77,7 +77,7 @@ export default async function HomeStaticPage({ params }) {
         }}
       />
       <Providers home bootstrap={bootstrap}>
-        <Page />
+        <Page firstCardsId="home-first-cards" />
       </Providers>
     </>
   );

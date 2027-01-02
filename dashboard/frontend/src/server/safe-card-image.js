@@ -55,7 +55,7 @@ export function isAllowedCardImageUrl(url, env = process.env) {
 
 /** The body's bytes, or null past `max`: refused on its announced length unread, else counted
  * while it is read and cancelled as soon as it goes past. */
-async function readCapped(response, max) {
+export async function readCapped(response, max) {
   const announced = response.headers.get("content-length");
   if (!response.body || (announced !== null && !(Number(announced) <= max))) {
     await response.body?.cancel().catch(() => {});

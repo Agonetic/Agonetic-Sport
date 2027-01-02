@@ -319,8 +319,15 @@ async function look(width, theme) {
   await page.evaluate(() => scrollTo(0, 0));
   await page.screenshot({ path: path.join(out, `${label}.png`) });
   // A highlighted team must not make its neighbours' links or games in hand unreadable.
-  const team = page.locator(".home-race-row").first();
-  if (await team.count()) {
+  const teams = page.locator(".home-race-row");
+  const ranked = await teams.count();
+  if (ranked) {
+    // The leader starts in colour. Track the runner-up's actual line through
+    // the SVG reordering so a focus change that does nothing cannot pass.
+    await page.mouse.move(0, 0);
+    // A sanction can leave only one certain place in a partial table.
+    const team = teams.nth(ranked > 1 ? 1 : 0);
+    const line = ranked > 1 && await page.locator('.home-race-chart path[stroke="var(--chart-rest)"]').first().elementHandle();
     const checkRace = async () => {
       const reading = await page.evaluate(readContrast);
       for (const line of reading.problems) {
@@ -328,9 +335,10 @@ async function look(width, theme) {
       }
     };
     await team.focus();
-    await page.locator(".home-race .is-dim").first().waitFor({ state: "attached" });
+    if (line) await page.waitForFunction((path) => path.getAttribute("stroke") === "var(--club)", line);
     await checkRace();
     await team.evaluate((link) => link.blur());
+    if (line) await page.waitForFunction((path) => path.getAttribute("stroke") === "var(--chart-rest)", line);
     if (!phone) {
       await team.hover();
       await checkRace();

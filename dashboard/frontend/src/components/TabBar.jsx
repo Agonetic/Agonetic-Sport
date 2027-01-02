@@ -375,6 +375,7 @@ export default function TabBar({ href }) {
   return (
     <nav
       ref={bar}
+      data-starting={visits === 0 ? "" : undefined}
       className={`tabbar${mini ? " is-mini" : ""}${expanding ? " is-expanding" : ""}${refract ? " is-refracting" : ""}`}
       aria-label={t("nav.mainNavAria")}
       onPointerDown={onPointerDown}

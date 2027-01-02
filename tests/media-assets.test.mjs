@@ -51,6 +51,8 @@ async function imageComponent(
     a?.length === b?.length && a.every((x, i) => Object.is(x, b[i]));
   const visibilityRef = () => {};
   const React = {
+    createContext: (value) => ({ value }),
+    useContext: (context) => context.value,
     createElement: (tag, props, ...children) => ({
       tag,
       props: { ...props, children },

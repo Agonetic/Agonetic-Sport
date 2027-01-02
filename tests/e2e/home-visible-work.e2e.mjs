@@ -158,7 +158,7 @@ for (const width of [412, 1350]) {
         .map((link) => link.href);
       const crests = [
         ...document.querySelectorAll(".home-motw .score-marks img"),
-      ].map((node) => node.src);
+      ].map((node) => node.currentSrc || node.src);
       return {
         crests,
         hints,

@@ -32,14 +32,30 @@ when upgrading the renderer. The production browser exercise is in
 | HF-6 | The tab becomes hidden before painting | the page is ready in the background and the original nodes survive the return |
 | HF-7 | The player stacks below the match | the immediate task still works at 390 and 979 px, the wide frame applies above 979 px |
 | HF-8 | A different page opens on a wide screen | the calendar and its strip still appear with the immediate task |
+| HF-9 | The header arrives before the player of the week on a saved wide home | the browser can wait for the end of the adjacent cards |
+| HF-10 | The stream stalls in the header | the header still paints, with and without scripts |
+| HF-11 | A phone or a visitor applying filters opens the home | no wait for the adjacent cards |
+| HF-12 | A phone opens the home or calendar without the application bundles | the five links remain readable with solid outlines, then regain the glass effect at the same size |
 
 A page read by pieces (a line that stalls, a server that still reads) keeps its skeleton until its hidden part is read to its end, as before.
 
-## What was not done, and why
+## When the cards arrive in separate packets
+
+The ready week points to the start of the strip in the following server segment.
+A marker inside the hidden player card can arrive before the script that reveals it.
+Without a strip there is no hint.
+It applies only when scripts run and the columns sit side by side. The head script
+releases a pending hint after 100 ms if the stream has not yet reached that marker.
+This leaves the existing streaming fallback available on stalled connections.
+The checks in `home-stream-release.e2e.mjs` stop the response after the header.
+`mobile-navigation-paint.e2e.mjs` holds the application bundles instead.
+
+## Other approaches considered
 
 - **No boundary on the server.** `loading.jsx` stands above every page: it gives the skeleton of every tap. The layout's cannot go either: a
   static page that reads its address needs one above it.
 - **A smaller boundary.** 12.8 KB is less than the skeleton alone.
-- **`<link rel="expect" blocking="render">`.** As good, but nothing at all is drawn until the page is read, for ever if the line stalls there.
+- **An unbounded render hint.** A stalled connection could leave the reader with a blank screen.
+- **Sending every card as one server segment.** The document was smaller but the phone had more to draw on its first frame.
 - **The hidden part shown over the skeleton by a script of ours**, until React moves it: the same gain on a computer, but a field that had the
   focus lost it at the move, and Safari's engine drew its first frame 0.17 s later.

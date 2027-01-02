@@ -137,6 +137,7 @@ const ANCHOR_SCRIPT = `(${watchTicker})(document.currentScript.parentNode.previo
  * national side opens its nation's page.
  */
 export function HomeTicker({
+  firstCardsId,
   results,
   internationals = [],
   ranks,
@@ -164,22 +165,41 @@ export function HomeTicker({
   // Hydrate the long strip independently. Reserve its space only for
   // nonempty weeks if React streams the featured cards first.
   return (
-    <React.Suspense
-      fallback={<div className="ticker-controls" aria-hidden="true" />}
-    >
-      <WeekStrip
-        days={days}
-        anchor={anchor}
-        ahead={ahead}
-        competitions={competitions}
-        period={period}
-        now={now}
-      />
-    </React.Suspense>
+    <>
+      {firstCardsId && (
+        <link
+          rel="expect"
+          href={`#${firstCardsId}`}
+          blocking="render"
+          media="(min-width: 980px) and (scripting: enabled)"
+        />
+      )}
+      <React.Suspense
+        fallback={<div className="ticker-controls" aria-hidden="true" />}
+      >
+        <WeekStrip
+          firstCardsId={firstCardsId}
+          days={days}
+          anchor={anchor}
+          ahead={ahead}
+          competitions={competitions}
+          period={period}
+          now={now}
+        />
+      </React.Suspense>
+    </>
   );
 }
 
-function WeekStrip({ days, anchor, ahead, competitions, period, now }) {
+function WeekStrip({
+  firstCardsId,
+  days,
+  anchor,
+  ahead,
+  competitions,
+  period,
+  now,
+}) {
   const f = useFootballData();
   const { lang, t } = useI18n();
   const ref = useRef(null);
@@ -280,7 +300,8 @@ function WeekStrip({ days, anchor, ahead, competitions, period, now }) {
   const range = `${period ? weekPeriodLabel(period, lang) : t("home.tickerOfWeek")}${period?.current === false ? t("common.archivesSuffix") : ""}`;
   return (
     <>
-      <div className="ticker-controls">
+      {/* This segment starts after React queues the parent cards' reveal. */}
+      <div className="ticker-controls" id={firstCardsId}>
         {[-1, 1].map((step) => (
           <button
             type="button"
@@ -1326,7 +1347,6 @@ export function MatchOfTheWeek({
           name={club.name}
           url={club.imageUrl}
           className="crest home-crest-lg"
-          sampleColours
           priority="low"
         />
         <span>
@@ -1376,7 +1396,6 @@ export function MatchOfTheWeek({
               name={team.name}
               url={team.imageUrl}
               kind="club"
-              sampleColours
               priority
               initials={false}
             />

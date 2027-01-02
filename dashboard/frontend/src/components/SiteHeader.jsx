@@ -439,7 +439,12 @@ export default function SiteHeader({ path, href }) {
   }
 
   return (
-    <header className={className} style={room.style} ref={header}>
+    <header
+      className={className}
+      style={room.style}
+      ref={header}
+      data-starting={phone.visits === 0 ? "" : undefined}
+    >
       {phone.watcher}
       {!phone.root && (
         <TopBarBack

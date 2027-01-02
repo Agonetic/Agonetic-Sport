@@ -159,6 +159,19 @@ const KIND = {
 };
 const inShootout = (e) => /penalt/i.test(e.period || "");
 
+// Both the board and the summary need the final period even when no attempts
+// were recorded there. Neither 90+N nor a shoot-out proves extra time.
+export function wentToExtraTime(review, events, past) {
+  const extra = (row) => row && halfOf(row) === "other" && !inShootout(row);
+  return Boolean(
+    review?.match?.extraTime ||
+    past?.extraTime ||
+    review?.timeline?.extraTime ||
+    review?.rows?.some(extra) ||
+    events?.some(extra),
+  );
+}
+
 /** An own goal: flagged by the source, or a goal event of a player whose only goal is against his side. */
 export const isOwnGoalEvent = (event, figures) =>
   event.is_own_goal === true || (figures?.ownGoals > 0 && !(figures.goals > 0));

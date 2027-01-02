@@ -11,6 +11,7 @@ import { playerOf } from "../services/match-grades.js";
 import { probabilityLines } from "../services/forecasts.js";
 import {
   goalChanges,
+  reviewedGoalClocks,
   reviewShots,
   withGoalDetails,
   shotWindow,
@@ -45,7 +46,7 @@ function reviewedInterval(match) {
   return null;
 }
 
-export function useSummaryReview(match, enabled) {
+export function useSummaryReview(match, enabled, showEvents) {
   const { t, td } = useI18n();
   const resource = useMatchSection(
     match,
@@ -72,25 +73,30 @@ export function useSummaryReview(match, enabled) {
       review.goals.some(
         (g) => !g.period || (!g.ownGoal && !review.sources.get(g.id).situation),
       ));
-  const events = useMatchSection(match, "events", needsEvents);
+  const events = useMatchSection(
+    match,
+    "events",
+    needsEvents || (enabled && showEvents),
+  );
   const players = useMatchPlayerStats(match, needsEvents);
   const reading = events.loading || players.loading;
   return useMemo(() => {
     if (!review) return null;
-    if (!needsEvents || (!bare && reading)) return { ...review, loadingShots };
+    const coverage = { loadingShots, events: events.data?.events };
+    if (!needsEvents || (!bare && reading)) return { ...review, ...coverage };
     const timeline = reading
       ? null
       : matchTimeline(events.data?.events, match, playerRows(players.data));
     if (!bare)
       return {
         ...withGoalDetails(review, timeline, missingScore, t, td),
-        loadingShots,
+        ...coverage,
       };
     const archived =
       timeline && !timeline.rows.length ? match.archive?.goals : null;
     return {
       ...review,
-      loadingShots,
+      ...coverage,
       bare,
       archived,
       timeline,
@@ -250,6 +256,7 @@ export function SummaryBanner({ review, afterNote, phoneTitle, href, picker }) {
 
 export default function MatchSummary({
   review,
+  extra,
   probabilities,
   grades,
   leading,
@@ -264,12 +271,15 @@ export default function MatchSummary({
     : "all";
   const [picked, setPicked] = useState(null);
   const [choice, setMode] = useState(null);
-  const chart = useMemo(() => probabilityLines(probabilities), [probabilities]);
+  const chart = useMemo(
+    () => reviewedGoalClocks(probabilityLines(probabilities, extra), review),
+    [probabilities, extra, review],
+  );
   const changes = useMemo(() => goalChanges(goals, chart), [goals, chart]);
   const players = useMatchPlayerStats(match);
   const windowed = useMemo(
-    () => shotWindow(review, period, review.xgModel),
-    [review, period],
+    () => shotWindow(review, period, review.xgModel, extra),
+    [review, period, extra],
   );
   const { rows } = windowed;
   const active =
@@ -300,6 +310,7 @@ export default function MatchSummary({
       <div className="ms-stage">
         <MatchStory
           match={match}
+          review={review}
           chart={chart}
           windowed={windowed}
           active={active}

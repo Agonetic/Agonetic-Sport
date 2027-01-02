@@ -402,7 +402,7 @@ def mark_penalties(conn, sid, mid, pending):
             raise RuntimeError("The reviewed penalty changed")
 
 
-def published(conn, sid, mids, facts):
+def published(conn, sid, mids, facts, *, seats=None):
     """A replay may carry forward an approved period only on the same published sheet."""
     ids = [m for m in mids if facts[m].extra]
     if not ids:
@@ -421,15 +421,20 @@ def published(conn, sid, mids, facts):
     bound, ties = _bind(conn, changes)
     for mid in _named_cards(conn, sid, changes):
         bound.pop(mid, None)
-    stored = halves._events(conn, sid, sorted(bound)) if bound else {}
+    added = set()
+    stored = halves._events(conn, sid, sorted(bound), added_time=added) if bound else {}
     out = {}
     for mid, lookup in bound.items():
         present = Counter((e.kind, e.scorer(facts[mid]), e.player, e.related, e.minute, e.period)
                           for e in stored.get(mid, ()))
         if all(present[(*key, stamp.phase)] == 1 for key, stamp in lookup.items()):
+            positions = {}
             if mid in ties:
-                _, witnessed = _tie_positions(ties[mid], stored[mid], facts[mid], [e.period for e in stored[mid]])
+                positions, witnessed = _tie_positions(ties[mid], stored[mid], facts[mid], [e.period for e in stored[mid]],
+                                                      {seq for match, seq in added if match == mid})
                 lookup.update(witnessed)
+            if seats is not None:
+                seats[mid] = positions
             out[mid] = lookup
     return out
 

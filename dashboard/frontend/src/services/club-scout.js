@@ -1102,7 +1102,7 @@ const STAT_NAMES = new Map(
 const EMPTY_STATS = Object.fromEntries(
   Object.keys(CLUB_STATS).map((name) => [name, null]),
 );
-const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const num = (v) => (Number.isFinite(v) ? v : null);
 
 /** One row per finished match: score, both sides' statistics, timeline. */
 export function teamRows(matches, clubId, leagueId = null) {
@@ -1143,7 +1143,7 @@ export function teamRows(matches, clubId, leagueId = null) {
 
 /* -------------------------------------------------------- expected points */
 
-const finite = (v) => typeof v === "number" && Number.isFinite(v);
+const finite = Number.isFinite;
 
 /* ---------------------------------------------------------------- metrics */
 

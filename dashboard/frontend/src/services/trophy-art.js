@@ -1,3 +1,5 @@
+import { normalizeHonour as normalize } from "../../../shared/fold-letters.js";
+
 // Images are deliberately matched to a specific trophy, not inferred from
 // a generic word such as "cup". See docs/TROPHY_IMAGE_CREDITS.md.
 const ART = {
@@ -40,14 +42,6 @@ const ART = {
   "french league cup": "coupe-ligue.webp",
   "french coupe de la ligue": "coupe-ligue.webp",
 };
-
-const normalize = (value) =>
-  String(value || "")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
 
 // The first year of a season identifies which trophy design was in use.
 function latestStart(years) {

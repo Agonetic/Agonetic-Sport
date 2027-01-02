@@ -338,9 +338,19 @@ test("GH139-h/i: the club report's next matches take their forecast from the clu
   assert.deepEqual(await report(), { asked: [], upcoming: want });
 });
 
+const valenciaMatch = () => ({
+  id: "m_aaaaa1",
+  match: { data: {
+    date: "2026-11-07",
+    home_team: { id: "t1", name: "Valencia" },
+    away_team: { id: "t2", name: "Real Madrid" },
+    score_home: 0,
+    score_away: 3,
+  } },
+});
+
 test("a match: its statistics read from the « All » period, the best grades and the forecast at kick-off", () => {
-  const r = buildMatchReport({ id: "m_aaaaa1",
-    match: { data: { date: "2026-11-07", home_team: { id: "t1", name: "Valencia" }, away_team: { id: "t2", name: "Real Madrid" }, score_home: 0, score_away: 3 } },
+  const r = buildMatchReport({ ...valenciaMatch(),
     stats: { data: { periods: [{ period: "FirstHalf", groups: [{ items: [{ key: "expected_goals", home: "0.06", away: "0.76" }] }] },
       { period: "All", groups: [{ items: [{ key: "expected_goals", home: "0.16", away: "2.20" }, { key: "accurate_passes", home: "223 (79%)", away: "565 (91%)" }] }] }] } },
     grades: { grades: [{ playerId: "p1", teamId: "t2", name: "Güler", grade: 74.3 }, { playerId: "p2", teamId: "t1", name: "Guerra", grade: 53 }, { playerId: "p3", teamId: "t2", name: "Mbappé", grade: 66.3 }] },
@@ -349,7 +359,7 @@ test("a match: its statistics read from the « All » period, the best grades an
   assert.deepEqual([r.best.away.map((p) => p.name), r.playerOfMatch.name, r.before], [["Güler", "Mbappé"], "Güler", { home: 10, draw: 17, away: 73 }]);
   assert.equal(localizeReportThread(r, french), "Valencia 0–3 Real Madrid en 6 images. xG 0,16–2,20. Joueur du match : Güler, 7,4/10.\napp.agonetic.com");
   assert.equal(reportSlug(r), "vega-valencia-real-madrid");
-  assert.equal(reportImageUrl("m_aaaaa1", 3), "/api/rapport/image?id=m_aaaaa1&n=3");
+  assert.equal(reportImageUrl(r.id, 3), "/api/rapport/image?id=m_aaaaa1&n=3");
 });
 
 test("the match report's share text rounds the same exact grade as its image", () => {
@@ -434,8 +444,7 @@ test("a match grade is out of 10 on the images of a report and in the text to co
     appearances: [{ playerId: "p_aaaaa1", matchId: "m1", teamId: "t1", team: "Real Madrid", league: "LaLiga", minutes: 90, grade: 86.2, gradeZ: 3.2, goals: 2, assists: 0, xg: 1.2, shots: 4 }],
   } };
   const player = buildPlayerReport({ id: "p_aaaaa1", season: "2026/2027", read, power: null, profile: { data: { name: "Kylian" } }, values: null }, today);
-  const match = buildMatchReport({ id: "m_aaaaa1",
-    match: { data: { date: "2026-11-07", home_team: { id: "t1", name: "Valencia" }, away_team: { id: "t2", name: "Real Madrid" }, score_home: 0, score_away: 3 } },
+  const match = buildMatchReport({ ...valenciaMatch(),
     grades: { grades: [{ playerId: "p1", teamId: "t2", name: "Güler", grade: 74.3 }] } }, today);
   for (const lang of SUPPORTED_LANGUAGES) {
     const [best, potm] = [8.6, 7.4].map((grade) => grade.toLocaleString(localeOf(lang)));
@@ -453,8 +462,7 @@ test("a match grade is out of 10 on the images of a report and in the text to co
 // The report's statistics come with French names, whatever the reader's language: the page translates them.
 test("a match report's technical view names its statistics in the reader's language", async () => {
   const keys = ["expected_goals", "total_shots", "ShotsOnTarget", "big_chance", "BallPossesion", "accurate_passes", "touches_opp_box", "corners", "keeper_saves", "fouls", "yellow_cards", "red_cards"];
-  const report = buildMatchReport({ id: "m_aaaaa1",
-    match: { data: { date: "2026-11-07", home_team: { id: "t1", name: "Valencia" }, away_team: { id: "t2", name: "Real Madrid" }, score_home: 0, score_away: 3 } },
+  const report = buildMatchReport({ ...valenciaMatch(),
     stats: { data: { periods: [{ period: "All", groups: [{ items: keys.map((key) => ({ key, home: "1", away: "2" })) }] }] } }, grades: null, live: null }, today);
   const names = async (lang) =>
     [...(await reportPage(report, lang)).matchAll(/<td>1<\/td><td>(.*?)<\/td><td>2<\/td>/g)].map((m) => m[1]);

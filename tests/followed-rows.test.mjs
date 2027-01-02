@@ -202,8 +202,7 @@ test("F14 only the first six rows set up reads until another comes near", async 
     rows.push([id, near]);
     return { grades: near ? [{ id: "m_1", grade: 71, opponent: "Other" }] : [], settled: near };
   }));
-  assert.equal(rows.length, 6, "unvisited rows do not even set up disabled reads");
-  assert.deepEqual(rows, players.slice(0, 6).map(({ id }) => [id, true]));
+  assert.deepEqual(rows, players.slice(0, 6).map(({ id }) => [id, true]), "unvisited rows do not even set up disabled reads");
   assert.equal(html.match(/<li class="follow-player"/g)?.length, 100);
   assert.equal(html.match(/<output>7[,.]1<\/output>/g)?.length, 6, "first grades render immediately");
   assert.equal(html.match(/<output>–<\/output>/g)?.length, 94);

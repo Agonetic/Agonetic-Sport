@@ -7,13 +7,12 @@
  */
 import { sortedMedian } from "../model.js";
 import { useResource, json } from "./resources.js";
+import { nullOn404Message } from "./resource-cache.js";
 
-const missing = (error) =>
-  /\bHTTP 404\b/.test(error?.message || "") ? null : Promise.reject(error);
 const read = (path, season, { signal } = {}) =>
   json(`${path}?${new URLSearchParams({ season })}`, { signal })
     .then((body) => body?.data ?? null)
-    .catch(missing);
+    .catch(nullOn404Message);
 
 export function useClubSquad(id, season, enabled = true) {
   return useResource(

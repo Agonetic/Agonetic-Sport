@@ -26,7 +26,6 @@ const stubs = (zone) => {
     "next/link": ({ children }) => children, "next/navigation": { useSearchParams: () => new URLSearchParams() },
     "./HomeCommon.jsx": { clubLabel: (name) => name }, "./Icon.jsx": () => null, "./NationalFlag.jsx": () => null, "./MatchForecastBar.jsx": () => null, "./SelectPill.jsx": () => null,
     "./UI.jsx": { Media: () => null, ClubCrest: () => null, Pager: () => null, Empty: () => null, Skeleton: () => null, Segments: () => null, Modal: ({ children }) => children },
-    "./MatchNav.module.css": {},
   };
 };
 const match = (id, time_utc, more = {}) => ({ id, status: "not_started", date: time_utc.slice(0, 10), time_utc, home_team: { id: `h${id}`, name: `H${id}` }, away_team: { id: `a${id}`, name: `A${id}` }, ...more });

@@ -73,39 +73,41 @@ export async function mount(t) {
   return { act, render: (drawing) => act(() => page.render(drawing)) };
 }
 
-/** The tab tests exercise a browser without selectors, namespaced elements or window timers. */
-export function renderHost({ minimal = false } = {}) {
+/** Tabs and concurrent draws omit selectors, namespaced elements and window timers.
+ * Concurrent draws also keep the supplied case and a writable CSS declaration. */
+export function renderHost({ minimal = false, concurrent = false } = {}) {
+  const full = !minimal && !concurrent;
   const deaf = { addEventListener() {}, removeEventListener() {} };
   const document = { ...deaf, nodeType: 9, activeElement: null };
   const element = (name) => ({
     ...deaf,
     nodeType: 1,
-    nodeName: name.toUpperCase(),
-    tagName: name.toUpperCase(),
+    nodeName: concurrent ? name : name.toUpperCase(),
+    tagName: concurrent ? name : name.toUpperCase(),
     ownerDocument: document,
     namespaceURI: "http://www.w3.org/1999/xhtml",
-    style: {},
+    style: concurrent ? { setProperty() {} } : {},
     setAttribute() {},
     removeAttribute() {},
     appendChild() {},
     insertBefore() {},
     removeChild() {},
     getRootNode: () => document,
-    ...(!minimal && { querySelector: () => null }),
+    ...(full && { querySelector: () => null }),
   });
   document.createElement = element;
-  if (!minimal) document.createElementNS = (_, name) => element(name);
+  if (full) document.createElementNS = (_, name) => element(name);
   document.createTextNode = () => ({ ...element("#text"), nodeType: 3 });
-  document.documentElement = element("html");
-  document.body = element("body");
+  document.documentElement = element("HTML");
+  document.body = element("BODY");
   const window = {
     ...deaf,
     document,
     HTMLIFrameElement: class {},
-    HTMLElement: class {},
+    ...(!concurrent && { HTMLElement: class {} }),
     location: new URL("https://site.test/"),
   };
-  if (!minimal) Object.assign(window, {
+  if (full) Object.assign(window, {
     setTimeout: (...args) => setTimeout(...args),
     clearTimeout: (...args) => clearTimeout(...args),
     setInterval: (...args) => setInterval(...args),

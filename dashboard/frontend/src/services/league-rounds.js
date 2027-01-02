@@ -4,12 +4,8 @@
  * after it (backend/vega/rounds.py). A league without rounds yet has none (HTTP 404: null).
  */
 import { useResource, json } from "./resources.js";
+import { nullOn404 } from "./resource-cache.js";
 import { seasonLabel } from "../model.js";
-
-const missing = (error) =>
-  error?.status === 404 || /\bHTTP 404\b/.test(error?.message || "")
-    ? null
-    : Promise.reject(error);
 
 /** A rounds read's address: the site's season (« 2026/2027 »), whatever form the caller holds. The API refuses a
  *  provider's « 2026-2027 » (HTTP 400), which left a league without its rounds. */
@@ -24,7 +20,7 @@ export function useLeagueRounds(competition, season) {
     ({ signal } = {}) =>
       json(roundsUrl("/api/rankings/rounds", competition, season), {
         signal,
-      }).catch(missing),
+      }).catch(nullOn404),
     Boolean(competition && season),
   );
 }
@@ -41,7 +37,7 @@ export function useLeagueRound(competition, season, round) {
           round ? { round } : {},
         ),
         { signal },
-      ).catch(missing),
+      ).catch(nullOn404),
     Boolean(competition && season),
   );
 }
@@ -57,7 +53,7 @@ export function useLeagueRace(competition, season, round) {
           race: "all",
         }),
         { signal },
-      ).catch(missing),
+      ).catch(nullOn404),
     Boolean(competition && season),
   );
 }

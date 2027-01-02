@@ -606,7 +606,6 @@ class InternationalGoalsTest(CollectionBase):
     def test_57n_display_data_only(self):
         counts = """SELECT (SELECT count(*) FROM core.match_events), (SELECT count(*) FROM core.player_match_stats),
                            (SELECT count(*) FROM agg.team_elo), (SELECT max(updated_at) FROM core.matches)"""
-        from vega import sources
 
         # The editions first, then the goals alone: nothing the rankings or the Elo read changes.
         self.goals_csv = GOALS_HEADER

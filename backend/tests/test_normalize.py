@@ -5,6 +5,14 @@ P = {"id": "p_123456", "name": "Example"}
 T = {"id": "t_123456", "name": "Example Team"}
 
 
+def team_stats(items):
+    return {
+        "home_team": T,
+        "away_team": {"id": "t_abcdef"},
+        "periods": [{"period": "All", "groups": [{"items": items}]}],
+    }
+
+
 class NormalizeTest(unittest.TestCase):
     def test_numbers_strict(self):
         self.assertEqual(number(0, "smallint"), 0)
@@ -208,27 +216,12 @@ class NormalizeTest(unittest.TestCase):
             (got["outcome"], got["body_part"], got["situation"]),
             ("saved", "other", "individual_play"),
         )
-        data = {
-            "home_team": T,
-            "away_team": {"id": "t_abcdef"},
-            "periods": [
-                {
-                    "period": "All",
-                    "groups": [
-                        {
-                            "items": [
-                                {
-                                    "key": "long_balls_accurate",
-                                    "home": "3 (60%)",
-                                    "away": "0 (0%)",
-                                    "format_type": "integerWithPercentage",
-                                }
-                            ]
-                        }
-                    ],
-                }
-            ],
-        }
+        data = team_stats([{
+            "key": "long_balls_accurate",
+            "home": "3 (60%)",
+            "away": "0 (0%)",
+            "format_type": "integerWithPercentage",
+        }])
         home, away = normalize_family("stats", data).rows["core.team_match_stats"]
         self.assertEqual(
             (
@@ -279,27 +272,12 @@ class NormalizeTest(unittest.TestCase):
         got = normalize_family("events", data)
         self.assertEqual(got.unknown_paths, {"events.future_metric"})
         self.assertNotIn("DO_NOT_LOG", str(got.unknown_paths))
-        data = {
-            "home_team": T,
-            "away_team": {"id": "t_abcdef"},
-            "periods": [
-                {
-                    "period": "All",
-                    "groups": [
-                        {
-                            "items": [
-                                {
-                                    "key": "passes",
-                                    "home": "10",
-                                    "away": "11",
-                                    "format_type": "unknown",
-                                }
-                            ]
-                        }
-                    ],
-                }
-            ],
-        }
+        data = team_stats([{
+            "key": "passes",
+            "home": "10",
+            "away": "11",
+            "format_type": "unknown",
+        }])
         with self.assertRaises(NormalizationError):
             normalize_family("stats", data)
 
@@ -416,11 +394,7 @@ class NormalizeTest(unittest.TestCase):
             }
             for key, col in team_alias.items()
         ]
-        data = {
-            "home_team": T,
-            "away_team": {"id": "t_abcdef"},
-            "periods": [{"period": "All", "groups": [{"items": items}]}],
-        }
+        data = team_stats(items)
         result = normalize_family("stats", data)
         row = result.rows["core.team_match_stats"][0]
         self.assertFalse(result.unknown_paths)
@@ -494,27 +468,12 @@ class NormalizeTest(unittest.TestCase):
         self.assertFalse(result.unknown_paths)
 
     def test_accurate_passes_published_percentage_is_not_lost(self):
-        data = {
-            "home_team": T,
-            "away_team": {"id": "t_abcdef"},
-            "periods": [
-                {
-                    "period": "All",
-                    "groups": [
-                        {
-                            "items": [
-                                {
-                                    "key": "accurate_passes",
-                                    "home": "329 (82%)",
-                                    "away": "0 (0%)",
-                                    "format_type": "integerWithPercentage",
-                                }
-                            ]
-                        }
-                    ],
-                }
-            ],
-        }
+        data = team_stats([{
+            "key": "accurate_passes",
+            "home": "329 (82%)",
+            "away": "0 (0%)",
+            "format_type": "integerWithPercentage",
+        }])
         home, away = normalize_family("stats", data).rows["core.team_match_stats"]
         self.assertEqual(
             (home["accurate_passes"], home["accurate_passes_pct"]), (329, 82.0)
@@ -526,8 +485,6 @@ class NormalizeTest(unittest.TestCase):
 
 class NewProviderCodesTest(unittest.TestCase):
     def test_unknown_shot_codes_keep_the_shot(self):
-        from vega.normalize import normalize_family
-
         batch = normalize_family(
             "shots",
             {"periods": [{"period": "FirstHalf", "shots": [

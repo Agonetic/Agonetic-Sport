@@ -108,11 +108,9 @@ class OriginDecidesTest(unittest.TestCase):
         })
         # League history is public. It inherits the API defaults except for the gate and its one-hour policy.
         self.assertIn("!If [PaywallOn, ", default["FunctionAssociations"])
-        history = by_path["api/league-history"]
-        self.assertIn("!GetAtt EdgeFamily.", history["FunctionAssociations"])
-        self.assertEqual(history, {
+        self.assertEqual(by_path["api/league-history"], {
             **default, "PathPattern": "api/league-history", "CachePolicyId": "!Ref LeagueHistoryCache",
-            "FunctionAssociations": history["FunctionAssociations"],
+            "FunctionAssociations": by_path["api/ops/*"]["FunctionAssociations"],
         })
 
     def test_what_the_worker_asks_of_the_ops_reads_reaches_the_api(self):

@@ -15,9 +15,8 @@ Written FIRST (RED before implementation) per AGENTS.md testing discipline:
     `quarantine()` into `ops.reep_links`, clears stale quarantined club in `move_changes()`, and Mode C clears stale
     Transfermarkt `birth_date_source_url` & `preferred_foot` / `preferred_foot_source_url`.
 
-Run against disposable PG 18.3:
-  VEGA_V2_PANNADATA_E2E_DSN=postgresql://postgres:postgres@127.0.0.1:55483/vega_v2_reep_lot3_test \\
-    PYTHONPATH=backend:backend/tests python3 -m unittest -v test_reep_audit_lot3_e2e
+Run on a disposable local PostgreSQL 18 database with
+  python3 backend/ci/run_suites.py test_reep_audit_lot3_e2e
 """
 
 from contextlib import redirect_stdout

@@ -3,9 +3,8 @@
 Written BEFORE migration 198, backend/vega/panna/reep.py, and Stage 0 integration across
 reconcile.py, ingest.py, sync.py, __main__.py, transfermarkt.py, and tm_history.py.
 
-Run against a disposable local PostgreSQL 18.3 database:
-  VEGA_V2_PANNADATA_E2E_DSN=postgresql://postgres@127.0.0.1:55483/vega_v2_reep_e2e \\
-    PYTHONPATH=backend:backend/tests python3 -m unittest -v test_reep_bridge_e2e
+Run on a disposable local PostgreSQL 18 database with
+  python3 backend/ci/run_suites.py test_reep_bridge_e2e
 """
 
 from datetime import date

@@ -1,17 +1,9 @@
-"""End-to-end PostgreSQL 18.3 & contract tests for PN-104..PN-107 (GH #393 / VI-206).
+"""PostgreSQL regressions for identity reviews, names and repairs (GH #393 / VI-206).
 
-Written FIRST (RED before implementation) per AGENTS.md testing discipline:
-  - PN-104: Enriched `ops.identity_review` listing/filtering (`--mode review`) and atomic manual
-    adjudication (`--mode resolve-item`: link/create/ignore, merged_into root resolution,
-    historical name recording, retire-old-key + Reep supersession, dry-run zero-write guard).
-  - PN-105: Club/player historical names, renames, retired old_ids, verified anchor replacement
-    (`--mode entity-alias`), quarantine mirroring (`ops.provider_links -> ops.reep_links`),
-    and `reconcile_teams()` recognizing non-quarantined retired Opta `old_id`s.
-  - PN-106: Removal of hardcoded `CURATED_LINK_TEAM_KEYS` / `CURATED_CREATE_TEAM_KEYS` from
-    `reconcile.py` in favor of deterministic competition-tier / continental / gender rules.
-  - PN-107: Grand ménage consolidating legacy hardcoded club & nation alias dicts into
-    `backend/vega/sources/data/team_aliases_seed.json`, DB-first historical/alias resolution,
-    and AST contract guard against inline hardcoded club dicts in Python modules.
+  - PN-104 and PN-105 cover review decisions, retired keys, aliases and quarantine.
+  - PN-106 introduced rule-based resolution of pending team reviews.
+  - Mixed name kinds and quarantine counts are checked alongside the repair of
+    incorrect team merges (PN-108).
 
 Run against disposable PG 18.3:
   VEGA_V2_PANNADATA_E2E_DSN=postgresql://postgres:postgres@127.0.0.1:55483/vega_v2_idcli_test \\
@@ -52,7 +44,7 @@ DSN = os.environ.get("VEGA_V2_PANNADATA_E2E_DSN") or os.environ.get("VEGA_V2_PAN
 
 @unittest.skipUnless(psycopg is not None and DSN and is_disposable_local_dsn(DSN), "Requires disposable local PG 18.3 DSN")
 class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
-    """Full PostgreSQL 18.3 E2E tests for PN-104..PN-107."""
+    """Run identity operations on a disposable database, including collector-only sessions."""
 
     @classmethod
     def setUpClass(cls):

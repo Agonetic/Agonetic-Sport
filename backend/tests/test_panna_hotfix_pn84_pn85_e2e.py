@@ -12,7 +12,7 @@ Written FIRST (before implementing fixes) per AGENTS.md testing discipline:
     chunked transactions, and bounded jittered-backoff `_run_tx_with_retry` with rollback hygiene
     and live PG 18.3 concurrency proof).
 
-Run against a disposable local PostgreSQL 18.3 DB (`vega_v2_hf_*`, dropped cleanly in finally):
+Run against a disposable local PostgreSQL 18.3 DB (the fixture drops its schemas):
   VEGA_V2_PANNADATA_E2E_DSN=postgresql://postgres:postgres@127.0.0.1:55483/vega_v2_hf_e2e \\
     PYTHONPATH=backend:backend/tests python3 -m unittest -v test_panna_hotfix_pn84_pn85_e2e
 """

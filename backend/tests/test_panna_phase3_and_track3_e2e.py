@@ -30,7 +30,7 @@ Covers all 11 Track B items (`OP-02..OP-05`, `P1-11`, and Residuals #1..#6):
      across all 5 `agg.*` team tables with survivor standings rebuild; global orphan
      `agg.match_forecasts` + dead `agg.forecast_models` purge in `forecast.refresh` and cleanup.
 
-Run against disposable local PostgreSQL 18.3 (`vega_v2_tb_*`, dropped cleanly in finally):
+Run against disposable local PostgreSQL 18.3 (the fixture drops its schemas):
   VEGA_V2_PANNADATA_E2E_DSN=postgresql://postgres@127.0.0.1:55483/vega_v2_tb_e2e \\
     PYTHONPATH=backend:backend/tests python3 -m unittest -v test_panna_phase3_and_track3_e2e
 """

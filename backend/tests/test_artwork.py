@@ -433,16 +433,16 @@ class StorageIntegrityTest(unittest.TestCase):
     """22x (storage, written before the code): an object already at the content address must hold these bytes; its HEAD
     alone does not prove it."""
 
-    def client(self, stored):
+    def client(self, stored, *, head_error="404"):
         import io
         from botocore.exceptions import ClientError
 
         class Client:
             puts = []
 
-            def head_object(self, Bucket, Key):
+            def head_object(self, *, Bucket, Key, ChecksumMode):
                 if Key not in stored:
-                    raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+                    raise ClientError({"Error": {"Code": head_error}}, "HeadObject")
                 return {}
 
             def get_object(self, Bucket, Key):
@@ -454,6 +454,21 @@ class StorageIntegrityTest(unittest.TestCase):
                 return {"ETag": '"' + hashlib.md5(kw["Body"]).hexdigest() + '"'}
 
         return Client()
+
+    def test_a_failed_head_is_not_a_missing_object(self):
+        from unittest.mock import Mock
+        from vega import media
+
+        for error in (TypeError("invalid response"), OSError("request 404 interrupted")):
+            with self.subTest(error=error):
+                client = self.client({})
+                client.head_object = Mock(side_effect=error)
+                put = media.s3_writer("bucket", client=client)
+                with self.assertRaises(type(error)) as caught:
+                    put("image.png", b"picture", "image/png")
+                self.assertIs(caught.exception, error)
+                client.head_object.assert_called_once_with(Bucket="bucket", Key="data/image.png", ChecksumMode="ENABLED")
+                self.assertEqual(client.puts, [])
 
     def test_an_existing_object_is_read_back_before_it_is_trusted(self):
         from vega import media
@@ -467,8 +482,24 @@ class StorageIntegrityTest(unittest.TestCase):
         with self.assertRaises(media.MediaError) as caught:
             media.s3_writer("bucket", client=other)(key, body, "image/png")
         self.assertEqual(caught.exception.code, "STORAGE_CHECKSUM")
-        fresh = self.client({})
-        self.assertTrue(media.s3_writer("bucket", client=fresh)(key, body, "image/png"))
+
+    def test_only_a_missing_object_allows_an_upload(self):
+        from vega import media
+
+        body = png(3, 3, 1)
+        key = f"sources/v2/images/{sha(body)}.png"
+        for code in ("404", "NotFound", "NoSuchKey"):
+            with self.subTest(code=code):
+                client = self.client({}, head_error=code)
+                self.assertTrue(media.s3_writer("bucket", client=client)(key, body, "image/png"))
+                self.assertEqual(client.puts, ["data/" + key])
+        for code in ("AccessDenied", "503"):
+            with self.subTest(code=code):
+                client = self.client({}, head_error=code)
+                with self.assertRaises(media.MediaError) as caught:
+                    media.s3_writer("bucket", client=client)(key, body, "image/png")
+                self.assertEqual(caught.exception.code, "STORAGE_ERROR")
+                self.assertEqual(client.puts, [])
 
 
 if __name__ == "__main__":

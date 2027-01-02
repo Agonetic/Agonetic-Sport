@@ -53,6 +53,7 @@ import {
   useCompetitionTable,
 } from "../services/match-preview.js";
 import {
+  expectedRanks,
   keyPlayerRows,
   lastSixSummary,
   topAbsentStars,
@@ -1113,11 +1114,12 @@ function StakesCard({ match, row, xpos }) {
   const sideOf = (id) =>
     id === match.home.id ? "home" : id === match.away.id ? "away" : null;
   const ord = (n) => formatOrdinal(n, lang) || "—";
-  const xposByTeam = xpos?.byTeam || {};
+  const ranked = expectedRanks(xpos, row.table.rows.length);
+  const xposByTeam = ranked?.byTeam || {};
   const hasXposCol = Object.keys(xposByTeam).length > 0;
   const dumbbellSides = ["home", "away"]
     .map((side) =>
-      xpos?.[side] ? { side, team: match[side], ...xpos[side] } : null,
+      ranked?.[side] ? { side, team: match[side], ...ranked[side] } : null,
     )
     .filter(Boolean);
 

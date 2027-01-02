@@ -457,10 +457,7 @@
   "bench.row.down": "Perd de {count}",
   "ask.market": "Agonetic face aux bookmakers",
   "market.more.win": "Agonetic voit {team} plus fort que les bookmakers",
-  "market.more.draw": "Agonetic croit plus au match nul que les bookmakers",
-  "market.gap": "{vega} de chances selon nous, {market} selon leurs cotes.",
-  "market.agree": "Aucune issue nettement plus probable selon Agonetic",
-  "market.agreeNote": "Pour aucune issue, Agonetic ne dépasse les bookmakers de 3 points de pourcentage ou plus. L’écart peut être plus grand dans l’autre sens.",
+  "market.gap": "{team} : {vega} de chances selon nous, {market} selon leurs cotes.",
   "market.only": "Les cotes des bookmakers",
   "market.onlyNote": "Agonetic n’a pas encore de pronostic pour ce match.",
   "market.chances": "Les chances de chaque résultat",
@@ -505,5 +502,9 @@
   "scout.passesUnknown": "Les cartes de passes sont réservées aux abonnés Pro. On ignore si les passes de ce joueur ont été enregistrées.",
   "record.intervals": "En orange, la prévision sort de l’intervalle de confiance à 95 % observé pour la tranche.",
   "duel.wait_one": "Il faudrait encore {count} match complet à chacun pour trancher.",
-  "duel.wait_other": "Il faudrait encore {count} matchs complets à chacun pour trancher."
+  "duel.wait_other": "Il faudrait encore {count} matchs complets à chacun pour trancher.",
+  "market.same": "Même favori que les bookmakers : {team}",
+  "market.less": "Agonetic croit moins à {team} que les bookmakers",
+  "market.other": "Nous n’avons pas le même favori que les bookmakers",
+  "market.even": "Pas de vrai favori, pour nous comme pour les bookmakers"
 }

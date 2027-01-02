@@ -457,10 +457,7 @@
   "bench.row.down": "Sotto di {count}",
   "ask.market": "Agonetic e i bookmaker",
   "market.more.win": "Agonetic crede in {team} più dei bookmaker",
-  "market.more.draw": "Agonetic crede nel pareggio più dei bookmaker",
-  "market.gap": "{vega} di probabilità secondo noi, {market} secondo le loro quote.",
-  "market.agree": "Nessun esito nettamente più probabile per Agonetic",
-  "market.agreeNote": "Per nessun esito Agonetic supera i bookmaker di almeno 3 punti percentuali. Nel senso opposto lo scarto può essere maggiore.",
+  "market.gap": "{team}: {vega} di probabilità secondo noi, {market} secondo le loro quote.",
   "market.only": "Le quote dei bookmaker",
   "market.onlyNote": "Agonetic non ha ancora un pronostico per questa partita.",
   "market.chances": "Le probabilità di ogni risultato",
@@ -505,5 +502,9 @@
   "scout.passesUnknown": "Le mappe dei passaggi richiedono Pro. Non sappiamo se i passaggi di questo giocatore siano stati registrati.",
   "record.intervals": "In arancione le fasce in cui il pronostico è fuori dall’intervallo di confidenza osservato al 95%.",
   "duel.wait_one": "Per decidere, ognuno dovrebbe giocare ancora {count} partita intera.",
-  "duel.wait_other": "Per decidere, ognuno dovrebbe giocare altre {count} partite intere."
+  "duel.wait_other": "Per decidere, ognuno dovrebbe giocare altre {count} partite intere.",
+  "market.same": "Stesso favorito dei bookmaker: {team}",
+  "market.less": "Agonetic crede in {team} meno dei bookmaker",
+  "market.other": "Non abbiamo lo stesso favorito dei bookmaker",
+  "market.even": "Nessun vero favorito, né per noi né per i bookmaker"
 }

@@ -640,10 +640,10 @@ test("I18N-16: the table of odds heads a draw « N » in French and « X » else
   assert.deepEqual(cells(await render("en"), 'th scope="col"').slice(-3), ["1", "X", "2"]);
   assert.deepEqual(cells(await render("fr"), "td"), ["2,10", "3,46", "4,00"]);
   assert.deepEqual(cells(await render("en"), "td"), ["2.10", "3.46", "4.00"]);
-  assert.match(await render("fr"), /<strong>Agonetic voit Verl plus fort que les bookmakers<\/strong>55 % de chances selon nous, 45 % selon leurs cotes/);
-  for (const vega of [three(0.46, 0.3, 0.24), three(0.4, 0.325, 0.275)]) {
-    assert.match(await render("fr", { vega }), /<strong>Aucune issue nettement plus probable selon Agonetic<\/strong>Pour aucune issue, Agonetic ne dépasse les bookmakers de 3 points de pourcentage ou plus\. L’écart peut être plus grand dans l’autre sens\./);
-  }
+  assert.match(await render("fr"), /<strong>Agonetic voit Verl plus fort que les bookmakers<\/strong>Verl : 55 % de chances selon nous, 45 % selon leurs cotes\./);
+  assert.match(await render("fr", { vega: three(0.46, 0.3, 0.24) }), /<strong>Même favori que les bookmakers : Verl<\/strong>Verl : 46 % de chances selon nous, 45 % selon leurs cotes\./);
+  assert.match(await render("fr", { vega: three(0.4, 0.325, 0.275) }), /<strong>Agonetic croit moins à Verl que les bookmakers<\/strong>/);
+  assert.match(await render("fr", { vega: three(0.3, 0.3, 0.4) }), /pas le même favori que les bookmakers<\/strong>Havelse : 40 % de chances selon nous, 25 % selon leurs cotes\. Verl : 30 %/);
   // Without a forecast of ours the prices stay, and nothing is compared.
   const alone = await render("fr", { vega: null });
   assert.match(alone, /pas encore de pronostic/);

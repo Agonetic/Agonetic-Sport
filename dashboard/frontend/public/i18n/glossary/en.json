@@ -117,7 +117,6 @@
     "indice agonetic club": "Club score out of 100: average percentile across each phase of play.",
     "attaque": "Scoring chances created by the team.",
     "contrôle": "Possession and territorial control.",
-    "pressing et duels": "Pressing intensity and duels won.",
     "coups de pied arrêtés": "Chances created and conceded from corners and free kicks.",
     "finition et gardien": "Goals relative to chances and goals prevented by the goalkeeper.",
     "valeur estimée": "Estimated market value of the entire squad.",
@@ -169,7 +168,7 @@
     "part des ballons dans les surfaces": "Club's share of total touches in both penalty boxes.",
     "jeu long (part des longs ballons)": "Share of long balls among completed passes: higher means more direct play.",
     "centres réussis": "Crosses completed to a teammate.",
-    "passes adverses par action défensive": "Opposition passes in their half per defensive action: lower means higher pressing.",
+    "passes adverses par action défensive": "Opposition passes in their half per defensive action. It does not tell whether the team presses.",
     "tacles + interceptions (ajusté poss.)": "Tackles and interceptions adjusted for time spent without the ball.",
     "duels aériens gagnés": "Headed aerial duels won.",
     "fautes": "Fouls committed.",
@@ -277,6 +276,7 @@
     "suivi du club": "Team average per tracked match.",
     "remises en touche": "Throw-ins taken from the touchline.",
     "tirs du match dans la surface": "Number of shots taken inside the penalty area.",
-    "statut du joueur": "Whether the player appeared, stayed on the bench or had another match status."
+    "statut du joueur": "Whether the player appeared, stayed on the bench or had another match status.",
+    "duels et actions défensives": "Duels won, tackles and interceptions."
   }
 }

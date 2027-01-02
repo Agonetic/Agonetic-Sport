@@ -542,7 +542,7 @@ export function styleGroups(teams, match) {
           "Entrées dans le dernier tiers",
           (t) => t.territory?.final_third_entries,
         ),
-        row("Entrées dans la surface", (t) => t.territory?.box_entries),
+        // Not its `box_entries`: the statistics count the entries into the box otherwise (29 for 21 in one match).
       ],
     ],
     [

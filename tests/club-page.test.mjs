@@ -365,13 +365,11 @@ test("club style labels use measured centiles, including zero", () => {
     assert.deepEqual(tags(value), []);
   assert.deepEqual(tags(0), [
     "club.tag.withoutBall",
-    "club.tag.lowBlock",
     "club.tag.shortBuildup",
     "club.tag.underperformingXg",
   ]);
   assert.deepEqual(tags(80), [
     "club.tag.dominantPossession",
-    "club.tag.highPress",
     "club.tag.directPlay",
     "club.tag.overperformingXg",
   ]);

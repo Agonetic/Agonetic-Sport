@@ -2,14 +2,13 @@
 
 ## Axes de style
 
-`STYLE_AXES` dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L2010) place le club sur 7 spectres, à partir de son **centile** dans la cohorte :
+`STYLE_AXES` dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L2010) place le club sur 6 spectres, à partir de son **centile** dans la cohorte :
 
 | Axe | Gauche (centile bas) | Droite (centile haut) |
 | --- | --- | --- |
 | Possession | Laisse le ballon | Monopolise le ballon |
 | Territoire | Joue dans son camp | Installé chez l'adversaire |
 | Jeu long | Jeu court | Jeu long et direct |
-| PPDA (axe inversé) | Pressing haut et agressif | Bloc qui attend |
 | Centres | Peu de centres | Beaucoup de centres |
 | Part des CPA | Peu dépendant des CPA | Dépendant des CPA |
 | Actions défensives ajustées | Peu d'actions défensives | Très actif sans ballon |
@@ -23,8 +22,6 @@
 | possession ≥ 75 | Possession dominante |
 | possession ≤ 25 | Accepte de ne pas avoir le ballon |
 | territoire ≥ 75 | Installé dans le camp adverse |
-| PPDA ≥ 75 | Pressing haut et agressif |
-| PPDA ≤ 25 | Bloc qui attend l'adversaire |
 | jeu long ≥ 75 / ≤ 25 | Jeu direct, longs ballons / Relance courte |
 | centres ≥ 75 | Beaucoup de centres |
 | part des CPA ≥ 75 | Dangereux sur coups de pied arrêtés |
@@ -33,7 +30,7 @@
 | duels ≥ 75 | Gagne ses duels |
 | finition ≥ 80 / ≤ 20 | Finition au-dessus / en dessous des xG |
 
-Le centile PPDA est déjà inversé (bas PPDA = centile haut), d'où « ≥ 75 → pressing haut ».
+Le PPDA n'est plus un axe ni un tag depuis le 2 janvier 2027 (voir [Duels et actions défensives](01-indicateurs-club.md#duels-et-actions-défensives)).
 
 ## Clubs similaires
 

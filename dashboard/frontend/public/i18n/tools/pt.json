@@ -457,10 +457,7 @@
   "bench.row.down": "Perde por {count}",
   "ask.market": "Agonetic e as casas de apostas",
   "market.more.win": "A Agonetic acredita mais em {team} que as casas de apostas",
-  "market.more.draw": "A Agonetic acredita mais no empate que as casas de apostas",
-  "market.gap": "{vega} de chance segundo nós, {market} segundo as cotações delas.",
-  "market.agree": "Nenhum resultado com estimativa muito superior",
-  "market.agreeNote": "Em nenhum resultado a Agonetic supera as casas de apostas em 3 pontos percentuais ou mais. No sentido inverso, a diferença pode ser maior.",
+  "market.gap": "{team}: {vega} de chance segundo nós, {market} segundo as cotações delas.",
   "market.only": "As cotações das casas de apostas",
   "market.onlyNote": "A Agonetic ainda não tem prognóstico para este jogo.",
   "market.chances": "A chance de cada resultado",
@@ -505,5 +502,9 @@
   "scout.passesUnknown": "Os mapas de passes requerem o plano Pro. Não sabemos se foram registados passes deste jogador.",
   "record.intervals": "O laranja indica as faixas em que a previsão fica fora do intervalo de confiança observado de 95%.",
   "duel.wait_one": "Para decidir, cada um precisaria jogar mais {count} jogo completo.",
-  "duel.wait_other": "Para decidir, cada um precisaria jogar mais {count} jogos completos."
+  "duel.wait_other": "Para decidir, cada um precisaria jogar mais {count} jogos completos.",
+  "market.same": "Mesmo favorito que as casas de apostas: {team}",
+  "market.less": "A Agonetic acredita menos em {team} que as casas de apostas",
+  "market.other": "Não temos o mesmo favorito que as casas de apostas",
+  "market.even": "Sem um favorito claro, nem para nós nem para as casas de apostas"
 }

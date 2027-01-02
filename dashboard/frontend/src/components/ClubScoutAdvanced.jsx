@@ -10,7 +10,6 @@ import {
   DetailPending,
   Kpis,
   LeaguePlot,
-  StylePlot,
   ExpectedGapTable,
   LeagueTable,
   mixedReferential,
@@ -209,36 +208,25 @@ export function WithoutBall({ dossier }) {
   const { td } = useI18n();
   return (
     <Section>
-      <div className={c.grid2}>
-        <Card
-          className={c.grow}
-          title={td("club.adv.defStyleTitle")}
-          term="Carte des styles défensifs"
-          text={td("club.adv.defStyleText")}
-        >
-          <StylePlot dossier={dossier} />
-        </Card>
-        <Card
-          title={td("club.adv.withoutBallTitle")}
-          term="Indicateurs sans ballon"
-        >
-          <MetricTable
-            dossier={dossier}
-            keys={[
-              "ppda",
-              "defActions",
-              "duels",
-              "aerials",
-              "fouls",
-              "xga",
-              "shotsAgainst",
-              "bigChancesAgainst",
-              "touchesBoxAgainst",
-              "cleanSheets",
-            ]}
-          />
-        </Card>
-      </div>
+      <Card
+        title={td("club.adv.withoutBallTitle")}
+        term="Indicateurs sans ballon"
+      >
+        <MetricTable
+          dossier={dossier}
+          keys={[
+            "defActions",
+            "duels",
+            "aerials",
+            "fouls",
+            "xga",
+            "shotsAgainst",
+            "bigChancesAgainst",
+            "touchesBoxAgainst",
+            "cleanSheets",
+          ]}
+        />
+      </Card>
     </Section>
   );
 }
@@ -271,27 +259,11 @@ export function SetPieces({ dossier, detailState }) {
       ? dossier.self.league
       : dossier.league
     )?.name || td("club.squad.allCompsLower");
-  const fast = p.for.fastBreak,
-    fastAgainst = p.against.fastBreak;
   return (
     <Section>
       {p.matches > 0 && (
         <Kpis
           items={[
-            [
-              td("club.adv.fastBreakShots"),
-              `${fast.shots} – ${fastAgainst.shots}`,
-              td("club.hero.forAgainst"),
-              undefined,
-              "Contre-attaques : tirs",
-            ],
-            [
-              td("club.adv.fastBreakGoals"),
-              `${fast.goals} – ${fastAgainst.goals}`,
-              `${fmtNum(fast.xg, 1, false, locale)} – ${fmtNum(fastAgainst.xg, 1, false, locale)} xG`,
-              undefined,
-              "Contre-attaques : buts",
-            ],
             [
               td("club.adv.setPieceGoalsNoPen"),
               `${setGoals(p.for)} – ${setGoals(p.against)}`,
@@ -328,18 +300,8 @@ export function SetPieces({ dossier, detailState }) {
                   false,
                   locale,
                 ),
-                forXg: fmtNum(
-                  sumKnown([fast.xg, setXg(p.for)]),
-                  1,
-                  false,
-                  locale,
-                ),
-                againstXg: fmtNum(
-                  sumKnown([fastAgainst.xg, setXg(p.against)]),
-                  1,
-                  false,
-                  locale,
-                ),
+                forXg: fmtNum(setXg(p.for), 1, false, locale),
+                againstXg: fmtNum(setXg(p.against), 1, false, locale),
               })}
             </p>
           )}

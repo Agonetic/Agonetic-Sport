@@ -196,12 +196,12 @@ test("SP-9 only a season and one of the three roles are read", () => {
     assert.equal(asksFor(season, role), null, `${season} ${role}`);
 });
 
-const AXES = ["possession", "fieldTilt", "directness", "ppda", "crosses", "setShare", "defActions"];
+const AXES = ["possession", "fieldTilt", "directness", "crosses", "setShare", "defActions"];
 /** Five leagues as club-scout ranks them: rows for the levels, more values than the map reads. */
 const COHORTS = LEAGUES.map((league, l) => {
   const clubs = Array.from({ length: 6 }, (_, i) => ({
     id: `t_${l}${i}`, name: `Club ${l}${i}`, imageUrl: i ? `https://cdn.example/${l}${i}.webp` : null, league, country: "X", position: i + 1, record: { matches: 10 },
-    values: { ...Object.fromEntries(AXES.map((key, k) => [key, ((l * 13 + i * 7 + k * 5) % 17) / 3 + 1 / 7])), xg: 1.5, ...(l === 1 && i === 2 ? { ppda: null } : {}) },
+    values: { ...Object.fromEntries(AXES.map((key, k) => [key, ((l * 13 + i * 7 + k * 5) % 17) / 3 + 1 / 7])), xg: 1.5, ...(l === 1 && i === 2 ? { crosses: null } : {}) },
   }));
   for (const [i, club] of clubs.entries())
     club.rows = clubs.filter((c) => c !== club).flatMap((other, j) => [
@@ -228,7 +228,7 @@ test("SP-10 a league missing makes no map; the browser then reads the leagues it
   assert.throws(() => packStyles(COHORTS.slice(1), LEAGUES), /./);
   assert.throws(() => packStyles(COHORTS.map((c, i) => (i ? c : { ...c, clubs: [] })), LEAGUES), /./);
   assert.throws(() => packStyles(null, LEAGUES), /./);
-  for (const body of [null, undefined, {}, { clubs: null }, { clubs: [] }, "x"]) assert.throws(() => unpackStyles(body), /./);
+  for (const body of [null, undefined, {}, { clubs: null }, { clubs: [] }, { clubs: [["t_1", "A", null, "l_1", 1, 2, 3, 4, 5, 6, 7, 8]] }, "x"]) assert.throws(() => unpackStyles(body), /./);
 });
 
 test("SP-13 a tool's page is made with the season alone, whatever the directory's rows cost", async () => {

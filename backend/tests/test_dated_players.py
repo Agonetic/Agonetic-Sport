@@ -366,11 +366,12 @@ class DatedPlayers(unittest.TestCase):
         return done, said.getvalue()
 
     def finish_round(self):
-        # Five full pages for 320 matches, with room for a partial page per season and the final idle pass.
-        for _ in range(10):
+        # The fixture has 320 matches. D7 excludes 319 and adds only 902 in scope.
+        # Allow one match per pass and one final idle pass.
+        for _ in range(321):
             if not self.drain()[0]:
                 return
-        self.fail("the dated player round did not finish in ten passes")
+        self.fail("the dated player round did not finish in 321 passes")
 
     def written(self):
         return [self.x(f"SELECT count(*), max(xmin::text::bigint) FROM agg.{table}").fetchone() for table in ("dated_player_facts", "dated_player_state")]

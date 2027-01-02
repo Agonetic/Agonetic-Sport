@@ -6793,7 +6793,9 @@ def unmerge_incompatible_merges(
     dry_run: bool = False,
     opta_players_path: Path | None = None,
 ) -> dict:
-    """Safely unmerge rows with incompatible names or conflicting birth_date merged after `since` (PN-46 / Claude R5 P1-2).
+    """Undo incompatible player redirects made at or after `since` (PN-37).
+
+    Report undated disputes separately. A profile edit cannot date an old redirect.
 
     Identifies wrongly merged Opta keys from real production sources (`opta_players.parquet` bios,
     `core.opta_lineup_details.opta_player_key`, `ops.identity_review`, with `core.provider_players` as fallback)
@@ -6808,18 +6810,23 @@ def unmerge_incompatible_merges(
             return {"since": since, "checked": 0, "found": 0, "unmerged": 0, "opta_links_reset": 0, "sample_pairs": [], "status": "locked"}
     try:
         rows = conn.execute(
-            """SELECT dp.id, dp.name, dp.birth_date, cp.id, cp.name, cp.birth_date
+            """SELECT dp.id, dp.name, dp.birth_date, cp.id, cp.name, cp.birth_date, dp.merged_at
                FROM core.players dp
                JOIN core.players cp ON cp.id = dp.merged_into
-               WHERE dp.merged_into IS NOT NULL AND dp.updated_at >= %s::timestamptz
+               WHERE dp.merged_into IS NOT NULL AND (dp.merged_at IS NULL OR dp.merged_at >= %s::timestamptz)
                ORDER BY dp.id""",
             (since,),
         ).fetchall()
-        bad = _incompatible_player_merges(conn, rows)
+        merge_times = {row[0]: row[6] for row in rows if row[6] is not None}
+        disputed = _incompatible_player_merges(conn, [row[:6] for row in rows])
+        undated = [row for row in disputed if row[0] not in merge_times]
+        bad = [row for row in disputed if row[0] in merge_times]
         summary = {
             "since": since,
-            "checked": len(rows),
+            "checked": len(merge_times),
             "found": len(bad),
+            "undated": len(undated),
+            "sample_undated_pairs": [{"dup_id": row[0], "canon_id": row[3]} for row in undated[:30]],
             "unmerged": 0,
             "opta_links_reset": 0,
             "sample_pairs": [
@@ -6865,21 +6872,22 @@ def unmerge_incompatible_merges(
             with conn.cursor() as cur:
                 locked = cur.execute(
                     """WITH players AS (
-                         SELECT id, name, birth_date, merged_into FROM core.players
+                         SELECT id, name, birth_date, merged_into, merged_at FROM core.players
                          WHERE id = ANY(%s) ORDER BY id FOR UPDATE
                        )
-                       SELECT d.id,d.name,d.birth_date,c.id,c.name,c.birth_date
+                       SELECT d.id,d.name,d.birth_date,c.id,c.name,c.birth_date,d.merged_at
                        FROM players d JOIN players c ON d.merged_into=c.id
                        WHERE c.merged_into IS NULL ORDER BY d.id""",
                     (lock_pids,),
                 ).fetchall()
-                expected = {(row[0], row[3]) for row in bad}
-                live_bad = _incompatible_player_merges(cur, [row for row in locked if (row[0], row[3]) in expected])
+                # Another transaction may have undone and recreated the same pair.
+                expected = {(row[0], row[3], merge_times[row[0]]) for row in bad}
+                unchanged = [row[:6] for row in locked if (row[0], row[3], row[6]) in expected]
+                live_bad = _incompatible_player_merges(cur, unchanged)
                 if not live_bad:
                     return summary
                 bad_dup_ids = [r[0] for r in live_bad]
                 bad_canon_ids = sorted({r[3] for r in live_bad})
-                bad_aliases = [(r[3], r[1]) for r in live_bad if r[1]]
                 # The provider trigger cannot see a redirect-only change. The
                 # same precedence as ops.keep_legacy_identity applies here.
                 held = cur.execute(
@@ -6907,6 +6915,16 @@ def unmerge_incompatible_merges(
                     (bad_dup_ids,),
                 )
                 summary["unmerged"] = cur.rowcount or 0
+                # The cutoff limits which redirects can be undone. Others can still
+                # share a spelling or dispute the same provider key.
+                remaining = cur.execute(
+                    """SELECT d.id,d.name,d.birth_date,c.id,c.name,c.birth_date
+                       FROM core.players d JOIN core.players c ON c.id=d.merged_into
+                       WHERE d.merged_into=ANY(%s) ORDER BY d.id FOR UPDATE OF d""",
+                    (bad_canon_ids,),
+                ).fetchall()
+                kept_names = {(row[3], row[1]) for row in remaining}
+                bad_aliases = [(r[3], r[1]) for r in live_bad if r[1] and (r[3], r[1]) not in kept_names]
                 # 2. Remove erroneous opta source_spelling aliases added onto canon_pid
                 if bad_aliases:
                     cur.execute(
@@ -6919,7 +6937,7 @@ def unmerge_incompatible_merges(
                 #    via production sources (opta_players.parquet bios, core.opta_lineup_details.opta_player_key,
                 #    ops.identity_review, or core.provider_players fallback), NEVER wiping unrelated keys!
                 dup_info_by_cid: dict[int, list[tuple[int, str, date | None, str, date | None]]] = defaultdict(list)
-                for dp_id, dp_name, dp_dob, cp_id, cp_name, cp_dob in live_bad:
+                for dp_id, dp_name, dp_dob, cp_id, cp_name, cp_dob in live_bad + remaining:
                     dup_info_by_cid[cp_id].append((dp_id, dp_name or "", dp_dob, cp_name or "", cp_dob))
 
                 all_cand_okeys = sorted({okey for _cid, okey in canon_opta_keys})
@@ -6940,7 +6958,7 @@ def unmerge_incompatible_merges(
                            SELECT DISTINCT d.player_id, d.opta_player_key FROM core.opta_lineup_details d
                            JOIN links k ON k.source='opta' AND k.provider_key=d.opta_player_key
                            WHERE d.season_id=ANY(%s) AND d.player_id=ANY(%s)""",
-                        (bad_canon_ids, all_cand_okeys, seasons, bad_dup_ids),
+                        (bad_canon_ids, all_cand_okeys, seasons, bad_dup_ids + [r[0] for r in remaining]),
                     ))
 
                 # Production source C: ops.identity_review player Opta names; fallback D: core.provider_players
@@ -7021,7 +7039,9 @@ def unmerge_incompatible_merges(
                         names = db_names_by_okey.get(okey, [])
                         matches = {pid for pid, *info in candidates if _matches_dup_not_canon(names, None, *info)}
                     if len(matches) == 1:
-                        keys_to_detach.append((cp_id, matches.pop(), okey))
+                        winner = matches.pop()
+                        if (winner, cp_id) in redirects:
+                            keys_to_detach.append((cp_id, winner, okey))
 
                 appearances = set()
                 if keys_to_detach and seasons:

@@ -389,9 +389,49 @@ class Nightly(clubs.NightlyCommand, Base):
 
 
 class Undo(Base):
-    def undo(self, **kwargs):
+    def undo(self, *, since="2020-01-01", **kwargs):
         from vega.panna.reconcile import unmerge_incompatible_merges
-        return unmerge_incompatible_merges(self.db, since="2020-01-01", **kwargs)
+        return unmerge_incompatible_merges(self.db, since=since, **kwargs)
+
+    def test_editing_a_profile_does_not_make_an_older_merge_eligible_for_undo(self):
+        self.x("UPDATE core.players SET name='Unrelated Name', merged_into=%s WHERE id=%s", self.stays, self.gone)
+        cutoff = self.one("SELECT clock_timestamp()").isoformat()
+        self.x("UPDATE core.players SET height_cm=181, updated_at=clock_timestamp() WHERE id=%s", self.gone)
+        for dry in (True, False):
+            with self.roles():
+                result = self.undo(since=cutoff, dry_run=dry)
+            self.assertEqual((result["found"], result["unmerged"], self.merged()), (0, 0, {self.gone: self.stays}))
+
+    def test_only_a_change_of_destination_starts_a_new_merge(self):
+        target = self.player("Another Player", "pitchapi")
+        self.x("UPDATE core.players SET name='Unrelated Name', merged_into=%s WHERE id=%s", self.stays, self.gone)
+        stamp = "SELECT merged_at FROM core.players WHERE id=%s"
+        merged = self.one(stamp, self.gone)
+        self.assertIsNotNone(merged)
+        self.assertEqual(self.undo(since=merged.isoformat(), dry_run=True)["found"], 1)
+        self.x("UPDATE core.players SET merged_into=merged_into, merged_at=NULL WHERE id=%s", self.gone)
+        self.assertEqual(self.one(stamp, self.gone), merged)
+        self.x("UPDATE core.players SET merged_into=%s WHERE id=%s", target, self.gone)
+        later = self.one(stamp, self.gone)
+        self.assertGreater(later, merged)
+        self.x("UPDATE core.players SET merged_into=NULL WHERE id=%s", self.gone)
+        self.assertIsNone(self.one(stamp, self.gone))
+        self.x("UPDATE core.players SET merged_into=%s WHERE id=%s", self.stays, self.gone)
+        self.assertGreater(self.one(stamp, self.gone), later)
+
+    def test_an_undated_dispute_is_reported_but_never_automatically_reversed(self):
+        # Simulate the row as it stood before merge times were recorded.
+        with self.db.transaction():
+            self.x("ALTER TABLE core.players DISABLE TRIGGER player_merge_time")
+            self.x("UPDATE core.players SET name='Unrelated Name', merged_into=%s WHERE id=%s", self.stays, self.gone)
+            self.x("ALTER TABLE core.players ENABLE TRIGGER player_merge_time")
+        self.x("UPDATE core.players SET height_cm=181, updated_at=now() WHERE id=%s", self.gone)
+        for dry in (True, False):
+            with self.roles():
+                result = self.undo(dry_run=dry)
+            self.assertEqual((result["found"], result["unmerged"], result["undated"]), (0, 0, 1))
+            self.assertEqual(result["sample_undated_pairs"], [{"dup_id": self.gone, "canon_id": self.stays}])
+            self.assertEqual(self.merged(), {self.gone: self.stays})
 
     def test_undo_refreshes_both_players_and_only_the_match_whose_detail_moves(self):
         other, restored = self._disputed_redirects()
@@ -433,6 +473,13 @@ class Undo(Base):
         self.assertEqual((preview["found"], applied["unmerged"], self.merged()), (0, 0, pairs))
 
     def test_undo_rechecks_corrected_profiles_before_removing_the_redirect(self):
+        self._changed_before_lock("UPDATE core.players SET name='Ilan Daf' WHERE id=%s")
+
+    def test_undo_leaves_a_new_merge_of_the_same_players_made_before_the_lock(self):
+        self._changed_before_lock("UPDATE core.players SET merged_into=NULL WHERE id=%s",
+                                  "UPDATE core.players SET merged_into=%s WHERE id=%s")
+
+    def _changed_before_lock(self, change, restore=None):
         from vega.panna.reconcile import unmerge_incompatible_merges
 
         self.x("UPDATE core.players SET name='Unrelated Name', merged_into=%s WHERE id=%s", self.stays, self.gone)
@@ -444,7 +491,9 @@ class Undo(Base):
 
             def transaction(conn):
                 with clubs.psycopg.connect(clubs.DSN) as other:
-                    other.execute("UPDATE core.players SET name='Ilan Daf' WHERE id=%s", (self.gone,))
+                    other.execute(change, (self.gone,))
+                    if restore:
+                        other.execute(restore, (self.stays, self.gone))
                 return db.transaction()
 
         result = unmerge_incompatible_merges(CorrectedBeforeLock(), since="2020-01-01")
@@ -477,6 +526,33 @@ class Undo(Base):
         self.assertEqual((result["unmerged"], result["opta_links_reset"]), (2, 0))
         self.assertEqual(self.one("SELECT entity_id FROM core.provider_ids WHERE provider_key='disputed'"), self.stays)
         self.assertEqual(self.one("SELECT player_id FROM core.opta_lineup_details"), self.stays)
+
+    def test_an_older_namesake_still_competes_for_the_provider_key_and_spelling(self):
+        older, newer = self._disputed_redirects()
+        cutoff = self.one("SELECT merged_at FROM core.players WHERE id=%s", newer)
+        self.x("""INSERT INTO core.entity_names(entity_type,entity_id,name,normalized,kind,source)
+                  VALUES ('player',%s,'Tony Perez','tony perez','source_spelling','opta')""", self.stays)
+        with self.roles():
+            result = self.undo(since=cutoff.isoformat())
+        self.assertEqual((result["unmerged"], self.merged()), (1, {older: self.stays}))
+        self.assertEqual(result["opta_links_reset"], 0)
+        self.assertEqual(self.one("SELECT entity_id FROM core.provider_ids WHERE provider_key='disputed'"), self.stays)
+        self.assertEqual(self.one("SELECT player_id FROM core.opta_lineup_details"), self.stays)
+        self.assertEqual(self.one("SELECT entity_id FROM core.entity_names WHERE name='Tony Perez'"), self.stays)
+
+    def test_the_stamp_on_an_undated_namesake_cannot_be_given_to_the_newer_player(self):
+        older, newer = self._disputed_redirects()
+        with self.db.transaction():
+            self.x("ALTER TABLE core.players DISABLE TRIGGER player_merge_time")
+            self.x("UPDATE core.players SET merged_at=NULL WHERE id=%s", older)
+            self.x("ALTER TABLE core.players ENABLE TRIGGER player_merge_time")
+        self.stamp(self.tie, older)
+        result = self.undo()
+        self.assertEqual((result["undated"], result["unmerged"], self.merged()), (1, 1, {older: self.stays}))
+        self.assertEqual(result["opta_links_reset"], 0)
+        self.assertEqual(self.one("SELECT entity_id FROM core.provider_ids WHERE provider_key='disputed'"), self.stays)
+        self.assertCountEqual([row[0] for row in self.x("SELECT player_id FROM core.opta_lineup_details")],
+                              [self.stays, older])
 
     def test_explicit_birthday_can_distinguish_the_two_names(self):
         import pyarrow as pa

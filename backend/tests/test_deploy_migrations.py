@@ -360,7 +360,8 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "371_competition_and_archive_evidence.sql",
          # 372 adds three tables and three views: what a crowd opens, read ready (-- vega:online).
          "372_kept_reads.sql",
-         "373_nz_rosters.sql"]
+         "373_nz_rosters.sql",
+         "374_player_merge_time.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -520,10 +521,15 @@ class ChecksumPreflightTest(unittest.TestCase):
         done = run_cli(previous, "--online")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         apply_with_worker_stopped(rosters)
+        canonical = x("INSERT INTO core.players(name) VALUES ('Keeper') RETURNING id").fetchone()[0]
+        retired, version = x("""INSERT INTO core.players(name,merged_into)
+                               VALUES ('Former Player',%s) RETURNING id,xmin""", (canonical,)).fetchone()
         for _ in range(2):
             done = run_cli(ROOT, "--online")
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertEqual(x(triggers).fetchall(), installed)
+            self.assertEqual(x("SELECT xmin,merged_into,merged_at FROM core.players WHERE id=%s", (retired,)).fetchone(),
+                             (version, canonical, None))
         self.assertIn("migrations applied=0 ", done.stdout)
         self.verify(ROOT, 0, "unknown=0 changed=0 pending=0")
         self.assertEqual(x("SELECT xmin,fetched_at,earliest_retained_at FROM core.market_odds WHERE match_id=9609").fetchone(),

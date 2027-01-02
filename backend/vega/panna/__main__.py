@@ -311,7 +311,7 @@ def main(argv=None) -> int:
     parser.add_argument("--season", type=int, help="Season start year for dated-player-backfill, restore-season-results, restore-league-goals, restore-reviewed-goals, restore-matchday-goals, restore-goal-attributions, repair-league-results or repair-shot-clocks")
     parser.add_argument("--batch-size", type=int, help="Matches per transaction, at most 128")
     parser.add_argument("--max-batches", type=int, help="Maximum number of backfill transactions, at most 128")
-    parser.add_argument("--since", help="ISO cutoff for unmerge-false-positives or first date for native-identity-replay")
+    parser.add_argument("--since", help="Earliest recorded player merge to undo (ISO, inclusive), or first date for native-identity-replay")
     parser.add_argument("--through", help="Last inclusive date for native-identity-replay, up to 366 days")
     parser.add_argument("--verify-public-history", action="store_true",
                         help="Check public player history endpoints during a manual native-identity-replay")

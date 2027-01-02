@@ -445,6 +445,7 @@ class ReviewedOwnGoals(unittest.TestCase):
                         reader(self.db, path)
                         loaded = self.x(query, (sid, mid)).fetchall()
                         self.assertEqual([(v[2], v[4]) for v in loaded], [(v[2], v[4]) for v in expected])
+                        self.assertEqual([v[3] for v in loaded if v[2] == 98], [None])
             if others:
                 # The Dutch sheet reports Schut replacing Wijnsma after the two goals at 94.
                 self.x("""UPDATE core.match_events SET period=NULL
@@ -462,6 +463,29 @@ class ReviewedOwnGoals(unittest.TestCase):
                 self.assertEqual(self.x(query, (sid, mid)).fetchall(), [(s, *v[1:]) for s, v in zip(seats, expected)])
                 self.assertFalse(any(done["phases"].values()))
                 self.assertEqual(fixture.ReviewedResults.command(self, "--dry-run", *args, mode=mode)["matches"], 0)
+
+    def test_an_absent_substitute_cannot_hold_an_independently_verified_goal_list(self):
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        report = next(r for r in REPORTS if r["match"] == "9wdwm6ivgtfytepjvxp19vtw4")
+        mid = self.seed(report, credited=True)
+        path = self.file(report, report["goals"])
+        for reader in (load_events, repair_opta_events):
+            for empty in (True, False):
+                with self.subTest(reader=reader.__name__, first_load=empty), self.db.transaction(force_rollback=True):
+                    self.x("""DELETE FROM core.match_events WHERE season_id=2024 AND match_id=%s
+                              AND (%s OR seq=4)""", (mid, empty))
+                    reader(self.db, path)
+                    self.assertEqual(self.x("""SELECT minute,period::text,is_penalty FROM core.match_events
+                                              WHERE season_id=2024 AND match_id=%s ORDER BY seq""", (mid,)).fetchall(),
+                                     [(minute, period, minute == 94 and side == "away")
+                                      for side, _, minute, _, period in report["goals"]])
+            with self.subTest(reader=reader.__name__, stored_pair=True), self.db.transaction(force_rollback=True):
+                self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute)
+                          VALUES(2024,%s,7,%s,'substitution',98)""", (mid, self.ids[report["clubs"][1]]))
+                before = self.state()
+                reader(self.db, path)
+                self.assertEqual(self.state(), before)
 
     def test_a_reviewed_first_load_still_accepts_all_the_goals(self):
         from vega.panna.ingest import load_events, repair_opta_events

@@ -1,24 +1,8 @@
-/* Chart tokens for the mock-ups. Percentiles use a diverging scale around the
-   cohort median: blue above, orange below, neutral grey in the middle band.
-   Comparison series use three validated categorical slots per theme. */
-.root,
-:global(html[data-theme="dark"]) .root {
-  --mq-pos-2: #72beff;
-  --mq-pos-1: #3f78ad;
-  --mq-mid: #4d535d;
-  --mq-neg-1: #9a6439;
-  --mq-neg-2: #f0915a;
+/* The five steps of a level are in theme.css: blue above the cohort's median, orange below. */
+.root {
   --mq-track: color-mix(in srgb, var(--ink) 6%, var(--bg));
-  --mq-on-strong: #0b0d12;
+  --mq-on-strong: light-dark(#ffffff, #0b0d12);
   --mq-gap: var(--bg);
-}
-:global(html[data-theme="light"]) .root {
-  --mq-pos-2: #1c5fa6;
-  --mq-pos-1: #7fa9d6;
-  --mq-mid: #b4bcc7;
-  --mq-neg-1: #dba57d;
-  --mq-neg-2: #b0561a;
-  --mq-on-strong: #ffffff;
 }
 
 /* A drawing stops growing at --chart-cap, which each chart sets from its own size: it
@@ -297,12 +281,12 @@
 /* Horizontal percentile bar with a median tick. */
 .pbar {
   position: relative;
-  height: 6px;
-  background: var(--mq-track);
+  height: 8px;
 }
 .pbarFill {
   position: absolute;
   inset: 0 auto 0 0;
+  border-radius: 0 3px 3px 0;
   background: var(--tone);
 }
 .pbarMedian {

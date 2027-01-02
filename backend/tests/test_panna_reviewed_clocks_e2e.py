@@ -305,6 +305,57 @@ class ReviewedClocks(unittest.TestCase):
                          [(home, p["3wn2xwvo1r6nzieqgx49ydxt6"], True, "second_half"),
                           (home, p["c74ox65hzeqr2dvf1z8tat0k4"], False, "extra_time")])
 
+    def test_hoogeveen_trail_after_the_own_goal_before_the_shootout(self):
+        sample = ("7s0la0sgs9ud81k2eg7hz95g", "bn4lclhluhsjtmqq3rio3uvrw", "41r8usfvyenxt0d2sggjmize6",
+                  2026, "2026-09-02", (2, 2, 1, 1, 2, 2, 4, 3))
+        pourier = "5lx1p9msdgz3nqgrc2ol8a8lw"
+        mid, home, away, people = self.stage(sample, "KNVB_Beker", [
+            ("H", "goal", 3, "first_half", "3jzdv9ae0z34h789y86vc2sr8"),
+            ("A", "yellow_card", 53, None, "10etomru7zd8gufs81002blzo"),
+            ("A", "goal", 86, "second_half", "2wumzplddikamnf39wyoyayuh"),
+            ("A", "substitution", 98, None, "a00b40dj3jqa07q25fwx7epzo", "c20cj1cv9b4ov24vz5q6ldtzo"),
+            ("H", "goal", 103, "extra_time", pourier),
+            ("H", "goal", 111, "extra_time", "c2za6o8539bvoozegkziu9t9m"),
+        ], half=(1, 0))
+        self.assertEqual(self.preview(sample)["matches"], 0)
+        self.x("""UPDATE core.competition_seasons SET cup_key='open-matchday:NED_CUP_knvb-beker:2026/2027'
+                  WHERE id=(SELECT competition_season_id FROM core.matches WHERE id=%s)""", (mid,))
+        self.verified_change(sample, mid)
+        self.assertEqual(self.x("""SELECT minute,team_id,player_id,is_own_goal,period::text FROM core.match_events
+                                   WHERE season_id=2026 AND match_id=%s AND minute IN (53,98,103,111)
+                                   ORDER BY seq""", (mid,)).fetchall(),
+                         [(53, away, people["10etomru7zd8gufs81002blzo"], False, "second_half"),
+                          (98, away, people["a00b40dj3jqa07q25fwx7epzo"], False, "extra_time"),
+                          (103, away, people[pourier], True, "extra_time"),
+                          (111, home, people["c2za6o8539bvoozegkziu9t9m"], False, "extra_time")])
+
+    def test_rakow_own_goal_preserves_the_late_katowice_equalisers(self):
+        sample = ("5ev6ymgyjx7xxotk74q2a6fis", "1sxaf8l7fknmucd72fdretogm", "e4282tj4jnq8h2to6sjr08jl",
+                  2025, "2026-04-09", (4, 4, 3, 3, 4, 4, 4, 2))
+        czer = "4k6q76mgnuplycboirg98tzh1"
+        mid, home, away, people = self.stage(sample, "Polish_Cup", [
+            ("A", "goal", 21, "first_half", "8fgscsdgytvhw5y6mlthxtrdh"),
+            ("A", "goal", 41, "first_half", "bhkhtg8t4nguiqfkr5un61rrp"),
+            ("H", "goal", 47, "second_half", "58dyik26pd4vb9biime1mw2y1"),
+            ("H", "goal", 49, "second_half", "2gdzp0ijdj23owec5rprnn696"),
+            ("H", "goal", 67, "second_half", "db32f79l8p19q2g45g885t7xm"),
+            ("A", "goal", 93, "second_half", "6gio220jnnpvfcfkqpo53gxjp"),
+            ("A", "goal", 112, "extra_time", czer),
+            ("A", "goal", 116, "extra_time", "4w0adddkbx4642lkebbcmxbzd"),
+        ], half=(0, 2))
+        # A match with the correct result and minute but another player must stay untouched.
+        self.x("UPDATE core.match_events SET player_id=%s WHERE season_id=2025 AND match_id=%s AND seq=7",
+               (people["4w0adddkbx4642lkebbcmxbzd"], mid))
+        self.assertEqual(self.preview(sample)["matches"], 0)
+        self.x("UPDATE core.match_events SET player_id=%s WHERE season_id=2025 AND match_id=%s AND seq=7",
+               (people[czer], mid))
+        self.verified_change(sample, mid)
+        self.assertEqual(self.x("""SELECT minute,team_id,player_id,is_own_goal,period::text FROM core.match_events
+                                   WHERE season_id=2025 AND match_id=%s AND minute>=93 ORDER BY seq""", (mid,)).fetchall(),
+                         [(93, away, people["6gio220jnnpvfcfkqpo53gxjp"], False, "second_half"),
+                          (112, home, people[czer], True, "extra_time"),
+                          (116, away, people["4w0adddkbx4642lkebbcmxbzd"], False, "extra_time")])
+
     def test_a_replacement_file_cannot_move_the_equaliser_back_into_extra_time(self):
         import pyarrow as pa
         import pyarrow.parquet as pq

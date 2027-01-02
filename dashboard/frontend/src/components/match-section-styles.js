@@ -52,8 +52,6 @@ export const sectionStyles = /* css */ `
 .match-detail[data-summary] .stats-section h3 {font-size:14px}
 .match-detail[data-summary] .stat-row {padding:5px 0; gap:4px 10px}
 .match-detail[data-summary] .stat-row :is(dt,.stat-value) {font-size:13px}
-.match-detail[data-summary] .stat-track {height:2px}
-.match-detail[data-summary] .stat-row.is-share .stat-track {height:4px}
 .match-detail[data-summary] .standings-table [data-rank-gap] > * {border-top:8px solid var(--bg); box-shadow:inset 0 1px var(--ms-line)}
 .match-detail[data-summary] .standings-table [data-rank-gap][data-zone] > td:first-child {box-shadow:inset 0 1px var(--ms-line), inset 3px 0 0 var(--zone)}
 .match-detail[data-summary] .standings-table [data-rank-gap] > td:first-child {position:relative}

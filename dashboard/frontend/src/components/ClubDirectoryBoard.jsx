@@ -24,6 +24,7 @@ import {
   useEuropePool,
   useLeagueCohort,
 } from "../services/club-scout.js";
+import { toneVar } from "../services/percentile-tone.js";
 import { useClubRanking } from "../services/power-ranking.js";
 import { useResourceBootstrap } from "../services/resource-bootstrap.js";
 import {
@@ -73,7 +74,7 @@ function Wheel({ club }) {
         </span>
         <b>{club.centiles[metric]} / 100</b>
       </div>
-      <svg viewBox="-145 -145 290 290" className="club-wheel">
+      <svg viewBox="-205 -146 410 312" className="club-wheel">
         {[25, 50, 75, 100].map((r) => (
           <circle key={r} r={r + 19} fill="none" stroke="var(--line)" />
         ))}
@@ -91,7 +92,6 @@ function Wheel({ club }) {
           return (
             <g
               key={key}
-              data-phase={Math.floor(i / 4)}
               tabIndex={0}
               role="button"
               transform={`rotate(${angle})`}
@@ -108,7 +108,10 @@ function Wheel({ club }) {
               onClick={pick}
             >
               <path d={sector(119)} fill="var(--tint)" />
-              <path d={sector(19 + centile)} />
+              <path
+                d={sector(19 + centile)}
+                fill={`color-mix(in srgb, ${toneVar(centile)} 84%, var(--bg))`}
+              />
               <text
                 transform={`translate(0,-133) rotate(${-angle})`}
                 y="4"
@@ -122,12 +125,17 @@ function Wheel({ club }) {
           );
         })}
         <circle r="19" fill="var(--bg)" />
-      </svg>
-      <div className="rb-tools club-phases">
-        {["attack", "control", "defence"].map((phase) => (
-          <span key={phase}>● {td(`club.phase.${phase}`)}</span>
+        {/* Each third of the wheel has its name beside it. */}
+        {[
+          ["attack", 128, -78, "start"],
+          ["control", 0, 160, "middle"],
+          ["defence", -128, -78, "end"],
+        ].map(([phase, x, y, anchor]) => (
+          <text key={phase} x={x} y={y} textAnchor={anchor} fontSize="12">
+            {td(`club.phase.${phase}`)}
+          </text>
         ))}
-      </div>
+      </svg>
       <div className="rb-tools" aria-live="polite">
         <strong>{td(`club.metric.${metric}`)}</strong>
         <span>{formatMetric(metric, club.values[metric])}</span>

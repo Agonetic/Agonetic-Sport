@@ -327,22 +327,21 @@
 }
 .mirrorTrack {
   position: relative;
-  height: 10px;
-  border-radius: 0;
-  background: var(--mq-track);
+  height: 8px;
 }
 .mirrorTrack i {
   position: absolute;
   top: 0;
   bottom: 0;
-  border-radius: 0;
 }
 .mirrorTrack[data-side="own"] i {
   right: 0;
+  border-radius: 3px 0 0 3px;
   background: var(--club);
 }
 .mirrorTrack[data-side="opp"] i {
   left: 0;
+  border-radius: 0 3px 3px 0;
   background: var(--chart-other);
 }
 .mirrorTrack b {
@@ -787,11 +786,9 @@
 }
 .xgBar > span {
   position: relative;
-  overflow: hidden;
-  border-radius: 0;
-  background: var(--mq-track);
 }
 .xgBar > span:first-child i {
+  border-radius: 3px 0 0 3px;
   position: absolute;
   top: 0;
   right: 0;
@@ -799,6 +796,7 @@
   background: var(--club);
 }
 .xgBar > span:last-child i {
+  border-radius: 0 3px 3px 0;
   position: absolute;
   top: 0;
   bottom: 0;
@@ -1098,14 +1096,12 @@
   gap: 8px;
 }
 .share > span {
-  height: 6px;
-  overflow: hidden;
-  border-radius: 0;
-  background: var(--mq-track);
+  height: 8px;
 }
 .share i {
   display: block;
   height: 100%;
+  border-radius: 0 3px 3px 0;
   background: var(--club);
 }
 .player {

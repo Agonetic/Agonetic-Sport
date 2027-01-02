@@ -1561,6 +1561,12 @@ def _with_kept_halves(evs: list[tuple], kept: KeptHalves, vmid: int) -> list[tup
                        partners=[r[7] for r in evs] if vmid in kept.clocks else None)
     if told is None or (vmid in kept.own_reviews and len(evs) > 32767):
         return None  # never replace a verified list with an incomplete or conflicting replay
+    # A complete reviewed sheet can distinguish a converted kick from a goal
+    # on the rebound even when the file calls both simply "goal".
+    review = kept.own_reviews.get(vmid)
+    if review and review.scored_penalties:
+        evs = [(*r[:9], True, *r[10:]) if r[3] == "goal" and (r[2], r[6], r[4]) in review.scored_penalties
+               else r for r in evs]
     # In the file's order: a side credited must not move two goals of one second.
     order = sorted(zip(evs, told), key=lambda t: (kept.rank(vmid, t[0][3], t[0][4], t[0][6], t[1][0]), _ev_sort_key((*t[0][:5], t[1][0], *t[0][6:]))))
     ordered = [(*r[:2], team, *r[3:5], half, *r[6:8], own, *r[9:]) for r, (half, team, own) in order]

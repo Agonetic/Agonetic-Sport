@@ -510,5 +510,48 @@
       ["substitution","away","e6wccw1chzvjqzklnpuo0zdux","d4a2tyc0hvbnr0yjdmp73zh7t",102,0,"extra_time"]
     ],
     "sources": ["https://uaf.ua/article/43132","https://www.matchendirect.fr/live-score/balkany-vpk-ahro_cadeb9r1soyota8nrvcgssob8.html"]
+  },
+  {
+    "match": "7s0la0sgs9ud81k2eg7hz95g",
+    "season": 2026,
+    "date": "2026-09-02",
+    "clubs": ["bn4lclhluhsjtmqq3rio3uvrw","41r8usfvyenxt0d2sggjmize6"],
+    "competition": "KNVB_Beker",
+    "cup": "open-matchday:NED_CUP_knvb-beker:2026/2027",
+    "half": [1,0],
+    "result": ["2-2","1-1","2-2","4-3"],
+    "clocks": [
+      ["yellow_card","away","10etomru7zd8gufs81002blzo",null,53,0,"second_half"],
+      ["substitution","away","a00b40dj3jqa07q25fwx7epzo","c20cj1cv9b4ov24vz5q6ldtzo",98,0,"extra_time"],
+      ["goal","home","5lx1p9msdgz3nqgrc2ol8a8lw",null,103,0,"extra_time"]
+    ],
+    "sources": ["https://www.svzw.nl/423/196/bekeravontuur-eindigt-in-hoogeveen/","https://www.twentefm.nl/artikel/6288594/svzw-verliest-na-strafschoppen"]
+  },
+  {
+    "match": "5ev6ymgyjx7xxotk74q2a6fis",
+    "season": 2025,
+    "date": "2026-04-09",
+    "clubs": ["1sxaf8l7fknmucd72fdretogm","e4282tj4jnq8h2to6sjr08jl"],
+    "competition": "Polish_Cup",
+    "half": [0,2],
+    "result": ["4-4","3-3","4-4","4-2"],
+    "clocks": [
+      ["goal","away","6gio220jnnpvfcfkqpo53gxjp",null,93,0,"second_half"],
+      ["goal","away","4k6q76mgnuplycboirg98tzh1",null,112,0,"extra_time"]
+    ],
+    "sources": ["https://www.laczynaspilka.pl/biblioteka/mecze/rakow-czestochowa-gks-katowice-44-k-4-2-09042026","https://gieksa.pl/krew-pot-glownie-lzy/"]
+  },
+  {
+    "match": "9wdwm6ivgtfytepjvxp19vtw4",
+    "season": 2024,
+    "date": "2024-09-04",
+    "clubs": ["c9zjmq67yksgmkknoxh1jh8xp","61sh9yzmiyg2weginuom86teg"],
+    "competition": "KNVB_Beker",
+    "half": [2,0],
+    "result": ["4-2","2-2","4-2",null],
+    "clocks": [
+      ["substitution","away","arn2aod2z88n7k1cxgmdw44yc","dg4g3ko09sru1gg5qh7d3np5g",98,0,"extra_time"]
+    ],
+    "sources": ["https://www.voetbalprimeur.nl/wedstrijden/2024-09-04/juliana-31-vs-geldrop","https://abseits.at/spiel/juliana-31-geldrop-2024-09-04/","https://voetbaluitslagen.be/wedstrijd/knvb-beker/2024/708903/"]
   }
 ]

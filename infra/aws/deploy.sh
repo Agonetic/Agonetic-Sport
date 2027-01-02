@@ -1342,8 +1342,6 @@ if [ "$COMPONENTS" = worker ]; then
           why="the stack's TaskImageTag is empty: the migrate and archive tasks would take the services' new image; a full Deploy pins it"
         elif ! [[ $CUR_IMAGE =~ ^[a-f0-9]{12,64}$ ]]; then
           why="the stack's ImageTag ('$CUR_IMAGE') is not an image identity"
-        elif ! [[ $CUR_COUNT =~ ^[01]$ && $CUR_BACKFILL =~ ^[01]$ ]]; then
-          why="the stack's counts are not 0 or 1 (DesiredCount '$CUR_COUNT', BackfillDesiredCount '$CUR_BACKFILL')"
         elif [ "$COUNT" != keep ] && [ "$COUNT" != "$CUR_COUNT" ]; then
           why="run a full Deploy to change the worker count and update its alarms"
         fi ;;

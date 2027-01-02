@@ -9,7 +9,7 @@ import {
   compactScope,
   playerReadParams,
 } from "./compact-reads.js";
-import { advancedMetric, SCOUT_METRICS } from "./scouting.js";
+import { advancedMetric } from "./scouting.js";
 import { MIN_SEASON_MINUTES, seasonMetric } from "./season-player.js";
 
 /** The club he played most for in `rows`; `includeSelection`: else his national team. */
@@ -148,10 +148,8 @@ PIZZA_KEYS.F = PIZZA_KEYS.O;
 export function percentileRanks(profile, cohorts) {
   return (PIZZA_KEYS[profile.role?.group] || PIZZA_KEYS.O)
     .filter(
-      (key) =>
-        SCOUT_METRICS[key]?.rankable &&
-        // Left out of what everyone reads, a figure of the plan is no gap in his season (public-half.js).
-        (isCoreStat(key) || profile.stats[key] || profile.ratios?.[key]),
+      // Left out of what everyone reads, a figure of the plan is no gap in his season (public-half.js).
+      (key) => isCoreStat(key) || profile.stats[key] || profile.ratios?.[key],
     )
     .map((key) => {
       const ranked = advancedMetric(profile, key, cohorts);

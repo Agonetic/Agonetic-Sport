@@ -1,18 +1,14 @@
+import { validDay } from "./fixtures.js";
+
 /** Facts from played, observed international appearances only. */
 export function internationalCareerDetails(rows = []) {
-  const dates = [];
+  let firstMatchDate = null;
   const numbers = new Set();
   let numberedMatches = 0;
   for (const row of rows) {
     if (!row || !Number.isFinite(row.minutes) || row.minutes <= 0) continue;
-    if (typeof row.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.date)) {
-      const parsed = new Date(`${row.date}T00:00:00Z`);
-      if (
-        !Number.isNaN(parsed.valueOf()) &&
-        parsed.toISOString().slice(0, 10) === row.date
-      )
-        dates.push(row.date);
-    }
+    if (validDay(row.date) && (!firstMatchDate || row.date < firstMatchDate))
+      firstMatchDate = row.date;
     const raw = row.shirtNumber;
     if (!(
       typeof raw === "number" ||
@@ -25,7 +21,7 @@ export function internationalCareerDetails(rows = []) {
     numberedMatches++;
   }
   return {
-    firstMatchDate: dates.sort()[0] || null,
+    firstMatchDate,
     shirtNumbers: [...numbers].sort((a, b) => a - b),
     numberedMatches,
   };

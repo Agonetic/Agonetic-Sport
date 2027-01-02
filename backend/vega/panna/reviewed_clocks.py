@@ -79,13 +79,21 @@ class Clock(NamedTuple):
     previous: str | None = None
 
 
-def _bind(conn, changes):
-    players = {("player", key) for c in changes for row in c.sheet["clocks"] for key in row[2:4] if key}
+def _bind(conn, changes, *, replayed=None):
+    rows = {c.mid: c.sheet["clocks"] for c in changes}
+    if replayed is not None:
+        # A first load can identify every goal before either substitute has a
+        # player link. Require both links as soon as the change is on the match.
+        for c in changes:
+            prior = {(e.kind, e.team, e.minute) for e in replayed.get(c.mid, ())}
+            rows[c.mid] = [r for r in rows[c.mid] if r[0] == "goal"
+                           or (r[0], c.home if r[1] == "home" else c.away, r[4]) in prior]
+    players = {("player", key) for group in rows.values() for row in group for key in row[2:4] if key}
     owners = reviewed_own_goals.confirmed_owners(conn, players)
     out = {}
     for c in changes:
         lookup = {}
-        for kind, side, actor, partner, minute, *stamp in c.sheet["clocks"]:
+        for kind, side, actor, partner, minute, *stamp in rows[c.mid]:
             player, other = (owners.get(("player", k)) for k in (actor, partner))
             key = kind, c.home if side == "home" else c.away, player, other, minute
             if not player or partner and (not other or player == other) or key in lookup:
@@ -159,7 +167,7 @@ class Penalty(NamedTuple):
 
 def plan(conn, changes, held, *, lock, replay=False):
     """The published result must already be exact, including the half-time split."""
-    lookup = _bind(conn, changes)
+    lookup = {} if replay else _bind(conn, changes)
     grouped = defaultdict(dict)
     for c in changes:
         grouped[c.sid][c.mid] = c
@@ -170,6 +178,8 @@ def plan(conn, changes, held, *, lock, replay=False):
             results._lock_events(conn, sid, mids)
         added = set()
         stored = halves._events(conn, sid, mids, added_time=added)
+        if replay:
+            lookup = _bind(conn, games.values(), replayed=stored)
         facts = halves.facts_of(conn, mids)
         reviews = reviewed_own_goals.load(conn, mids, facts)
         evidence = halves._own_goal_evidence(conn, sid, mids) if reviews else {}
@@ -204,7 +214,6 @@ def plan(conn, changes, held, *, lock, replay=False):
             rows = [halves.Row(e.kind, e.minute, None, e.scorer(game), e.player, e.period, own=bool(e.own))
                     for e in original]
             partners = [e.related for e in original]
-            clocks = lookup[mid]
             if replay:
                 # The reader has verified the full incoming list of goal keys and seconds.
                 # Also check its new goals against the raw clocks on an empty or partial
@@ -217,12 +226,7 @@ def plan(conn, changes, held, *, lock, replay=False):
                 for team, player, minute in review.periods.keys() - present:
                     rows.append(halves.Row("goal", minute, team=team, player=player))
                     partners.append(None)
-                # The conversion check cannot require a card or substitution
-                # that has not been imported yet. Only the in-place repair can
-                # assign it a reviewed clock once both actors are on the match.
-                prior = {(e.kind, e.team, e.minute) for e in original}
-                clocks = {k: v for k, v in clocks.items() if k[0] == "goal" or (k[0], k[1], k[4]) in prior}
-            assigned = place(clocks, rows, partners, raw=raw.get((sid, mid)), shots=shots[mid],
+            assigned = place(lookup[mid], rows, partners, raw=raw.get((sid, mid)), shots=shots[mid],
                              added={i for i, e in enumerate(original) if (mid, e.seq) in added})
             if assigned and mid in reviews:
                 review = reviews[mid]

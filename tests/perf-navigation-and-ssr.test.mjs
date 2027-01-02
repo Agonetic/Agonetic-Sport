@@ -1,3 +1,4 @@
+import { replaceGlobal } from "./support/globals.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -113,18 +114,12 @@ test("PERF-NAV-1: proxy routes RSC soft-nav to static shells while keeping cold 
 test("PERF-NAV-2: browserHomeBootstrapMatches treats onboarded default-europe users as compatible with shared ISR bootstrap", (t) => {
   const store = new Map();
   const sStore = new Map();
-  for (const [name, value] of Object.entries({
+  const browser = {
     window: { location: { search: "" } },
     localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null) },
     sessionStorage: { getItem: (k) => (sStore.has(k) ? sStore.get(k) : null) },
-  })) {
-    const original = Object.getOwnPropertyDescriptor(globalThis, name);
-    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
-    t.after(() => {
-      if (original) Object.defineProperty(globalThis, name, original);
-      else delete globalThis[name];
-    });
-  }
+  };
+  for (const [name, value] of Object.entries(browser)) replaceGlobal(t, name, { writable: true })(value);
 
   const manifest = { defaultSeason: "2026/2027" };
   const bootstrap = {

@@ -55,8 +55,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from template_base import fresh, is_disposable_local_dsn
-from test_panna_incremental_sync_e2e import _build_catalog
+from test_panna_identity_guard_e2e import collector, panna_database
+from test_panna_incremental_sync_e2e import native_sample
 from test_reep_bridge_e2e import _asset_entry, _write_parquet
 from vega.panna import __main__ as cli, catalog, sync
 
@@ -107,12 +107,7 @@ class NativeRollback(unittest.TestCase):
     def test_synthetic_name_key_cannot_choose_between_two_referees(self):
         from vega.panna import reconcile
 
-        if not is_disposable_local_dsn(DSN):
-            raise RuntimeError("local disposable database required")
-        db = fresh(DSN)
-        self.addCleanup(db.close)
-        x = db.execute
-        x("SET ROLE vega_collect")
+        db, x = collector(self, DSN)
         x("INSERT INTO core.referees(id, name) VALUES (701,'Morgan Lee'), (702,'MORGAN LEE')")
         name_key = "name:" + reconcile.normalize("Morgan Lee")
         x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
@@ -129,12 +124,7 @@ class NativeRollback(unittest.TestCase):
     def test_namesakes_need_an_existing_key_or_unique_location(self):
         from vega.panna import reconcile
 
-        if not is_disposable_local_dsn(DSN):
-            raise RuntimeError("local disposable database required")
-        db = fresh(DSN)
-        self.addCleanup(db.close)
-        x = db.execute
-        x("SET ROLE vega_collect")
+        db, x = collector(self, DSN)
         for reverse in (False, True):
             with self.subTest(reverse=reverse), db.transaction(force_rollback=True):
                 x("""INSERT INTO core.venues(id,name,latitude,longitude)
@@ -166,12 +156,7 @@ class NativeRollback(unittest.TestCase):
     def test_venue_and_referee_fallbacks_do_not_overrule_independent_identity(self):
         from vega.panna import reconcile
 
-        if not is_disposable_local_dsn(DSN):
-            raise RuntimeError("local disposable database required")
-        db = fresh(DSN)
-        self.addCleanup(db.close)
-        x = db.execute
-        x("SET ROLE vega_collect")
+        db, x = collector(self, DSN)
         x("INSERT INTO core.venues(id,name) VALUES (501,'New Ground')")
         x("INSERT INTO core.referees(id,name) VALUES (511,'Alex Smith')")
         vc, rc = {}, {}
@@ -188,13 +173,8 @@ class NativeRollback(unittest.TestCase):
         from vega.panna import ingest, reconcile, reep
         from vega.panna.identity_guard import baseline_report, require_preserved
 
-        if not is_disposable_local_dsn(DSN):
-            raise RuntimeError("local disposable database required")
-        db = fresh(DSN)
-        self.addCleanup(db.close)
-        sql = db.execute
+        db, sql = collector(self, DSN)
         ids = {}
-        sql("SET ROLE vega_collect")
         for kind in ("player", "team", "competition", "venue", "referee"):
             ids[kind] = sql(f"INSERT INTO core.{kind}s(name) VALUES ('Historical name') RETURNING id").fetchone()[0]
             sql("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
@@ -244,13 +224,16 @@ class NativeRollback(unittest.TestCase):
 @unittest.skipUnless(DSN, "needs a disposable local PostgreSQL 18 database")
 class NativeSync(unittest.TestCase):
     def setUp(self):
-        if not is_disposable_local_dsn(DSN, exact=("vega_v2_pannadata_e2e",), prefixes=("vega_v2_reep_",)):
-            raise RuntimeError("local disposable database required")
-        self.db = fresh(DSN)
-        self.addCleanup(self.db.close)
+        self.db = panna_database(self, DSN)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        sample = native_sample(self.root)
+        squad = _write_parquet(self.root, "squads.parquet", {
+            "team_id": ["opta_t_psg"], "team": ["Paris Saint-Germain"], "league": ["Ligue_1"],
+            "player_id": ["opta_p_1"], "position": ["Striker"], "season": ["2025-2026"], "build_id": ["a"],
+        })
+        sample[squad.name] = _asset_entry("opta-latest", squad)
         self.assets = {}
         self.enterContext(patch.dict(os.environ, {"VEGA_REEP_ENABLED": "", "VEGA_REEP_DIR": "",
                                                   "VEGA_PANNA_RECENT_DAYS": "60", "V2_CALC_DATABASE_URL": ""}))
@@ -258,19 +241,8 @@ class NativeSync(unittest.TestCase):
         for tag, names in (("opta-latest", catalog.OPTA_CORE_ASSETS), ("fbref-latest", catalog.FBREF_ASSETS),
                            ("understat-latest", catalog.UNDERSTAT_ASSETS)):
             for name in names:
-                self.assets[name] = _asset_entry(tag, _write_parquet(self.root, name, {"test": [1]}))
-        sample = _build_catalog(
-            self.root / "sample", include_missing_data=True, updated_attendance=46000, v2_values=False,
-            dates_by_match={k: date(2025, 11, 25 + i) for i, k in enumerate(
-                ("m_hist_loaded", "m_hist_missing", "m_hist_updated", "m_recent"))},
-            updated_at="2025-11-28T00:00:00Z",
-        )
-        self.assets.update({a["name"]: a for a in sample})
-        squad = _write_parquet(self.root, "squads.parquet", {
-            "team_id": ["opta_t_psg"], "team": ["Paris Saint-Germain"], "league": ["Ligue_1"],
-            "player_id": ["opta_p_1"], "position": ["Striker"], "season": ["2025-2026"], "build_id": ["a"],
-        })
-        self.assets[squad.name] = _asset_entry("opta-latest", squad)
+                self.assets[name] = sample.pop(name, None) or _asset_entry(tag, _write_parquet(self.root, name, {"test": [1]}))
+        self.assets.update(sample)
         for asset in self.assets.values():
             checkpoint = ("complete:reep=legacy" if asset["name"] in ("opta_fixtures.parquet", "opta_lineups.parquet")
                           else "complete:identity_pending")

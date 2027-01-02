@@ -5,7 +5,7 @@ import json
 import os
 import unittest
 
-from template_base import fresh, is_disposable_local_dsn
+from test_panna_identity_guard_e2e import panna_database
 from vega.panna import __main__ as cli
 
 DSN = os.getenv("VEGA_V2_PANNADATA_E2E_DSN")
@@ -14,10 +14,7 @@ DSN = os.getenv("VEGA_V2_PANNADATA_E2E_DSN")
 @unittest.skipUnless(DSN, "disposable local PostgreSQL 18 required")
 class OptaCoverage(unittest.TestCase):
     def setUp(self):
-        if not is_disposable_local_dsn(DSN, exact=("vega_v2_pannadata_e2e",), prefixes=("vega_v2_reep_",)):
-            raise RuntimeError("local disposable database required")
-        self.db = fresh(DSN)
-        self.addCleanup(self.db.close)
+        self.db = panna_database(self, DSN)
 
     def test_native_holds_apply_to_each_end_of_the_link_and_only_that_key(self):
         from vega.panna.opta_coverage import snapshot

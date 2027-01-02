@@ -773,10 +773,8 @@ html[data-theme="dark"]
 }
 :root .archives-page .archive-line-team {
   min-width: 0;
-  overflow: hidden;
+  overflow-wrap: anywhere;
   font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 :root .archives-page .archive-line-home {
   text-align: right;
@@ -807,6 +805,11 @@ html[data-theme="dark"]
 :root .archives-page .archive-line-competition small {
   color: var(--muted);
   font-size: 11px;
+}
+:root .archives-page .archive-line-score small {
+  max-width: min(33vw, 14rem);
+  text-align: center;
+  text-wrap: balance;
 }
 :root .archives-page .archive-line-go {
   color: var(--muted);
@@ -938,8 +941,8 @@ html[data-theme="dark"]
     grid-template-areas:
       "comp comp comp"
       "home score away";
-    gap: 4px 10px;
-    padding: 8px 10px;
+    gap: 4px 6px;
+    padding: 8px 6px;
   }
   :root .archives-page .archive-line-competition {
     grid-area: comp;
@@ -949,7 +952,15 @@ html[data-theme="dark"]
     grid-area: home;
   }
   :root .archives-page .archive-line-score {
+    display: contents;
+  }
+  :root .archives-page .archive-line-score > :is(a, b) {
     grid-area: score;
+    justify-self: center;
+  }
+  :root .archives-page .archive-line-score small {
+    grid-column: 1 / -1;
+    max-width: none;
   }
   :root .archives-page .archive-line-away {
     grid-area: away;

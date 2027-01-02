@@ -163,7 +163,12 @@ export function withGoalDetails(review, timeline, missingScore, t, td) {
   };
 }
 
-export function shotWindow(review, period, model = "xg", past) {
+export function shotWindow(
+  review,
+  period,
+  model = "xg",
+  extra = wentToExtraTime(review),
+) {
   const rows = review.rows.filter(
     (row) => period === "all" || row.period === period,
   );
@@ -179,7 +184,7 @@ export function shotWindow(review, period, model = "xg", past) {
     ExtraTime: [90, 120],
     ExtraFirstHalf: [90, 105],
     ExtraSecondHalf: [105, 120],
-  }[period] || [0, wentToExtraTime(review, null, past) ? 120 : 90];
+  }[period] || [0, extra ? 120 : 90];
   const end = Math.max(finish, ...rows.map((row) => row.minute ?? 0));
   return { rows, timeline, start, end, finish, vega };
 }

@@ -1079,9 +1079,9 @@ export default function MatchBoard({ match, review, past, leaderPool }) {
     () =>
       goalChanges(
         moments.filter((m) => m.kind === "goal"),
-        probabilityLines(past),
+        probabilityLines(past, extra),
       ),
-    [moments, past],
+    [moments, past, extra],
   );
   const measured = useMemo(() => shotRecord(review), [review]);
   const coverage = {

@@ -557,10 +557,9 @@ export function useMatchWinProbability(matchId, enabled = true) {
  * when they are all one side's.
  * Null without at least two points.
  */
-export function probabilityLines(answer) {
+export function probabilityLines(answer, extra = answer?.extraTime === true) {
   const points = answer?.points || [];
   if (points.length < 2) return null;
-  const extra = answer.extraTime === true;
   const running = answer.status === "in_play" && !extra && !answer.shootout;
   const events = (answer.events || [])
     .map((e) => {

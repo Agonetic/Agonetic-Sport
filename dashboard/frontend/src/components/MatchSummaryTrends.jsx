@@ -548,6 +548,7 @@ function MatchClock({
 
 export function MatchStory({
   match,
+  events,
   chart,
   windowed,
   active,
@@ -563,7 +564,6 @@ export function MatchStory({
 }) {
   const { td } = useI18n();
   const momentum = useMatchSection(match, "momentum");
-  const events = useMatchSection(match, "events");
   const [expanded, expand] = useState(false);
   // Stoppage time is fractional in the pressure feed. The 45+ samples
   // belong to the first half even though the next axis starts at 45.
@@ -663,7 +663,7 @@ export function MatchStory({
             {view === "momentum" ? (
               <MatchMomentum
                 match={match}
-                events={events.data?.events}
+                events={events}
                 points={momentum.data?.points}
                 bare
               />

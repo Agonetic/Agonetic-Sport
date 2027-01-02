@@ -15,7 +15,7 @@ import {
   withGoalDetails,
   shotWindow,
 } from "../services/match-summary.js";
-import { matchTimeline } from "../services/match-gaps.js";
+import { matchTimeline, wentToExtraTime } from "../services/match-gaps.js";
 import { shotPeriod, SHOOTOUT } from "../services/match-shots.js";
 import { playerRows } from "../services/match-tabs.js";
 import { Media } from "./UI.jsx";
@@ -264,12 +264,17 @@ export default function MatchSummary({
     : "all";
   const [picked, setPicked] = useState(null);
   const [choice, setMode] = useState(null);
-  const chart = useMemo(() => probabilityLines(probabilities), [probabilities]);
+  const events = useMatchSection(match, "events").data?.events;
+  const extra = wentToExtraTime(review, events, probabilities);
+  const chart = useMemo(
+    () => probabilityLines(probabilities, extra),
+    [probabilities, extra],
+  );
   const changes = useMemo(() => goalChanges(goals, chart), [goals, chart]);
   const players = useMatchPlayerStats(match);
   const windowed = useMemo(
-    () => shotWindow(review, period, review.xgModel, probabilities),
-    [review, period, probabilities],
+    () => shotWindow(review, period, review.xgModel, extra),
+    [review, period, extra],
   );
   const { rows } = windowed;
   const active =
@@ -300,6 +305,7 @@ export default function MatchSummary({
       <div className="ms-stage">
         <MatchStory
           match={match}
+          events={events}
           chart={chart}
           windowed={windowed}
           active={active}

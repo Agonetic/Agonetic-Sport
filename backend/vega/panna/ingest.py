@@ -4557,23 +4557,16 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
             continue
         match_links.append((ext_id, mid))
         fb_meta_by_ext[ext_id] = (htid, atid, r)
-        used_vega_mids.add(mid)
-        existing_links.add(ext_id)
 
     # P1-3: Commit fallback match_links FIRST under Phase 2 lock order (fixture_ed -> competition_seasons FOR SHARE -> matches FOR UPDATE),
     # and populate fallback team_claims STRICTLY from confirmed RETURNING match claims!
     omd_ids = list(_OMD_PROTECTED_IDS)
     if match_links:
         with conn.transaction():
-            fb_eds = sorted({
-                vega_match_info[mid][1]
-                for _k, mid in match_links
-                if mid in vega_match_info and vega_match_info[mid][1] is not None
-            })
+            fb_eds = sorted({vega_match_info[mid][1] for _k, mid in match_links})
             for ed_id in fb_eds:
                 conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"fixture_ed:{ed_id}",))
-            if fb_eds:
-                conn.execute("SELECT id FROM core.competition_seasons WHERE id = ANY(%s) ORDER BY id FOR SHARE", (fb_eds,))
+            conn.execute("SELECT id FROM core.competition_seasons WHERE id = ANY(%s) ORDER BY id FOR SHARE", (fb_eds,))
             fb_mids = sorted({mid for _k, mid in match_links})
             conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR UPDATE", (fb_mids,))
             current = external_fixture_evidence(conn, fb_mids)

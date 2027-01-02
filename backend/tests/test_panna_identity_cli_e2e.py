@@ -49,12 +49,10 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.db = fresh(DSN)
-        cls.db.autocommit = True
 
     @classmethod
     def tearDownClass(cls):
-        if getattr(cls, "db", None):
-            cls.db.close()
+        cls.db.close()
 
     def _reset(self):
         self.db.execute("RESET ROLE")

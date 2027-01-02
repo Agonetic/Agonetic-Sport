@@ -34,8 +34,7 @@ class SpeedDbAndWorkerLiveTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        if getattr(cls, "conn", None):
-            cls.conn.close()
+        cls.conn.close()
 
     def test_sp1_matches_revision_index_and_vega_calc_daily_steps_grant(self):
         idx = self.conn.execute(

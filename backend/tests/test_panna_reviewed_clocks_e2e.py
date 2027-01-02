@@ -311,6 +311,7 @@ class ReviewedClocks(unittest.TestCase):
         pourier = "5lx1p9msdgz3nqgrc2ol8a8lw"
         mid, home, away, people = self.stage(sample, "KNVB_Beker", [
             ("H", "goal", 3, "first_half", "3jzdv9ae0z34h789y86vc2sr8"),
+            ("A", "yellow_card", 53, None, "10etomru7zd8gufs81002blzo"),
             ("A", "goal", 86, "second_half", "2wumzplddikamnf39wyoyayuh"),
             ("A", "substitution", 98, None, "a00b40dj3jqa07q25fwx7epzo", "c20cj1cv9b4ov24vz5q6ldtzo"),
             ("H", "goal", 103, "extra_time", pourier),
@@ -321,8 +322,10 @@ class ReviewedClocks(unittest.TestCase):
                   WHERE id=(SELECT competition_season_id FROM core.matches WHERE id=%s)""", (mid,))
         self.verified_change(sample, mid)
         self.assertEqual(self.x("""SELECT minute,team_id,player_id,is_own_goal,period::text FROM core.match_events
-                                   WHERE season_id=2026 AND match_id=%s AND minute>=98 ORDER BY seq""", (mid,)).fetchall(),
-                         [(98, away, people["a00b40dj3jqa07q25fwx7epzo"], False, "extra_time"),
+                                   WHERE season_id=2026 AND match_id=%s AND minute IN (53,98,103,111)
+                                   ORDER BY seq""", (mid,)).fetchall(),
+                         [(53, away, people["10etomru7zd8gufs81002blzo"], False, "second_half"),
+                          (98, away, people["a00b40dj3jqa07q25fwx7epzo"], False, "extra_time"),
                           (103, away, people[pourier], True, "extra_time"),
                           (111, home, people["c2za6o8539bvoozegkziu9t9m"], False, "extra_time")])
 

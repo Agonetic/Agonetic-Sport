@@ -160,6 +160,7 @@ import { groupedStats, periodStats } from "../services/match-data.js";
 import {
   matchTimeline,
   measuredStats,
+  wentToExtraTime,
   withoutEmptyXg,
 } from "../services/match-gaps.js";
 import {
@@ -1069,13 +1070,6 @@ export default function MatchDetail({ match: initialMatch }) {
     [curve, decision],
   );
   const finalPenalties = decision === undefined ? past?.penalties : decision;
-  const afterNote = shootout
-    ? `${td("match.shootoutTitle")} ${shootout.score}`
-    : finalPenalties
-      ? `${td("match.shootoutTitle")} ${finalPenalties[0]}–${finalPenalties[1]}`
-      : ((held ? live.extraTime : finalScore?.extraTime) ?? past?.extraTime)
-        ? td("match.afterExtraTime")
-        : null;
   const coreLiveAbandonedLabel =
     live?.status === "abandoned" && live?.families?.score === "core"
       ? live.statusReason === "postponed"
@@ -1305,7 +1299,16 @@ export default function MatchDetail({ match: initialMatch }) {
   const review = useSummaryReview(
     match,
     match.status === "finished" && !running && !liveProbePending && hasScore,
+    view === "overview" || view === "board",
   );
+  const extra = wentToExtraTime(review, review?.events, past);
+  const afterNote = shootout
+    ? `${td("match.shootoutTitle")} ${shootout.score}`
+    : finalPenalties
+      ? `${td("match.shootoutTitle")} ${finalPenalties[0]}–${finalPenalties[1]}`
+      : ((held ? live.extraTime : finalScore?.extraTime) ?? extra)
+        ? td("match.afterExtraTime")
+        : null;
   if (search.get("rewind") === "1" && match.status === "finished")
     return (
       <Suspense fallback={null}>
@@ -1619,6 +1622,7 @@ export default function MatchDetail({ match: initialMatch }) {
               <MatchSummary
                 key={match.id}
                 review={review}
+                extra={extra}
                 probabilities={past}
                 grades={grades}
                 leading={leading}

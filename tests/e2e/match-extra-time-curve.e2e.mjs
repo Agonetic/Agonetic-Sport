@@ -115,12 +115,14 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
       shots: { match_id: id, periods },
     };
     const path = "/api/matches/" + id + "/";
+    let reads = 0;
     const readEvents = page.waitForResponse(
       (r) => new URL(r.url()).pathname === path + "events",
     );
     await page.route("**" + path + "**", (r) => {
       const data =
         source[new URL(r.request().url()).pathname.slice(path.length)];
+      if (data === source.events && r.request().method() === "GET") reads++;
       return data ? r.fulfill({ headers, json: { data } }) : missing(r);
     });
     const end = extra ? 120 : 90;
@@ -202,6 +204,19 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
       assert.equal(count, Number(!!shot));
     } catch (error) {
       failures.push([name, title, labels, count, error.message]);
+    }
+    if (title === "late-card" || title === "unknown-card") {
+      await page.keyboard.press("Escape");
+      await zoom.waitFor({ state: "detached", timeout: 4000 });
+      const lineups = page.getByRole("tab", { name: "Compositions" });
+      await lineups.click({ timeout: 5000 });
+      await page
+        .locator(".ms-story")
+        .waitFor({ state: "detached", timeout: 5000 });
+      const caption = await page.locator(".ms-banner").innerText();
+      assert.equal(reads, 1, name + " " + title);
+      if (caption.includes("Après prolongation") !== extra)
+        failures.push([name, title, "lineups", caption]);
     }
     if (title === "event-only" || title === "winner") {
       await open("/matchs/", { id, view: "board" });

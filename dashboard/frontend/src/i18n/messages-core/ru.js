@@ -142,6 +142,14 @@ export default {
   "home.cumXg": "Накопленный xG",
   "home.cumXgAria": "Накопленный xG: {home} {homeXg}, {away} {awayXg}",
   "home.perDay": "Очки по турам",
+  "home.race.stay":
+    "{leader} лидирует и, скорее всего, останется первым: прогноз очков {leaderPoints}, у {club} {clubPoints}.",
+  "home.race.change":
+    "{leader} лидирует, но мы ждём первым {club}: прогноз очков {clubPoints} против {leaderPoints}.",
+  "home.race.level":
+    "{leader} и {club} должны финишировать почти вровень: прогноз очков {leaderPoints} и {clubPoints}.",
+  "home.raceEnd": "Итог",
+  "home.raceEndTitle": "Прогноз очков на конец сезона",
   "home.club": "Клуб",
   "home.points": "Очки",
   "home.leaders": "Лидеры сезона",

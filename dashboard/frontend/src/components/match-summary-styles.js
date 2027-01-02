@@ -109,7 +109,12 @@ export const summaryStyles = /* css */ `
  .ms-chart-choice { padding-right: 14px; }
 }
 
+.ms-tale { max-width:78ch; margin:4px 0 2px; color:var(--ink-strong); font-size:17px; font-weight:560; line-height:1.4; text-wrap:balance; }
 .ms-mobile-scorers { display:none; }
+.ms-sent-off path { stroke:var(--danger); stroke-dasharray:2 3; }
+.ms-sent-off rect { fill:var(--danger); }
+.ms-summary .ms-sent-off text { fill:var(--ink-strong); font-weight:600; paint-order:stroke; stroke:var(--bg); stroke-width:3px; stroke-linejoin:round; }
+.ms-red i { display:inline-block; width:7px; height:10px; margin-right:4px; border-radius:1.5px; background:var(--danger); vertical-align:-1px; }
 .ms-team-name small span,.ms-mobile-scorers small span { display:inline-block; }
 .ms-team-name small span+span::before { content:" · "; white-space:pre; }
 .ms-team-name { display: grid; gap: 5px; min-width: 0; }
@@ -250,6 +255,7 @@ export const summaryStyles = /* css */ `
  .ms-clubs > div,.ms-odds-table>div {min-height:36px;}
 }
 @container(max-width:696px) {
+ .ms-tale {font-size:15px;}
  .ms-plot-key {gap:11px; font-size:11px; min-height:31px;}
  .ms-axis text {font-size:10px;}
  .ms-plot-key strong {font-size:12px; min-width:22px;}

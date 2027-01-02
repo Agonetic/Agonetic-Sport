@@ -70,7 +70,7 @@ async function clocks(widths) {
     });
     for (const mode of ["probability", "xg"]) {
       const html = renderToStaticMarkup(React.createElement(MatchStory, {
-        match, chart, windowed, active: windowed.rows[0], pick: () => {}, periods: review.periods, period: "all", change: () => {},
+        match, review, chart, windowed, active: windowed.rows[0], pick: () => {}, periods: review.periods, period: "all", change: () => {},
         mode, setMode: () => {}, hasVega: true, hasRaw: true, goalChanges: new Map(),
       }));
       titles.push(...[...html.matchAll(/<title>(.*?)<\/title>/g)].map((m) => m[1]));

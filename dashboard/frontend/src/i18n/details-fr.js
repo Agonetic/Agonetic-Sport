@@ -326,6 +326,15 @@ const detailsFr = {
   "match.dateTbd": "Date à venir",
   "match.matchesPlayed_one": "{count} match joué",
   "match.matchesPlayed_other": "{count} matchs joués",
+  "match.story.led":
+    "{team} menait {score} et avait {share} % de chances de gagner ({minute}).",
+  "match.story.start": "{team} partait avec {share} % de chances de gagner.",
+  "match.story.reds": "Carton rouge : {names}.",
+  "match.story.turn":
+    "{goal} fait basculer le match : {team} passe de {from} à {to} %.",
+  "match.story.main":
+    "Le but le plus important : {goal}. {team} passe de {from} à {to} %.",
+  "match.story.level": "{goal} égalise.",
   "match.playedOf_one": "{played} joué sur {total}",
   "match.playedOf_other": "{played} joués sur {total}",
   "match.matchesUpcoming_one": "{count} match à venir",

@@ -3321,5 +3321,11 @@
   "match.coverage.partialGoals": "Список авторов голов неполный.",
   "club.style.qDirectNoBall": "Длинно, без мяча",
   "club.style.qDirectBall": "Длинно, с мячом",
-  "club.style.qShortNoBall": "Коротко, без мяча"
+  "club.style.qShortNoBall": "Коротко, без мяча",
+  "match.story.led": "{team}: {score} в свою пользу и {share} % на победу ({minute}).",
+  "match.story.start": "{team}: {share} % на победу перед началом.",
+  "match.story.reds": "Красная карточка: {names}.",
+  "match.story.turn": "{goal} переворачивает матч: шансы {team} на победу растут с {from} до {to} %.",
+  "match.story.main": "Самый важный гол: {goal}. Шансы {team} на победу растут с {from} до {to} %.",
+  "match.story.level": "{goal} сравнивает счёт."
 }

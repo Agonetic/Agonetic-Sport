@@ -5,7 +5,11 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeActionCount } from "../i18n/details-client.js";
 import { momentumPanels } from "../services/match-momentum.js";
 import { shareTriplet } from "../services/forecasts.js";
-import { pressureEvents, teamXgBeside } from "../services/match-summary.js";
+import {
+  pressureEvents,
+  sentOff,
+  teamXgBeside,
+} from "../services/match-summary.js";
 import { clockOf } from "../services/match-clock.js";
 import { number } from "../services/format.js";
 import useBoxWidth from "../hooks/useBoxWidth.js";
@@ -138,6 +142,7 @@ function MatchClock({
   pick,
   goalChanges,
   teamXg,
+  reds,
 }) {
   const { t, td } = useI18n();
   const [ref, width] = useBoxWidth(710);
@@ -365,16 +370,33 @@ function MatchClock({
         {chart?.reds
           // The end of a half is also the start of the next: its dismissals are the first's.
           .filter((r) => (!start || r.minute > start) && r.minute <= end)
-          .map((r, i) => (
-            <rect
-              key={i}
-              x={x(r.minute) - 2}
-              y={bottom - 8}
-              width="5"
-              height="8"
-              fill="#db5656"
-            />
-          ))}
+          .map((r, i) => {
+            const at = x(r.minute),
+              late = at > (left + right) / 2;
+            const player = reds.find(
+              (row) =>
+                row.side === r.side && Math.abs(clockOf(row) - r.minute) < 2,
+            )?.player;
+            return (
+              <g key={i} className="ms-sent-off">
+                <path d={`M${at} ${top}V${bottom}`} />
+                <rect
+                  x={at - 3.5}
+                  y={bottom - 13}
+                  width="7"
+                  height="10"
+                  rx="1.5"
+                />
+                <text
+                  x={at + (late ? -8 : 8)}
+                  y={bottom - 4}
+                  textAnchor={late ? "end" : "start"}
+                >
+                  {player?.split(" ").at(-1)}
+                </text>
+              </g>
+            );
+          })}
         {showScores &&
           goals.map((r, i) => (
             <g
@@ -563,6 +585,7 @@ export function MatchStory({
 }) {
   const { td } = useI18n();
   const momentum = useMatchSection(match, "momentum");
+  const reds = useMemo(() => sentOff(review), [review]);
   const [expanded, expand] = useState(false);
   // Stoppage time is fractional in the pressure feed. The 45+ samples
   // belong to the first half even though the next axis starts at 45.
@@ -655,6 +678,7 @@ export function MatchStory({
         pick={pick}
         goalChanges={goalChanges}
         teamXg={teamXgBeside(match, windowed, period)}
+        reds={reds}
       />
       {expanded && (
         <Modal title={title} onClose={() => expand(false)} className="ms-zoom">

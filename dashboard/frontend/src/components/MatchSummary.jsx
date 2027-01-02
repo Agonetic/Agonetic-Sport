@@ -11,8 +11,10 @@ import { playerOf } from "../services/match-grades.js";
 import { probabilityLines } from "../services/forecasts.js";
 import {
   goalChanges,
+  matchStory,
   reviewedGoalClocks,
   reviewShots,
+  sentOff,
   withGoalDetails,
   shotWindow,
 } from "../services/match-summary.js";
@@ -166,8 +168,22 @@ export function SummaryBanner({ review, afterNote, phoneTitle, href, picker }) {
   const stadium =
     typeof match.stadium === "string" ? match.stadium : match.stadium?.name;
   const date = match.timeUtc || match.date;
+  const reds = sentOff(review);
   const byClub = Object.fromEntries(
-    sides.map((side) => [side, scorers(goals, side, td)]),
+    sides.map((side) => [
+      side,
+      [
+        ...scorers(goals, side, td),
+        ...reds
+          .filter((row) => row.side === side)
+          .map((row) => (
+            <span key={row.id} className="ms-red">
+              <i role="img" aria-label={td("match.redCard")} />
+              {row.player.split(" ").at(-1)} {minute(row)}
+            </span>
+          )),
+      ],
+    ]),
   );
   return (
     <section
@@ -229,7 +245,7 @@ export function SummaryBanner({ review, afterNote, phoneTitle, href, picker }) {
           )}
         </span>
       </div>
-      {goals.length > 0 && (
+      {goals.length + reds.length > 0 && (
         <div className="ms-mobile-scorers">
           {sides.map((side) => (
             <small key={side}>{byClub[side]}</small>
@@ -254,6 +270,35 @@ export function SummaryBanner({ review, afterNote, phoneTitle, href, picker }) {
   );
 }
 
+/** What the curve says, in one or two sentences: the lead lost, the players sent off, the goal that decided. */
+function Tale({ match, story }) {
+  const { td } = useI18n();
+  const team = (side) => clubLabel(match[side].name);
+  const { led, start, reds, goal, kind, side, from, to } = story;
+  const told = [
+    led &&
+      td("match.story.led", {
+        ...led,
+        team: team(led.side),
+        minute: `${led.minute}′`,
+      }),
+    start && td("match.story.start", { ...start, team: team(start.side) }),
+    reds.length > 0 &&
+      td("match.story.reds", {
+        names: reds.map((row) => `${row.player} (${minute(row)})`).join(", "),
+      }),
+    kind &&
+      goal.player &&
+      td(`match.story.${kind}`, {
+        goal: `${goal.player} (${[minute(goal), goal.ownGoal && td("match.wcm.ownGoal")].filter(Boolean).join(", ")})`,
+        team: side && team(side),
+        from,
+        to,
+      }),
+  ].filter(Boolean);
+  return told.length > 0 && <p className="ms-tale">{told.join(" ")}</p>;
+}
+
 export default function MatchSummary({
   review,
   extra,
@@ -276,6 +321,10 @@ export default function MatchSummary({
     [probabilities, extra, review],
   );
   const changes = useMemo(() => goalChanges(goals, chart), [goals, chart]);
+  const story = useMemo(
+    () => matchStory(review, chart, changes),
+    [review, chart, changes],
+  );
   const players = useMatchPlayerStats(match);
   const windowed = useMemo(
     () => shotWindow(review, period, review.xgModel, extra),
@@ -284,6 +333,8 @@ export default function MatchSummary({
   const { rows } = windowed;
   const active =
     rows.find((row) => row.id === picked) ||
+    // The goal that the sentence names, before the best chance scored.
+    rows.find((row) => row.id === story?.goal?.id && row.point) ||
     rows
       .filter((row) => row.goal && row.point)
       .sort((a, b) => (windowed.vega ? b.shotXg - a.shotXg : b.xg - a.xg))[0] ||
@@ -304,6 +355,7 @@ export default function MatchSummary({
   const hasShootout = match.shots?.some((s) => shotPeriod(s) === SHOOTOUT);
   return (
     <div className="ms-summary">
+      {story && <Tale match={match} story={story} />}
       <div className="ms-stage">
         <MatchStory
           match={match}

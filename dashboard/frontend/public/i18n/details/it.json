@@ -3155,5 +3155,11 @@
   "match.coverage.partialGoals": "Elenco dei marcatori incompleto.",
   "club.style.qDirectNoBall": "Diretto, senza palla",
   "club.style.qDirectBall": "Diretto, con la palla",
-  "club.style.qShortNoBall": "Gioco corto, senza palla"
+  "club.style.qShortNoBall": "Gioco corto, senza palla",
+  "match.story.led": "{team} era avanti {score} e aveva il {share}% di possibilità di vincere ({minute}).",
+  "match.story.start": "{team} partiva con il {share}% di possibilità di vincere.",
+  "match.story.reds": "Cartellino rosso: {names}.",
+  "match.story.turn": "{goal} cambia la partita: {team} passa dal {from}% al {to}%.",
+  "match.story.main": "Il gol più importante: {goal}. {team} passa dal {from}% al {to}%.",
+  "match.story.level": "{goal} pareggia."
 }

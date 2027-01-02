@@ -133,6 +133,14 @@ export default {
   "home.cumXg": "xG cumulés",
   "home.cumXgAria": "xG cumulés : {home} {homeXg}, {away} {awayXg}",
   "home.perDay": "Points par journée",
+  "home.race.stay":
+    "{leader} est premier et devrait le rester : {leaderPoints} points prévus, {clubPoints} pour {club}.",
+  "home.race.change":
+    "{leader} est premier, mais nous voyons {club} finir devant : {clubPoints} points contre {leaderPoints}.",
+  "home.race.level":
+    "{leader} et {club} devraient finir au coude à coude : {leaderPoints} et {clubPoints} points prévus.",
+  "home.raceEnd": "Fin",
+  "home.raceEndTitle": "Points prévus en fin de saison",
   "home.club": "Club",
   "home.points": "Pts",
   "home.leaders": "Leaders de la saison",

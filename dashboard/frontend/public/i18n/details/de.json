@@ -3155,5 +3155,11 @@
   "match.coverage.partialGoals": "Die Torschützenliste ist unvollständig.",
   "club.style.qDirectNoBall": "Direkt, ohne Ball",
   "club.style.qDirectBall": "Direkt, mit Ball",
-  "club.style.qShortNoBall": "Kurzpass, ohne Ball"
+  "club.style.qShortNoBall": "Kurzpass, ohne Ball",
+  "match.story.led": "{team} führte {score} und hatte {share} % Siegchance ({minute}).",
+  "match.story.start": "{team} startete mit {share} % Siegchance.",
+  "match.story.reds": "Rote Karte: {names}.",
+  "match.story.turn": "{goal} dreht das Spiel: Die Siegchance von {team} steigt von {from} auf {to} %.",
+  "match.story.main": "Das wichtigste Tor: {goal}. Die Siegchance von {team} steigt von {from} auf {to} %.",
+  "match.story.level": "{goal} gleicht aus."
 }

@@ -454,6 +454,75 @@ export function goalChanges(goals, chart) {
   return changes;
 }
 
+/** The players sent off, from the events already read; a card without its player is left out. */
+export function sentOff({ events, match }) {
+  return events?.length
+    ? matchTimeline(events, match).rows.filter(
+        (row) => row.kind === "red" && row.player && row.minute != null,
+      )
+    : [];
+}
+
+/** A share of chances in percent. Neither 0 nor 100 before the end: nothing is settled yet. */
+const percent = (share) => Math.min(99, Math.max(1, Math.round(share * 100)));
+/** From this share of chances, a lead that did not last is worth telling. */
+const COMMANDING = 0.6;
+/**
+ * A finished match in a few facts for the sentence above its curve: the lead that did not last (`led`), else where the
+ * winner started (`start`); the players sent off; then the winner's goal that weighed most (`kind` "turn" when it took
+ * it from under one chance in two to over it, else "main"), or the goal that levelled a draw ("level").
+ * Null without a curve or a goal.
+ */
+export function matchStory(review, chart, changes) {
+  const { match, goals } = review;
+  if (!chart?.series?.length || !goals.length) return null;
+  const { home, away } = match;
+  const winner =
+    home.score === away.score
+      ? null
+      : home.score > away.score
+        ? "home"
+        : "away";
+  let led = null;
+  for (const side of ["home", "away"]) {
+    if (side === winner) continue;
+    for (const p of chart.series) {
+      const own = p.score?.[side === "home" ? 0 : 1],
+        their = p.score?.[side === "home" ? 1 : 0];
+      if (own > their && p[side] >= COMMANDING && p[side] > (led?.at ?? 0))
+        led = { at: p[side], side, score: `${own}–${their}`, minute: p.minute };
+    }
+  }
+  const gain = (goal) => changes.get(goal.id).to - changes.get(goal.id).from;
+  const goal = winner
+    ? goals
+        .filter((g) => scoringSide(g) === winner && changes.has(g.id))
+        .sort((a, b) => gain(b) - gain(a))[0]
+    : goals.at(-1);
+  const change = winner && goal && changes.get(goal.id);
+  return {
+    led: led && {
+      side: led.side,
+      score: led.score,
+      share: percent(led.at),
+      minute: led.minute,
+    },
+    start:
+      !led && winner
+        ? { side: winner, share: percent(chart.series[0][winner]) }
+        : null,
+    reds: sentOff(review),
+    goal: goal ?? null,
+    ...(goal && !winner && { kind: "level" }),
+    ...(change && {
+      side: winner,
+      from: percent(change.from),
+      to: percent(change.to),
+      kind: change.from < 0.5 && change.to >= 0.5 ? "turn" : "main",
+    }),
+  };
+}
+
 // Convolve independent Bernoulli attempts. Keep full precision and the
 // complete score support until the final 5+ display bins.
 function distribution(attempts) {

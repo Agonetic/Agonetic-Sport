@@ -133,6 +133,14 @@ export default {
   "home.cumXg": "Cumulatieve xG",
   "home.cumXgAria": "Cumulatieve xG: {home} {homeXg}, {away} {awayXg}",
   "home.perDay": "Punten per speeldag",
+  "home.race.stay":
+    "{leader} staat eerste en blijft dat waarschijnlijk: {leaderPoints} punten verwacht, {clubPoints} voor {club}.",
+  "home.race.change":
+    "{leader} staat eerste, maar wij zien {club} als eerste eindigen: {clubPoints} punten tegen {leaderPoints}.",
+  "home.race.level":
+    "{leader} en {club} eindigen waarschijnlijk zij aan zij: {leaderPoints} en {clubPoints} punten verwacht.",
+  "home.raceEnd": "Eind",
+  "home.raceEndTitle": "Verwachte punten aan het einde van het seizoen",
   "home.club": "Club",
   "home.points": "Ptn",
   "home.leaders": "Seizoensleiders",

@@ -3155,5 +3155,11 @@
   "match.coverage.partialGoals": "De lijst met doelpuntenmakers is onvolledig.",
   "club.style.qDirectNoBall": "Direct, zonder bal",
   "club.style.qDirectBall": "Direct, met de bal",
-  "club.style.qShortNoBall": "Kort spel, zonder bal"
+  "club.style.qShortNoBall": "Kort spel, zonder bal",
+  "match.story.led": "{team} stond {score} voor en had {share}% kans om te winnen ({minute}).",
+  "match.story.start": "{team} begon met {share}% kans om te winnen.",
+  "match.story.reds": "Rode kaart: {names}.",
+  "match.story.turn": "{goal} kantelt de wedstrijd: {team} gaat van {from}% naar {to}%.",
+  "match.story.main": "Het belangrijkste doelpunt: {goal}. {team} gaat van {from}% naar {to}%.",
+  "match.story.level": "{goal} maakt gelijk."
 }

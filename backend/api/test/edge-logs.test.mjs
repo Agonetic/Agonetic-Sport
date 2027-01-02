@@ -99,12 +99,14 @@ async function exactRoutes() {
 }
 
 const family = load();
+const READ_PATHS = [...await exactRoutes(), ...PATTERNS];
+// Three routes answer 404 before any read without the parameters or the status page's key.
+const NEEDS = { "/api/cup-index": "?kind=supplemental", "/api/league-history": "?league=l_3FJFUl&season=2019/2020" };
+const readRequest = (path) => new Request("https://api.test" + path + (NEEDS[path] || ""), { headers: { "X-Vega-Ops-Key": "k".repeat(40) } });
 
 test("GH149-a: every route has its own family, and the read API serves each family's route", async () => {
-  const exact = await exactRoutes();
-  const paths = [...exact, ...PATTERNS, ...LIVE];
   const named = new Map();
-  for (const path of paths) {
+  for (const path of [...READ_PATHS, ...LIVE]) {
     const { logged } = family(event(path));
     assert.notEqual(logged, "other", path);
     assert.match(logged, /^[a-z0-9.-]{1,40}$/, path);
@@ -112,17 +114,14 @@ test("GH149-a: every route has its own family, and the read API serves each fami
     named.set(logged, path);
   }
   // The handler claims each of them (a route reads, validates or answers; an unclaimed path is a 404 without a read).
-  // Three routes answer 404 before any read without what they need: the parameters, or the status page's key.
-  const NEEDS = { "/api/cup-index": "?kind=supplemental", "/api/league-history": "?league=l_3FJFUl&season=2019/2020" };
-  for (const path of [...exact, ...PATTERNS]) {
+  for (const path of READ_PATHS) {
     let reads = 0;
     const handle = createHandler({ read: async () => { reads++; return []; }, opsKey: "k".repeat(40) });
-    const response = await handle(new Request("https://api.test" + path + (NEEDS[path] || ""), { headers: { "X-Vega-Ops-Key": "k".repeat(40) } }));
+    const response = await handle(readRequest(path));
     assert.ok(reads > 0 || response.status !== 404, `${path}: no route of the read API claims it`);
   }
   // Each family the function knows is one of them: no family without its route.
-  const known = new Set(paths.map((path) => family(event(path)).logged));
-  assert.deepEqual(load.families.filter((name) => !known.has(name)), [], "families of the function with no route");
+  assert.deepEqual(load.families.filter((name) => !named.has(name)), [], "families of the function with no route");
   // A path no route claims is a 404 without a read: the check above tells them apart.
   let reads = 0;
   const handle = createHandler({ read: async () => { reads++; return []; } });
@@ -209,15 +208,12 @@ test("GH148: EdgeFamily canonicalizes query parameter order and strips tracking 
 test("the manifest is one cache entry whatever `v` a page adds; `v` stays on every other path", () => {
   // The function's own objects belong to its context: compared as the JSON CloudFront would read.
   const plain = (value) => JSON.parse(JSON.stringify(value));
-  const keys = new Set();
   for (const query of [{ v: "1" }, { v: "20261210" }, { v: "x".repeat(64) }, { v: "" }, { "%76": "1" }]) {
     const { result, logged } = family(event("/api/dashboard/manifest", { query }));
     assert.equal(logged, "dashboard.manifest");
     assert.equal(result.uri, "/api/dashboard/manifest");
     assert.deepEqual(plain(result.querystring), {}, JSON.stringify(query));
-    keys.add(JSON.stringify([result.uri, result.querystring]));
   }
-  assert.equal(keys.size, 1, "one cache key");
   // CloudFront gives the names as sent (production, 10 December 2026: /api/health?utm%5Fsource=x reached the API, which
   // refused utm_source): `%76` is the API's v; `%2576` (its %76), `V` and a broken escape are not, and go on for the API
   // to refuse (a 400, kept ten seconds). Repeated, or beside tracking parameters, `v` goes all the same.
@@ -523,13 +519,11 @@ test("GH149-j: two adjacent windows, a bound inside a second: the same records b
 });
 
 test("GH204-b: the read API's request line names the route as the edge function does", async () => {
-  const exact = await exactRoutes();
-  const NEEDS = { "/api/cup-index": "?kind=supplemental", "/api/league-history": "?league=l_3FJFUl&season=2019/2020" };
   const lines = [];
   const handle = createHandler({ read: async () => [], log: (line) => lines.push(JSON.parse(line)), opsKey: "k".repeat(40) });
-  for (const path of [...exact, ...PATTERNS, "/api/read/nothing-here", "/api/x/../../etc"]) {
+  for (const path of [...READ_PATHS, "/api/read/nothing-here", "/api/x/../../etc"]) {
     lines.length = 0;
-    await handle(new Request("https://api.test" + path + (NEEDS[path] || ""), { headers: { "X-Vega-Ops-Key": "k".repeat(40) } }));
+    await handle(readRequest(path));
     assert.equal(lines.length, 1, path);
     assert.equal(lines[0].route, family(event(path)).logged, path);
   }

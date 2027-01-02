@@ -282,25 +282,24 @@ def build_seed(db):
                 (2025,104,'attacking_midfielder',true,160,160,1,2.5,0,0.1,0.5,0.2,0,0.1,%(run)s),
                 (2025,103,'goalkeeper',true,180,180,1,-1.2,-6.0,NULL,NULL,NULL,NULL,NULL,%(run)s)""", {"run": level_run})
     # The Ballon d'Or race on the level (175, FAILURE_MODES §60), as award.write keeps it beside the v8 race: the forward
-    # and the number 10 ranked, the keeper not measured scored and out of the race. Only once 175 is in the schema.
-    if x("SELECT to_regclass('agg.player_award')").fetchone()[0]:
-        award_run = x("""INSERT INTO agg.award_runs(season_id, version, status, started_at, finished_at, level_run_id, reference_season, players,
-                           settings, spreads)
-                         VALUES (2025, 'vega-award-v1', 'published', '2025-09-06T03:05:00Z', '2025-09-06T03:06:00Z', %s, 2025, 3, '{}', '{}')
-                         RETURNING id""", (level_run,)).fetchone()[0]
-        x("""INSERT INTO agg.player_award(season_id, player_id, team_id, position, universe, eligible, linked, top_division, measured, individual,
-               collective, card_points, fair_play_minutes, fair_play, z_individual, z_collective, z_fair_play, level, score, rank, reason, run_id)
-             VALUES (2025,101,1,'centre_forward','men',true,true,true,true,21.4,0.5,1,260,-0.25,1.2,1.5,0.5,25.5,82.5,1,NULL,%(run)s),
-                    (2025,104,2,'attacking_midfielder','men',true,true,true,true,0,0.2,0,0,-0.1,0,0.5,0,1.5,52.5,2,NULL,%(run)s),
-                    (2025,103,4,'goalkeeper','men',true,true,true,false,-6.0,0,0,180,-0.1,-0.5,-0.5,0,-8.5,37.5,NULL,'keeper_data',%(run)s)""",
-          {"run": award_run})
-        x("""INSERT INTO agg.player_award_honours(season_id, player_id, team_id, competition_season_id, kind, reached, league_rank, progress, factor,
-               prestige, share, value, reason, run_id)
-             VALUES (2025,101,1,1,'league',NULL,1,1,1,NULL,1,0.5,NULL,%(run)s),
-                    (2025,104,2,1,'league',NULL,2,1,1,NULL,1,0.2,NULL,%(run)s)""", {"run": award_run})
-        # A run of the next day whose race failed (60ab): kept with no player, the race above still served.
-        x("""INSERT INTO agg.award_runs(season_id, version, status, started_at, finished_at, level_run_id, players, settings)
-             VALUES (2025, 'vega-award-v1', 'failed', '2025-09-07T03:05:00Z', '2025-09-07T03:05:30Z', %s, NULL, '{}')""", (level_run,))
+    # and the number 10 ranked, the keeper scored but not measured and out of the race.
+    award_run = x("""INSERT INTO agg.award_runs(season_id, version, status, started_at, finished_at, level_run_id, reference_season, players,
+                       settings, spreads)
+                     VALUES (2025, 'vega-award-v1', 'published', '2025-09-06T03:05:00Z', '2025-09-06T03:06:00Z', %s, 2025, 3, '{}', '{}')
+                     RETURNING id""", (level_run,)).fetchone()[0]
+    x("""INSERT INTO agg.player_award(season_id, player_id, team_id, position, universe, eligible, linked, top_division, measured, individual,
+           collective, card_points, fair_play_minutes, fair_play, z_individual, z_collective, z_fair_play, level, score, rank, reason, run_id)
+         VALUES (2025,101,1,'centre_forward','men',true,true,true,true,21.4,0.5,1,260,-0.25,1.2,1.5,0.5,25.5,82.5,1,NULL,%(run)s),
+                (2025,104,2,'attacking_midfielder','men',true,true,true,true,0,0.2,0,0,-0.1,0,0.5,0,1.5,52.5,2,NULL,%(run)s),
+                (2025,103,4,'goalkeeper','men',true,true,true,false,-6.0,0,0,180,-0.1,-0.5,-0.5,0,-8.5,37.5,NULL,'keeper_data',%(run)s)""",
+      {"run": award_run})
+    x("""INSERT INTO agg.player_award_honours(season_id, player_id, team_id, competition_season_id, kind, reached, league_rank, progress, factor,
+           prestige, share, value, reason, run_id)
+         VALUES (2025,101,1,1,'league',NULL,1,1,1,NULL,1,0.5,NULL,%(run)s),
+                (2025,104,2,1,'league',NULL,2,1,1,NULL,1,0.2,NULL,%(run)s)""", {"run": award_run})
+    # A run of the next day whose race failed (60ab): kept with no player, the race above still served.
+    x("""INSERT INTO agg.award_runs(season_id, version, status, started_at, finished_at, level_run_id, players, settings)
+         VALUES (2025, 'vega-award-v1', 'failed', '2025-09-07T03:05:00Z', '2025-09-07T03:05:30Z', %s, NULL, '{}')""", (level_run,))
     # Match grades (099): match 1's players, a forward's great match, a winger's ordinary one, and a
     # keeper's ten minutes, too short and too ordinary for a grade to show.
     x("""INSERT INTO agg.player_power_matches(season_id,match_id,player_id,team_id,role,minutes,contribution,run_id,match_index)
@@ -369,13 +368,9 @@ def build_seed(db):
          ('60_119', 1, 4000, 37, 55, 'returns-v1')""")
     x("""INSERT INTO agg.player_returns(player_id, team_id, absent_from, returned_on, days, matches_missed, matches_back, bucket, usual_minutes, minutes_back)
          VALUES (102, 1, '2025-08-16', '2025-09-27', 42, 5, 2, '30_59', 84.4, 51.5)""")
-    # The in-play model (086) and the two strengths of match 1 (2-0, goals at 11' and 21').
+    # The in-play model (086). The two strengths of match 1 come from power.refresh_elo above.
     x("""INSERT INTO agg.inplay_models(version, fitted_at, matches, goals, red_matches, q1, q2, q3, q4, q5, q6, after_90, down, up)
          VALUES ('inplay-v1', '2025-09-06T03:11:00Z', 16000, 43000, 3000, 0.13, 0.14, 0.18, 0.16, 0.16, 0.16, 0.07, 0.6, 1.7)""")
-    if not x("SELECT 1 FROM agg.team_elo WHERE match_id=1").fetchone():
-        elo_run = x("INSERT INTO agg.power_runs(kind, method_version, status) VALUES ('elo', 'seed', 'published') RETURNING id").fetchone()[0]
-        x("""INSERT INTO agg.team_elo(match_id, team_id, season_id, kickoff_at, elo_before, elo_after, expected, result, run_id)
-             VALUES (1, 1, 2025, '2025-08-16T19:00:00Z', 1540, 1552, 0.6, 1, %(r)s), (1, 2, 2025, '2025-08-16T19:00:00Z', 1490, 1478, 0.4, 0, %(r)s)""", {"r": elo_run})
     # Synthetic previous Elo for the two clubs before the July 2023 cup, independent of the later league.
     x("""INSERT INTO agg.team_elo(match_id,team_id,season_id,kickoff_at,elo_before,elo_after,expected,result,run_id)
          SELECT 94411,team_id,2023,'2023-07-15T19:00Z',elo_before,CASE team_id WHEN 1 THEN 1552 ELSE 1478 END,

@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import pg from "pg";
+import { asOwner } from "./owner.mjs";
 import { context, get, skip } from "./context.mjs";
 import { createHandler } from "../src/handler.mjs";
 
@@ -121,13 +121,7 @@ async function same(competition, season, why, headers) {
   return want;
 }
 async function write(sql) {
-  const client = new pg.Client({ connectionString: DSN });
-  await client.connect();
-  try {
-    await client.query(sql);
-  } finally {
-    await client.end();
-  }
+  await asOwner((client) => client.query(sql));
 }
 
 const SELECTIONS = [
@@ -224,9 +218,7 @@ test("GH137M-f one request reads the selection's matches by index, never the tab
   const response = await handle(new Request("https://api.test" + path("l_3FJFUl", "2025/2026")));
   assert.equal(response.status, 200);
   assert.equal(statements.length, 1, "one statement");
-  const client = new pg.Client({ connectionString: DSN });
-  await client.connect();
-  try {
+  await asOwner(async (client) => {
     await client.query("BEGIN");
     await client.query("SET LOCAL ROLE vega_read");
     await client.query(...statements[0]);
@@ -242,7 +234,5 @@ test("GH137M-f one request reads the selection's matches by index, never the tab
       assert.equal(Number(read.seq_scan), 0, `a sequential scan of core.${table} (${read.seq_tup_read} rows read)`);
       assert.ok(Number(read.idx_tup_fetch) <= 2 * 127, `${read.idx_tup_fetch} rows of core.${table} fetched for a selection of 127`);
     }
-  } finally {
-    await client.end();
-  }
+  });
 });

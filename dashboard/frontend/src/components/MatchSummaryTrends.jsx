@@ -5,7 +5,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeActionCount } from "../i18n/details-client.js";
 import { momentumPanels } from "../services/match-momentum.js";
 import { shareTriplet } from "../services/forecasts.js";
-import { teamXgBeside } from "../services/match-summary.js";
+import { pressureEvents, teamXgBeside } from "../services/match-summary.js";
 import { clockOf } from "../services/match-clock.js";
 import { number } from "../services/format.js";
 import useBoxWidth from "../hooks/useBoxWidth.js";
@@ -547,7 +547,7 @@ function MatchClock({
 
 export function MatchStory({
   match,
-  events,
+  review,
   chart,
   windowed,
   active,
@@ -662,7 +662,7 @@ export function MatchStory({
             {view === "momentum" ? (
               <MatchMomentum
                 match={match}
-                events={events}
+                events={pressureEvents(review)}
                 points={momentum.data?.points}
               />
             ) : (

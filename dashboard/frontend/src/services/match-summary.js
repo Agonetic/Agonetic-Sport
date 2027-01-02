@@ -10,6 +10,7 @@ import {
   halfOf,
   minuteOf,
   periodKey,
+  placeOf,
 } from "./match-clock.js";
 import { matchTimeline, scoreTimeline, wentToExtraTime } from "./match-gaps.js";
 import {
@@ -288,28 +289,29 @@ export function needsGoalClocks(chart, review) {
   );
 }
 
-export function reviewedGoalClocks(chart, review, events = review?.events) {
-  if (!events?.length || !needsGoalClocks(chart, review)) return chart;
+// 90+5 and 90+6 share x=90. Compare the uncapped clocks as well.
+const elapsed = (at) =>
+  String(at)
+    .split("+")
+    .reduce((n, x) => n + Number(x), 0);
+
+function scoringClocks(review, events) {
+  if (!events?.length || !review?.goals.length || review.timeline) return null;
   const { match, goals } = review;
+  if (
+    match.status !== "finished" ||
+    goals.at(-1).score !== `${match.home.score}–${match.away.score}`
+  )
+    return null;
   const { rows } = matchTimeline(events, match);
   const recorded = rows.filter((r) => r.kind === "goal");
-  if (recorded.length !== goals.length) return chart;
-  const points = new Map(chart.series.map((p) => [p.minute, p]));
-  const score = (m) => points.get(m)?.score?.join("–");
-  const occupied = new Set([
-    ...chart.reds.map((r) => r.minute),
-    ...rows.filter((r) => r.kind === "red").map(clockOf),
-  ]);
-  const shifted = new Set();
-  const shown = [];
-  const stoppage = new Map();
-  let regulation = "0–0";
-  for (const [i, goal] of chart.goals.entries()) {
-    const shot = goals[i],
-      event = recorded[i];
+  if (recorded.length !== goals.length) return null;
+  const reds = rows.filter((r) => r.kind === "red").map(clockOf);
+  const occupied = new Set(reds);
+  for (const [i, shot] of goals.entries()) {
+    const event = recorded[i];
     const at = minuteOf(shot),
-      minute = clockOf(shot),
-      m = goal.minute;
+      from = minuteOf(event);
     if (
       !shot.playerId ||
       event.playerId !== shot.playerId ||
@@ -317,8 +319,67 @@ export function reviewedGoalClocks(chart, review, events = review?.events) {
       periodKey(shot.period) !== periodKey(event.period) ||
       event.side !== shot.side ||
       event.ownGoal !== shot.ownGoal ||
-      goal.side !== scoringSide(shot) ||
       shot.score !== event.score ||
+      at == null ||
+      from == null ||
+      (at !== from && elapsed(at) !== elapsed(from) + 1) ||
+      occupied.has(clockOf(event)) ||
+      occupied.has(clockOf(shot))
+    )
+      return null;
+    occupied.add(clockOf(event));
+    occupied.add(clockOf(shot));
+  }
+  const regulation =
+    recorded.findLast((e) => halfOf(e) !== "other")?.score ?? "0–0";
+  if (match.regulation && match.regulation.join("–") !== regulation)
+    return null;
+  return { recorded, reds, regulation };
+}
+
+// Pressure has its own observations. Change only the clocks on its confirmed
+// goals, even when there is no forecast. Never edit the shared event feed.
+export function pressureEvents(review) {
+  const { events, goals } = review;
+  if (!scoringClocks(review, events)) return events;
+  const ordered = events
+    .filter((e) => e?.event_type === "goal" && placeOf(e) !== "penalties")
+    .sort(byClock);
+  if (ordered.length !== goals.length) return events;
+  const positions = new Map(ordered.map((e, i) => [e, goals[i]]));
+  return events.map((e) => {
+    const shot = positions.get(e);
+    if (!shot || minuteOf(shot) === minuteOf(e)) return e;
+    return {
+      ...e,
+      minute: shot.minute,
+      minuteAdded: shot.minuteAdded,
+      minute_added: shot.minuteAdded,
+    };
+  });
+}
+
+export function reviewedGoalClocks(chart, review, events = review?.events) {
+  if (!needsGoalClocks(chart, review)) return chart;
+  const clocks = scoringClocks(review, events);
+  if (!clocks) return chart;
+  const { recorded, reds, regulation } = clocks;
+  const { goals } = review;
+  const points = new Map(chart.series.map((p) => [p.minute, p]));
+  const score = (m) => points.get(m)?.score?.join("–");
+  if (score(90) !== regulation) return chart;
+  const occupied = new Set([...chart.reds.map((r) => r.minute), ...reds]);
+  const shifted = new Set();
+  const shown = [];
+  const stoppage = new Map();
+  for (const [i, goal] of chart.goals.entries()) {
+    const shot = goals[i],
+      event = recorded[i];
+    const at = minuteOf(shot),
+      minute = clockOf(shot),
+      m = goal.minute;
+    if (
+      goal.side !== scoringSide(shot) ||
       shot.score !== goal.label ||
       minuteOf(event) !== goal.at ||
       clockOf(event) !== m ||
@@ -330,40 +391,24 @@ export function reviewedGoalClocks(chart, review, events = review?.events) {
       shifted.has(m - 2)
     )
       return chart;
-    if (m <= 90) regulation = goal.label;
-    if (at !== goal.at) {
-      // 90+5 and 90+6 share x=90. Compare the uncapped clocks as well.
-      const elapsed = (value) =>
-        String(value)
-          .split("+")
-          .reduce((n, x) => n + Number(x), 0);
-      if (elapsed(at) !== elapsed(goal.at) + 1) return chart;
-      if (minute !== m) {
-        // Keep the interval, the result and the observation immediately
-        // before any further goal or dismissal.
-        if (
-          minute !== m + 1 ||
-          minute === 45 ||
-          minute === 90 ||
-          minute >= chart.end.minute ||
-          occupied.has(minute + 1) ||
-          score(minute) !== goal.label ||
-          (chart.extra && m === 91)
-        )
-          return chart;
-        shifted.add(m);
-      }
+    if (minute !== m) {
+      // Keep the interval, the result and the observation immediately
+      // before any further goal or dismissal.
+      if (
+        minute !== m + 1 ||
+        minute === 45 ||
+        minute === 90 ||
+        minute >= chart.end.minute ||
+        occupied.has(minute + 1) ||
+        score(minute) !== goal.label ||
+        (chart.extra && m === 91)
+      )
+        return chart;
+      shifted.add(m);
     }
-    occupied.add(m);
-    occupied.add(minute);
     if (typeof at === "string") stoppage.set(minute, at + "′");
     shown.push({ ...goal, at, minute, modelMinute: m });
   }
-  if (
-    score(90) !== regulation ||
-    (match.regulation && match.regulation.join("–") !== regulation)
-  )
-    return chart;
 
   // Hold the pre-goal score until the displayed minute. Move both ends
   // of the vertical step together, keeping the model's original from/to.

@@ -264,7 +264,7 @@ export default function MatchSummary({
   onStats,
 }) {
   const f = useFootballData();
-  const { match, goals, events } = review;
+  const { match, goals } = review;
   const [requested, change] = useState("all");
   const period = review.periods.some(([id]) => id === requested)
     ? requested
@@ -310,7 +310,7 @@ export default function MatchSummary({
       <div className="ms-stage">
         <MatchStory
           match={match}
-          events={events}
+          review={review}
           chart={chart}
           windowed={windowed}
           active={active}

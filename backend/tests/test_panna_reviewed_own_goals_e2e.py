@@ -440,15 +440,67 @@ class ReviewedOwnGoals(unittest.TestCase):
                 self.assertEqual(fixture.ReviewedResults.command(self, "--dry-run", *args, mode=mode)["matches"], 0)
 
     def test_a_reviewed_first_load_still_accepts_all_the_goals(self):
-        from vega.panna.ingest import load_events
+        from vega.panna.ingest import load_events, repair_opta_events
 
         mid = self.seed(POLAND)
-        self.x("DELETE FROM core.match_events WHERE season_id=2025 AND match_id=%s", (mid,))
         path = self.file(POLAND, POLAND["goals"])
-        load_events(self.db, path)
-        self.assertEqual(self.x("""SELECT minute,is_own_goal,is_penalty FROM core.match_events
-                                 WHERE season_id=2025 AND match_id=%s ORDER BY seq""", (mid,)).fetchall(),
-                         [(minute, minute == 112, minute == 41) for _, _, minute, _, _ in POLAND["goals"]])
+        for reader in (load_events, repair_opta_events):
+            for empty in (True, False):
+                for conflict in (True, False):
+                    with self.subTest(reader=reader.__name__, empty=empty, conflict=conflict), self.db.transaction(force_rollback=True):
+                        self.x("""DELETE FROM core.match_events WHERE season_id=2025 AND match_id=%s
+                                  AND (%s OR minute=41)""", (mid, empty))
+                        if conflict:
+                            self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,type_code,period_code,
+                                      minute,team_id,player_id) VALUES(2025,%s,1,16,2,41,%s,%s)""",
+                                   (mid, self.ids[POLAND["clubs"][1]], self.ids[POLAND["goals"][1][1]]))
+                        previous = self.state()
+                        reader(self.db, path)
+                        if conflict:
+                            self.assertEqual(self.state(), previous)
+                        else:
+                            self.assertEqual(self.x("""SELECT minute,is_own_goal,is_penalty FROM core.match_events
+                                                     WHERE season_id=2025 AND match_id=%s ORDER BY seq""", (mid,)).fetchall(),
+                                             [(minute, minute == 112, minute == 41)
+                                              for _, _, minute, _, _ in POLAND["goals"]])
+
+    def test_a_provisional_score_never_revokes_an_existing_mark(self):
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        mid = self.seed(POLAND, proposed=True)
+        path = self.file(POLAND, POLAND["goals"])
+        for reader in (load_events, repair_opta_events):
+            for minute in (21, 41):
+                with self.subTest(reader=reader.__name__, minute=minute), self.db.transaction(force_rollback=True):
+                    self.x("""UPDATE core.match_events SET is_penalty=true
+                              WHERE season_id=2025 AND match_id=%s AND minute=%s""", (mid, minute))
+                    before = self.state()
+                    reader(self.db, path)
+                    self.assertEqual(self.state(), before)
+
+    def test_a_penalty_mark_cannot_cost_a_printed_minute_or_added_time(self):
+        import test_panna_reviewed_results_e2e as fixture
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        mid = self.seed(POLAND, credited=True)
+        path = self.file(POLAND, POLAND["goals"])
+        self.x("""UPDATE core.match_events SET source_minute='41'
+                  WHERE season_id=2025 AND match_id=%s AND minute=41""", (mid,))
+        self.x("UPDATE core.match_events SET minute_added=2 WHERE season_id=2025 AND match_id=%s AND minute=47", (mid,))
+        before = self.state()
+        for reader in (load_events, repair_opta_events):
+            with self.subTest(reader=reader.__name__), self.db.transaction(force_rollback=True):
+                reader(self.db, path)
+                self.assertEqual(self.state(), before)
+        # A narrowly approved in-place change keeps these columns.
+        cmd = fixture.ReviewedResults.command
+        args = ("--provider-key", POLAND["match"])
+        mode = "repair-reviewed-event-periods"
+        report = cmd(self, "--dry-run", *args, mode=mode)
+        self.assertEqual(cmd(self, "--at-most", "1", "--plan-sha256", report["plan"], *args, mode=mode)["updated"], 1)
+        self.assertEqual(self.x("""SELECT minute,source_minute,player_name,minute_added,is_penalty FROM core.match_events
+                                 WHERE season_id=2025 AND match_id=%s AND minute IN (41,47) ORDER BY seq""",
+                                (mid,)).fetchall(), [(41, "41", None, None, True), (47, None, None, 2, False)])
 
     def test_a_mark_added_during_repair_holds_the_replacement(self):
         from unittest.mock import patch

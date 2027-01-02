@@ -1,5 +1,6 @@
 // Run with a saved week containing a featured match with two mirrored club crests.
 import assert from "node:assert/strict";
+import http from "node:http";
 import { createRequire } from "node:module";
 import test, { after } from "node:test";
 
@@ -262,6 +263,69 @@ test("an unresponsive image server cannot block the two emblems or their colours
         imgs.every(
           (i) =>
             i.naturalWidth && new URL(i.currentSrc).origin === location.origin,
+        ) &&
+        document.querySelector(".home-motw")?.style.getPropertyValue("--home")
+      );
+    },
+    undefined,
+    { timeout: 6500 },
+  );
+});
+
+test("a crest stalled after its dimensions have arrived still falls back", async (t) => {
+  const partial = http.createServer((_, response) => {
+    response.writeHead(200, {
+      "Content-Type": "image/png",
+      "Access-Control-Allow-Origin": "*",
+      "Cache-Control": "no-store",
+    });
+    // Valid PNG signature and IHDR, followed by an unfinished IDAT.
+    response.write(
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk",
+        "base64",
+      ),
+    );
+  });
+  await new Promise((resolve) => partial.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    partial.closeAllConnections();
+    partial.close();
+  });
+  const page = await browser.newPage({
+    viewport: { width: 1350, height: 940 },
+  });
+  t.after(() => page.close());
+  await page.route(external, (route) =>
+    route.fulfill({
+      status: 302,
+      headers: {
+        "Access-Control-Allow-Origin": "*",
+        Location: `http://127.0.0.1:${partial.address().port}/${new URL(route.request().url()).pathname.split("/").pop()}`,
+      },
+    }),
+  );
+  await page.goto(home, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll(".score-marks img")].some(
+        (i) => !i.complete && i.naturalWidth === 1,
+      ),
+    undefined,
+    { timeout: 3500 },
+  );
+  await page.waitForFunction(
+    () => {
+      const imgs = [
+        ...document.querySelectorAll(".score-marks img,.home-score-team img"),
+      ];
+      return (
+        imgs.length === 4 &&
+        imgs.every(
+          (i) =>
+            i.complete &&
+            i.naturalWidth > 1 &&
+            new URL(i.currentSrc).origin === location.origin,
         ) &&
         document.querySelector(".home-motw")?.style.getPropertyValue("--home")
       );

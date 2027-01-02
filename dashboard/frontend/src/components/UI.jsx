@@ -340,7 +340,7 @@ function ScorePicture({ copy, media, eager, onMiss, children }) {
     const mark = ref.current?.querySelector("img");
     if (!mark || (mark.complete && mark.naturalWidth)) return;
     const timer = setTimeout(() => {
-      if (!mark.naturalWidth) miss.current();
+      if (!mark.complete || !mark.naturalWidth) miss.current();
     }, 2200);
     return () => clearTimeout(timer);
   }, [copy, eager]);

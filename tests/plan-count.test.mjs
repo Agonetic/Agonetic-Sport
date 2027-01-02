@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as plans from "../dashboard/frontend/src/services/plan-access.js";
-import { compile, defaultI18nStub, React, renderToStaticMarkup } from "./support/render-component.mjs";
+import { compile, React, renderToStaticMarkup } from "./support/render-component.mjs";
 
 globalThis.React = React;
 const text = (key, vars) => (vars?.count === undefined ? key : `${vars.count} ${key}`);
@@ -13,11 +13,12 @@ async function draw(name, props, { level, match = null, weekly = null, tl = text
     "./PlansLink.jsx": await compile("components/PlansLink.jsx", { "next/link": link, "../services/plan-access.js": plans }),
     "../../../shared/plan-access.js": await import("../dashboard/shared/plan-access.js"),
     "../hooks/useAccess.js": {
-      MatchOfPage: React.createContext(match), useAccess: (feature) => plans.accessTo(feature, level, { match, weekly }), useDepth: () => ({}), useLevel: () => level,
-      useWeekly: () => (weekly ? { match: weekly } : null), usePlayedPlan: () => null,
+      MatchOfPage: React.createContext(match),
+      useAccess: (feature) => plans.accessTo(feature, level, { match, weekly }),
+      useLevel: () => level,
+      useWeekly: () => (weekly ? { match: weekly } : null),
     },
-    "../i18n/I18nProvider.jsx": defaultI18nStub,
-    "../i18n/tools.js": { useTools: () => ({ ready: tl === text, tl }) },
+    "../i18n/tools.js": { useTools: () => ({ tl }) },
     "../services/account-links.js": { signInHref: () => "/connexion" },
     "../services/account-state.js": { openWeeklyMatch: () => {}, refreshLevel: () => {} },
     "../services/plan-access.js": plans,

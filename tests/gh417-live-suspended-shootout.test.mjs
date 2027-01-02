@@ -18,10 +18,26 @@ import { fixtureState } from "../dashboard/frontend/src/services/calendar-week.j
 import { withLive, liveForecast } from "../dashboard/frontend/src/services/forecasts.js";
 import { upcomingClubMatches } from "../dashboard/frontend/src/services/club-analysis.js";
 import { ahead } from "../dashboard/frontend/src/services/home-upcoming.js";
-import { localizeLiveLabel, localizeLiveStatus } from "../dashboard/frontend/src/i18n/details-client.js";
+import { localizeLiveLabel, localizeLiveStatus, translateDetail } from "../dashboard/frontend/src/i18n/details-client.js";
+import { loadServerDetails } from "../dashboard/frontend/src/i18n/details-server.js";
 import enMessages from "../dashboard/frontend/src/i18n/messages/en.js";
 
 const T0 = Date.parse("2026-12-05T20:00:00Z");
+
+test("a paused shoot-out keeps the clock in the page language after the stale boundary", async () => {
+  const details = await loadServerDetails("en");
+  const state = (age, period = "penalties") => localizeLiveStatus(
+    liveStatus({ status: "in_play", freshAt: new Date(T0).toISOString(), period, minute: 70 }, T0 + age * 1000),
+    key => enMessages[key],
+    (key, vars) => translateDetail(details, key, vars),
+  );
+  assert.equal(state(180).label, "Live · Penalties");
+  const paused = state(181);
+  assert.equal(paused.clock, "Penalty shoot-out");
+  assert.equal(paused.label, "Feed paused · " + paused.clock);
+  const regular = state(181, "second_half");
+  assert.equal(regular.label, "Feed paused · " + regular.clock);
+});
 
 test("CLK-1: effectiveLiveMinute does not jump backward from 93' to 90' and freezes when suspended", () => {
   const stoppage = {

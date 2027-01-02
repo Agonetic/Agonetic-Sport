@@ -1,5 +1,6 @@
 // The replay's clock beside the sign-in form (docs/COMPTES_SITE.md, section 13).
 // A phone held sideways has the two columns of a computer: the finished match is drawn there, as under reduced motion.
+import { installGlobals } from "./support/globals.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { openPage } from "./support/drive-component.mjs";
@@ -33,11 +34,7 @@ async function screen(t, { still = "", observe = true, last } = {}) {
     cancelAnimationFrame: (key) => frames.delete(key),
     IntersectionObserver: observe ? Observer : undefined,
   };
-  for (const [name, value] of Object.entries(browser)) {
-    const before = Object.getOwnPropertyDescriptor(globalThis, name);
-    t.after(() => before ? Object.defineProperty(globalThis, name, before) : delete globalThis[name]);
-    globalThis[name] = value;
-  }
+  t.after(installGlobals(browser));
   t.mock.method(performance, "now", () => now);
   const listeners = new Set();
   page.window.matchMedia = (query) => ({

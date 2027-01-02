@@ -12,7 +12,7 @@ const load = (families) =>
   compile("components/PlayerMatchSections.jsx", {
     "../services/match-shots.js": shotDetails,
     "../hooks/useMatchSection.js": (_match, family) => ({ data: families[family] ?? null }),
-    "./MatchSections.jsx": { normalizeShots }, "./MatchAnalyses.jsx": { ZonePitch: () => null }, "./PlayerMatch.module.css": {}, "../services/match-clock.js": clock,
+    "./MatchSections.jsx": { normalizeShots }, "./MatchAnalyses.jsx": { ZonePitch: () => null }, "../services/match-clock.js": clock,
   });
 
 test("SH-25: a restart goal cannot precede the scorer's playing time on his chart", async () => {
@@ -32,17 +32,16 @@ test("a blocked shot is not on target: each player's count is the source's", asy
   const shots = provider("shots");
   const { default: Sections } = await load({ shots });
   const official = new Map(provider("players").map((p) => [p.player.id, p.stats.flatMap((group) => Object.values(group.stats)).find((s) => s.key === "ShotsOnTarget")?.stat.value ?? 0]));
-  const shooters = new Set(shots.periods.flatMap((p) => p.shots.map((s) => s.player.id)));
-  let blocked = 0;
+  const all = shots.periods.flatMap((p) => p.shots);
+  const shooters = new Set(all.map((s) => s.player.id));
   for (const playerId of shooters) {
     const html = renderToStaticMarkup(React.createElement(Sections, { match: { id: "m_08LEIz" }, row: { playerId } }));
     const count = official.get(playerId);
     assert.equal(Number(html.match(/>(\d+) cadrés?</)[1]), count, playerId);
     assert.equal(html.split('stroke="var(--home)"').length - 1, count, `${playerId}, drawn`);
     assert.equal(html.match(/<title>[^<]*(?:but|cadré)[^<]*<\/title>/gi)?.length ?? 0, count, `${playerId}, named`);
-    blocked += shots.periods.flatMap((p) => p.shots).filter((s) => s.player.id === playerId && s.is_on_target && s.is_blocked).length;
   }
-  assert.ok(blocked > 0, "the match holds blocked shots marked as on target");
+  assert.ok(all.some((s) => s.is_on_target && s.is_blocked), "the match holds blocked shots marked as on target");
 });
 
 test("the player totals include unlocated shots and distinguish missing target data and xG from zero", async () => {

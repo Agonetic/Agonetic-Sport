@@ -86,7 +86,7 @@ capture("nations", "useNation", team, season);
 capture("nations", "useNationLines", [team], season);
 const form = capture("player-form", "usePlayerForm", season, "all", "up");
 capture("player-replacements", "usePlayerReplacements", player, season, {});
-capture("player-return", "usePlayerReturn", player);
+capture("player-availability", "usePlayerReturn", player);
 const swaps = capture("player-swap", "usePlayerSwapRead", season, player, [
   "p_ghijkl",
   "p_mnopqr",

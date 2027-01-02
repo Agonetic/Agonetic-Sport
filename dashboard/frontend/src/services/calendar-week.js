@@ -7,7 +7,7 @@ import {
   europeFocusIds,
   EUROPE_FOCUS,
 } from "../../../shared/competition-scope.js";
-import { calendarDayText, weekRangeText } from "./calendar-format.js";
+import { MONTHS, calendarDayText, weekRangeText } from "./calendar-format.js";
 import { sprintOf } from "../../../shared/sprint-seasons.js";
 import { readFixtureBody } from "./match-pages.js";
 import { notifyPublicationChanged } from "./publication-change.js";
@@ -285,20 +285,6 @@ const WEEKDAYS = [
   "jeudi",
   "vendredi",
   "samedi",
-];
-const MONTHS = [
-  "janvier",
-  "février",
-  "mars",
-  "avril",
-  "mai",
-  "juin",
-  "juillet",
-  "août",
-  "septembre",
-  "octobre",
-  "novembre",
-  "décembre",
 ];
 const SHORT_MONTHS = [
   "janv.",

@@ -13,10 +13,13 @@ const engines = createRequire(import.meta.url)(
 async function checkGroup(group, count) {
   const buttons = group.getByRole("button");
   assert.equal(await buttons.count(), count);
-  const clipped = await group.evaluate((track) => {
+  const phone = group.page().viewportSize().width <= 640;
+  const { clipped, tall } = await group.evaluate((track, phone) => {
     const bounds = track.getBoundingClientRect();
     const errors = [];
+    let tall = 0;
     for (const button of track.querySelectorAll("button")) {
+      if (phone && button.clientHeight >= 40) tall++;
       const box = button.getBoundingClientRect();
       const range = document.createRange();
       range.selectNodeContents(button);
@@ -33,16 +36,10 @@ async function checkGroup(group, count) {
       )
         errors.push(button.textContent);
     }
-    return errors;
-  });
+    return { clipped: errors, tall };
+  }, phone);
   assert.deepEqual(clipped, [], "shot filters must be fully visible");
-  if (group.page().viewportSize().width <= 640)
-    assert.ok(
-      await buttons.evaluateAll((items) =>
-        items.every((b) => b.clientHeight >= 40),
-      ),
-      "phone targets",
-    );
+  if (phone) assert.equal(tall, count, "phone targets");
   return buttons;
 }
 

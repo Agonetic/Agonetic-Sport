@@ -26,7 +26,8 @@ import { LockMark } from "./PlanGate.jsx";
 import SeasonPanel from "./SeasonPanel.jsx";
 import SeasonScatter, { ScatterAxes } from "./SeasonScatter.jsx";
 import TipArea from "./SeasonTip.jsx";
-import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
+/** The leagues whose forecasts « Précision » judges. */
+import { FIVE_IDS as JUDGED } from "../../../shared/competition-scope.js";
 import { ToolLink } from "./ToolLink.jsx";
 import { boardStyles } from "./season-board-styles.js";
 import {
@@ -49,8 +50,6 @@ const FIELD = {
 const VENUES = ["all", "home", "away"];
 const noZones = [];
 const nothingAwaited = {};
-/** The leagues whose forecasts « Précision » judges. */
-const JUDGED = new Set(EUROPE_FOCUS.slice(0, 5).map((l) => l.id));
 
 // Move the rows from their previous place when the order changes, so that a
 // club can be followed from one sort to the next.
@@ -485,7 +484,7 @@ function Table({
                 </th>
                 {head(
                   "next",
-                  "xPts +5",
+                  "xPts →",
                   td("league.nextPointsHelp"),
                   "sb-nextx",
                 )}

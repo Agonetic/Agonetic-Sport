@@ -4,9 +4,9 @@
  * nations, that of the reads replaced), and what the route's statement touches.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
-import pg from "pg";
+import { seedWide } from "./directory-fixture.mjs";
+import { openOwner } from "./owner.mjs";
 import { context, skip } from "./context.mjs";
 import { createReader } from "../src/db.mjs";
 import { createHandler } from "../src/handler.mjs";
@@ -16,10 +16,8 @@ const S = encodeURIComponent("2025/2026");
 let owner, reader;
 before(async () => {
   if (skip) return;
-  owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-  for (const statement of readFileSync(new URL("./read-10x.sql", import.meta.url), "utf8").split(/;\s*\n/).filter((s) => s.trim()))
-    await owner.query(statement);
+  owner = await openOwner();
+  await seedWide(owner);
   // Two thousand profiles; the third of every four is a woman's, the last has no level (no role, no team).
   await owner.query(`INSERT INTO agg.player_embeddings(season_id,player_id,minutes,women,e1,e2,e3,e4,e5,e6,e7,e8,e9,e10)
     SELECT 2025,p,900+p%50,p%4=3,(p*37%101)/10.0,(p*53%89)/10.0,(p*7%13)/10.0,0,0,0,0,0,0,0 FROM generate_series(30002,32001) p`);

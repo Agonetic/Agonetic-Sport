@@ -52,26 +52,13 @@
 // the Chromium steps still run and are judged, and the summary counts the skips: such a run proves nothing for Safari.
 // It writes evidence.json (setup, inputs, expected, actual, console) and screenshots; exit code 1 when a check fails.
 // A development server cannot show the address defects: it renders every request with its query.
-import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
-import { existsSync, readdirSync } from "node:fs";
+import { playwright } from "./support/playwright.mjs";
 import os from "node:os";
 import path from "node:path";
 
 const [base = "http://127.0.0.1:3000", out = path.join(os.tmpdir(), "directory-hydration-e2e")] = process.argv.slice(2);
 await mkdir(out, { recursive: true });
-
-function playwright() {
-  const roots = [
-    process.env.PLAYWRIGHT_CORE,
-    ...(() => {
-      const npx = path.join(os.homedir(), ".npm/_npx");
-      return existsSync(npx) ? readdirSync(npx).map((d) => path.join(npx, d, "node_modules/playwright-core")) : [];
-    })(),
-  ].filter((p) => p && existsSync(path.join(p, "package.json")));
-  if (!roots.length) throw new Error("playwright-core not found: set PLAYWRIGHT_CORE");
-  return createRequire(import.meta.url)(roots[0]);
-}
 
 const results = [];
 const consoleLog = [];
@@ -87,7 +74,7 @@ const skip = (id, expected, reason) => {
   console.log(`SKIP ${id} — ${expected}\n      ${reason}`);
 };
 
-const pw = playwright();
+const pw = playwright(import.meta.url);
 const browsers = {};
 const engines = {};
 for (const name of ["chromium", "webkit"]) {

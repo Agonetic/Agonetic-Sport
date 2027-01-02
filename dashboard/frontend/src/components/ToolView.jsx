@@ -3,34 +3,10 @@
 import React from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { useTools } from "../i18n/tools.js";
-import { Analysis } from "./analysis-kit.jsx";
+import { Analysis, ToolFailed, ToolStyles } from "./analysis-kit.jsx";
 import { Skeleton } from "./UI.jsx";
 
-/** What a tool shows when its reads failed: the button asks for them again, in place (CN-5). */
-export function ToolFailed({ onRetry }) {
-  const { t } = useI18n();
-  return (
-    <div role="alert" className="chart-empty tool-failed">
-      <span>{t("errors.loadFailed")}</span>
-      <button
-        type="button"
-        className="button button-secondary"
-        onClick={onRetry}
-      >
-        {t("errors.retry")}
-      </button>
-    </div>
-  );
-}
-
-/** A file of its own, not text in the JavaScript: every page that holds a tool would carry it. */
-export const ToolStyles = () => (
-  <link
-    rel="stylesheet"
-    href="/styles/analysis-tools.css"
-    precedence="match-summary"
-  />
-);
+export { ToolFailed, ToolStyles };
 
 /** What a tool concludes: the moment it speaks of (`when`), the answer in a few words, then what it rests on. */
 export const Verdict = ({ when, title, tools, children }) => (

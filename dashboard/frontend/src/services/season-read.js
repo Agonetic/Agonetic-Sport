@@ -3,6 +3,7 @@
  * { value, error, retry }. `value`: undefined while it loads, null when there is none; `error`: the read failed.
  */
 import { json, useResource } from "./resources.js";
+import { nullOn404Message } from "./resource-cache.js";
 
 const IDS = {
   players: /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/,
@@ -22,11 +23,7 @@ export function useSeasonRead(entity, block, season, id) {
         { signal },
       )
         .then((body) => body.data || null)
-        .catch((error) =>
-          /\bHTTP 404\b/.test(error?.message || "")
-            ? null
-            : Promise.reject(error),
-        ),
+        .catch(nullOn404Message),
     enabled,
   );
   return enabled ? read : NONE;

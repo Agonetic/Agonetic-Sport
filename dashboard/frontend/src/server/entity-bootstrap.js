@@ -47,7 +47,7 @@ import {
   readBeside,
   within,
 } from "./page-read.js";
-import { currentSeason, gradeOf } from "./report-data.js";
+import { currentSeason, gradeOf, reportKind } from "./report-data.js";
 import { liveMatchResources } from "./live-match.js";
 import { officialTable, pointsTaken } from "./points-taken.js";
 import { shownUntil } from "./shown-until.js";
@@ -56,11 +56,6 @@ const origin = process.env.NEXT_PUBLIC_API_ORIGIN || API_ORIGIN;
 const BOOTSTRAP_BUDGET_MS = 1800;
 /** What is left of it to end the page with, once it has stopped waiting for what it can go without. */
 const MARGIN_MS = 200;
-const ENTITY_ID = {
-  player: /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/,
-  club: /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/,
-  match: /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/,
-};
 const ENTITY_PAGE = {
   player: "/joueurs",
   club: "/clubs",
@@ -68,9 +63,8 @@ const ENTITY_PAGE = {
 };
 
 export function resolveEntityId(kind, value) {
-  const re = ENTITY_ID[kind];
   const raw = typeof value === "string" ? value.trim() : "";
-  return re && re.test(raw) ? raw : null;
+  return kind && reportKind(raw) === kind ? raw : null;
 }
 
 // Keep the requested link and cache keys. Only the matching actor can name the
@@ -197,10 +191,29 @@ function summarizePlayer(
   };
 }
 
+function gameSide(record, side) {
+  const team = record[side] || record[side + "_team"] || {};
+  return {
+    id: team.id ?? null,
+    name: team.name ?? null,
+    imageUrl: team.imageUrl || team.image_url || null,
+    score: num(team.score ?? record["score_" + side]),
+    xg: num(team.xg ?? record["xg_" + side]),
+  };
+}
+
+function withFixtureSide(team, fixture) {
+  return {
+    id: team.id ?? fixture.id,
+    name: team.name ?? fixture.name,
+    imageUrl: team.imageUrl || fixture.imageUrl,
+    score: team.score ?? fixture.score,
+    xg: team.xg ?? fixture.xg,
+  };
+}
+
 function normalizeClubGame(record) {
   if (!record || record.id == null) return null;
-  const home = record.home || record.home_team || {};
-  const away = record.away || record.away_team || {};
   return {
     id: record.id,
     status: typeof record.status === "string" ? record.status : null,
@@ -211,20 +224,8 @@ function normalizeClubGame(record) {
         : record.league?.name || record.league_name || null,
     roundName: record.roundName ?? record.round_name ?? null,
     hasPlayoff: record.hasPlayoff ?? record.has_playoff ?? null,
-    home: {
-      id: home.id ?? null,
-      name: home.name ?? null,
-      imageUrl: home.imageUrl || home.image_url || null,
-      score: num(home.score ?? record.score_home),
-      xg: num(home.xg ?? record.xg_home),
-    },
-    away: {
-      id: away.id ?? null,
-      name: away.name ?? null,
-      imageUrl: away.imageUrl || away.image_url || null,
-      score: num(away.score ?? record.score_away),
-      xg: num(away.xg ?? record.xg_away),
-    },
+    home: gameSide(record, "home"),
+    away: gameSide(record, "away"),
   };
 }
 
@@ -259,20 +260,8 @@ function summarizeClub(
             league: g.league || prev.league,
             roundName: g.roundName ?? prev.roundName,
             hasPlayoff: g.hasPlayoff ?? prev.hasPlayoff,
-            home: {
-              id: g.home.id ?? prev.home.id,
-              name: g.home.name ?? prev.home.name,
-              imageUrl: g.home.imageUrl || prev.home.imageUrl,
-              score: g.home.score ?? prev.home.score,
-              xg: g.home.xg ?? prev.home.xg,
-            },
-            away: {
-              id: g.away.id ?? prev.away.id,
-              name: g.away.name ?? prev.away.name,
-              imageUrl: g.away.imageUrl || prev.away.imageUrl,
-              score: g.away.score ?? prev.away.score,
-              xg: g.away.xg ?? prev.away.xg,
-            },
+            home: withFixtureSide(g.home, prev.home),
+            away: withFixtureSide(g.away, prev.away),
           }
         : g,
     );
@@ -360,15 +349,13 @@ function summarizeClub(
 
 function summarizeMatch(match) {
   if (!match || typeof match !== "object") return null;
-  const home = match.home || match.home_team || {};
-  const away = match.away || match.away_team || {};
-  const homeName = home.name || null;
-  const awayName = away.name || null;
+  const home = gameSide(match, "home");
+  const away = gameSide(match, "away");
+  const homeName = home.name;
+  const awayName = away.name;
   if (!homeName || !awayName) return null;
-  const homeScore = num(home.score ?? match.score_home);
-  const awayScore = num(away.score ?? match.score_away);
-  const homeXg = num(home.xg ?? match.xg_home);
-  const awayXg = num(away.xg ?? match.xg_away);
+  const { score: homeScore, xg: homeXg } = home;
+  const { score: awayScore, xg: awayXg } = away;
   return {
     homeName,
     awayName,
@@ -376,8 +363,8 @@ function summarizeMatch(match) {
     awayScore,
     homeXg: homeXg != null ? Math.round(homeXg * 100) / 100 : null,
     awayXg: awayXg != null ? Math.round(awayXg * 100) / 100 : null,
-    homeImageUrl: home.imageUrl || home.image_url || null,
-    awayImageUrl: away.imageUrl || away.image_url || null,
+    homeImageUrl: home.imageUrl,
+    awayImageUrl: away.imageUrl,
     league:
       typeof match.league === "string"
         ? match.league

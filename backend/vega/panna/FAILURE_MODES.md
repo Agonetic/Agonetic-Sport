@@ -98,6 +98,12 @@ still worked out from the files every night: what the mode asks of them is true 
 
 ---
 
+### PN-37 · Which player merges can be undone
+
+Use the updated worker after migration 374. Both `repair-incompatible-merges` and `unmerge-false-positives` use the time the current redirect took effect. Changing its destination starts a new interval. Updating a profile or writing the same destination leaves the time alone. A reversal clears it.
+
+Run `--dry-run` first. The inclusive `--since` cutoff applies to `checked` and `found`. The separate `undated` count and `sample_undated_pairs` identify disputes that need manual review. An empty `found` count alone cannot clear those cases. The command leaves them untouched, even when the profile was edited recently. It also checks the destination, merge time and identity evidence again under lock before undoing a redirect.
+
 ## 6. Phase 2 Round 2 Adversarial Hardening (`PN-56`, GH #341 / VI-188)
 
 All Round 2 P0, P1, and selected P2 invariants discovered during Fable and Astra Round 2 PostgreSQL 18.3 adversarial audits are documented below BEFORE fixes and covered end-to-end by `test_pn56_round2_adversarial_hardening` (plus dedicated Round 2 ownership, reconcile/store, and Node API tests).

@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 
 from .. import scope
-from ..power import is_non_league_competition
+from ..power import is_non_league_competition, parse_formation
 from ..seasons import sporting_season
 
 REPO = "peteowen1/pannadata"
@@ -21,36 +21,41 @@ FIRST_SEASON = 2021
 FIRST_DAY = date(2021, 1, 1)
 
 # Releases & exact assets in scope for A + B + C + D (Bloc E models & R .rds binaries excluded).
-OPTA_CORE_ASSETS = (
-    "opta_fixtures.parquet",
-    "opta_players.parquet",
-    "squads.parquet",
-    "opta_lineups.parquet",
-    "opta_events.parquet",
-    "opta_shot_events.parquet",
-    "opta_shots.parquet",
-    "opta_player_stats.parquet",
-    "opta_xmetrics_bymatch.parquet",
-)
+_ASSET_ORDER = {
+    "opta-latest": {
+        "opta_fixtures.parquet": 10,
+        "opta_players.parquet": 20,
+        "squads.parquet": 25,
+        "opta_lineups.parquet": 30,
+        "opta_events.parquet": 40,
+        "opta_shot_events.parquet": 50,
+        "opta_shots.parquet": 55,
+        "opta_player_stats.parquet": 60,
+        "opta_xmetrics_bymatch.parquet": 70,
+    },
+    "fbref-latest": {
+        "metadata.parquet": 200,
+        "summary.parquet": 210,
+        "passing.parquet": 220,
+        "passing_types.parquet": 225,
+        "defense.parquet": 230,
+        "possession.parquet": 240,
+        "misc.parquet": 250,
+        "keeper.parquet": 260,
+        "shots.parquet": 270,
+    },
+    "understat-latest": {
+        "understat_metadata.parquet": 300,
+        "understat_roster.parquet": 310,
+        "understat_shots.parquet": 320,
+    },
+}
+OPTA_CORE_ASSETS = tuple(_ASSET_ORDER["opta-latest"])
+FBREF_ASSETS = tuple(_ASSET_ORDER["fbref-latest"])
+UNDERSTAT_ASSETS = tuple(_ASSET_ORDER["understat-latest"])
 OPTA_EVENTS_RE = re.compile(r"^events_[A-Za-z0-9_]+\.parquet$")
-FBREF_ASSETS = (
-    "metadata.parquet",
-    "summary.parquet",
-    "passing.parquet",
-    "passing_types.parquet",
-    "defense.parquet",
-    "possession.parquet",
-    "misc.parquet",
-    "keeper.parquet",
-    "shots.parquet",
-)
 FBREF_ARCHIVE = "fbref-parquet.tar.gz"
 FBREF_FILE_LIMIT = 64 * 1024**2
-UNDERSTAT_ASSETS = (
-    "understat_metadata.parquet",
-    "understat_roster.parquet",
-    "understat_shots.parquet",
-)
 
 # PN-73 / Residual #1: All 9 FK-free Migration-188 per-match tables carrying team_id
 # (invisible to pg_constraint FK discovery in identity.py / uefa.py).
@@ -323,23 +328,6 @@ OPTA_SUB_POSITION_ID = {
 }
 
 
-def parse_formation(formation: str | None) -> list[int]:
-    """Parse dashed ('4-2-3-1') or compact ('4231', '41212', '343') formations into positive line counts summing to 10."""
-    raw = (formation or "").strip()
-    if not raw:
-        return []
-    if "-" in raw:
-        parts = raw.split("-")
-        if 3 <= len(parts) <= 5 and all(len(p) == 1 and "1" <= p <= "9" for p in parts):
-            lines = [int(p) for p in parts]
-            return lines if sum(lines) == 10 else []
-        return []
-    if 3 <= len(raw) <= 5 and all("1" <= ch <= "9" for ch in raw):
-        lines = [int(ch) for ch in raw]
-        return lines if sum(lines) == 10 else []
-    return []
-
-
 def opta_position_id(
     position: str | None,
     position_side: str | None = None,
@@ -579,6 +567,13 @@ def competition_meta(code: str) -> tuple[str, str | None, str, int, bool, bool, 
     return (human, None, kind, 3, False, is_nat, (human,))
 
 
+def _season_from_day(day: date | None) -> int | None:
+    if day is None or day < FIRST_DAY:
+        return None
+    year = day.year if day.month >= 7 else day.year - 1
+    return year if year >= FIRST_SEASON else None
+
+
 def resolve_season_id(competition: str | None, season_raw: str | None, match_day: date | None = None) -> int | None:
     """Resolve Agonetic season_id (starting year, e.g. 2021 for 2021/2022) or None if before 2021/2022."""
     comp = (competition or "").strip()
@@ -586,12 +581,7 @@ def resolve_season_id(competition: str | None, season_raw: str | None, match_day
         return None
     raw = (str(season_raw or "")).strip()
     if comp in DATED_COMPETITIONS or DATED_NAME_RE.search(comp):
-        if match_day is None:
-            return None
-        if match_day < FIRST_DAY:
-            return None
-        sid = match_day.year if match_day.month >= 7 else match_day.year - 1
-        return sid if sid >= FIRST_SEASON else None
+        return _season_from_day(match_day)
 
     # Normalize "2024-2025" -> "2024/2025", "2022 Qatar" -> "2022"
     m_split = re.match(r"^([12]\d{3})[-/]([12]\d{3})$", raw)
@@ -608,11 +598,7 @@ def resolve_season_id(competition: str | None, season_raw: str | None, match_day
             sid = int(label.split("/")[0])
             return sid if sid >= FIRST_SEASON else None
 
-    # Fallback on match_date when season label is malformed
-    if match_day is not None and match_day >= FIRST_DAY:
-        sid = match_day.year if match_day.month >= 7 else match_day.year - 1
-        return sid if sid >= FIRST_SEASON else None
-    return None
+    return _season_from_day(match_day)
 
 
 def classify_asset(release_tag: str, name: str) -> str | None:
@@ -635,34 +621,9 @@ def asset_sort_key(asset: dict) -> tuple[int, str]:
     """Deterministic processing order: fixtures -> players/squads -> lineups -> events/shots -> stats -> xmetrics -> actions -> fbref -> understat."""
     tag = asset["release_tag"]
     name = asset["name"]
-    order = {
-        ("opta-latest", "opta_fixtures.parquet"): 10,
-        ("opta-latest", "opta_players.parquet"): 20,
-        ("opta-latest", "squads.parquet"): 25,
-        ("opta-latest", "opta_lineups.parquet"): 30,
-        ("opta-latest", "opta_events.parquet"): 40,
-        ("opta-latest", "opta_shot_events.parquet"): 50,
-        ("opta-latest", "opta_shots.parquet"): 55,
-        ("opta-latest", "opta_player_stats.parquet"): 60,
-        ("opta-latest", "opta_xmetrics_bymatch.parquet"): 70,
-        ("fbref-latest", "metadata.parquet"): 200,
-        ("fbref-latest", "summary.parquet"): 210,
-        ("fbref-latest", "passing.parquet"): 220,
-        ("fbref-latest", "passing_types.parquet"): 225,
-        ("fbref-latest", "defense.parquet"): 230,
-        ("fbref-latest", "possession.parquet"): 240,
-        ("fbref-latest", "misc.parquet"): 250,
-        ("fbref-latest", "keeper.parquet"): 260,
-        ("fbref-latest", "shots.parquet"): 270,
-        ("understat-latest", "understat_metadata.parquet"): 300,
-        ("understat-latest", "understat_roster.parquet"): 310,
-        ("understat-latest", "understat_shots.parquet"): 320,
-    }
-    if (tag, name) in order:
-        return (order[(tag, name)], name)
     if tag == "opta-latest" and OPTA_EVENTS_RE.fullmatch(name):
         return (100, name)
-    return (999, name)
+    return (_ASSET_ORDER.get(tag, {}).get(name, 999), name)
 
 
 def is_transient_download_error(exc: Exception) -> bool:

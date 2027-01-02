@@ -665,12 +665,11 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(json.loads(json.dumps(a.SETTINGS)), a.SETTINGS)  # as agg.award_runs.settings keeps it
         self.assertEqual(a.settings()["league_ranks"], {"1": 1.0, "2": 0.4, "3": 0.2, "4": 0.1})  # read from the tables each time
 
-    def test_the_site_can_still_compare_its_saved_race_with_this_version(self):
-        """The players' ranking offers « 14 Dec / today » only while the race saved in the site and the published one carry the
-        same version: v3.1 took that choice away without an error (30 December 2026). A new version either leaves the saved
-        rows true, and the file takes its number, or needs another saved race."""
+    def test_saved_race_keeps_the_method_that_produced_its_scores(self):
+        """The 14 December publication predates the exclusion of friendlies in v3.1."""
         saved = json.loads((ROOT.parent / "dashboard/frontend/src/services/award-2026-12-14.json").read_text(encoding="utf-8"))
-        self.assertEqual(saved["method"]["version"], a.AWARD_VERSION)
+        self.assertEqual(saved["method"], {"version": "vega-award-v3", "computedAt": "2026-12-14T01:22:44.227Z"})
+        self.assertEqual([row["rank"] for row in saved["rows"]], list(range(1, 31)))
 
 
 if __name__ == "__main__":

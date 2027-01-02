@@ -150,12 +150,8 @@ export default function CompetitionHighlights({
         upcomingRow: nextRow?.getBoundingClientRect().height,
         available: upcomingCount,
       });
-      if (upcomingLimit !== null)
-        setUpcomingLimit((previous) =>
-          previous === upcomingLimit ? previous : upcomingLimit,
-        );
-      const limit = recentResultCapacity(sizes);
-      setRecentLimit((previous) => (previous === limit ? previous : limit));
+      if (upcomingLimit !== null) setUpcomingLimit(upcomingLimit);
+      setRecentLimit(recentResultCapacity(sizes));
     };
     const observer =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
@@ -176,69 +172,56 @@ export default function CompetitionHighlights({
     upcomingCount,
     upcomingLimit,
   ]);
+  function card(status, list, title, emptyLabel) {
+    const upcoming = status === "not_started";
+    return (
+      <Card
+        title={title}
+        className={`competition-highlights-card competition-highlights-${upcoming ? "upcoming" : "results"}`}
+        action={
+          <button
+            type="button"
+            className="competition-highlights-more"
+            onClick={() => onShowMatches(status)}
+          >
+            {td("comp.highlights.seeAll")}
+          </button>
+        }
+      >
+        {list.length ? (
+          list.map((match) => (
+            <HighlightMatch
+              key={match.id}
+              match={match}
+              competition={competition}
+              season={season}
+              upcoming={upcoming}
+            />
+          ))
+        ) : (
+          <p className="competition-highlights-empty">{emptyLabel}</p>
+        )}
+      </Card>
+    );
+  }
   return (
     <aside
       ref={highlightsRef}
       className="competition-highlights"
       aria-label={td("match.competitionMatchesAria")}
     >
-      <Card
-        title={t("report.nextMatches")}
-        className="competition-highlights-card competition-highlights-upcoming"
-        action={
-          <button
-            type="button"
-            className="competition-highlights-more"
-            onClick={() => onShowMatches("not_started")}
-          >
-            {td("comp.highlights.seeAll")}
-          </button>
-        }
-      >
-        {upcoming.length ? (
-          upcoming.map((match) => (
-            <HighlightMatch
-              key={match.id}
-              match={match}
-              competition={competition}
-              season={season}
-              upcoming
-            />
-          ))
-        ) : (
-          <p className="competition-highlights-empty">
-            {td("comp.highlights.noUpcoming")}
-          </p>
-        )}
-      </Card>
-      <Card
-        title={td("comp.highlights.recentResults")}
-        className="competition-highlights-card competition-highlights-results"
-        action={
-          <button
-            type="button"
-            className="competition-highlights-more"
-            onClick={() => onShowMatches("finished")}
-          >
-            {td("comp.highlights.seeAll")}
-          </button>
-        }
-      >
-        {recent.length ? (
-          recent.map((match) => (
-            <HighlightMatch
-              key={match.id}
-              match={match}
-              competition={competition}
-              season={season}
-            />
-          ))
-        ) : (
-          <p className="competition-highlights-empty">
-            {td("comp.highlights.noResults")}
-          </p>
-        )}
-      </Card>
+      {card(
+        "not_started",
+        upcoming,
+        t("report.nextMatches"),
+        td("comp.highlights.noUpcoming"),
+      )}
+      {card(
+        "finished",
+        recent,
+        td("comp.highlights.recentResults"),
+        td("comp.highlights.noResults"),
+      )}
     </aside>
   );
 }

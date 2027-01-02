@@ -236,6 +236,10 @@
 }
 .panel {
   min-width: 0;
+}
+.panel,
+.card,
+.tableCard {
   border: 0;
   border-top: 1px solid var(--border-strong);
   border-radius: 0;
@@ -454,11 +458,6 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .floating {
-    transition: none;
-  }
-}
 @media (max-width: 1100px) {
   .floatingFacts > div:nth-child(n + 3) {
     display: none;
@@ -513,9 +512,9 @@
   color: var(--muted);
   font-size: var(--text-xs);
 }
+.kpiStrip,
 .kpis {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 1px;
   overflow: hidden;
   border: 0;
@@ -523,6 +522,9 @@
   border-top: 1px solid var(--border);
   border-radius: 0;
   background: var(--border);
+}
+.kpis {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 .kpi {
   display: grid;
@@ -557,7 +559,6 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
 }
-/* The six skill scores on one line. */
 .stack {
   display: grid;
   align-content: start;
@@ -567,10 +568,6 @@
 .card {
   min-width: 0;
   padding: 16px 0;
-  border: 0;
-  border-top: 1px solid var(--border-strong);
-  border-radius: 0;
-  background: none;
   --mq-gap: var(--bg);
 }
 .partners {
@@ -597,13 +594,18 @@
   gap: 2px;
   min-width: 0;
 }
-.partners strong {
+.partners strong,
+.similarName strong,
+.similarName small,
+.kpiStrip strong {
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.partners strong {
   color: var(--ink-strong);
   font-size: var(--text-sm);
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .partners small {
   color: var(--muted);
@@ -810,6 +812,7 @@
   padding-top: 14px;
   border-top: 1px solid var(--border);
 }
+.profileLink,
 .retry {
   padding: 0;
   border: 0;
@@ -820,15 +823,8 @@
 }
 .profileLink {
   margin-left: auto;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  font: inherit;
   font-size: var(--text-sm);
-  cursor: pointer;
 }
-/* In a quarter of the row, a trait's value goes under its name, the centile beside both. */
 @media (max-width: 1280px) {
   .kpis {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -843,9 +839,6 @@
   }
 }
 @media (max-width: 640px) {
-  .kpis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   /* The phone's key figures: 20px (GH #422). */
   .kpi {
     gap: 2px;
@@ -863,10 +856,6 @@
 }
 .tableCard {
   overflow: hidden;
-  border: 0;
-  border-top: 1px solid var(--border-strong);
-  border-radius: 0;
-  background: none;
 }
 .tableCard :global(.data-table) {
   min-width: 760px;
@@ -913,19 +902,13 @@
   color: var(--ink);
 }
 .similarName strong {
-  overflow: hidden;
   color: var(--ink-strong);
   font-size: var(--text-md);
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .similarName small {
-  overflow: hidden;
   color: var(--muted);
   font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .similarMeta {
   display: flex;
@@ -933,10 +916,6 @@
   gap: 4px 12px;
   color: var(--muted);
   font-size: var(--text-xs);
-}
-.similarMeta b {
-  color: var(--ink);
-  font-weight: 600;
 }
 .tags {
   display: flex;
@@ -1199,15 +1178,7 @@
 
 /* Career and market (C) */
 .kpiStrip {
-  display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1px;
-  overflow: hidden;
-  border: 0;
-  /* Its top line only: the block after it brings the next one. */
-  border-top: 1px solid var(--border);
-  border-radius: 0;
-  background: var(--border);
 }
 .kpiStrip > div {
   display: grid;
@@ -1228,12 +1199,9 @@
   text-transform: uppercase;
 }
 .kpiStrip strong {
-  overflow: hidden;
   color: var(--ink-strong);
   font-size: var(--text-md);
   font-weight: 650;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .kpiAccent {
   color: var(--accent) !important;
@@ -1245,11 +1213,6 @@
 @media (min-width: 1400px) {
   .kpiStrip {
     grid-template-columns: repeat(8, minmax(0, 1fr));
-  }
-}
-@media (max-width: 640px) {
-  .kpiStrip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 /* The match load's six figures: two rows of three, one row on a wide screen. */
@@ -1267,7 +1230,8 @@
   }
 }
 @media (max-width: 640px) {
-  .loadStrip {
+  .kpis,
+  .kpiStrip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -1302,14 +1266,12 @@
    the spare height and spreads its rows, so no card ends on an empty band. */
 .grid2 > .card,
 .grid4 > .card,
-.grid2 > .stack > .card:last-child,
 .cols2 > .panel {
   display: flex;
   flex-direction: column;
 }
 .grid2 > .card > :last-child,
-.grid4 > .card > :last-child,
-.grid2 > .stack > .card:last-child > :last-child {
+.grid4 > .card > :last-child {
   flex: 1 1 auto;
   align-content: space-between;
 }
@@ -1322,22 +1284,6 @@
 }
 .cols2 > .panel > .distRows > .distRow {
   align-content: center;
-}
-
-/* Phones: a 44px tap area around the control, which keeps its look. */
-@media (max-width: 640px) {
-  .railLink {
-    position: relative;
-  }
-  .railLink::after {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: max(100%, 44px);
-    height: max(100%, 44px);
-    transform: translate(-50%, -50%);
-  }
 }
 
 /* Points forts et faibles: one table, strengths then weaknesses, a centile bar in its tone. */

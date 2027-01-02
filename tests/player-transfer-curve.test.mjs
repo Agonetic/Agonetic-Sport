@@ -64,23 +64,19 @@ const drawn = (moves) => moves.curve.map((m) => `${m.at} ${m.club.name}`);
 const listed = (moves) => moves.list.map((m) => `${m.date} ${m.club.name}`);
 const changes = (moves, start) => clubChanges(moves.curve, start).map((m) => `${m.at} ${m.club.name}`);
 
-async function withFetch(reply, run) {
-  const original = globalThis.fetch;
-  globalThis.fetch = async () => reply();
-  try {
-    return await run();
-  } finally {
-    globalThis.fetch = original;
-  }
-}
-
-test("transfers never read are unknown, not none; another failure is an error", async () => {
+test("transfers never read are unknown, not none; another failure is an error", async (t) => {
+  let reply;
+  t.mock.method(globalThis, "fetch", async () => reply());
+  const load = (response) => {
+    reply = response;
+    return loadPlayerTransfers("p_1");
+  };
   const rows = [move("2018-01-31", "transfer", ARSENAL, CHELSEA, 17000000)];
-  assert.deepEqual(await withFetch(() => Response.json({ data: { id: "p_1", transfers: rows } }), () => loadPlayerTransfers("p_1")), rows);
-  assert.deepEqual(await withFetch(() => Response.json({ data: { id: "p_1", transfers: [] } }), () => loadPlayerTransfers("p_1")), []);
-  assert.equal(await withFetch(() => new Response("{}", { status: 404 }), () => loadPlayerTransfers("p_1")), null);
-  await assert.rejects(withFetch(() => new Response("{}", { status: 500 }), () => loadPlayerTransfers("p_1")));
-  await assert.rejects(withFetch(() => Response.json({ data: {} }), () => loadPlayerTransfers("p_1")));
+  assert.deepEqual(await load(() => Response.json({ data: { id: "p_1", transfers: rows } })), rows);
+  assert.deepEqual(await load(() => Response.json({ data: { id: "p_1", transfers: [] } })), []);
+  assert.equal(await load(() => new Response("{}", { status: 404 })), null);
+  await assert.rejects(load(() => new Response("{}", { status: 500 })));
+  await assert.rejects(load(() => Response.json({ data: {} })));
 });
 
 test("without transfers and without a club on the valuations, nothing is drawn or listed", () => {
@@ -256,7 +252,7 @@ const flat = [{ x: 0, y: 100 }, { x: 200, y: 100 }];
 
 test("a badge floats above the line, clear of a slope under its own width", () => {
   assert.deepEqual(placeBadges(flat, [{ x: 50 }], { radius: 10, gap: 6 }), [{ x: 50, y: 84, footY: 100 }]);
-  // Rising to the right: the line is 20 higher at the badge's right edge than at its date.
+  // Rising to the right: the line is 10 higher at the badge's right edge than at its date.
   const slope = [{ x: 0, y: 200 }, { x: 100, y: 100 }, { x: 200, y: 100 }];
   const [badge] = placeBadges(slope, [{ x: 50 }], { radius: 10, gap: 6, margin: 0 });
   assert.deepEqual(badge, { x: 50, y: 150 - 10 - 6 - 10, footY: 150 });

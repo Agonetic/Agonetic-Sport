@@ -16,6 +16,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useFootball } from "./FootballContext.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { useResourceBootstrap } from "../services/resource-bootstrap.js";
+import { subscribeTo } from "../services/browser-state.js";
 import { localeCountry } from "../services/competition-standings.js";
 import {
   fetchVisitorCountry,
@@ -43,10 +44,7 @@ function readOverride() {
   return cachedOverride;
 }
 
-function subscribeOverride(listener) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
+const subscribeOverride = subscribeTo(listeners);
 
 export function setBroadcastCountryOverride(code) {
   const normalized = normalizeBroadcastCountry(code);

@@ -10,6 +10,16 @@ export const readDuel = (value) =>
     ),
   ].slice(0, 4);
 
+/** A pair opens the comparison. A single player can also start another tool. */
+export function requestedPlayerView(
+  params,
+  duel = readDuel(params?.get?.("duel")),
+) {
+  if (params?.get?.("id")) return "";
+  const view = params?.get?.("playersView") || "";
+  return duel.length >= 2 || (duel.length && !view) ? "compare" : view;
+}
+
 /** « Comparer » with these players in place. */
 export const duelHref = (f, ...ids) =>
   f.href("/joueurs/", {

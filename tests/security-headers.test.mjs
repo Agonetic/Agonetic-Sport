@@ -38,6 +38,7 @@
 //     and answered 204 all the same (no retry loop from the browser).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { reportPost } from "./support/report-post.mjs";
 
 const API = "https://dngp6kh9jx2bl.cloudfront.net";
 const { securityHeaders, contentSecurityPolicy } = await import(
@@ -186,7 +187,6 @@ test("C2 every origin the site needs is allowed", () => {
       "https://player.bilibili.com",
     ]),
   ];
-  assert.ok(embedded.length >= 2);
   assert.deepEqual([...csp["frame-src"]].sort(), embedded.sort());
 });
 
@@ -211,26 +211,8 @@ test("C4 Vercel's toolbar on previews only", () => {
 
 // The route, called as Next calls it.
 const route = await import("../dashboard/frontend/app/api/csp-report/route.js").catch(() => ({}));
-const post = (body, type = "application/csp-report", extra = {}) =>
-  route.POST(
-    new Request("https://site.test/api/csp-report", {
-      method: "POST",
-      headers: { "Content-Type": type, ...extra },
-      body,
-    }),
-  );
-function capture(fn) {
-  const lines = [];
-  const original = console.warn;
-  console.warn = (...args) => lines.push(args.join(" "));
-  return Promise.resolve(fn()).then(
-    (result) => ((console.warn = original), { result, lines }),
-    (error) => {
-      console.warn = original;
-      throw error;
-    },
-  );
-}
+const { post, capture } = reportPost(route, "/api/csp-report", "application/csp-report", "warn");
+
 const legacy = (uri = "https://evil.example/x.js?token=1") =>
   JSON.stringify({
     "csp-report": {

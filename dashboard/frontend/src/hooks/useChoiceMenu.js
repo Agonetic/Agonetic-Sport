@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { useMenuDismissal } from "./useMenuDismissal.js";
 
 /** A radio menu for a single choice (country or language). */
 export function useChoiceMenu(onChoose) {
@@ -13,23 +14,13 @@ export function useChoiceMenu(onChoose) {
     panel.current
       ?.querySelector('[aria-checked="true"]')
       ?.scrollIntoView({ block: "nearest" });
-    const onPointer = (event) => {
-      if (!root.current?.contains(event.target)) setOpen(false);
-    };
-    const onKey = (event) => {
-      if (event.key !== "Escape") return;
-      // Inside the preferences dialog, Escape closes the menu only, not the dialog.
-      event.preventDefault();
-      setOpen(false);
-      button.current?.focus();
-    };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
   }, [open]);
+
+  const close = (refocus) => {
+    setOpen(false);
+    if (refocus) button.current?.focus();
+  };
+  useMenuDismissal(open, root, close, true);
 
   const toggle = () => setOpen((value) => !value);
   const choose = (code) => {

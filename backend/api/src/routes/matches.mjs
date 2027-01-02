@@ -197,10 +197,10 @@ function fixtureFields(row, includeLeague) {
   };
 }
 
-function list(p, key, pattern, max) {
+export function listParam(p, key, pattern, max, message = "Identifiants invalides.") {
   const raw = p.get(key) || "",
     values = raw ? raw.split(",") : [];
-  if (values.length > max || values.some((v) => !pattern.test(v))) reject(400, "Identifiants invalides.");
+  if (values.length > max || values.some((v) => !pattern.test(v))) reject(400, message);
   return [...new Set(values)].sort();
 }
 
@@ -208,9 +208,9 @@ export async function fixturePage(req, p, read) {
   validateParams(p, ["league", "leagues", "season", "seasons", "teams", "status", "from", "to", "q", "limit", "cursor", "order"]);
   if ((p.has("league") && p.has("leagues")) || (p.has("season") && p.has("seasons"))) reject(400, "Filtres incompatibles.");
   if ((p.has("season") && !p.get("season")) || (p.has("seasons") && !p.get("seasons"))) reject(400, "Saison invalide.");
-  const leagues = list(p, p.has("league") ? "league" : "leagues", LEAGUE, 100),
-    seasons = list(p, p.has("season") ? "season" : "seasons", SEASON, 2),
-    teams = list(p, "teams", TEAM, 2);
+  const leagues = listParam(p, p.has("league") ? "league" : "leagues", LEAGUE, 100),
+    seasons = listParam(p, p.has("season") ? "season" : "seasons", SEASON, 2),
+    teams = listParam(p, "teams", TEAM, 2);
   if (p.has("teams") && teams.length !== 2) reject(400, "Deux équipes attendues.");
   const status = p.get("status") || "all",
     order = p.get("order") || "asc",

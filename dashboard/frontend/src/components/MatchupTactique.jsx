@@ -1,8 +1,6 @@
 "use client";
-/* Editorial "Zones d'attaque & failles défensives" duel:
- * Calm, architectural half-pitch comparing one side's attacking-third corridor volume
- * (left / centre / right) against what the opponent concedes per match to each of the 9
- * opposing tactical positions (localized, zero jargon, zero animation slop). */
+/* Compare attacks down each lane with what the opponent concedes
+ * per match to players in each of the nine positions. */
 import React, { useMemo, useState } from "react";
 import { Card, ClubCrest, Segments } from "./UI.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
@@ -24,18 +22,15 @@ export default function MatchupTactique({ match, matchup }) {
   const [hoveredLane, setHoveredLane] = useState(null);
   const [pinnedLane, setPinnedLane] = useState(null);
 
-  const available = matchup?.availableMetrics || ["gi"];
-  const activeMetric = available.includes(metric)
-    ? metric
-    : available[0] || "gi";
-
   const model = useMemo(
-    () => computeMatchupModel(matchup, dir, activeMetric),
-    [matchup, dir, activeMetric],
+    () => computeMatchupModel(matchup, dir, metric),
+    [matchup, dir, metric],
   );
 
   if (!model) return null;
 
+  const available = matchup.availableMetrics || ["gi"];
+  const activeMetric = model.metric;
   const attTeam = match[model.attSide];
   const defTeam = match[model.defSide];
   const attName = attTeam?.name || "";
@@ -122,7 +117,6 @@ export default function MatchupTactique({ match, matchup }) {
       </p>
 
       <div className={s.body} onMouseLeave={() => setHoveredLane(null)}>
-        {/* Left: Clean architectural half-pitch with 3 attacking lanes and 9 opposing role tiles */}
         <figure className={s.pitchPanel}>
           <figcaption className={s.pitchHead}>
             <span>
@@ -245,7 +239,6 @@ export default function MatchupTactique({ match, matchup }) {
           </div>
         </figure>
 
-        {/* Right: Editorial corridor-by-corridor summary */}
         <div className={s.readout}>
           <div className={s.takeaway}>
             <p>

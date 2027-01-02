@@ -42,7 +42,6 @@ const styles = `
 .ps-context .psc-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:space-between}
 .ps-context .psc-controls + .psc-controls{padding-top:8px}
 .ps-context .settings-picker,.ps-context .home-settings,.ps-context .home-settings-segment{min-width:0;max-width:100%}
-.ps-context .psc-controls .segmented-control{min-width:0;max-width:100%}
 .ps-context .psc-table{width:100%;border-collapse:collapse;table-layout:fixed;margin:8px 0 0;font-size:13px}
 .ps-context .psc-table :is(td,th){border-bottom:1px solid var(--ps-line);text-align:right;padding:8px 5px;line-height:1.35;overflow-wrap:anywhere;font-weight:500}
 .ps-context .psc-table th:first-child{text-align:left;width:31%;padding-left:0}
@@ -59,7 +58,6 @@ const styles = `
  .ps-context .psc-table{font-size:12px}
  .ps-context .psc-table :is(td,th){padding:7px 3px}
  .ps-context .psc-table thead th,.ps-context .psc-table small{font-size:11px}
- .ps-context .psc-controls .segmented-control button{font-size:12px;padding-inline:9px;white-space:normal;line-height:1.2}
 }
 `;
 
@@ -274,7 +272,7 @@ export default function PlayerContextCompare({ profile }) {
   const choices = [
     ...(leagues.length >= 2 ? [["league", t("nav.competitions")]] : []),
     ...(dates.length >= 2 ? [["period", td("player.x.periods")]] : []),
-    ...(group !== "G" ? [["score", "Score"]] : []),
+    ...(group !== "G" ? [["score", t("home.shotScore")]] : []),
   ];
   const score = mode === "score" && group !== "G";
   const tabs =

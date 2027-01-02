@@ -14,21 +14,13 @@ import { boardRows, sortRows, BOARD_COLUMNS } from "../services/match-tabs.js";
 import { explain } from "../services/glossary.js";
 import { normalizeText, number } from "../services/format.js";
 import Icon from "./Icon.jsx";
-import { GRADE_HIGH, matchGrade10 } from "../services/grades.js";
+import { matchGrade10 } from "../services/grades.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { useGlossary } from "../i18n/glossary-client.js";
 import { localizeMatchStatLabel } from "../i18n/details-client.js";
+import { matchGradeClass } from "./match-grade.js";
 import s from "./MatchTabs.module.css";
 import o from "./MatchPlayerOpen.module.css";
-
-const tone = (grade) =>
-  grade == null
-    ? ""
-    : grade >= GRADE_HIGH
-      ? s.gradeHigh
-      : grade < 45
-        ? s.gradeLow
-        : "";
 
 function Cell({ row, column, best }) {
   const { t } = useI18n();
@@ -37,7 +29,7 @@ function Cell({ row, column, best }) {
     value == null ? (
       <small className={s.muted}>{t("metrics.missing")}</small>
     ) : column.key === "grade" ? (
-      <span className={`${s.grade} ${tone(row.displayGrade)}`}>
+      <span className={`${s.grade} ${matchGradeClass(row.displayGrade)}`}>
         {number(matchGrade10(row.displayGrade), 1)}
       </span>
     ) : (
@@ -88,18 +80,15 @@ export default function MatchPlayersBoard({ match }) {
       : id === match.away.id
         ? match.away.name
         : "";
-  const shown = sortRows(
-    rows.filter((r) => team === "all" || r.teamId === team),
+  const query = normalizeText(search.trim());
+  const found = sortRows(
+    rows.filter(
+      (r) =>
+        (team === "all" || r.teamId === team) &&
+        (!query || normalizeText(r.name).includes(query)),
+    ),
     sort,
   );
-  const query = normalizeText(search.trim()).toLowerCase();
-  const found = query
-    ? shown.filter((r) =>
-        normalizeText(r.name || "")
-          .toLowerCase()
-          .includes(query),
-      )
-    : shown;
   const best = Object.fromEntries(
     BOARD_COLUMNS.map((c) => [
       c.key,

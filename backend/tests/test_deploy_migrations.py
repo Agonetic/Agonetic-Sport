@@ -1,16 +1,16 @@
-"""The deployment's migrations from production's schema (docs/calculs/09-audit-2026-11/FAILURE_MODES.md §48, 48j–48l,
-written before these tests).
+"""Exercise the deployment migrations on a disposable local PostgreSQL database
+(VEGA_V2_DEPLOY_TEST_DSN, database vega_v2_deploy_test). See §48, 48j–48l in
+docs/calculs/09-audit-2026-11/FAILURE_MODES.md.
 
-Production since 20 Nov 2026, 01:49 UTC: main bfab25d4ef, `migrations applied=1 total=160` (154 applied). Its files are
-those of this tree up to 154 (the merged tree only adds 155, 156, 157, 159 and 160). On a disposable local
-PostgreSQL (VEGA_V2_DEPLOY_TEST_DSN, database vega_v2_deploy_test): the real `python -m vega.migrate` of a copy of this
-backend holding the files up to 154 only, rows of what 159 and 160 read written then, then the real `python -m
-vega.migrate` of this tree, twice. The reads after it under vega_read.
+Recreate the historical schema through migration 154 (bfab25d4ef) with the real
+vega.migrate CLI, seed records read by 159 and 160, then run this tree's CLI
+twice. Check the upgraded data as vega_read and verify the second run is a no-op.
 
-Pre-deploy checksum failures: pending 232–240 must not require a stop or apply SQL.
-Matching history must pass, an altered intermediate checksum must identify both
-digests, and an older image must reject unknown versions. Even with component
-passwords configured, verification must work in read-only mode and preserve xmin.
+Check pre-deploy checksums against the schema before 232 and exercise online
+upgrades starting before 343. Verification must report pending migrations
+without applying them, identify both digests on drift and flag unknown versions
+in older images. It must preserve xmin even with component passwords configured
+and work in read-only mode.
 """
 
 import hashlib
@@ -360,7 +360,8 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "371_competition_and_archive_evidence.sql",
          # 372 adds three tables and three views: what a crowd opens, read ready (-- vega:online).
          "372_kept_reads.sql",
-         "373_nz_rosters.sql"]
+         "373_nz_rosters.sql",
+         "374_player_merge_time.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -381,6 +382,17 @@ def run_cli(backend, *args, **settings):
     env.update(V2_MIGRATION_DATABASE_URL=DSN, PYTHONPATH=str(backend), PYTHONDONTWRITEBYTECODE="1", **settings)
     return subprocess.run([sys.executable, "-m", "vega.migrate", *args], cwd=backend, env=env,
                           capture_output=True, text=True, timeout=600)
+
+
+def copy_before(destination, cutoff):
+    """Build an older CLI tree and return its migration filenames and those still pending."""
+    shutil.copytree(ROOT / "vega", destination / "vega", ignore=shutil.ignore_patterns("__pycache__"))
+    (destination / "sql").mkdir()
+    names = sorted(p.name for p in (ROOT / "sql").glob("*.sql"))
+    previous = [name for name in names if name < cutoff]
+    for name in previous:
+        shutil.copyfile(ROOT / "sql" / name, destination / "sql" / name)
+    return previous, [name for name in names if name >= cutoff]
 
 
 def migrate(backend):
@@ -420,11 +432,7 @@ class ChecksumPreflightTest(unittest.TestCase):
         self.db = self.enterContext(deployment_db())
         self.addCleanup(self.db.execute, "DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
         previous = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        shutil.copytree(ROOT / "vega", previous / "vega", ignore=shutil.ignore_patterns("__pycache__"))
-        (previous / "sql").mkdir()
-        for path in (ROOT / "sql").glob("*.sql"):
-            if path.name < "232":
-                shutil.copyfile(path, previous / "sql" / path.name)
+        copy_before(previous, "232")
         migrate(previous)
         added = [name for name in ADDED if name >= "232"]
         self.verify(ROOT, 0, f"unknown=0 changed=0 pending={len(added)}")
@@ -453,11 +461,7 @@ class ChecksumPreflightTest(unittest.TestCase):
         self.db = self.enterContext(deployment_db())
         self.addCleanup(self.db.execute, "DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
         previous = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        shutil.copytree(ROOT / "vega", previous / "vega", ignore=shutil.ignore_patterns("__pycache__"))
-        (previous / "sql").mkdir()
-        for path in (ROOT / "sql").glob("*.sql"):
-            if path.name < "343":
-                shutil.copyfile(path, previous / "sql" / path.name)
+        copy_before(previous, "343")
         migrate(previous)
         x = self.db.execute
         # A private quote may already have replaced earlier prices. The upgrade
@@ -520,10 +524,15 @@ class ChecksumPreflightTest(unittest.TestCase):
         done = run_cli(previous, "--online")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         apply_with_worker_stopped(rosters)
+        canonical = x("INSERT INTO core.players(name) VALUES ('Keeper') RETURNING id").fetchone()[0]
+        retired, version = x("""INSERT INTO core.players(name,merged_into)
+                               VALUES ('Former Player',%s) RETURNING id,xmin""", (canonical,)).fetchone()
         for _ in range(2):
             done = run_cli(ROOT, "--online")
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertEqual(x(triggers).fetchall(), installed)
+            self.assertEqual(x("SELECT xmin,merged_into,merged_at FROM core.players WHERE id=%s", (retired,)).fetchone(),
+                             (version, canonical, None))
         self.assertIn("migrations applied=0 ", done.stdout)
         self.verify(ROOT, 0, "unknown=0 changed=0 pending=0")
         self.assertEqual(x("SELECT xmin,fetched_at,earliest_retained_at FROM core.market_odds WHERE match_id=9609").fetchone(),
@@ -552,13 +561,7 @@ class DeploymentMigrationsTest(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="vega-deploy-migrations-"))
         cls.addClassCleanup(shutil.rmtree, tmp, True)
         production = tmp / "backend"
-        shutil.copytree(ROOT / "vega", production / "vega", ignore=shutil.ignore_patterns("__pycache__"))
-        (production / "sql").mkdir()
-        names = sorted(p.name for p in (ROOT / "sql").glob("*.sql"))
-        cls.production_files = [n for n in names if n < "155"]
-        cls.merged_added = [n for n in names if n >= "155"]
-        for name in cls.production_files:
-            shutil.copyfile(ROOT / "sql" / name, production / "sql" / name)
+        cls.production_files, cls.merged_added = copy_before(production, "155")
         cls.at_production = migrate(production)
         cls.seed()
         x = db.execute

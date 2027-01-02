@@ -2,6 +2,7 @@
 // before the change): the page releases them when it leaves; a read no block holds is then cancelled (its request
 // aborted, its slot freed), one a block holds goes on; the next player's reads are each asked once.
 import test from "node:test";
+import { pendingFetch } from "./support/pending-fetch.mjs";
 import assert from "node:assert/strict";
 import { playerRecordResource, prefetchPlayerPage } from "../dashboard/frontend/src/services/player-prefetch.js";
 import { holdResource } from "../dashboard/frontend/src/services/resources.js";
@@ -10,21 +11,11 @@ const MANIFEST = { storage: "aws-relational", publicationVersion: "7", capabilit
 const SEASON = "2025/2026";
 const turn = () => new Promise((done) => setTimeout(done, 5));
 
-// Every request stays pending until aborted (the API slow for everyone).
-function pendingFetch(t) {
-  const requests = [];
-  t.mock.method(globalThis, "fetch", (url, { signal } = {}) =>
-    new Promise((resolve, reject) => {
-      requests.push({ url: String(url), signal, resolve });
-      signal?.addEventListener("abort", () => reject(signal.reason ?? new DOMException("Aborted", "AbortError")), { once: true });
-    }));
-  return requests;
-}
 const of = (requests, id) => requests.filter((r) => r.url.includes(id));
 const path = (r) => new URL(r.url, "https://api.test").pathname;
 
 test("GH129-j A's reads released with A's page, a block's read goes on, B's each asked once", async (t) => {
-  const requests = pendingFetch(t);
+  const requests = pendingFetch(t, (signal) => signal.reason ?? new DOMException("Aborted", "AbortError"));
   const leaveA = prefetchPlayerPage({ manifest: MANIFEST, season: SEASON }, "p_aaaab1");
   await turn();
   const a = of(requests, "p_aaaab1");
@@ -54,4 +45,36 @@ test("GH129-j A's reads released with A's page, a block's read goes on, B's each
   again();
   await turn();
   assert.ok(b.every((r) => r.signal.aborted), "B's reads cancelled once both leave");
+});
+
+test("the player record preserves body cancellation even after a successful HTTP response", async (t) => {
+  const [, read] = playerRecordResource("p_test01");
+  const cancelled = new DOMException("body cancelled", "AbortError");
+  const controller = new AbortController();
+  const stopped = new Error("left the page");
+  t.mock.method(globalThis, "fetch", async (_url, { signal }) => ({
+    ok: true, status: 200,
+    async json() {
+      if (!signal) throw cancelled;
+      controller.abort(stopped);
+      throw new TypeError("disconnected");
+    },
+  }));
+  await assert.rejects(read(), (error) => error === cancelled);
+  await assert.rejects(read({ signal: controller.signal }), (error) => error === stopped);
+});
+
+test("the player record skips missing players and keeps the error details of other replies", async (t) => {
+  const [, read] = playerRecordResource("p_test01");
+  const replies = [
+    { status: 404 },
+    Response.json({ error: { code: "MISSING", message: "No data" } }, { status: 422 }),
+    new Response("broken", { status: 200 }),
+    Response.json({ data: { id: "p_test01" } }),
+  ];
+  t.mock.method(globalThis, "fetch", async () => replies.shift());
+  assert.equal(await read(), null);
+  await assert.rejects(read(), { status: 422, code: "MISSING", message: "No data" });
+  await assert.rejects(read(), { status: 200, message: "La connexion aux données est momentanément indisponible." });
+  assert.deepEqual(await read(), { id: "p_test01" });
 });

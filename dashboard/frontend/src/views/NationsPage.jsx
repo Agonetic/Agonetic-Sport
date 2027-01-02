@@ -11,8 +11,6 @@ import Layout from "../components/Layout.jsx";
 import Icon from "../components/Icon.jsx";
 import SeasonSelect from "../components/SeasonSelect.jsx";
 import { NationIndex, NationProfile } from "../components/NationPages.jsx";
-import NationSkeleton from "../components/NationSkeleton.jsx";
-import RankingSkeleton from "../components/RankingSkeleton.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
@@ -59,7 +57,6 @@ export default function NationsPage() {
       hideHeading={Boolean(id)}
       className={id ? "team-page nation-page" : "nations-index-page"}
       performanceComparison={false}
-      loader={id ? <NationSkeleton /> : <RankingSkeleton kind="power" />}
     >
       {id ? (
         <NationProfile key={id} id={id} />

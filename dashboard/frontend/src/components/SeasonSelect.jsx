@@ -17,14 +17,11 @@ const decadeOf = (option) => {
 };
 export function seasonDecades(options) {
   const dated = options.filter((option) => option.value !== "all");
-  if (
-    dated.length < GROUP_FROM ||
-    dated.some((option) => decadeOf(option) === null)
-  )
-    return null;
+  if (dated.length < GROUP_FROM) return null;
   const groups = [];
   for (const option of dated) {
     const decade = decadeOf(option);
+    if (decade === null) return null;
     const last = groups[groups.length - 1];
     if (last?.decade === decade) last.options.push(option);
     else groups.push({ decade, options: [option] });

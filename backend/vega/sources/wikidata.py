@@ -330,8 +330,6 @@ def _prepare_stadiums(conn, now):
            JOIN core.provider_ids w ON w.entity_type='venue' AND w.entity_id=v.id AND w.provider='wikidata' AND w.is_current
            WHERE v.wikidata_fetched_at IS NULL OR v.wikidata_fetched_at < %s""",
     )
-    if not rows:
-        return []
     items = []
     failed = 0
     for i in range(0, len(rows), BRIDGE_CHUNK):

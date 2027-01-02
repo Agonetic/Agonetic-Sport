@@ -8,7 +8,7 @@
  *      packages split cleanly (e.g. Bundesliga Sky/DAZN 2025–2029, Premier League UK
  *      TNT/Sky, UEFA Champions League Prime Video top-pick days, Benfica home BTV,
  *      France UEL/UECL sub-license from Jan 2027).
- *   3. Competition × country rights lookup across 35+ countries / territories.
+ *   3. Competition rights by country or shared territory.
  */
 
 import {
@@ -627,7 +627,6 @@ export const BROADCASTERS = Object.freeze(
   ),
 );
 
-/** Normalize any country code (ISO-2, ISO-3, Agonetic 3-letter) to an Agonetic 3-letter code. */
 /** Map a normalized Agonetic country code to its broadcast rights territory key. */
 export function broadcastTerritory(country) {
   const code = normalizeBroadcastCountry(country);
@@ -642,7 +641,8 @@ export function broadcastCountryFlag(country) {
 }
 
 /** Local weekday (0=Sun..6=Sat) & minutes since midnight in a given IANA timezone. */
-function localKickoffParts(timeUtc, timeZone) {
+function localKickoffParts(match, timeZone) {
+  const timeUtc = match?.timeUtc || match?.time_utc;
   if (!timeUtc) return null;
   const ts = Date.parse(timeUtc);
   if (!Number.isFinite(ts)) return null;
@@ -727,6 +727,84 @@ function expandChannels(entries) {
   return out;
 }
 
+function championsLeagueSlots(timeZone, primary, pickDay) {
+  const noteKey = pickDay === 2 ? "tuesdayTopPick" : "wednesdayTopPick";
+  return (match) => {
+    const day = localKickoffParts(match, timeZone)?.day;
+    const knownSlot = day === 2 || day === 3;
+    const channels = [primary];
+    if (!knownSlot || day === pickDay) {
+      channels.push({ id: "prime_video", noteKey });
+    }
+    return { channels, precision: knownSlot ? "slot" : "competition" };
+  };
+}
+
+// Germany and Austria share the Saturday Konferenz and Sunday coverage.
+// Only Germany identifies additional Sky singles by weekday.
+function bundesligaSlots(timeZone, singleDays = []) {
+  return (match) => {
+    const slot = localKickoffParts(match, timeZone);
+    if (slot?.day === 0) return { channels: ["dazn"], precision: "slot" };
+    if (slot?.day === 6 && slot.minutes >= 900 && slot.minutes <= 960) {
+      return {
+        channels: [
+          { id: "sky_de", noteKey: "singleMatch" },
+          { id: "dazn", noteKey: "konferenz" },
+        ],
+        precision: "slot",
+      };
+    }
+    if (singleDays.includes(slot?.day)) {
+      return { channels: ["sky_de"], precision: "slot" };
+    }
+    return { channels: ["sky_de", "dazn"], precision: "competition" };
+  };
+}
+
+const EUROPA_LEAGUE = Object.freeze({
+  FRA: (match) => {
+    const day = matchDateIso(match);
+    if (day && day >= "2027-01-01") {
+      return { channels: ["bein_sports"], precision: "exclusive" };
+    }
+    return { channels: ["canal_plus"], precision: "exclusive" };
+  },
+  RUS: ["okko"],
+  GBR: ["tnt_sports"],
+  IRL: ["tnt_sports", "premier_sports"],
+  ESP: ["movistar"],
+  GER: ["rtl", "sky_de"],
+  AUT: ["sky_de", "orf_servus"],
+  SUI: ["blue_sport", "srg_ssr"],
+  ITA: ["sky_it"],
+  POR: ["sport_tv", "dazn"],
+  NED: ["ziggo"],
+  BEL: ["play_sports", "rtl_be", "proximus"],
+  USA: ["paramount_plus", "tudn"],
+  CAN: ["dazn"],
+  BRA: ["caze_tv"],
+  ARG: ["espn_latam"],
+  MEX: ["espn_latam", "fox_sports"],
+  TUR: ["trt_tabii"],
+  POL: ["polsat"],
+  GRE: ["cosmote"],
+  DEN: ["disney_plus"],
+  NOR: ["viaplay"],
+  SWE: ["disney_plus"],
+  CZE: ["nova_cz"],
+  ROU: ["digi_sport", "prima_sport"],
+  CRO: ["arena_sport"],
+  SRB: ["arena_sport"],
+  UKR: ["megogo"],
+  MENA: ["bein_sports"],
+  RSA: ["supersport"],
+  AUS: ["stan_sport"],
+  JPN: ["wowow"],
+  KOR: ["spotv"],
+  IND: ["sony_liv"],
+});
+
 /**
  * Competition rights definitions.
  * Each country entry is either:
@@ -737,10 +815,7 @@ function expandChannels(entries) {
 const COMPETITION_RIGHTS = Object.freeze({
   // ── Ligue 1 (France) ────────────────────────────────────────────────────────
   l_3FJFUl: Object.freeze({
-    FRA: () => ({
-      channels: ["ligue1_plus", { id: "dazn", noteKey: "partnerDistributor" }],
-      precision: "competition",
-    }),
+    FRA: ["ligue1_plus", { id: "dazn", noteKey: "partnerDistributor" }],
     RUS: ["okko"],
     GBR: ["ligue1_plus"],
     IRL: ["ligue1_plus"],
@@ -785,79 +860,13 @@ const COMPETITION_RIGHTS = Object.freeze({
       precision: "exclusive",
     }),
     RUS: ["okko"],
-    GBR: (match) => {
-      const slot = localKickoffParts(
-        match?.timeUtc || match?.time_utc,
-        "Europe/London",
-      );
-      if (slot && slot.day === 2) {
-        return {
-          channels: [
-            "tnt_sports",
-            { id: "prime_video", noteKey: "tuesdayTopPick" },
-          ],
-          precision: "slot",
-        };
-      }
-      if (slot && slot.day === 3) {
-        return { channels: ["tnt_sports"], precision: "slot" };
-      }
-      return {
-        channels: [
-          "tnt_sports",
-          { id: "prime_video", noteKey: "tuesdayTopPick" },
-        ],
-        precision: "competition",
-      };
-    },
+    GBR: championsLeagueSlots("Europe/London", "tnt_sports", 2),
     IRL: ["rte", "tnt_sports", "premier_sports"],
     ESP: ["movistar"],
-    GER: (match) => {
-      const slot = localKickoffParts(
-        match?.timeUtc || match?.time_utc,
-        "Europe/Berlin",
-      );
-      if (slot && slot.day === 2) {
-        return {
-          channels: ["dazn", { id: "prime_video", noteKey: "tuesdayTopPick" }],
-          precision: "slot",
-        };
-      }
-      if (slot && slot.day === 3) {
-        return { channels: ["dazn"], precision: "slot" };
-      }
-      return {
-        channels: ["dazn", { id: "prime_video", noteKey: "tuesdayTopPick" }],
-        precision: "competition",
-      };
-    },
+    GER: championsLeagueSlots("Europe/Berlin", "dazn", 2),
     AUT: ["sky_de", "canal_plus"],
     SUI: ["blue_sport", "srg_ssr"],
-    ITA: (match) => {
-      const slot = localKickoffParts(
-        match?.timeUtc || match?.time_utc,
-        "Europe/Rome",
-      );
-      if (slot && slot.day === 3) {
-        return {
-          channels: [
-            "sky_it",
-            { id: "prime_video", noteKey: "wednesdayTopPick" },
-          ],
-          precision: "slot",
-        };
-      }
-      if (slot && slot.day === 2) {
-        return { channels: ["sky_it"], precision: "slot" };
-      }
-      return {
-        channels: [
-          "sky_it",
-          { id: "prime_video", noteKey: "wednesdayTopPick" },
-        ],
-        precision: "competition",
-      };
-    },
+    ITA: championsLeagueSlots("Europe/Rome", "sky_it", 3),
     POR: ["sport_tv", "dazn"],
     NED: ["ziggo"],
     BEL: ["proximus", "rtl_be", "play_sports"],
@@ -886,91 +895,13 @@ const COMPETITION_RIGHTS = Object.freeze({
   }),
 
   // ── UEFA Europa League ──────────────────────────────────────────────────────
-  l_38d9HA: Object.freeze({
-    FRA: (match) => {
-      const day = matchDateIso(match);
-      if (day && day >= "2027-01-01") {
-        return { channels: ["bein_sports"], precision: "exclusive" };
-      }
-      return { channels: ["canal_plus"], precision: "exclusive" };
-    },
-    RUS: ["okko"],
-    GBR: ["tnt_sports"],
-    IRL: ["tnt_sports", "premier_sports"],
-    ESP: ["movistar"],
-    GER: ["rtl", "sky_de"],
-    AUT: ["sky_de", "orf_servus"],
-    SUI: ["blue_sport", "srg_ssr"],
-    ITA: ["sky_it"],
-    POR: ["sport_tv", "dazn"],
-    NED: ["ziggo"],
-    BEL: ["play_sports", "rtl_be", "proximus"],
-    USA: ["paramount_plus", "tudn"],
-    CAN: ["dazn"],
-    BRA: ["caze_tv"],
-    ARG: ["espn_latam"],
-    MEX: ["espn_latam", "fox_sports"],
-    TUR: ["trt_tabii"],
-    POL: ["polsat"],
-    GRE: ["cosmote"],
-    DEN: ["disney_plus"],
-    NOR: ["viaplay"],
-    SWE: ["disney_plus"],
-    CZE: ["nova_cz"],
-    ROU: ["digi_sport", "prima_sport"],
-    CRO: ["arena_sport"],
-    SRB: ["arena_sport"],
-    UKR: ["megogo"],
-    MENA: ["bein_sports"],
-    RSA: ["supersport"],
-    AUS: ["stan_sport"],
-    JPN: ["wowow"],
-    KOR: ["spotv"],
-    IND: ["sony_liv"],
-  }),
+  l_38d9HA: EUROPA_LEAGUE,
 
   // ── UEFA Conference League ──────────────────────────────────────────────────
   l_2WZ2tt: Object.freeze({
-    FRA: (match) => {
-      const day = matchDateIso(match);
-      if (day && day >= "2027-01-01") {
-        return { channels: ["bein_sports"], precision: "exclusive" };
-      }
-      return { channels: ["canal_plus"], precision: "exclusive" };
-    },
-    RUS: ["okko"],
-    GBR: ["tnt_sports"],
-    IRL: ["tnt_sports", "premier_sports"],
-    ESP: ["movistar"],
+    ...EUROPA_LEAGUE,
     GER: ["rtl"],
     AUT: ["sky_de", "canal_plus"],
-    SUI: ["blue_sport", "srg_ssr"],
-    ITA: ["sky_it"],
-    POR: ["sport_tv", "dazn"],
-    NED: ["ziggo"],
-    BEL: ["play_sports", "rtl_be", "proximus"],
-    USA: ["paramount_plus", "tudn"],
-    CAN: ["dazn"],
-    BRA: ["caze_tv"],
-    ARG: ["espn_latam"],
-    MEX: ["espn_latam", "fox_sports"],
-    TUR: ["trt_tabii"],
-    POL: ["polsat"],
-    GRE: ["cosmote"],
-    DEN: ["disney_plus"],
-    NOR: ["viaplay"],
-    SWE: ["disney_plus"],
-    CZE: ["nova_cz"],
-    ROU: ["digi_sport", "prima_sport"],
-    CRO: ["arena_sport"],
-    SRB: ["arena_sport"],
-    UKR: ["megogo"],
-    MENA: ["bein_sports"],
-    RSA: ["supersport"],
-    AUS: ["stan_sport"],
-    JPN: ["wowow"],
-    KOR: ["spotv"],
-    IND: ["sony_liv"],
   }),
 
   // ── Premier League (England) ────────────────────────────────────────────────
@@ -978,10 +909,7 @@ const COMPETITION_RIGHTS = Object.freeze({
     FRA: ["canal_plus"],
     // Note: official Premier League rights remain suspended in Russia.
     GBR: (match) => {
-      const slot = localKickoffParts(
-        match?.timeUtc || match?.time_utc,
-        "Europe/London",
-      );
+      const slot = localKickoffParts(match, "Europe/London");
       if (slot) {
         if (slot.day === 6 && slot.minutes >= 720 && slot.minutes <= 780) {
           return { channels: ["tnt_sports"], precision: "slot" };
@@ -1078,57 +1006,8 @@ const COMPETITION_RIGHTS = Object.freeze({
     GBR: ["sky_sports"],
     IRL: ["sky_sports"],
     ESP: ["dazn"],
-    GER: (match) => {
-      const slot = localKickoffParts(
-        match?.timeUtc || match?.time_utc,
-        "Europe/Berlin",
-      );
-      if (slot) {
-        // 2025–2029 DFL cycle: Fri & Sat singles + Topspiel on Sky, Sat 15:30 Konferenz & Sunday on DAZN.
-        if (slot.day === 0) return { channels: ["dazn"], precision: "slot" };
-        if (slot.day === 6 && slot.minutes >= 900 && slot.minutes <= 960) {
-          return {
-            channels: [
-              { id: "sky_de", noteKey: "singleMatch" },
-              { id: "dazn", noteKey: "konferenz" },
-            ],
-            precision: "slot",
-          };
-        }
-        if (
-          slot.day === 5 ||
-          slot.day === 6 ||
-          slot.day === 2 ||
-          slot.day === 3
-        ) {
-          return { channels: ["sky_de"], precision: "slot" };
-        }
-      }
-      return { channels: ["sky_de", "dazn"], precision: "competition" };
-    },
-    AUT: (match) => {
-      const slot = localKickoffParts(
-        match?.timeUtc || match?.time_utc,
-        "Europe/Vienna",
-      );
-      if (slot && slot.day === 0)
-        return { channels: ["dazn"], precision: "slot" };
-      if (
-        slot &&
-        slot.day === 6 &&
-        slot.minutes >= 900 &&
-        slot.minutes <= 960
-      ) {
-        return {
-          channels: [
-            { id: "sky_de", noteKey: "singleMatch" },
-            { id: "dazn", noteKey: "konferenz" },
-          ],
-          precision: "slot",
-        };
-      }
-      return { channels: ["sky_de", "dazn"], precision: "competition" };
-    },
+    GER: bundesligaSlots("Europe/Berlin", [2, 3, 5, 6]),
+    AUT: bundesligaSlots("Europe/Vienna"),
     SUI: ["sky_de", "dazn"],
     ITA: ["sky_it"],
     POR: ["dazn"],
@@ -1545,18 +1424,11 @@ export function resolveCompetitionRightsKey(match) {
   return key && Object.hasOwn(COMPETITION_RIGHTS, key) ? key : null;
 }
 
-/** Whether a match should show broadcast channels (upcoming or live only). */
 function evaluateRule(rule, match) {
   if (!rule) return null;
   if (typeof rule === "function") {
-    const out = rule(match);
-    if (!out) return null;
-    const channels = expandChannels(out.channels);
-    return {
-      channels,
-      precision:
-        out.precision || (channels.length === 1 ? "exclusive" : "competition"),
-    };
+    const { channels, precision } = rule(match);
+    return { channels: expandChannels(channels), precision };
   }
   const channels = expandChannels(rule);
   return {
@@ -1570,26 +1442,7 @@ function evaluateRule(rule, match) {
  * Returns normalized Agonetic 3-letter country codes in canonical order.
  */
 export function listCompetitionBroadcastCountries(match) {
-  const key = resolveCompetitionRightsKey(match);
-  const table = key ? COMPETITION_RIGHTS[key] : null;
-  const overrideMap =
-    match?.broadcasts && typeof match.broadcasts === "object"
-      ? match.broadcasts
-      : null;
-  if (!table && !overrideMap) return [];
-  const hasGlobal = Boolean(table?._global);
-  const countries = [];
-  for (const code of BROADCAST_COUNTRIES) {
-    const territory = broadcastTerritory(code);
-    if (
-      hasGlobal ||
-      (overrideMap && (overrideMap[code] || overrideMap[territory])) ||
-      (table && (Object.hasOwn(table, code) || Object.hasOwn(table, territory)))
-    ) {
-      countries.push(code);
-    }
-  }
-  return countries;
+  return broadcastGuide(match).availableCountries;
 }
 
 /**
@@ -1601,62 +1454,62 @@ export function listCompetitionBroadcastCountries(match) {
  * selected country (e.g., Premier League in Russia), returns `{ channels: [], availableCountries: [...] }`.
  */
 export function resolveMatchBroadcasters(match, countryCode) {
-  if (!match) return null;
-  const country = normalizeBroadcastCountry(countryCode);
-  const territory = broadcastTerritory(country);
+  return broadcastGuide(match).lookup(countryCode);
+}
+
+/** One competition and match feed for all the previews in a country menu. */
+export function broadcastGuide(match) {
   const competitionKey = resolveCompetitionRightsKey(match);
   const table = competitionKey ? COMPETITION_RIGHTS[competitionKey] : null;
-  const overrideMap =
-    match.broadcasts && typeof match.broadcasts === "object"
+  const overrides =
+    match?.broadcasts && typeof match.broadcasts === "object"
       ? match.broadcasts
       : null;
+  const availableCountries =
+    table || overrides
+      ? BROADCAST_COUNTRIES.filter((code) => {
+          const territory = broadcastTerritory(code);
+          return (
+            table?._global ||
+            overrides?.[code] ||
+            overrides?.[territory] ||
+            (table &&
+              (Object.hasOwn(table, code) || Object.hasOwn(table, territory)))
+          );
+        })
+      : [];
 
-  if (!table && !overrideMap) return null;
+  function lookup(countryCode) {
+    if (!availableCountries.length) return null;
+    const country = normalizeBroadcastCountry(countryCode);
+    const territory = broadcastTerritory(country);
 
-  const availableCountries = listCompetitionBroadcastCountries(match);
-  if (!availableCountries.length) return null;
-
-  // 1. Per-match feed override takes priority when present.
-  const overrideEntries =
-    (country && overrideMap?.[country]) ||
-    (territory && overrideMap?.[territory]) ||
-    null;
-  if (Array.isArray(overrideEntries) && overrideEntries.length) {
-    const channels = expandChannels(overrideEntries);
-    if (channels.length) {
-      return {
-        country,
-        territory,
-        competitionKey,
-        season: RIGHTS_SEASON,
-        precision: "match",
-        channels,
-        availableCountries,
-      };
-    }
+    // Per-match channels take priority, then country, territory and global rules.
+    const entries =
+      (country && overrides?.[country]) ||
+      (territory && overrides?.[territory]);
+    const channels = expandChannels(entries);
+    const rule =
+      (country && table && Object.hasOwn(table, country) && table[country]) ||
+      (territory &&
+        table &&
+        Object.hasOwn(table, territory) &&
+        table[territory]) ||
+      table?._global;
+    const resolved = channels.length
+      ? { precision: "match", channels }
+      : evaluateRule(rule, match);
+    return {
+      country,
+      territory,
+      competitionKey,
+      season: RIGHTS_SEASON,
+      precision: resolved?.precision || null,
+      channels: resolved?.channels || [],
+      availableCountries,
+    };
   }
-
-  // 2. Competition × country rule (country-specific beats regional territory beats _global).
-  const rule =
-    (country && table && Object.hasOwn(table, country)
-      ? table[country]
-      : null) ||
-    (territory && table && Object.hasOwn(table, territory)
-      ? table[territory]
-      : null) ||
-    table?._global ||
-    null;
-
-  const resolved = evaluateRule(rule, match);
-  return {
-    country,
-    territory,
-    competitionKey,
-    season: RIGHTS_SEASON,
-    precision: resolved?.precision || null,
-    channels: resolved?.channels || [],
-    availableCountries,
-  };
+  return { availableCountries, lookup };
 }
 
 /**

@@ -20,19 +20,13 @@ export default function ClubInformation({
   const f = useFootballData();
   const { td } = useI18n();
   const [ref, visible] = useVisibleIntent(`${dossier.id}:${f.season}`);
-  const matches = dossier.allRows.map((row) => row.match);
   return (
     <div className="club-overview-info" ref={ref}>
       {visible && (
         <>
           <ClubFacts
-            club={{
-              id: dossier.id,
-              name: dossier.name,
-              imageUrl: dossier.imageUrl,
-              country: dossier.country,
-            }}
-            matches={matches}
+            club={dossier}
+            matches={dossier.allRows.map((row) => row.match)}
             more={squad}
           />
           <ClubRanking

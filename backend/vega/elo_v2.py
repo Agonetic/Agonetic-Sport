@@ -11,8 +11,6 @@ from __future__ import annotations
 
 from math import exp, log2
 
-ELO_INITIAL = 1500.0
-ELO_K = 20.0
 ELO_HOME = 60.0
 
 # RDS-calibrated Club Elo v2 (E8) production defaults:

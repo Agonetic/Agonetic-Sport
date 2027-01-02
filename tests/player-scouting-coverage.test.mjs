@@ -112,7 +112,6 @@ async function report(
       formatShortIsoDate: (date) => date,
       localizePlayerMetricShort: (key) => key,
     },
-    "i18n/engine.js": { formatOrdinal: (n) => "#" + n },
   });
   const profile = player(id);
   const props = {
@@ -176,6 +175,7 @@ test("a locked pass map neither samples matches nor promises data, even after lo
   read.value = passes;
   await refresh();
   assert.match(view.html(), /scout.passMap/);
+  assert.match(view.html(), /common\.match_one 1</);
   read.access = "locked";
   await refresh();
   assert.match(view.html(), /scout.passesUnknown/);
@@ -222,6 +222,7 @@ test("a shot belongs to a match even when every match starts at shot 1", async (
 test("known figures survive a small or pending cohort while missing figures and ranks stay blank", async (t) => {
   const { view, part, refresh } = await report(t, { ready: false });
   await part("creating");
+  assert.match(view.html(), /common\.match_other 5</);
   const figures = () => view.html().match(/<ul class="figures .*?<\/ul>/s)[0];
   assert.match(figures(), /xa<\/span><b>0\.30<\/b>/);
   await refresh({ ready: true });

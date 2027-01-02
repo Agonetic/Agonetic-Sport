@@ -90,7 +90,6 @@ _SPECIAL = {
     (TEAM_ADVANCED, "avg_defensive_action_x"): ("weighted_mean", "defensive_actions"),
     (TEAM_ADVANCED, "avg_action_x"): ("weighted_mean", "actions"),
     (TEAM_ADVANCED, "ppda"): ("match_mean", None),
-    (TEAM_ADVANCED, "possession_pct"): ("match_mean", None),
     (TEAM_ADVANCED, "field_tilt"): ("match_mean", None),
     (TEAM_ADVANCED, "ball_recovery_time"): ("match_mean", None),
     (TEAM_ADVANCED, "passes_per_sequence"): ("match_mean", None),
@@ -154,8 +153,6 @@ def metric_columns(metric, *, prefix="", minutes=False):
         cols = [(stem + "_wsum", "real"), (stem + "_w", "real")]
     elif metric.rule == "max":
         cols = [(stem + "_max", "real")]
-    elif metric.rule == "match_mean":
-        cols = [(stem + "_sum", "real")]
     else:
         cols = [(stem + "_sum", value)]
     cols.append((stem + "_n", "integer"))

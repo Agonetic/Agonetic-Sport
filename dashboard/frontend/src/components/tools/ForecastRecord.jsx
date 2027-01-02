@@ -3,7 +3,7 @@
 // failure modes: docs/FAILURE_MODES_TOOLS.md § 3.
 import React, { useDeferredValue, useMemo, useState } from "react";
 import Link from "next/link";
-import { EUROPE_FOCUS } from "../../../../shared/competition-scope.js";
+import { FIVE as LEAGUES } from "../../../../shared/competition-scope.js";
 import { useFootballData } from "../../hooks/FootballContext.jsx";
 import { formatDayMonthIso } from "../../i18n/details-client.js";
 import useToolState from "../../hooks/useToolState.js";
@@ -31,6 +31,7 @@ import {
   Block,
   Chart,
   Findings,
+  GapBar,
   fmt,
   percent,
   scale,
@@ -40,7 +41,6 @@ import {
 
 const SPLIT = "2026-07-01";
 const ROUNDS = 5;
-const LEAGUES = EUROPE_FOCUS.slice(0, 5);
 const SHAPE = {
   saison: ["all", "last", "now"],
   ligue: ["all", ...LEAGUES.map((l) => l.id)],
@@ -461,16 +461,7 @@ function RecordTool() {
                 href={f.href("/clubs/", { id: c.id, clubView: "analysis" })}
               >
                 <strong className="an-cut">{clubLabel(c.name)}</strong>
-                <span className="an-axis" aria-hidden="true">
-                  <u style={{ left: "50%" }} />
-                  <i
-                    data-down={c.gap < 0}
-                    style={{
-                      left: `${Math.min(50, x(c.gap))}%`,
-                      width: `${Math.abs(x(c.gap) - 50)}%`,
-                    }}
-                  />
-                </span>
+                <GapBar gap={c.gap} position={x(c.gap)} />
                 <output className={toneOf(c.gap)}>{signed(c.gap, 1)}</output>
               </Link>
             ))}

@@ -10,19 +10,17 @@ second review's base (evidence/classements/perf/); here the plan's form, which i
 - 43u: api.nation_matches re-executes no materialized CTE once per kept match.
 """
 
-import json
 import os
 from pathlib import Path
 import re
 import sys
 import unittest
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemas, fresh, plan_nodes as nodes, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -37,12 +35,6 @@ def route_sql():
     found = re.search(r"const rows = await read\(\s*`([\s\S]*?)`,\s*\[competition, season \?\? null\]", ROUTE)
     assert found, "standingsBody's statement"
     return found[1]
-
-
-def nodes(plan):
-    yield plan
-    for child in plan.get("Plans", []):
-        yield from nodes(child)
 
 
 def body(db, signature):
@@ -73,15 +65,13 @@ def explain(db, sql, args, analyze=False, generic=False):
 
 
 @required(DSN and psycopg, "requires VEGA_V2_CLASSEMENTS_TEST_DSN and psycopg")
-class Plans(unittest.TestCase):
+class Plans(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import test_nation_match_copies as nations
         import test_standings_phases as standings
 
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_classements_test":
-            raise RuntimeError("dedicated local test DB required")
+        require_local_database(DSN, "/vega_v2_classements_test", "dedicated local test DB required")
         cls.db = fresh(DSN)
         standings.build(cls.db)
         nations.build(cls.db)
@@ -102,11 +92,6 @@ class Plans(unittest.TestCase):
                  SELECT 50000 + c, NULL, NULL, 900000 + t, t, 10, 0, 10, 0, 5, 5, 10, '2026-11-01T00:00Z'
                  FROM generate_series(1, 200) c, generate_series(1, 20) t""")
         cls.db.execute("ANALYZE")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def test_nation_alias_counts_preserve_all_columns_without_aliases(self):
         for migration, function, args in (
@@ -146,7 +131,7 @@ class Plans(unittest.TestCase):
         """The scans of core.standings_official in the route's statement without an edition condition, and the
         function scans of the whole-table rank check; with `view`, api.standings replaced by it (rolled back)."""
         sql = route_sql() if generic else route_sql().replace("$1", "%s").replace("$2::text", "%s::text")
-        with self.db.transaction():
+        with self.db.transaction(force_rollback=True):
             if view:
                 self.db.execute(view)
             plan = explain(self.db, sql, ("l_3Ci5Cg", None), generic=generic)
@@ -159,7 +144,6 @@ class Plans(unittest.TestCase):
                     loose += "competition_season_id" not in conditions
             whole = [n.get("Function Call") for n in every if n.get("Function Name") == "standings_rank_conflicts"
                      or n.get("Function Call", "").replace(" ", "").endswith("standings_withheld()")]
-            raise psycopg.Rollback()  # the replaced view goes; the with block swallows it
         return loose, whole
 
     def test_43t_the_standings_statement_reads_no_more_than_150_did(self):

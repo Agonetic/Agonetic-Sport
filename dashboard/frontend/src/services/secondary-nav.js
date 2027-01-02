@@ -46,14 +46,7 @@ export function stepSecondaryNavState(prev, input) {
   );
 
   if (!desktop || !hasNav || !Number.isFinite(naturalTop)) {
-    return {
-      active: false,
-      stuck: false,
-      takeover: false,
-      lastScrollY: y,
-      lastNaturalTop: Infinity,
-      accumulatedDelta: 0,
-    };
+    return { ...createSecondaryNavState(), lastScrollY: y };
   }
 
   const belowHeaderTop = headerHeight + gap;
@@ -82,7 +75,7 @@ export function stepSecondaryNavState(prev, input) {
     if (topbarBusy) accumulatedDelta = 0;
   } else if (!takeover) {
     if (
-      (prev.active && wasAboveHandoff && delta > 0) ||
+      (wasAboveHandoff && delta > 0) ||
       accumulatedDelta >= directionThreshold
     ) {
       takeover = true;

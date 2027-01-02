@@ -13,26 +13,22 @@ Verifies:
 Disposable local PostgreSQL: VEGA_V2_ARTWORK_TEST_DSN (vega_v2_artwork_test).
 """
 
-import hashlib
 import io
 import json
 import os
 from pathlib import Path
-import shutil
-import struct
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
-from urllib.parse import urlparse
-import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from template_base import fresh
+from artwork_pack import png, sha, write_pack
+from template_base import DropSchemas, fresh, require_local_database
 
 try:
     import psycopg
@@ -42,41 +38,17 @@ except ImportError:
 DSN = os.environ.get("VEGA_V2_ARTWORK_TEST_DSN")
 
 
-def _png(width=4, height=4, tone=1):
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-    rows = b"".join(b"\x00" + bytes([tone, 40, 80, 255]) * width for _ in range(height))
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(rows))
-        + chunk(b"IEND", b"")
-    )
-
-
-def _sha(body: bytes) -> str:
-    return hashlib.sha256(body).hexdigest()
-
-
 @unittest.skipUnless(
     DSN and psycopg,
     "requires a disposable local artwork DB (VEGA_V2_ARTWORK_TEST_DSN) and psycopg",
 )
-class CompetitionLogoAndEditionContractE2ETest(unittest.TestCase):
+class CompetitionLogoAndEditionContractE2ETest(DropSchemas, unittest.TestCase):
     """End-to-end DB contract for LG-02, LG-03, LG-04, LG-06."""
 
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_artwork_test":
-            raise RuntimeError("dedicated local artwork DB required")
+        require_local_database(DSN, "/vega_v2_artwork_test", "dedicated local artwork DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         x = self.x = self.db.execute
@@ -94,9 +66,6 @@ class CompetitionLogoAndEditionContractE2ETest(unittest.TestCase):
                 (sid, f"{sid}/{sid + 1}"),
             )
             x("SELECT core.ensure_season_partitions(%s)", (sid,))
-
-        self.pack_dir = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.pack_dir, True)
 
     def test_lg04_reconcile_attaches_iceland_ireland_uae_without_duplicates(self):
         from vega.panna.reconcile import reconcile_competitions
@@ -231,26 +200,14 @@ class CompetitionLogoAndEditionContractE2ETest(unittest.TestCase):
         self.assertEqual(len(before["missing_major_editions"]), 6)  # 2 native WC + 2 archive WC + 2 Euro
 
         # Build artwork pack with certified World Cup family logo + distinct per-edition emblems + Allsvenskan
-        imgs = {name: _png(16, 16, idx) for idx, name in enumerate(
+        imgs = {name: png(16, 16, idx, green=40, blue=80) for idx, name in enumerate(
             ("swe", "wc_family", "wc_1998", "wc_2022", "wc_2026", "euro_2020", "euro_2024"), start=1
         )}
-        (self.pack_dir / "originals").mkdir(parents=True, exist_ok=True)
-        (self.pack_dir / "images").mkdir(parents=True, exist_ok=True)
-        for body in imgs.values():
-            h = _sha(body)
-            (self.pack_dir / "originals" / h).write_bytes(body)
-            (self.pack_dir / "images" / h).write_bytes(body)
 
-        def comp_rec(provider, key, cid, name, cc, img_name, **extra):
+        def image_fields(img_name, extra):
             b = imgs[img_name]
-            h = _sha(b)
+            h = sha(b)
             return {
-                "entity_type": "competition",
-                "canonical_id_at_snapshot": cid,
-                "canonical_name": name,
-                "country_code": cc,
-                "resolve_using": {"provider": provider, "key": key},
-                "selection": "fill_only_if_still_missing",
                 "image_url": f"https://upload.wikimedia.org/wikipedia/en/test/{img_name}.png",
                 "bytes": len(b),
                 "sha256": h,
@@ -265,9 +222,18 @@ class CompetitionLogoAndEditionContractE2ETest(unittest.TestCase):
                 **extra,
             }
 
+        def comp_rec(provider, key, cid, name, cc, img_name, **extra):
+            return {
+                "entity_type": "competition",
+                "canonical_id_at_snapshot": cid,
+                "canonical_name": name,
+                "country_code": cc,
+                "resolve_using": {"provider": provider, "key": key},
+                "selection": "fill_only_if_still_missing",
+                **image_fields(img_name, extra),
+            }
+
         def ed_rec(provider, key, cid, cs_id, season_id, season_label, native_label, kind, src_key, img_name, **extra):
-            b = imgs[img_name]
-            h = _sha(b)
             return {
                 "entity_type": "competition_edition",
                 "asset_role": "edition_emblem",
@@ -289,18 +255,7 @@ class CompetitionLogoAndEditionContractE2ETest(unittest.TestCase):
                     "native_label_at_snapshot": native_label,
                     "source_edition_key": src_key,
                 },
-                "image_url": f"https://upload.wikimedia.org/wikipedia/en/test/{img_name}.png",
-                "bytes": len(b),
-                "sha256": h,
-                "format": "png",
-                "source": "Wikimedia",
-                "source_page": f"https://en.wikipedia.org/wiki/{img_name}",
-                "reported_license": None,
-                "reported_author": "Official",
-                "origin_sha256": h,
-                "display_sha256": h,
-                "display_format": "png",
-                **extra,
+                **image_fields(img_name, extra),
             }
 
         records = [
@@ -340,17 +295,13 @@ class CompetitionLogoAndEditionContractE2ETest(unittest.TestCase):
                 "cup_key", "open-cups:euro:2024", "euro_2024",
             ),
         ]
-        counts = {}
-        for r in records:
-            counts[r["entity_type"]] = counts.get(r["entity_type"], 0) + 1
-        manifest = self.pack_dir / "manifest.json"
-        manifest.write_bytes(json.dumps({"records": len(records), "counts": counts, "artwork": records}).encode())
-        digest = _sha(manifest.read_bytes())
+        files = {sha(body): body for body in imgs.values()}
+        pack_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        manifest, digest = write_pack(pack_dir, records, files, attribution=None)
 
-        store = {}
         report = artwork.run(
-            self.db, manifest, self.pack_dir, digest, apply=True,
-            put=lambda k, b, t: store.setdefault(k, (b, t)) and False,
+            self.db, manifest, pack_dir, digest, apply=True,
+            put=lambda k, b, t: False,
         )
         self.assertTrue(report["complete"])
         self.assertEqual(report["counts"], {"linked": len(records)})

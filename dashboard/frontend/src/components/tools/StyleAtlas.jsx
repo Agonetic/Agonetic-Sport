@@ -3,7 +3,7 @@
 // modes: docs/FAILURE_MODES_TOOLS.md § 4.
 import React, { useMemo } from "react";
 import Link from "next/link";
-import { EUROPE_FOCUS } from "../../../../shared/competition-scope.js";
+import { FIVE } from "../../../../shared/competition-scope.js";
 import { useFootballData } from "../../hooks/FootballContext.jsx";
 import { localizeClubMetricLabel } from "../../i18n/details-client.js";
 import { useStaticHydration } from "../../hooks/useStaticRender.js";
@@ -34,13 +34,13 @@ import {
   Chart,
   Crest,
   Findings,
+  GapBar,
   percent,
   scale,
   signed,
   toneOf,
 } from "../analysis-kit.jsx";
 
-const FIVE = EUROPE_FOCUS.slice(0, 5);
 const HEIGHT = 430;
 
 /** What a direction of the map means: its two heaviest measures, at each end. */
@@ -360,16 +360,7 @@ function AtlasTool({ read }) {
               >
                 <Crest team={c.club} />
                 <strong className="an-cut">{clubLabel(c.club.name)}</strong>
-                <span className="an-axis" aria-hidden="true">
-                  <u style={{ left: "50%" }} />
-                  <i
-                    data-down={gap < 0}
-                    style={{
-                      left: `${Math.min(50, x(gap))}%`,
-                      width: `${Math.abs(x(gap) - 50)}%`,
-                    }}
-                  />
-                </span>
+                <GapBar gap={gap} position={x(gap)} />
                 <small>
                   {signed(c.due, 2)} → {signed(c.level, 2)}
                 </small>

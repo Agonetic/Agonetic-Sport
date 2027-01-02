@@ -68,7 +68,11 @@ export default function PlayerData({ row, match }) {
                 )}
               </PlanGate>
             )}
-            <PlayerMetrics row={selected} showMissing />
+            <PlayerMetrics
+              row={selected}
+              positionId={row.positionId}
+              showMissing
+            />
           </>
         ) : (
           <Empty>{td("player.data.empty")}</Empty>

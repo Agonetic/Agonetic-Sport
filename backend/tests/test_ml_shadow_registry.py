@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 import hashlib
@@ -23,7 +24,6 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import Mock
-from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,6 +81,21 @@ def _transition_args(rid, status="prospective_active", uses=(_SHADOW,), reason="
 
 
 class ReleaseFixture(unittest.TestCase):
+    @classmethod
+    def open_database(cls, dsn):
+        from template_base import fresh, require_local_database
+
+        require_local_database(dsn, "/vega_v2_agg_test", "dedicated local agg DB required")
+        cls.db = fresh(dsn)
+        cls.addClassCleanup(cls.db.close)
+
+    @classmethod
+    def open_ledger(cls, dsn, key_id):
+        cls.open_database(dsn)
+        cls.addClassCleanup(cls.db.execute, "DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
+        cls.secret = os.urandom(32)
+        cls.db.execute("INSERT INTO ml_shadow.receipt_keys(key_id,secret) VALUES (%s,%s)", (key_id, cls.secret))
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -131,6 +146,19 @@ class ReleaseFixture(unittest.TestCase):
     def admit(self, manifest=None, **options):
         inputs = dict(expected_manifest_sha256=self.trusted, bundle_path=self.bundle, artifact_paths=self.paths)
         return registry.admit_release(self.db, manifest or self.manifest, **(inputs | options))
+
+
+class LedgerReleaseFixture(ReleaseFixture):
+    @contextmanager
+    def role(self, group):
+        with self.db.transaction():
+            self.db.execute(f"SET LOCAL ROLE vega_ml_{group}")
+            yield self.db
+
+    def now(self):
+        from template_base import database_now
+
+        return database_now(self.db)
 
 
 class GateAOfflineValidationTest(ReleaseFixture):
@@ -213,13 +241,7 @@ class GateAOfflineValidationTest(ReleaseFixture):
 class RegistryPgFixture(ReleaseFixture):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_agg_test":
-            raise RuntimeError("dedicated local agg DB required")
-        from template_base import fresh
-
-        cls.db = fresh(DSN)
-        cls.addClassCleanup(cls.db.close)
+        cls.open_database(DSN)
 
     def setUp(self):
         super().setUp()

@@ -150,7 +150,5 @@ def after():
 
 try:
     {"start": start, "prompt": prompt, "before": before, "after": after}[MODE]()
-except SystemExit:
-    raise
 except Exception as e:   # a guard that breaks must never block the work
     print(f"agent.py {MODE}: {e}", file=sys.stderr)

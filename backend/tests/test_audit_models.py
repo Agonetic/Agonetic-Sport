@@ -19,6 +19,8 @@ from unittest.mock import patch
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from audit_base import open_audit_database
+from model_fixtures import STATS, embedding_inputs, shots_in
+from template_base import plan_nodes, seed_seasons
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -30,11 +32,8 @@ DSN = os.environ.get("VEGA_V2_MODELS_TEST_DSN")
 
 
 def _connect(add_cleanup):
-    from vega.store import Store
-
     db = open_audit_database(DSN, "models", add_cleanup)
-    with db.transaction():
-        Store(db).season("2025/2026")
+    seed_seasons(db, "2025/2026")
     db.execute("INSERT INTO core.competitions(id,name,kind) VALUES(1,'League','league')")
     db.execute("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(1,1,2025,'2025/2026')")
     return db
@@ -277,11 +276,6 @@ class ReturnsClubStreamTest(unittest.TestCase):
             self.assertTrue(other.execute(lock).fetchone()[0])
 
 
-# The fourteen statistics of the synthetic players (test_models.py's own list).
-STATS = ["goals", "assists", "total_shots", "shots_on_target", "accurate_passes", "touches", "tackles", "interceptions",
-         "clearances", "recoveries", "duels_won", "duels_lost", "dribbles_succeeded", "chances_created"]
-
-
 @unittest.skipUnless(DSN and psycopg, "requires disposable local models DB and psycopg")
 class EmbeddingRefreshTest(unittest.TestCase):
     """FM-B8.1, FM-B8.3, FM-B8.4: the season's vectors are those of eligible players only."""
@@ -290,11 +284,7 @@ class EmbeddingRefreshTest(unittest.TestCase):
     def setUpClass(cls):
         cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
-        forward = [0.5, 0.2, 3, 1.2, 20, 40, 0.5, 0.3, 0.2, 2, 3, 4, 2.5, 1.5]
-        defender = [0.05, 0.05, 0.4, 0.1, 55, 70, 2.5, 2, 4.5, 6, 5, 3, 0.3, 0.3]
-        values = ", ".join(f"round((CASE WHEN mod(g, 2) = 0 THEN {f} ELSE {d} END) * 20 * (0.85 + mod(g * {7 + i}, 30) / 100.0))::int, 1800"
-                           for i, (f, d) in enumerate(zip(forward, defender)))
-        columns = ", ".join(f"{key}_sum, {key}_min" for key in STATS)
+        columns, values = embedding_inputs()
         x("INSERT INTO core.teams(id,name) VALUES (1,'Club')")
         x("INSERT INTO core.players(id,name) SELECT 8000 + g, 'Synthetic ' || g FROM generate_series(1, 210) g")
         # 205 measured players; 8301 and 8302 played 1,800 minutes the source measured nothing of;
@@ -336,11 +326,7 @@ class EmbeddingNonFiniteRefreshTest(unittest.TestCase):
     def setUpClass(cls):
         cls.db = _connect(cls.addClassCleanup)
         x = cls.db.execute
-        forward = [0.5, 0.2, 3, 1.2, 20, 40, 0.5, 0.3, 0.2, 2, 3, 4, 2.5, 1.5]
-        defender = [0.05, 0.05, 0.4, 0.1, 55, 70, 2.5, 2, 4.5, 6, 5, 3, 0.3, 0.3]
-        values = ", ".join(f"round((CASE WHEN mod(g, 2) = 0 THEN {f} ELSE {d} END) * 20 * (0.85 + mod(g * {7 + i}, 30) / 100.0))::int, 1800"
-                           for i, (f, d) in enumerate(zip(forward, defender)))
-        columns = ", ".join(f"{key}_sum, {key}_min" for key in STATS)
+        columns, values = embedding_inputs()
         x("INSERT INTO core.teams(id,name) VALUES (1,'Club')")
         x("INSERT INTO core.players(id,name) SELECT 8000 + g, 'Synthetic ' || g FROM generate_series(1, 206) g")
         # 206 players measured on the fourteen and on their xG (a real); 8206's xG is NaN.
@@ -361,15 +347,6 @@ class EmbeddingNonFiniteRefreshTest(unittest.TestCase):
         self.assertGreater(len({r[1:] for r in rows}), 100, "the vectors collapsed")
 
 
-# Shots of the synthetic base: one in five a header, one in ninety-seven a penalty, the closer
-# the more often a goal (test_models.py's), from 1 to 30 metres.
-SHOTS = """INSERT INTO core.shots(season_id, match_id, shot_no, x, y, outcome, situation, body_part, is_own_goal)
-SELECT 2025, (%(matches)s::int[])[1 + mod(g, %(n)s)], 1000 + g / %(n)s, 105 - (1 + mod(g, 30)), 34 + (mod(g, 7) - 3) * 3,
-  (CASE WHEN mod(g, 97) = 0 THEN (CASE WHEN mod(g, 4) = 0 THEN 'miss' ELSE 'goal' END)
-        WHEN mod(g * 7919, 1000) / 1000.0 < exp(-(1 + mod(g, 30)) / 8.0) THEN 'goal' ELSE 'miss' END)::core.shot_outcome,
-  (CASE WHEN mod(g, 97) = 0 THEN 'penalty' ELSE (ARRAY['regular_play','from_corner','set_piece','fast_break','free_kick','throw_in_set_piece','individual_play'])[1 + mod(g, 7)] END)::core.shot_situation,
-  (CASE WHEN mod(g, 5) = 0 THEN 'header' WHEN mod(g, 211) = 0 THEN 'other' ELSE 'right_foot' END)::core.body_part, false
-FROM generate_series(0, 5999) g"""
 DOCUMENTED = [-1.375, 1.027, -0.167, 0.155, 1.467, 0.114, -0.177, -0.706, -0.414, 0.510, 0.608, -0.478, -0.377, -1.374]
 
 
@@ -388,7 +365,7 @@ class XgVersionTest(unittest.TestCase):
         x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
              SELECT g, 1, 2025, 'pitchapi', 'finished', 1, 2, 1, 0, DATE '2025-09-01' + g FROM generate_series(1, 40) g""")
         matches = list(range(1, 41))
-        x(SHOTS, {"matches": matches, "n": len(matches)})
+        shots_in(cls.db, 2025, matches, 0, 6000)
         # Two shots on the goal's centre line: 900 is 10 metres out (x = 95), 901 is 95 metres out.
         x("""INSERT INTO core.shots(season_id, match_id, shot_no, x, y, outcome, situation, body_part, is_own_goal)
              VALUES (2025, 1, 900, 95, 34, 'miss', 'regular_play', 'right_foot', false), (2025, 1, 901, 10, 34, 'miss', 'regular_play', 'right_foot', false)""")
@@ -453,13 +430,6 @@ class XgVersionTest(unittest.TestCase):
             self.assertEqual(wrong[:3], [], f"{coefficients[:3]}: {len(wrong)} shots where SQL != Python")
 
 
-def _shots_in(db, season, matches, first, count):
-    """SHOTS in another season and another range of shot numbers."""
-    statement = SHOTS.replace("SELECT 2025, ", "SELECT %(season)s::smallint, ").replace("generate_series(0, 5999)", "generate_series(%(first)s::int, %(last)s::int)")
-    assert statement != SHOTS and "%(season)s" in statement and "%(first)s" in statement
-    db.execute(statement, {"season": season, "matches": matches, "n": len(matches), "first": first, "last": first + count - 1})
-
-
 @unittest.skipUnless(DSN and psycopg, "requires disposable local models DB and psycopg")
 class XgSeasonTest(unittest.TestCase):
     """The daily pass returns every score, but publishes only changed values."""
@@ -479,8 +449,8 @@ class XgSeasonTest(unittest.TestCase):
              INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
                SELECT g, 1+(g-1)/40, 2025+(g-1)/40, 'opta', 'finished', 1, 2, 1, 0, DATE '2025-09-01'+g
                FROM generate_series(1,80) g""")
-        _shots_in(self.db, 2025, list(range(1, 41)), 0, 6000)
-        _shots_in(self.db, 2026, list(range(41, 81)), 0, 200)
+        shots_in(self.db, 2025, list(range(1, 41)), 0, 6000)
+        shots_in(self.db, 2026, list(range(41, 81)), 0, 200)
         beta = [0.1, 1.2, -0.065, 0, 0, -0.2, -0.12, 0.3, 0.15, 0.21, 0.29, 0.11, 0.1, -0.45, -0.27]
         self.model = x(f"""INSERT INTO agg.xg_models(version, shots, goals, penalty, {', '.join(xg.TERMS)})
                          VALUES (%s, 50000, 4000, 0.8, {', '.join(['%s'] * len(xg.TERMS))}) RETURNING id""",
@@ -565,10 +535,8 @@ class XgSeasonTest(unittest.TestCase):
         args = {**self.params(), "matches": [2, 3, 4, 5]}
         query = xg.REFRESH_MATCHES
         plan = self.calc.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
-        stack, seen = [plan], set()
-        while stack:
-            node = stack.pop()
-            stack.extend(node.get("Plans", []))
+        seen = set()
+        for node in plan_nodes(plan):
             self.assertEqual(node.get("Temp Written Blocks", 0), 0)
             table = node.get("Relation Name", "")
             if table.startswith("shots_"):
@@ -597,10 +565,8 @@ class XgSeasonTest(unittest.TestCase):
 
         self.x("ANALYZE core.shots; ANALYZE agg.shot_xg")
         plan = self.calc.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + xg.REFRESH_SEASON, self.params()).fetchone()[0][0]["Plan"]
-        stack, seen = [plan], set()
-        while stack:
-            node = stack.pop()
-            stack.extend(node.get("Plans", []))
+        seen = set()
+        for node in plan_nodes(plan):
             # The root aggregate need not include the modifying CTEs' temp blocks.
             self.assertEqual(node["Temp Written Blocks"], 0, node["Node Type"])
             table = node.get("Relation Name", "")
@@ -609,6 +575,30 @@ class XgSeasonTest(unittest.TestCase):
                 self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 6000, table)
                 self.assertLessEqual(node.get("Index Searches", 0), 6000, table)
         self.assertEqual(seen, {"shots_s2025", "shot_xg"})
+
+
+def _two_seasons(db, *, with_player=False):
+    from vega.store import Store
+
+    x = db.execute
+    with db.transaction():
+        Store(db).season("2026/2027")
+    x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(2,1,2026,'2026/2027')")
+    x("INSERT INTO core.teams(id,name) VALUES (1,'Home'),(2,'Away')")
+    if with_player:
+        x("INSERT INTO core.players(id,name) VALUES (11,'Joueur Suivi')")
+    matches = {}
+    for season, edition, first in ((2025, 1, 1), (2026, 2, 101)):
+        ids = list(range(first, first + 40))
+        x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
+             SELECT g, %s, %s, 'pitchapi', 'finished', 1, 2, 1, 0, DATE '2025-09-01' + g FROM generate_series(%s::int, %s::int) g""",
+          (edition, season, ids[0], ids[-1]))
+        if with_player:
+            x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played,goals)
+                 SELECT %s, g, 1, 11, 90, 0 FROM generate_series(%s::int, %s::int) g""", (season, ids[0], ids[-1]))
+        matches[season] = ids
+        shots_in(db, season, ids, 0, 6000)
+    return matches
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local models DB and psycopg")
@@ -620,36 +610,16 @@ class XgFailedFitTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from vega import xg
-        from vega.store import Store
 
         cls.db = _connect(cls.addClassCleanup)
-        x = cls.db.execute
-        with cls.db.transaction():
-            Store(cls.db).season("2026/2027")
-        x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(2,1,2026,'2026/2027')")
-        x("INSERT INTO core.teams(id,name) VALUES (1,'Home'),(2,'Away')")
-        cls.matches = {}
-        for season, edition, first in ((2025, 1, 1), (2026, 2, 101)):
-            ids = list(range(first, first + 40))
-            x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
-                 SELECT g, %s, %s, 'pitchapi', 'finished', 1, 2, 1, 0, DATE '2025-09-01' + g FROM generate_series(%s::int, %s::int) g""",
-              (edition, season, ids[0], ids[-1]))
-            cls.matches[season] = ids
-            _shots_in(cls.db, season, ids, 0, 6000)
+        cls.matches = _two_seasons(cls.db)
         minimum, xg.MIN_FIT = xg.MIN_FIT, 1000
         cls.addClassCleanup(setattr, xg, "MIN_FIT", minimum)
-
-    def snapshot(self):
-        from vega import xg
-
-        models = self.db.execute(f"SELECT id, version, fitted_at, shots, goals, penalty, {', '.join(xg.TERMS)} FROM agg.xg_models ORDER BY id").fetchall()
-        scores = self.db.execute("SELECT season_id, match_id, shot_no, xg, model_id FROM agg.shot_xg ORDER BY 1, 2, 3").fetchall()
-        return models, scores
 
     def assert_snapshot(self, expected, message):
         """Exact equality of the published models and scores, with a bounded failure message:
         unittest's diff of thousands of score rows would take minutes to render."""
-        got = self.snapshot()
+        got = _xg_snapshot(self.db)
         if got == expected:
             return
         (models, scores), (want_models, want_scores) = got, expected
@@ -684,12 +654,12 @@ class XgFailedFitTest(unittest.TestCase):
         from vega import xg
 
         self.assertGreater(xg.refresh(self.db, 2025), 0)  # the real fit: published, every season scored
-        before = self.snapshot()
+        before = _xg_snapshot(self.db)
         models, scores = before
         self.assertEqual(len(models), 1)
         self.assertEqual({row[0] for row in scores}, {2025, 2026})
         # A third more shots: the next refresh fits again (REFIT_GROWTH), and that fit fails.
-        _shots_in(self.db, 2026, self.matches[2026], 6000, 4000)
+        shots_in(self.db, 2026, self.matches[2026], 6000, 4000)
         error = self.refresh_with(self.no_iterations)
         self.assert_snapshot(before, "a fit that did not converge changed the published model or its scores")
         self.assert_failed(error, "converge")
@@ -754,21 +724,7 @@ class DailyPassXgRejectionTest(unittest.TestCase):
         from vega.worker import Worker
 
         self.db = _connect(self.addCleanup)
-        x = self.db.execute
-        with self.db.transaction():
-            Store(self.db).season("2026/2027")
-        x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(2,1,2026,'2026/2027')")
-        x("INSERT INTO core.teams(id,name) VALUES (1,'Home'),(2,'Away')")
-        x("INSERT INTO core.players(id,name) VALUES (11,'Joueur Suivi')")
-        self.matches = {}
-        for season, edition, first in ((2025, 1, 1), (2026, 2, 101)):
-            x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
-                 SELECT g, %s, %s, 'pitchapi', 'finished', 1, 2, 1, 0, DATE '2025-09-01' + g FROM generate_series(%s::int, %s::int) g""",
-              (edition, season, first, first + 39))
-            x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played,goals)
-                 SELECT %s, g, 1, 11, 90, 0 FROM generate_series(%s::int, %s::int) g""", (season, first, first + 39))
-            self.matches[season] = list(range(first, first + 40))
-            _shots_in(self.db, season, self.matches[season], 0, 6000)
+        self.matches = _two_seasons(self.db, with_player=True)
         self.calls = []
 
         def patch(module, name, value):
@@ -832,7 +788,7 @@ class DailyPassXgRejectionTest(unittest.TestCase):
 
     def test_1_a_rejected_fit_lets_the_season_s_other_models_run_and_fails_the_step(self):
         self.real_refresh(self.db, 2025)  # a model fitted and published, every season scored
-        _shots_in(self.db, 2026, self.matches[2026], 6000, 4000)  # enough new shots to fit again
+        shots_in(self.db, 2026, self.matches[2026], 6000, 4000)  # enough new shots to fit again
         before = _xg_snapshot(self.db)
         self.assertEqual((len(before[0]), len(before[1])), (1, 12000))
         self.fail_fits()

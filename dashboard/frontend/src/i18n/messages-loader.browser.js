@@ -3,16 +3,12 @@
 // add 0 bytes to `.next/static/chunks/*.js`.
 import { textFile } from "./text-file.js";
 
-export const loadCorePack = (code) =>
+const loadPack = (folder, code) =>
   typeof fetch === "function"
-    ? fetch(textFile("core", code), { credentials: "same-origin" }).then(
+    ? fetch(textFile(folder, code), { credentials: "same-origin" }).then(
         (res) => (res.ok ? res.json() : null),
       )
     : Promise.resolve(null);
 
-export const loadExtraPack = (code) =>
-  typeof fetch === "function"
-    ? fetch(textFile("extra", code), { credentials: "same-origin" }).then(
-        (res) => (res.ok ? res.json() : null),
-      )
-    : Promise.resolve(null);
+export const loadCorePack = (code) => loadPack("core", code);
+export const loadExtraPack = (code) => loadPack("extra", code);

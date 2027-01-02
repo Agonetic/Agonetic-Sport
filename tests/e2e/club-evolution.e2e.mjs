@@ -1,8 +1,6 @@
 // « Évolution », the second view of a club's « Analyse » tab (docs/FAILURE_MODES_CLUB_EVOLUTION.md), on real data.
 //
 //   node tests/e2e/club-evolution.e2e.mjs [origin] [output] [engine-width-lang]
-//
-// The club is the league's most changed one today, not a name: seasons move on.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir } from "node:fs/promises";

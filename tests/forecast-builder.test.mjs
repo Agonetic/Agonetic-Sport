@@ -14,6 +14,7 @@ function build(t, scenario) {
   const file = (name) => resolve(local.path, name);
   mkdirSync(file("scripts"));
   mkdirSync(file("frontend/public/data"), { recursive: true });
+  symlinkSync(fileURLToPath(new URL("../dashboard/shared", import.meta.url)), file("shared"));
   symlinkSync(fileURLToPath(new URL("../dashboard/frontend/src", import.meta.url)), file("frontend/src"));
   copyFileSync(new URL("../dashboard/scripts/build-forecast-record.mjs", import.meta.url), file("scripts/build-forecast-record.mjs"));
   const out = (key) => file("frontend/public/data/forecast-" + key + ".json");
@@ -76,6 +77,7 @@ test("a failed lookup counts separately from absence and leaves both previous ou
 test("recovered lookup, held prediction and real absences account for the complete sample", (t) => {
   const result = build(t, "retry");
   assert.equal(result.status, 0, result.log);
+  assert.deepEqual(result.record.leagues, ["l_4WFCIZ", "l_0ErfuF", "l_1Isor4", "l_0ALvwF", "l_3FJFUl"]);
   assert.deepEqual(readRecord(result.record).map((m) => m.id), ["held", "ok", "uncertain"]);
   assert.deepEqual(result.record.coverage, { eligible: 5, missing: ["missing", "not-found"], failed: [], reused: ["held"] });
   assert.deepEqual(readRecord(result.record)[0].chances, [0.2, 0.3, 0.5]);

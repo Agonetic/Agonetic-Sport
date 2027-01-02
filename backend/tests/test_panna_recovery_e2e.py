@@ -29,6 +29,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from test_panna_identity_guard_e2e import panna_database
 from template_base import fresh, is_disposable_local_dsn
 from test_reep_bridge_e2e import _asset_entry, _build_reep_release_dir, _write_parquet
 from vega.panna import __main__ as cli, catalog, reep, sync
@@ -609,10 +610,7 @@ class CompetitionRecovery(unittest.TestCase):
 @unittest.skipUnless(DSN, "needs a disposable local PostgreSQL 18 database")
 class NightlyRecovery(unittest.TestCase):
     def setUp(self):
-        if not is_disposable_local_dsn(DSN, exact=("vega_v2_pannadata_e2e",), prefixes=("vega_v2_reep_",)):
-            raise RuntimeError("local disposable database required")
-        self.db = fresh(DSN)
-        self.addCleanup(self.db.close)
+        self.db = panna_database(self, DSN)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -638,8 +636,7 @@ class NightlyRecovery(unittest.TestCase):
         )
 
     def native_catalog(self):
-        from datetime import date
-        from test_panna_incremental_sync_e2e import _build_catalog
+        from test_panna_incremental_sync_e2e import native_sample
         from vega.panna.identity_guard import baseline_report
 
         self.enterContext(patch.dict(os.environ, {"VEGA_REEP_ENABLED": "", "VEGA_REEP_DIR": ""}))
@@ -658,13 +655,7 @@ class NightlyRecovery(unittest.TestCase):
                VALUES ('competition','opta','Saudi_Pro_League',%s)""", (cid,))
         self.assertTrue(baseline_report(self.db, create=True)["ok"])
         assets = {a["name"]: a for a in self.assets}
-        sample = _build_catalog(
-            self.root / "sample", include_missing_data=True, updated_attendance=46000, v2_values=False,
-            dates_by_match={k: date(2025, 11, 25 + i) for i, k in enumerate(
-                ("m_hist_loaded", "m_hist_missing", "m_hist_updated", "m_recent"))},
-            updated_at="2025-11-28T00:00:00Z",
-        )
-        assets.update({a["name"]: a for a in sample})
+        assets.update(native_sample(self.root))
         squad = _write_parquet(self.root, "squads.parquet", {
             "team_id": ["opta_t_psg"], "league": ["Ligue_1"], "player_id": ["opta_p_1"], "season": ["2025-2026"],
         })

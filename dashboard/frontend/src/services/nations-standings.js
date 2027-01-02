@@ -1,22 +1,8 @@
-const compareTuple = (a, b) => {
-  for (let index = 0; index < a.length; index++)
-    if (a[index] !== b[index]) return b[index] - a[index];
-  return 0;
-};
-function splitBy(rows, tuple) {
-  const sorted = [...rows].sort(
-    (a, b) =>
-      compareTuple(tuple(a), tuple(b)) || a.name.localeCompare(b.name, "fr"),
-  );
-  const groups = [];
-  for (const row of sorted) {
-    const last = groups[groups.length - 1];
-    if (!last || compareTuple(tuple(last[0]), tuple(row)) !== 0)
-      groups.push([row]);
-    else last.push(row);
-  }
-  return groups;
-}
+import { rankBlocks } from "./cup-matches.js";
+
+const splitBy = (rows, tuple) =>
+  rankBlocks(rows, tuple, (a, b) => a.name.localeCompare(b.name, "fr"));
+
 function headToHead(rows, matches) {
   if (rows.length < 2) return [rows];
   const ids = new Set(rows.map((row) => row.id));

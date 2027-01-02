@@ -4,6 +4,7 @@ import { passingFacts, useClubPassing } from "../services/club-passing.js";
 import { Card } from "./ClubScoutUI.jsx";
 import { Missing } from "./UI.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import s from "./ClubScout.module.css";
 
 /** The players a club's passing runs through the most. */
@@ -23,15 +24,13 @@ export default function ClubPassingTriangle({ id, season }) {
           const label =
             fact.label === "Triangle le plus utilisé"
               ? td("club.passing.triangle")
-              : fact.label === "Duo le plus lié"
-                ? td("club.passing.pair")
-                : fact.label;
+              : td("club.passing.pair");
           return (
             <div key={fact.label}>
               <dt>{label}</dt>
               <dd>
                 {formatNumber(fact.passes)}{" "}
-                <small>{td("club.passing.passesUnit")}</small>
+                <small>{td(pluralKey("match.passUnit", fact.passes))}</small>
               </dd>
               <small>{fact.players}</small>
             </div>

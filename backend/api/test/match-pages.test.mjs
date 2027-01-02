@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import pg from "pg";
+import { asOwner } from "./owner.mjs";
 import { createHandler } from "../src/handler.mjs";
 import { MATCH_PAGE_FORM } from "../src/routes/match-page.mjs";
 import { context, skip } from "./context.mjs";
@@ -15,15 +15,6 @@ const KEY = "clé de test";
 const BACKEND = fileURLToPath(new URL("../..", import.meta.url));
 const DAY = 86_400_000;
 
-async function asOwner(run) {
-  const client = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await client.connect();
-  try {
-    return await run(client);
-  } finally {
-    await client.end();
-  }
-}
 const sql = (text, values) => asOwner(async (client) => (await client.query(text, values)).rows);
 /** Lines of Python run as the calculator's role, `given` read from the test; `out` is what they give back. */
 function worker(lines, given = null) {

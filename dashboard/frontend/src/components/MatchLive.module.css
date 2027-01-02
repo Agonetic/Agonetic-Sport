@@ -672,17 +672,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* ------------------------------------------- Reduced motion & Responsive breakpoints */
-@media (prefers-reduced-motion: reduce) {
-  .stage,
-  .timelinePane,
-  .stageOpen .timelinePane {
-    transition: none;
-  }
-  .state.live i {
-    animation: none;
-  }
-}
+/* ------------------------------------------- Responsive breakpoints */
 
 @media (max-width: 1060px) {
   .probRow {

@@ -175,9 +175,8 @@ function resolveInternalTarget(
 /**
  * Next.js 16 Proxy (#111 / VI-62, edge caching #340 / VI-187):
  *   1. Resolves visitor language (Cookie > browser's Accept-Language > IP country > EN; FR if no IP).
- *   2. Internally rewrites public routes to static/ISR per-locale segments (`/loc/[lang]/...`) so RootLayout
- *      and public pages never call `cookies()`/`headers()`, restoring Vercel Edge Caching (`s-maxage`) while
- *      keeping public URLs, canonical tags, SSR `<html lang>`, and 8-language switching 100% intact.
+ *   2. Rewrites public paths under `/loc/[lang]` so the layout has the language at render time.
+ *      Custom home selections use `home-dynamic`, which reads the visitor's cookies and headers.
  *   3. Blocks direct external access to `/loc/*` by redirecting cleanly to the public pathname.
  */
 export function proxy(request) {
@@ -196,6 +195,9 @@ export function proxy(request) {
     const entityMatch = stripped.match(
       /^\/(joueurs|clubs|matchs)\/e\/([^/]+)$/,
     );
+    const listingMatch = stripped.match(
+      /^\/(competitions|nations)\/e\/([^/]+)$/,
+    );
     if (entityMatch) {
       stripped = `/${entityMatch[1]}`;
       const [rawId, rawSeason] = (decodeSegment(entityMatch[2]) ?? "").split(
@@ -205,10 +207,8 @@ export function proxy(request) {
       if (/^\d{4}-\d{4}$/.test(rawSeason || "")) {
         redirectUrl.searchParams.set("season", rawSeason.replace("-", "/"));
       }
-    } else if (/^\/(?:competitions|nations)\/e\/[^/]+$/.test(stripped)) {
-      const [, section, rawId] = stripped.match(
-        /^\/(competitions|nations)\/e\/([^/]+)$/,
-      );
+    } else if (listingMatch) {
+      const [, section, rawId] = listingMatch;
       stripped = `/${section}`;
       const id = decodeSegment(rawId);
       if (id) redirectUrl.searchParams.set("id", id);

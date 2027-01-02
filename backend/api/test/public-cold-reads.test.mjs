@@ -208,17 +208,15 @@ async function plansFromRequests(stage) {
     }
     const selected = answer.statements.filter(({ sql }) => sqlOfInterest.test(sql));
     assert.equal(selected.length, 1, family + " plan statements captured");
-    plans[family] = [];
-    for (const statement of selected) {
-      const result = { ...statement };
-      plans[family].push(result);
-      try {
-        const [row] = await reader.read("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement.sql, statement.values, statement.options);
-        result.explain = row["QUERY PLAN"][0];
-        result.scans = scans(result.explain.Plan);
-      } catch (error) {
-        result.error = { code: error.code, message: error.message };
-      }
+    const [statement] = selected;
+    const result = { ...statement };
+    plans[family] = [result];
+    try {
+      const [row] = await reader.read("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement.sql, statement.values, statement.options);
+      result.explain = row["QUERY PLAN"][0];
+      result.scans = scans(result.explain.Plan);
+    } catch (error) {
+      result.error = { code: error.code, message: error.message };
     }
   }
   return playerResults;

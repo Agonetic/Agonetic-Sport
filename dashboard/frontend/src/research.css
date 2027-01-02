@@ -20,55 +20,6 @@
   margin: 14px 0;
   min-width: 0;
 }
-.research-toolbar label,
-.research-context label {
-  display: grid;
-  gap: 6px;
-  color: var(--muted);
-  font-size: var(--text-sm);
-  min-width: 0;
-  position: relative;
-}
-.research-toolbar label:has(> input[type="checkbox"]) {
-  display: flex;
-  align-items: center;
-  min-height: 36px;
-}
-.research-toolbar select {
-  max-width: 260px;
-  min-width: 140px;
-}
-.research-toolbar input[type="number"],
-.research-context input[type="number"] {
-  width: 120px;
-}
-.research-toolbar input,
-.research-toolbar select,
-.research-context input,
-.research-inline-form input {
-  color: var(--ink);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 8px 11px;
-  min-height: 36px;
-  font: inherit;
-  color-scheme: inherit;
-}
-.research-toolbar option {
-  color: var(--ink);
-  background: var(--surface);
-}
-.research-toolbar :is(select, input):is(:focus, :focus-visible),
-.research-context input:is(:focus, :focus-visible),
-.research-inline-form input:is(:focus, :focus-visible) {
-  outline: none;
-  box-shadow: none;
-  border-color: var(--border);
-}
-.research-toolbar :is(select, input):focus-visible {
-  background: var(--surface-hover);
-}
 .research-context {
   display: flex;
   flex-wrap: wrap;
@@ -83,11 +34,6 @@
   color: var(--ink-strong);
   font-weight: 500;
 }
-.research-context label {
-  display: flex;
-  align-items: center;
-}
-/* The label around a row's compare box: its tap area on a phone. */
 .icon-button,
 .metric-info {
   display: inline-flex;
@@ -168,6 +114,11 @@
 .research-inline-form input {
   min-width: 160px;
   flex: 1;
+  font: inherit;
+  color-scheme: inherit;
+}
+.research-inline-form input:is(:focus, :focus-visible) {
+  border-color: var(--border);
 }
 .research-saved-list {
   list-style: none;
@@ -221,27 +172,8 @@
   font-weight: 500;
 }
 @media (max-width: 640px) {
-  .research-tabs {
-    margin: 14px 0;
-  }
   .research-toolbar {
     gap: 10px;
-  }
-  .research-toolbar > label:not(:has(> input[type="checkbox"])) {
-    flex: 1 1 150px;
-  }
-  .research-toolbar select,
-  .research-toolbar input {
-    max-width: 100%;
-    min-width: 0;
-    width: 100%;
-  }
-  .research-toolbar input[type="number"] {
-    width: 100%;
-  }
-  .research-context label {
-    width: 100%;
-    justify-content: space-between;
   }
   .research-checklist {
     grid-template-columns: minmax(0, 1fr);
@@ -262,10 +194,6 @@
 .club-section {
   margin-top: 26px;
 }
-.club-section .season-section-heading > span {
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
 .club-note {
   margin: 8px 0 0;
   color: var(--muted);
@@ -278,20 +206,11 @@
 .club-match-list .match-row {
   padding-inline: 0;
 }
-.club-record-table th[scope="row"] {
-  color: var(--ink);
-  font-weight: 500;
-  text-align: left;
-  white-space: nowrap;
-}
 .club-record-table td {
   font-variant-numeric: tabular-nums;
 }
 .club-workspace .data-table.club-record-table {
   min-width: 0;
-}
-.club-workspace .data-table tbody tr:last-child th {
-  border-bottom: 0;
 }
 .club-workspace .card-body,
 .club-workspace .card-body:first-child {
@@ -353,7 +272,8 @@
 .context-team--away header strong {
   color: var(--away);
 }
-.context-results {
+.context-results,
+.context-players ol {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -367,7 +287,8 @@
   border-bottom: 1px solid var(--border);
   font-size: var(--text-sm);
 }
-.context-results li:last-child a {
+.context-results li:last-child a,
+.context-players li:last-child a {
   border-bottom: 0;
 }
 .context-results a:hover .context-opponent {
@@ -424,11 +345,6 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
-.context-players ol {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
 .context-players a {
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr) auto;
@@ -436,9 +352,6 @@
   gap: 10px;
   padding: 6px 0;
   border-bottom: 1px solid var(--border);
-}
-.context-players li:last-child a {
-  border-bottom: 0;
 }
 .context-players .player-avatar {
   width: var(--media-28);

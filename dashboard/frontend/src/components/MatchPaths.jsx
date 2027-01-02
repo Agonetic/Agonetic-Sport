@@ -6,6 +6,7 @@ import useMatchAnalysis, {
   territory,
 } from "../hooks/useMatchAnalysis.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { localizePassCount } from "../i18n/details-client.js";
 import { number } from "../services/format.js";
 import { linksFor, passGraph } from "../services/match-pass-network.js";
 import Icon from "./Icon.jsx";
@@ -61,7 +62,7 @@ function Passing({ match, best, td }) {
         <b>
           {name(pair.a)} ↔ {name(pair.b)}
         </b>
-        {td("match.passesCount", { count: pair.passes })}
+        {localizePassCount(pair.passes, td)}
         {best.estimated && <small>{td("match.network.estimated")}</small>}
       </span>
       {pair.drawable ? (

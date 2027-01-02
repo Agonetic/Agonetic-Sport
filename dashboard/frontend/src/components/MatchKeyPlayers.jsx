@@ -9,6 +9,7 @@ import { clubLabel } from "./HomeCommon.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { Card, Grade, PlayerAvatar, Segments } from "./UI.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import { isNumber, number } from "../services/format.js";
 import { localizePositionBucket } from "../i18n/domain.js";
 import s from "./MatchKeyPlayers.module.css";
@@ -240,7 +241,9 @@ export default function MatchKeyPlayers({ match, rows, season }) {
                   shown: visible.length,
                   total: filtered.length,
                 })
-              : td("match.preview.morePlayersCount", { count: hiddenCount })}
+              : td(pluralKey("match.preview.morePlayersCount", hiddenCount), {
+                  count: hiddenCount,
+                })}
           </span>
           <button
             type="button"

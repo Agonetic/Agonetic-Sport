@@ -78,20 +78,15 @@ export async function upstreamFetch(url, options, fetchImpl = fetch) {
 /** Next only forwards HTTP. Database access runs in the AWS backend. */
 export async function proxy(request) {
   const url = new URL(request.url);
-  if (process.env.NEXT_PUBLIC_API_ORIGIN) {
-    if (url.pathname.startsWith("/data/"))
-      return new Response(null, {
-        status: 410,
-        headers: { "Cache-Control": "no-store" },
-      });
-    const { apiUrl } = await import("../data-url.js");
-    return Response.redirect(apiUrl(url.pathname + url.search), 307);
-  }
   if (url.pathname.startsWith("/data/"))
     return new Response(null, {
       status: 410,
       headers: { "Cache-Control": "no-store" },
     });
+  if (process.env.NEXT_PUBLIC_API_ORIGIN) {
+    const { apiUrl } = await import("../data-url.js");
+    return Response.redirect(apiUrl(url.pathname + url.search), 307);
+  }
   const origin =
     process.env.ORION_API_ORIGIN ||
     (process.env.NODE_ENV === "development"

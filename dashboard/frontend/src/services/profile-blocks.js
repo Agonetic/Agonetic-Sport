@@ -5,14 +5,14 @@
  * localizeStyleReadings (src/i18n/details-client.js): a zone or a foot is named only when the
  * numbers clearly say so (docs/calculs/05-joueurs/14-blocs-du-profil.md).
  */
+import { sortedMedian } from "../model.js";
 import { useResource, json } from "./resources.js";
+import { nullOn404Message } from "./resource-cache.js";
 
-const missing = (error) =>
-  /\bHTTP 404\b/.test(error?.message || "") ? null : Promise.reject(error);
 const read = (path, season, { signal } = {}) =>
   json(`${path}?${new URLSearchParams({ season })}`, { signal })
     .then((body) => body?.data ?? null)
-    .catch(missing);
+    .catch(nullOn404Message);
 
 export function useClubSquad(id, season, enabled = true) {
   return useResource(
@@ -106,22 +106,15 @@ export function speedZones(metrics) {
     sprinting = get("sprinting"),
     walking = get("walking");
   if (distance == null || running == null || sprinting == null) return null;
-  if (walking != null) {
-    const rest = Math.max(0, distance - running - sprinting - walking);
-    const zones = [
-      { label: "Sprint", value: sprinting },
-      { label: "Course", value: running },
-      { label: "Marche", value: walking },
-    ];
-    if (rest > 0) zones.push({ label: "Reste de la distance", value: rest });
-    return zones;
-  }
-  const rest = Math.max(0, distance - running - sprinting);
-  return [
+  const rest = Math.max(0, distance - running - sprinting - (walking ?? 0));
+  const zones = [
     { label: "Sprint", value: sprinting },
     { label: "Course", value: running },
-    { label: "Reste de la distance", value: rest },
   ];
+  if (walking != null) zones.push({ label: "Marche", value: walking });
+  if (walking == null || rest > 0)
+    zones.push({ label: "Reste de la distance", value: rest });
+  return zones;
 }
 
 /* ---------------------------------------------------------- match load */
@@ -131,12 +124,6 @@ export function speedZones(metrics) {
 export const SHORT_REST_DAYS = 3;
 export const LOAD_WINDOW_DAYS = 28;
 const DAY_MS = 86400000;
-
-const middle = (values) => {
-  const sorted = [...values].sort((a, b) => a - b),
-    m = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[m] : (sorted[m - 1] + sorted[m]) / 2;
-};
 
 /**
  * His match load over the season's rows (one per match played, with its date and minutes):
@@ -179,7 +166,7 @@ export function matchLoad(rows) {
         ? known.filter((game) => game.row.starter).length
         : null,
     full: games.filter((game) => game.row.minutes >= 90).length,
-    restMedian: rests.length ? middle(rests) : null,
+    restMedian: sortedMedian([...rests].sort((a, b) => a - b)),
     shortRest: rests.filter((days) => days <= SHORT_REST_DAYS).length,
     recent: {
       matches: recent.length,

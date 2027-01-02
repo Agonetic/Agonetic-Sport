@@ -17,13 +17,12 @@ import time
 import types
 import unittest
 from unittest import mock
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemasSeparately, FreshAggregate, aggregate_test_dsn, fresh  # noqa: E402
 from prerequisites import required  # noqa: E402
 
 try:
@@ -34,25 +33,9 @@ except ImportError:
 DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN") or os.environ.get("VEGA_V2_TEST_DSN")
 
 
-def _local_allowed(dsn):
-    if not dsn:
-        return False
-    u = urlparse(dsn)
-    return u.hostname in ("127.0.0.1", "localhost", "::1") and u.path.startswith("/vega_v2_")
-
-
-@required(psycopg is not None and _local_allowed(DSN), "requires local disposable PostgreSQL 18 DSN and psycopg")
-class Vague2WorkerOptimisationsTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.db = fresh(DSN)
-        cls.x = cls.db.execute
-
-    @classmethod
-    def tearDownClass(cls):
-        for schema in ("api", "ops", "agg", "core"):
-            cls.db.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
-        cls.db.close()
+@required(psycopg is not None and aggregate_test_dsn(DSN), "requires local disposable PostgreSQL 18 DSN and psycopg")
+class Vague2WorkerOptimisationsTest(DropSchemasSeparately, FreshAggregate, unittest.TestCase):
+    dsn = DSN
 
     def _fresh_db(self):
         type(self).db = fresh(DSN, self.db)
@@ -69,16 +52,8 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         self.assertEqual(claimed["run_after"], now - timedelta(seconds=120))
 
         buf = io.StringIO()
-        prev = os.environ.get("VEGA_EMF_METRICS")
-        os.environ["VEGA_EMF_METRICS"] = "1"
-        try:
-            with contextlib.redirect_stdout(buf):
-                worker.emit_metric("calculate", 42, outcome="ok", lane="score", lag_seconds=120.0, jobs_done=1)
-        finally:
-            if prev is None:
-                os.environ.pop("VEGA_EMF_METRICS", None)
-            else:
-                os.environ["VEGA_EMF_METRICS"] = prev
+        with mock.patch.dict(os.environ, {"VEGA_EMF_METRICS": "1"}), contextlib.redirect_stdout(buf):
+            worker.emit_metric("calculate", 42, outcome="ok", lane="score", lag_seconds=120.0, jobs_done=1)
         lines = [line.strip() for line in buf.getvalue().splitlines() if line.strip()]
         self.assertTrue(any("step=calculate ms=42 outcome=ok" in line for line in lines), lines)
         emf_lines = [json.loads(line) for line in lines if line.startswith("{")]
@@ -384,13 +359,11 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         # Savepoint rollback must NOT poison tx cache
         with self.db.transaction():
             with store._tx_cache():
-                try:
-                    with self.db.transaction():
-                        with store._tx_cache():
-                            store.entity("player", "p_rolled", {"name": "Rolled Back"})
-                            raise RuntimeError("abort savepoint")
-                except RuntimeError:
-                    pass
+                with self.assertRaisesRegex(RuntimeError, "^abort savepoint$"):
+                    with self.db.transaction(), store._tx_cache():
+                        ident = store.entity("player", "p_rolled", {"name": "Rolled Back"})
+                        self.assertEqual(store.resolve("player", "p_rolled"), ident)
+                        raise RuntimeError("abort savepoint")
                 self.assertFalse(store.has("player", "p_rolled"), "rolled-back entity must not remain in tx cache")
 
         # Batched save_family + tx resolve cache
@@ -539,11 +512,7 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             w.calc_conn = Spy()
             return w
 
-        orig_due = award.due
-        orig_lineup = lineup.refresh
-        award.due = lambda conn: []
-        lineup.refresh = lambda conn: None
-        try:
+        with mock.patch.object(award, "due", lambda conn: []), mock.patch.object(lineup, "refresh", lambda conn: None):
             with contextlib.redirect_stdout(io.StringIO()):
                 make_worker(now).daily()
             self.assertEqual(calls, ["analyze", "purge", "archives"])
@@ -569,9 +538,6 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             ok3, _ = w_restarted._daily_step(("season", 2026), now + RETRY_DAILY_AFTER + timedelta(seconds=1), lambda: ran.append(1))
             self.assertTrue(ok3)
             self.assertEqual(ran, [1])
-        finally:
-            award.due = orig_due
-            lineup.refresh = orig_lineup
 
     def test_VAGUE2_8_side_daily_spacing_and_global_models_once_per_pass(self):
         from vega import inplay, models, power, returns, worker
@@ -608,20 +574,13 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         from vega.pitchapi import PitchClient, PitchError
 
         # M7: worker.run() skips calculate() when stop() is True
-        calc_called = []
-        w = worker.Worker.__new__(worker.Worker)
-        w.backfill = None
-        w.conn = types.SimpleNamespace(closed=False)
-        w.calc_conn = types.SimpleNamespace(closed=False)
-        w.calc_process = None
-        w.calc_enabled = True
-        w.side_process = None
-        w.reader_process = None
-        w.done = 0
-        w.calculate = lambda *a, **kw: calc_called.append(1) or 0
-        w.publish = lambda *a, **kw: None
+        store = mock.Mock()
+        store.conn.execute.return_value.fetchall.return_value = []
+        w = worker.Worker(store, client=None)
+        w.calculate, w.publish = mock.Mock(), mock.Mock()
         w.run(stop=lambda: True)
-        self.assertEqual(calc_called, [], "worker.run() must skip final calculate() when stopped by SIGTERM")
+        w.calculate.assert_not_called()
+        w.publish.assert_not_called()
 
         # M7: PitchClient aborts retry sleep immediately when stop() is True
         c = PitchClient("pk_test_1234", interval=0, retries=2, transport=lambda *_: (500, {}, b""), stop=lambda: True)
@@ -642,6 +601,7 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             self.assertEqual(res[i], round(100 * (below + ties / 2) / len(cm_vals)))
 
     def test_VAGUE2_10_rounds_noop_lock92006_media_head_and_h2h_skip(self):
+        from botocore.exceptions import ClientError
         from vega import jobs, media, planner, rounds
         from vega.store import Store
 
@@ -663,7 +623,7 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             def head_object(self, **kw):
                 calls.append(("head", kw))
                 if kw["Key"] not in self.stored:
-                    raise Exception("404")
+                    raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
                 return {"ChecksumSHA256": b64, "ContentLength": len(body)}
 
             def put_object(self, **kw):
@@ -759,12 +719,8 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
                         for item in json.loads(args[0])]
             return None
 
-        orig_bridge = wikidata.bridge
-        wikidata.bridge = fake_bridge
-        try:
+        with mock.patch.object(wikidata, "bridge", fake_bridge):
             outcomes = sources.run_due(self.db, lambda *a, **kw: {}, now=datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc), names={"wikidata"})
-        finally:
-            wikidata.bridge = orig_bridge
         self.assertEqual(outcomes.get(("wikidata", "clubs")), "ok")
         self.assertTrue(tx_states, "expected wikidata bridge call")
         for cmd, st in tx_states:
@@ -1025,9 +981,6 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         done_years = set()
         fail_2026 = [True]
 
-        orig_due = award.due
-        orig_reread = award.reread
-
         def fake_due(conn):
             due_calls.append(now[0])
             return [y for y in (2025, 2026) if y not in done_years]
@@ -1040,9 +993,7 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             done_years.add(season)
             return 10
 
-        award.due = fake_due
-        award.reread = fake_reread
-        try:
+        with mock.patch.multiple(award, due=fake_due, reread=fake_reread):
             # Mark all other daily steps as already done today so only award runs.
             for step in ("scope", "archive twins", "analyze", "fetch log purge", "archives", "probable lineups", "lineups", "signings"):
                 self.x(
@@ -1085,9 +1036,6 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 w3.daily()
             self.assertEqual(len(due_calls), 2, "completed award day must be skipped after restart")
-        finally:
-            award.due = orig_due
-            award.reread = orig_reread
 
     def test_VAGUE2_16_edition_wide_zero_support_expands_player_refresh(self):
         from vega import calculator
@@ -1199,7 +1147,6 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
                 self.x("INSERT INTO core.team_seasons(team_id, competition_season_id) VALUES(%s, %s)", (tid, cs))
 
         chunk_sizes = []
-        orig_run = wikidata.subprocess.run
 
         def fake_subprocess_run(cmd, **kw):
             payload = json.loads(cmd[3])
@@ -1209,13 +1156,10 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             out = [{"team": item["team"], "club": None} for item in payload]
             return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(out), stderr="")
 
-        wikidata.subprocess.run = fake_subprocess_run
-        try:
+        with mock.patch.object(wikidata.subprocess, "run", fake_subprocess_run):
             prepared = wikidata.prepare(self.db, None, "clubs", now)
             with contextlib.redirect_stdout(io.StringIO()):
                 wikidata.run(self.db, None, "clubs", now, prepared=prepared)
-        finally:
-            wikidata.subprocess.run = orig_run
 
         self.assertEqual(chunk_sizes, [5, 2], f"expected chunked node_bridge calls [5, 2], got {chunk_sizes}")
         fetched = self.x("SELECT count(*) FROM core.teams WHERE wikidata_fetched_at IS NOT NULL").fetchone()[0]
@@ -1237,73 +1181,49 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             def log_message(self, *a):
                 return
 
+            def respond(self, status, body, *, location=None, delay=0, allow_disconnect=False):
+                self.send_response(status)
+                if location is not None:
+                    self.send_header("Location", location)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                if delay:
+                    time.sleep(delay)
+                try:
+                    self.wfile.write(body)
+                except OSError:
+                    if not allow_disconnect:
+                        raise
+
             def do_GET(self):
                 if self.path == "/redir":
-                    body = b"R" * 256
-                    self.send_response(302)
-                    self.send_header("Location", "/img")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Connection", "keep-alive")
-                    self.end_headers()
-                    time.sleep(0.03)
-                    try:
-                        self.wfile.write(body)
-                    except OSError:
-                        pass
-                elif self.path in ("/img", "/leagues"):
-                    if self.path == "/leagues":
-                        pitch_requests.append(self.connection)
-                        body = b'{"data":[]}'
-                    else:
-                        body = b"OKAY"
-                    self.send_response(200)
-                    self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Connection", "keep-alive")
-                    self.end_headers()
-                    self.wfile.write(body)
+                    self.respond(302, b"R" * 256, location="/img", delay=0.03, allow_disconnect=True)
+                elif self.path == "/leagues":
+                    pitch_requests.append(self.connection)
+                    self.respond(200, b'{"data":[]}')
+                elif self.path == "/img":
+                    self.respond(200, b"OKAY")
                 elif self.path == "/flaky":
                     flaky_hits[0] += 1
                     if flaky_hits[0] == 1:
-                        body = b"E" * 256
-                        self.send_response(500)
-                        self.send_header("Content-Length", str(len(body)))
-                        self.send_header("Connection", "keep-alive")
-                        self.end_headers()
-                        time.sleep(0.03)
-                        try:
-                            self.wfile.write(body)
-                        except OSError:
-                            pass
+                        self.respond(500, b"E" * 256, delay=0.03, allow_disconnect=True)
                     else:
-                        body = b'{"ok":true}'
-                        self.send_response(200)
-                        self.send_header("Content-Length", str(len(body)))
-                        self.send_header("Connection", "keep-alive")
-                        self.end_headers()
-                        self.wfile.write(body)
+                        self.respond(200, b'{"ok":true}')
                 elif self.path == "/refused":
                     self.send_response(401)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                 elif self.path == "/big":
-                    body = b"B" * 4096
-                    self.send_response(200)
-                    self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Connection", "keep-alive")
-                    self.end_headers()
-                    try:
-                        self.wfile.write(body)
-                    except OSError:
-                        pass
+                    self.respond(200, b"B" * 4096, allow_disconnect=True)
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), KeepAliveHandler)
         port = server.server_address[1]
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        orig_allowed = media.allowed
-        orig_urlsplit = media.urlsplit
-        orig_urlparse = src_http.urlparse
-        try:
+        with contextlib.ExitStack() as stack:
+            stack.callback(server.server_close)
+            stack.callback(server.shutdown)
             # VAGUE2-6. Two complete reads by the same client should use the same connection.
             with mock.patch("vega.pitchapi.BASE_URL", f"http://127.0.0.1:{port}"), contextlib.closing(
                 PitchClient("pk_test_1234", interval=0, retries=0, timeout=5)
@@ -1314,9 +1234,9 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
                 self.assertIs(pitch_requests[0], pitch_requests[1])
 
             # Force scheme check to accept our local HTTP/1.1 keep-alive test server without altering pool URLs.
-            media.allowed = lambda u: True
-            media.urlsplit = lambda u: real_urlsplit(u)._replace(scheme="https")
-            src_http.urlparse = lambda u: real_urlparse(u)._replace(scheme="https")
+            stack.enter_context(mock.patch.object(media, "allowed", lambda u: True))
+            stack.enter_context(mock.patch.object(media, "urlsplit", lambda u: real_urlsplit(u)._replace(scheme="https")))
+            stack.enter_context(mock.patch.object(src_http, "urlparse", lambda u: real_urlparse(u)._replace(scheme="https")))
 
             dl = media.downloader(timeout=5)
             # Single connection per host guarantees any unclosed response corrupts the very next request.
@@ -1340,12 +1260,6 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             with self.assertRaises(src_http.SourceError):
                 getter(f"http://127.0.0.1:{port}/big", as_bytes=True, max_bytes=128)
             self.assertEqual(getter(f"http://127.0.0.1:{port}/img", as_bytes=True), b"OKAY")
-        finally:
-            media.allowed = orig_allowed
-            media.urlsplit = orig_urlsplit
-            src_http.urlparse = orig_urlparse
-            server.shutdown()
-            server.server_close()
 
 
 if __name__ == "__main__":

@@ -11,7 +11,6 @@ import random
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -23,15 +22,15 @@ from vega.panna import catalog, reconcile
 
 if __package__:
     from .forecast_fixtures import Base
+    from .template_base import DropSchemas, fresh, require_local_database
 else:
     from forecast_fixtures import Base
+    from template_base import DropSchemas, fresh, require_local_database
 
 try:
     import psycopg
 except ImportError:
     psycopg = None
-else:
-    from template_base import fresh
 
 DSN = os.environ.get("VEGA_V2_SOURCES_TEST_DSN")
 LEAGUE, OTHER, CUP, WAFU, NATIONS, TROPHY, UNLISTED = 1, 2, 70, 71, 72, 73, 74
@@ -69,8 +68,8 @@ class GroupTest(unittest.TestCase):
 
     def played(self):
         """Two leagues that meet twenty times, and ten amateurs who lose to the first one's clubs."""
-        rows = [row(i, f"P{i % 8}", f"P{(i + 1 + i // 8) % 8}") for i in range(56) if (1 + i // 8) % 8]
-        rows += [row(100 + i, f"Q{i % 8}", f"Q{(i + 1 + i // 8) % 8}", OTHER) for i in range(56) if (1 + i // 8) % 8]
+        rows = [row(i, f"P{i % 8}", f"P{(i + 1 + i // 8) % 8}") for i in range(56)]
+        rows += [row(100 + i, f"Q{i % 8}", f"Q{(i + 1 + i // 8) % 8}", OTHER) for i in range(56)]
         rows += [row(200 + i, f"P{i % 8}", f"Q{(i * 3) % 8}", WAFU, (i % 3, 1)) for i in range(20)]
         return rows, [row(300 + i, f"A{i % 10}", f"P{i % 8}", CUP, (0, 3)) for i in range(40)]
 
@@ -316,14 +315,12 @@ class NameTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
-class NightTest(unittest.TestCase):
+class NightTest(DropSchemas, unittest.TestCase):
     """The nightly pass on a base: two leagues, the European cup that links them, a national cup and its amateurs."""
 
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
-            raise RuntimeError("dedicated local sources DB required")
+        require_local_database(DSN, "/vega_v2_sources_test", "dedicated local sources DB required")
         cls.db = fresh(DSN)
         x = cls.db.execute
         x("INSERT INTO core.countries(code) VALUES ('FRA'), ('ITA')")
@@ -360,11 +357,6 @@ class NightTest(unittest.TestCase):
                 play(70, 17 + k, 1 + (k * 5) % 16)
         play(1, 1, 8, "not_started")
         play(70, 40, 1, "not_started")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def test_uefa_knockout_keeps_awards_and_postponements_but_skips_canceled_copies(self):
         x = self.db.execute

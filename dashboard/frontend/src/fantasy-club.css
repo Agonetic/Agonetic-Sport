@@ -484,6 +484,7 @@ button.fc-pill:hover {
   }
 }
 .fc-av {
+  border: 0;
   display: inline-grid;
   place-items: center;
   flex: none;
@@ -1585,11 +1586,5 @@ tr.fc-drawer-row > td {
 @keyframes fc-fade {
   from {
     opacity: 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  :is(.fc-root, .fs-root) :is(*, *::before) {
-    animation: none !important;
-    transition: none !important;
   }
 }

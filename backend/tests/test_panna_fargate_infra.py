@@ -1,4 +1,4 @@
-"""Infrastructure and sync-resilience tests for native ECS Fargate PannaData sync & 24h schedule (PN-27..PN-30).
+"""Infrastructure and sync-resilience tests for native ECS Fargate PannaData sync & 24h schedule (PN-27..PN-29).
 
 Written BEFORE changing infra/aws/worker.yaml, backend/Dockerfile, and backend/requirements.txt.
 """
@@ -6,31 +6,19 @@ Written BEFORE changing infra/aws/worker.yaml, backend/Dockerfile, and backend/r
 import hashlib
 import io
 from pathlib import Path
-import re
 import tempfile
 import unittest
 from unittest.mock import patch
+
+if __package__:
+    from .template_blocks import worker_block as _block
+else:
+    from template_blocks import worker_block as _block
 
 from vega.panna import sync as panna_sync
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKER_YAML = ROOT / "infra/aws/worker.yaml"
-DOCKERFILE = ROOT / "backend/Dockerfile"
-
-
-class _FakeHTTPResponse(io.BytesIO):
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        self.close()
-        return False
-
-
-def _block(text: str, name: str) -> str:
-    m = re.search(rf"\n  {name}:\n((?:    [^\n]*\n|\n)+)", text)
-    assert m, f"Resource {name} missing"
-    return m.group(1)
 
 
 class PannaFargateInfraTest(unittest.TestCase):
@@ -63,7 +51,7 @@ class PannaFargateInfraTest(unittest.TestCase):
 
     def test_PN29_daily_eventbridge_schedule_is_parameterized_and_scoped(self):
         text = WORKER_YAML.read_text()
-        self.assertIn("Default: DISABLED", text)
+        self.assertIn("\n    Default: DISABLED\n", _block(text, "PannaScheduleState"))
         rule = _block(text, "PannaDailySchedule")
         self.assertIn("ScheduleExpression: cron(0 22 * * ? *)", rule)
         self.assertIn("State: !Ref PannaScheduleState", rule)
@@ -94,7 +82,7 @@ class PannaSyncMetadataRetryTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             sc = Path(td)
-            with patch("urllib.request.urlopen", side_effect=[_FakeHTTPResponse(new_payload), _FakeHTTPResponse(new_payload)]) as mock_open, \
+            with patch("urllib.request.urlopen", side_effect=[io.BytesIO(new_payload), io.BytesIO(new_payload)]) as mock_open, \
                  patch.object(panna_sync, "discover_github_assets", return_value=[fresh_asset]) as mock_disc:
                 resolved, mat = panna_sync._materialize_with_metadata_retry(
                     stale_asset, sc, token="tok", allow_refresh=True,
@@ -119,7 +107,7 @@ class PannaSyncMetadataRetryTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             sc = Path(td)
-            with patch("urllib.request.urlopen", side_effect=[_FakeHTTPResponse(new_payload), _FakeHTTPResponse(new_payload)]), \
+            with patch("urllib.request.urlopen", side_effect=[io.BytesIO(new_payload), io.BytesIO(new_payload)]), \
                  patch.object(panna_sync, "discover_github_assets", return_value=[fresh_asset]) as mock_disc:
                 resolved, mat = panna_sync._materialize_with_metadata_retry(
                     stale_asset, sc, allow_refresh=True,
@@ -135,7 +123,7 @@ class PannaSyncMetadataRetryTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             sc = Path(td)
-            with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(corrupt_payload)) as mock_open, \
+            with patch("urllib.request.urlopen", return_value=io.BytesIO(corrupt_payload)) as mock_open, \
                  patch.object(panna_sync, "discover_github_assets", return_value=[dict(asset)]) as mock_disc:
                 with self.assertRaises(panna_sync.PannaIntegrityError) as ctx:
                     panna_sync._materialize_with_metadata_retry(asset, sc, allow_refresh=True)
@@ -153,7 +141,7 @@ class PannaSyncMetadataRetryTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             sc = Path(td)
-            with patch("urllib.request.urlopen", side_effect=[_FakeHTTPResponse(wrong_payload), _FakeHTTPResponse(wrong_payload)]) as mock_open, \
+            with patch("urllib.request.urlopen", side_effect=[io.BytesIO(wrong_payload), io.BytesIO(wrong_payload)]) as mock_open, \
                  patch.object(panna_sync, "discover_github_assets", return_value=[fresh_asset]) as mock_disc:
                 with self.assertRaises(panna_sync.PannaIntegrityError):
                     panna_sync._materialize_with_metadata_retry(stale_asset, sc, allow_refresh=True)
@@ -178,7 +166,7 @@ class PannaSyncMetadataRetryTest(unittest.TestCase):
                 "sha256": f"sha256:{hashlib.sha256(payload).hexdigest()}",
             }
 
-            with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(payload)), \
+            with patch("urllib.request.urlopen", return_value=io.BytesIO(payload)), \
                  patch.object(panna_sync, "discover_github_assets") as mock_disc:
                 with self.assertRaises(panna_sync.PannaIntegrityError):
                     panna_sync._materialize_with_metadata_retry(malformed, sc, allow_refresh=True)
@@ -195,7 +183,7 @@ class PannaSyncMetadataRetryTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             sc = Path(td)
-            with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(new_payload)), \
+            with patch("urllib.request.urlopen", return_value=io.BytesIO(new_payload)), \
                  patch.object(panna_sync, "discover_github_assets", side_effect=OSError("github 502")):
                 with self.assertRaises(panna_sync.PannaIntegrityError) as ctx:
                     panna_sync._materialize_with_metadata_retry(stale_asset, sc, allow_refresh=True)
@@ -215,7 +203,7 @@ class PannaDownloadRecoveryTest(unittest.TestCase):
         response.begin()
         asset = PannaSyncMetadataRetryTest()._remote_asset(b"verified")
         with tempfile.TemporaryDirectory() as td, patch("time.sleep"), \
-                patch("urllib.request.urlopen", side_effect=[response, _FakeHTTPResponse(b"verified")]) as fetch:
+                patch("urllib.request.urlopen", side_effect=[response, io.BytesIO(b"verified")]) as fetch:
             path, _, _, size = panna_sync._materialize_ephemeral(asset, Path(td))
             self.assertEqual(fetch.call_count, 2)
             self.assertEqual((path.read_bytes(), size), (b"verified", 8))
@@ -224,7 +212,7 @@ class PannaDownloadRecoveryTest(unittest.TestCase):
         from http.client import IncompleteRead
         from urllib.error import HTTPError
 
-        class Interrupted(_FakeHTTPResponse):
+        class Interrupted(io.BytesIO):
             def read(self, size):
                 if self.tell():
                     raise IncompleteRead(b"truncated")
@@ -232,7 +220,7 @@ class PannaDownloadRecoveryTest(unittest.TestCase):
 
         asset = PannaSyncMetadataRetryTest()._remote_asset(b"verified")
         sequence = [Interrupted(b"partial"), HTTPError(asset["url"], 504, "timeout", {}, None),
-                    _FakeHTTPResponse(b"verified")]
+                    io.BytesIO(b"verified")]
         with tempfile.TemporaryDirectory() as td, patch("time.sleep") as sleep, \
                 patch("urllib.request.urlopen", side_effect=sequence) as fetch:
             _, (path, _, digest, size) = panna_sync._materialize_with_metadata_retry(asset, Path(td))
@@ -272,13 +260,13 @@ class PannaDownloadRecoveryTest(unittest.TestCase):
             {"name": "events_Future_Cup.parquet"}, {"name": "events_UCL.parquet"},
             {"name": "opta_fixtures.parquet"}, {"name": "squads.parquet"},
         ]}).encode()
-        with patch("urllib.request.urlopen", side_effect=[_FakeHTTPResponse(release), _FakeHTTPResponse(country_file)]) as fetch:
+        with patch("urllib.request.urlopen", side_effect=[io.BytesIO(release), io.BytesIO(country_file)]) as fetch:
             found = {a["name"]: a for a in discover_github_assets(token="test", releases=("opta-latest",))}
         self.assertEqual(set(found), {"events_UCL.parquet", "opta_fixtures.parquet", "squads.parquet"})
         for name in ("opta_fixtures.parquet", "squads.parquet"):
             self.assertEqual(found[name]["countries"]["Future_Cup"], "Sweden")
         self.assertFalse(fetch.call_args.args[0].has_header("Authorization"))
-        with patch("urllib.request.urlopen", side_effect=[_FakeHTTPResponse(release), _FakeHTTPResponse(b"{}")]):
+        with patch("urllib.request.urlopen", side_effect=[io.BytesIO(release), io.BytesIO(b"{}")]):
             with self.assertRaisesRegex(ValueError, "catalog"):
                 discover_github_assets(releases=("opta-latest",))
 
@@ -287,8 +275,8 @@ class PannaDownloadRecoveryTest(unittest.TestCase):
         from urllib.error import HTTPError
 
         with patch("time.sleep"), patch("urllib.request.urlopen", side_effect=[
-            _FakeHTTPResponse(b'{"assets":[]}'), HTTPError("https://example.test", 502, "busy", {}, None),
-            _FakeHTTPResponse(b'{"assets":[{"name":"summary.parquet"}]}'),
+            io.BytesIO(b'{"assets":[]}'), HTTPError("https://example.test", 502, "busy", {}, None),
+            io.BytesIO(b'{"assets":[{"name":"summary.parquet"}]}'),
         ]) as fetch:
             result = discover_github_assets(releases=("opta-latest", "fbref-latest"))
             self.assertEqual([x["name"] for x in result], ["summary.parquet"])

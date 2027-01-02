@@ -101,26 +101,25 @@ test("lastSixSummary computes clinical goals-minus-xG delta and withholds delta 
 });
 
 test("verdictSummary classifies confidence levels and edge direction accurately", () => {
-  const vMed = verdictSummary(
-    { forecast: { home: 0.53, draw: 0.25, away: 0.22, homeGoals: 1.8, awayGoals: 1.1 } },
-    "Arsenal",
-    "Bournemouth",
-    { home: { matches: 14 }, away: { matches: 14 } },
-    null,
-  );
-  assert.equal(vMed.confidence, "medium");
-  assert.equal(vMed.verdictKey, "homeEdge");
-  assert.equal(vMed.sampleMatches, 28);
-
-  const vHigh = verdictSummary(
-    { forecast: { home: 0.71, draw: 0.18, away: 0.11, homeGoals: 2.4, awayGoals: 0.6 } },
-    "Arsenal",
-    "Bournemouth",
-    null,
-    null,
-  );
-  assert.equal(vHigh.confidence, "high");
-  assert.equal(vHigh.verdictKey, "homeStrong");
+  const clubs = { home: { matches: 14 }, away: { matches: 14 } };
+  for (const [home, draw, away, homeGoals, awayGoals, confidence, key, favourite] of [
+    [0.53, 0.25, 0.22, 1.8, 1.1, "medium", "homeEdge", "Arsenal"],
+    [0.22, 0.25, 0.53, 1.1, 1.8, "medium", "awayEdge", "Bournemouth"],
+    [0.71, 0.18, 0.11, 2.4, 0.6, "high", "homeStrong", "Arsenal"],
+    [0.11, 0.18, 0.71, 0.6, 2.4, "high", "awayStrong", "Bournemouth"],
+  ]) {
+    const verdict = verdictSummary(
+      { forecast: { home, draw, away, homeGoals, awayGoals } },
+      "Arsenal",
+      "Bournemouth",
+      confidence === "medium" ? clubs : null,
+      null,
+    );
+    assert.equal(verdict.confidence, confidence);
+    assert.equal(verdict.verdictKey, key);
+    assert.equal(verdict.favName, favourite);
+    assert.equal(verdict.sampleMatches, confidence === "medium" ? 28 : 0);
+  }
 
   const vEven = verdictSummary(
     { forecast: { home: 0.36, draw: 0.3, away: 0.34, homeGoals: 1.3, awayGoals: 1.25 } },

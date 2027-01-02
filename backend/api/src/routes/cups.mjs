@@ -20,7 +20,7 @@
  * PitchAPI tables (main: the retired cup worker's files). The cup worker index and the
  * open-matchday tables (/api/cup-index, /api/cup-table, /api/supplemental) stay on main.
  */
-import { LEAGUE_ID as LEAGUE, NATIVE_SEASON as YEAR, reject, validateParams } from "../http.mjs";
+import { LEAGUE_ID as LEAGUE, NATIVE_SEASON as YEAR, reject, validate } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
 import { fixture, forecastOf } from "./matches.mjs";
 import { referenceResponse, standingsBody } from "./reference.mjs";
@@ -104,12 +104,6 @@ export function tableRow(r, f) {
     ...decisionOf(r),
     ...(r.status === "awarded" && { status: "awarded" }),
   };
-}
-
-function validate(p, spec) {
-  validateParams(p, Object.keys(spec));
-  for (const [k, v] of p) if (!spec[k].test(v)) reject(400, "Paramètre invalide.");
-  return Object.fromEntries(p);
 }
 
 // Each other path's statements' relations (FAILURE_MODES_OPTIMISATIONS.md GH137A); the bodies and former tags are unchanged.
@@ -294,8 +288,7 @@ async function nativeSnapshot(read, competition, season) {
 export function createCupRoute(read, { versioned = createDataVersions(read) } = {}) {
   return async (req, path, params) => {
     if (path === "/api/cups/edition") {
-      const { competition, season } = validate(params, { competition: LEAGUE, season: YEAR });
-      if (!competition || !season) reject(400, "Paramètre manquant.");
+      const { competition, season } = validate(params, { competition: LEAGUE, season: YEAR }, true);
       const found = await cupBody(read, competition, season);
       if (!found) reject(404, "Compétition ou édition indisponible.");
       // Keep the content tag through an import that leaves the edition unchanged (GH137A-o).
@@ -354,8 +347,7 @@ async function cupAnswer(read, path, params) {
     };
   }
   if (path === "/api/cup-table") {
-    const p = validate(params, { competition: FOLDER, season: YEAR, kind: /^(results|fixtures)$/ });
-    if (!p.competition || !p.season || !p.kind) reject(400, "Paramètre manquant.");
+    const p = validate(params, { competition: FOLDER, season: YEAR, kind: /^(results|fixtures)$/ }, true);
     const [{ rows, forecasts: forecastRows }] = await read(
       `WITH t AS MATERIALIZED (
          SELECT * FROM api.cup_table_rows WHERE competition=$1 AND season=$2 ORDER BY position
@@ -373,8 +365,7 @@ async function cupAnswer(read, path, params) {
     return kept.map((r) => tableRow(r, forecasts.get(Number(r.match_id))));
   }
   if (path === "/api/cup-snapshot") {
-    const p = validate(params, { competition: LEAGUE, season: YEAR, kind: /^(native|standings|edition)$/ });
-    if (!p.competition || !p.season || !p.kind) reject(400, "Paramètre manquant.");
+    const p = validate(params, { competition: LEAGUE, season: YEAR, kind: /^(native|standings|edition)$/ }, true);
     let body = null;
     if (p.kind === "native") body = await nativeSnapshot(read, p.competition, p.season);
     else if (p.kind === "standings") {

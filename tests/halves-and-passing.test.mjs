@@ -1,14 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import fs from "node:fs/promises";
-
-// The hooks read through the resource cache; the rows and figures are pure.
-const load = async (file) => {
-  const source = await fs.readFile(new URL(`../dashboard/frontend/src/services/${file}`, import.meta.url), "utf8");
-  return import("data:text/javascript," + encodeURIComponent(source.replace(/^import .*$/m, "const useResource = null, json = null;")));
-};
-const { halfRows } = await load("player-halves.js");
-const { passingFacts } = await load("club-passing.js");
+import { halfRows } from "../dashboard/frontend/src/services/player-halves.js";
+import { passingFacts } from "../dashboard/frontend/src/services/club-passing.js";
 
 test("a player's statistics per 90 minutes of each half", () => {
   const table = halfRows({
@@ -40,6 +33,10 @@ test("a club's triangle and pair read as two figures", () => {
   ]);
   // A pair without a triangle (three players never all linked) shows the pair alone.
   assert.equal(passingFacts({ triangle: null, pair: { passes: 9, players: [{ name: "A" }, { name: "B" }] } }).length, 1);
+  assert.deepEqual(passingFacts({
+    triangle: { passes: 9, players: [{ name: "A" }, { name: "B" }, { name: "C" }] },
+    pair: { passes: 7, players: [{ name: "A" }, { name: "" }] },
+  }), [{ label: "Triangle le plus utilisé", passes: 9, players: "A · B · C" }]);
   assert.equal(passingFacts(null), null);
   assert.equal(passingFacts({ triangle: null, pair: null }), null);
 });

@@ -4,13 +4,21 @@ import {
   onPitch,
   xgTimeline,
 } from "./home-insights.js";
-import { byClock, clockOf, halfOf } from "./match-clock.js";
-import { scoreTimeline } from "./match-gaps.js";
+import {
+  byClock,
+  clockOf,
+  halfOf,
+  minuteOf,
+  periodKey,
+  placeOf,
+} from "./match-clock.js";
+import { matchTimeline, scoreTimeline, wentToExtraTime } from "./match-gaps.js";
 import {
   shotOnTarget,
   shotPeriod,
   shotPeriods,
   shotSituation,
+  SHOT_PERIODS,
   SHOOTOUT,
 } from "./match-shots.js";
 import { teamXg, xgName } from "./match-xg.js";
@@ -163,7 +171,12 @@ export function withGoalDetails(review, timeline, missingScore, t, td) {
   };
 }
 
-export function shotWindow(review, period, model = "xg") {
+export function shotWindow(
+  review,
+  period,
+  model = "xg",
+  extra = wentToExtraTime(review),
+) {
   const rows = review.rows.filter(
     (row) => period === "all" || row.period === period,
   );
@@ -179,10 +192,7 @@ export function shotWindow(review, period, model = "xg") {
     ExtraTime: [90, 120],
     ExtraFirstHalf: [90, 105],
     ExtraSecondHalf: [105, 120],
-  }[period] || [
-    0,
-    rows.some((row) => row.period?.startsWith("Extra")) ? 120 : 90,
-  ];
+  }[period] || [0, extra ? 120 : 90];
   const end = Math.max(finish, ...rows.map((row) => row.minute ?? 0));
   return { rows, timeline, start, end, finish, vega };
 }
@@ -263,6 +273,162 @@ export function teamXgBeside(match, { timeline }, period) {
   return shotTotalsDiffer(team, timeline.total) ? team : null;
 }
 
+// The event clock can count completed minutes while the shots publish the
+// minute being played. The graph alone has neither periods nor player ids.
+// Compare the full score progression before moving a marker or a step.
+export function needsGoalClocks(chart, review) {
+  const { match, goals } = review ?? {};
+  return Boolean(
+    chart?.goals.length &&
+    !chart.live &&
+    match?.status === "finished" &&
+    !review.timeline &&
+    goals?.length === chart.goals.length &&
+    goals.at(-1)?.score === `${match.home.score}–${match.away.score}` &&
+    goals.some((g, i) => minuteOf(g) !== chart.goals[i].at),
+  );
+}
+
+// 90+5 and 90+6 share x=90. Compare the uncapped clocks as well.
+const elapsed = (at) =>
+  String(at)
+    .split("+")
+    .reduce((n, x) => n + Number(x), 0);
+
+function scoringClocks(review, events) {
+  if (!events?.length || !review?.goals.length || review.timeline) return null;
+  const { match, goals } = review;
+  if (
+    match.status !== "finished" ||
+    goals.at(-1).score !== `${match.home.score}–${match.away.score}`
+  )
+    return null;
+  const { rows } = matchTimeline(events, match);
+  const recorded = rows.filter((r) => r.kind === "goal");
+  if (recorded.length !== goals.length) return null;
+  const reds = rows.filter((r) => r.kind === "red").map(clockOf);
+  const occupied = new Set(reds);
+  for (const [i, shot] of goals.entries()) {
+    const event = recorded[i];
+    const at = minuteOf(shot),
+      from = minuteOf(event);
+    if (
+      !shot.playerId ||
+      event.playerId !== shot.playerId ||
+      !SHOT_PERIODS.some(([key]) => key === shot.period) ||
+      periodKey(shot.period) !== periodKey(event.period) ||
+      event.side !== shot.side ||
+      event.ownGoal !== shot.ownGoal ||
+      shot.score !== event.score ||
+      at == null ||
+      from == null ||
+      (at !== from && elapsed(at) !== elapsed(from) + 1) ||
+      occupied.has(clockOf(event)) ||
+      occupied.has(clockOf(shot))
+    )
+      return null;
+    occupied.add(clockOf(event));
+    occupied.add(clockOf(shot));
+  }
+  const regulation =
+    recorded.findLast((e) => halfOf(e) !== "other")?.score ?? "0–0";
+  if (match.regulation && match.regulation.join("–") !== regulation)
+    return null;
+  return { recorded, reds, regulation };
+}
+
+// Pressure has its own observations. Change only the clocks on its confirmed
+// goals, even when there is no forecast. Never edit the shared event feed.
+export function pressureEvents(review) {
+  const { events, goals } = review;
+  if (!scoringClocks(review, events)) return events;
+  const ordered = events
+    .filter((e) => e?.event_type === "goal" && placeOf(e) !== "penalties")
+    .sort(byClock);
+  if (ordered.length !== goals.length) return events;
+  const positions = new Map(ordered.map((e, i) => [e, goals[i]]));
+  return events.map((e) => {
+    const shot = positions.get(e);
+    if (!shot || minuteOf(shot) === minuteOf(e)) return e;
+    return {
+      ...e,
+      minute: shot.minute,
+      minuteAdded: shot.minuteAdded,
+      minute_added: shot.minuteAdded,
+    };
+  });
+}
+
+export function reviewedGoalClocks(chart, review, events = review?.events) {
+  if (!needsGoalClocks(chart, review)) return chart;
+  const clocks = scoringClocks(review, events);
+  if (!clocks) return chart;
+  const { recorded, reds, regulation } = clocks;
+  const { goals } = review;
+  const points = new Map(chart.series.map((p) => [p.minute, p]));
+  const score = (m) => points.get(m)?.score?.join("–");
+  if (score(90) !== regulation) return chart;
+  const occupied = new Set([...chart.reds.map((r) => r.minute), ...reds]);
+  const shifted = new Set();
+  const shown = [];
+  const stoppage = new Map();
+  for (const [i, goal] of chart.goals.entries()) {
+    const shot = goals[i],
+      event = recorded[i];
+    const at = minuteOf(shot),
+      minute = clockOf(shot),
+      m = goal.minute;
+    if (
+      goal.side !== scoringSide(shot) ||
+      shot.score !== goal.label ||
+      minuteOf(event) !== goal.at ||
+      clockOf(event) !== m ||
+      (halfOf(event) === "other" ? m <= 90 : m > 90) ||
+      score(m - 1) !== (goals[i - 1]?.score ?? "0–0") ||
+      score(m) !== goal.label ||
+      occupied.has(m) ||
+      occupied.has(minute) ||
+      shifted.has(m - 2)
+    )
+      return chart;
+    if (minute !== m) {
+      // Keep the interval, the result and the observation immediately
+      // before any further goal or dismissal.
+      if (
+        minute !== m + 1 ||
+        minute === 45 ||
+        minute === 90 ||
+        minute >= chart.end.minute ||
+        occupied.has(minute + 1) ||
+        score(minute) !== goal.label ||
+        (chart.extra && m === 91)
+      )
+        return chart;
+      shifted.add(m);
+    }
+    if (typeof at === "string") stoppage.set(minute, at + "′");
+    shown.push({ ...goal, at, minute, modelMinute: m });
+  }
+
+  // Hold the pre-goal score until the displayed minute. Move both ends
+  // of the vertical step together, keeping the model's original from/to.
+  const series = chart.series.map((p) => {
+    const label = stoppage.get(p.minute);
+    if (label) return { ...p, label };
+    if (shifted.has(p.minute) || shifted.has(p.minute - 1))
+      return { ...points.get(p.minute - 1), minute: p.minute };
+    return p;
+  });
+  const lines = chart.lines
+    .filter((p) => !shifted.has(p.minute - 1))
+    .map((p) => (shifted.has(p.minute) ? { ...p, minute: p.minute + 1 } : p));
+  return { ...chart, goals: shown, lines, series };
+}
+
+function scoringSide(goal) {
+  return goal.ownGoal ? (goal.side === "home" ? "away" : "home") : goal.side;
+}
+
 // A probability observation is per minute. Attribute the change only when the
 // score, minute and beneficiary unambiguously identify one goal, or the last
 // of one side's goals in the same minute, which then shows their common change.
@@ -276,11 +442,7 @@ export function goalChanges(goals, chart) {
     if (!events.length || chart.reds?.some((e) => e.minute === minute))
       continue;
     const event = events.at(-1);
-    const side = goal.ownGoal
-      ? goal.side === "home"
-        ? "away"
-        : "home"
-      : goal.side;
+    const side = scoringSide(goal);
     if (
       event.label === goal.score &&
       events.every((e) => e.side === side) &&

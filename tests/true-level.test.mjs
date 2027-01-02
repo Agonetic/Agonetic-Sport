@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ahead, CARRY, atLeastNext, belief, exposure, LEVELS, path, place, sampleOf, sampleOfTotals, STATS, toSettle } from "../dashboard/frontend/src/services/true-level.js";
+import { aggregateSeason } from "../dashboard/frontend/src/services/season-player.js";
 
 const near = (a, b, by = 1e-9) => assert.ok(Math.abs(a - b) <= by, `${a} is not within ${by} of ${b}`);
 const rows = (n, stats, minutes = 90) => Array.from({ length: n }, (_, i) => ({ date: `2026-09-${String(i + 1).padStart(2, "0")}`, minutes, ...(typeof stats === "function" ? stats(i) : stats) }));
@@ -63,10 +64,26 @@ test("TL-7 no belief for a goalkeeper, nor for an unknown role", () => {
 test("TL-8 a match without the statistic counts for nothing", () => {
   const s = sampleOf("touches", [...rows(4, { touches: 50 }), { minutes: 90, touches: null }, { minutes: 0, touches: 0 }]);
   assert.deepEqual([s.sum, s.exposure, s.matches], [200, 4, 4]);
-  // The feed leaves xA empty when there is none: a match with other figures is a zero.
-  assert.equal(sampleOf("xa", [{ minutes: 90, touches: 40, xa: null }]).exposure, 1);
   assert.equal(exposure("shots", { minutes: 45 }), 0.5);
 });
+
+for (const key of ["xg", "xa", "goals", "assists"]) {
+  test(key + " uses the same measured minutes on the player and comparison pages", () => {
+    const value = key === "xg" || key === "xa" ? 0.25 : 1;
+    const games = rows(3, (i) => ({
+      playerId: "p",
+      matchId: "m" + i,
+      touches: 40,
+      [key]: [value, null, 0][i],
+      minutes: i === 2 ? 30 : 90,
+    }));
+    const season = aggregateSeason(games, "p");
+    const measured = sampleOf(key, season.rows);
+    assert.deepEqual(measured, { sum: value, matches: 2, exposure: 120 / 90 });
+    assert.deepEqual(measured, sampleOfTotals(key, season));
+    assert.equal(path(key, "M", season.rows).length, 2);
+  });
+}
 
 test("TL-9 the next matches come from the belief", () => {
   const b = belief("goals", "O", sampleOf("goals", rows(10, { goals: 1 })));

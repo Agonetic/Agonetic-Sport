@@ -2,57 +2,13 @@
 // reads, and is never named for what it is not.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
-import { compile, React, root, src } from "./support/render-component.mjs";
+import { compile, nothing, others, React, src, stub } from "./support/render-component.mjs";
+import { mount } from "./support/render-tree.mjs";
 import * as supported from "../dashboard/frontend/src/services/club-supported.js";
 
 process.env.NODE_ENV = "development";
-const { createRoot } = createRequire(`${root}/dashboard/package.json`)("react-dom/client");
 const h = React.createElement;
-const nothing = () => null;
-/** The little of a browser that React needs to draw; gives a function that draws an element. */
-function browser(t) {
-  const names = ["window", "document", "IS_REACT_ACT_ENVIRONMENT"];
-  const before = names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
-  const act = (work) => React.act(async () => void (await work()));
-  const deaf = { addEventListener() {}, removeEventListener() {} };
-  const document = { ...deaf, nodeType: 9, activeElement: null };
-  const element = (name) => ({
-    ...deaf, nodeType: 1, nodeName: name, tagName: name, ownerDocument: document, style: {},
-    namespaceURI: "http://www.w3.org/1999/xhtml", getRootNode: () => document, setAttribute() {}, removeAttribute() {},
-    appendChild() {}, insertBefore() {}, removeChild() {},
-  });
-  Object.assign(document, {
-    createElement: element, createTextNode: () => ({ ...element("#text"), nodeType: 3 }),
-    documentElement: element("HTML"), body: element("BODY"),
-  });
-  const window = {
-    ...deaf, document, HTMLIFrameElement: class {}, HTMLElement: class {},
-    location: new URL("https://site.test/clubs?id=t_41iFW3"), history: { replaceState() {} },
-  };
-  document.defaultView = window;
-  Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
-  const page = createRoot(element("DIV"));
-  t.after(async () => {
-    await act(() => page.unmount());
-    for (const [name, was] of before)
-      was ? Object.defineProperty(globalThis, name, was) : delete globalThis[name];
-  });
-  return { act, draw: (drawing) => act(() => page.render(drawing)) };
-}
-const stub = (own = {}) =>
-  new Proxy({ __esModule: true, default: nothing, ...own }, { get: (all, key) => all[key] ?? nothing });
-/** Every import a test does not name: a component that draws nothing, a hook that knows nothing. */
-const others = (named) =>
-  new Proxy(
-    { react: React, ...named },
-    {
-      has: (all, name) => name in all || !/\/i18n\//.test(name),
-      get: (all, name) =>
-all[name] ?? stub(),
-    },
-  );
 
 const LEAGUE = { id: "l_3FJFUl", name: "Ligue 1" };
 const club = {
@@ -77,7 +33,7 @@ const pool = { status: "ready", value: { clubs: [] } };
 
 /** The club's page, `now` being what its reads say; `seen` what it shows. */
 async function open(t, { until = Date.now() + 3600_000 } = {}) {
-  const now = { club: READING, europe: READING, first: sent, competitions: [] };
+  const now = { club: READING, europe: READING, competitions: [] };
   const seen = { requests: [], details: [], neighbours: [] };
   const { default: ClubScoutProfile } = await compile(
     "components/ClubScoutProfile.jsx",
@@ -93,7 +49,7 @@ async function open(t, { until = Date.now() + 3600_000 } = {}) {
       "../services/club-scout.js": stub({
         METRICS: { ppm: { label: "PPM", better: 1 } },
         PHASES: [{ key: "attack", label: "Attaque", keys: [] }],
-        clubFirstDossiers: () => now.first,
+        clubFirstDossiers: () => sent,
         useClubDossier: (id, { detail }) => {
           if (id && detail) seen.details.push(id);
           return id === club.id ? now.club : READING;
@@ -135,7 +91,7 @@ async function open(t, { until = Date.now() + 3600_000 } = {}) {
         RankingDialog: ({ title, rows }) => ((seen.dialog = title), (seen.rows = rows), null),
       },
       "./ResearchUI.jsx": {
-        ResearchTabs: ({ onChange, value }) => ((seen.go = onChange), (seen.tab = value), null),
+        ResearchTabs: ({ onChange }) => ((seen.go = onChange), null),
       },
       "./ClubSkeleton.jsx": stub({
         default: () => ((seen.drawn = "grey"), null),
@@ -148,13 +104,14 @@ async function open(t, { until = Date.now() + 3600_000 } = {}) {
       }),
     }),
   );
-  const { act, draw } = browser(t);
-  const show = async (change = {}) => {
+  const { act, render: draw } = await mount(t);
+  window.location = new URL("https://site.test/clubs?id=t_41iFW3");
+  window.history = { replaceState() {} };
+  const show = (change = {}) => {
     Object.assign(now, change);
     seen.drawn = null;
     // A new element each time: the page is drawn again with what its reads say.
-    await draw(h(ClubScoutProfile, { clubId: club.id }));
-    return seen;
+    return draw(h(ClubScoutProfile, { clubId: club.id }));
   };
   await show();
   return { seen, show, act };

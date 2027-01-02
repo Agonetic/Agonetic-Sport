@@ -77,14 +77,6 @@ function match(shots, { reds = [], events, ...answer } = {}) {
     rho: -0.03,
     model: { version: "inplay-v3" },
     events: all,
-    points: timeline(
-      RATES.home,
-      RATES.away,
-      all,
-      { ...INPLAY, version: "inplay-v3" },
-      -0.03,
-      90,
-    ),
     ...answer,
   };
   return { review, past };
@@ -152,10 +144,19 @@ test("the shot panel distinguishes an on-target zero from a miss", async (t) => 
 });
 
 test("MT-1: the probabilities are the page's own before the 90th", () => {
-  const game = read(busy(), { reds: [RED("home", 55)] });
-  const { past } = match(busy(), { reds: [RED("home", 55)] });
+  const { review, past } = match(busy(), { reds: [RED("home", 55)] });
+  const expected = timeline(
+    RATES.home,
+    RATES.away,
+    past.events,
+    { ...INPLAY, version: "inplay-v3" },
+    -0.03,
+    90,
+  );
+  assert.equal(expected.length, 91);
+  const game = matchTurns(review, past);
   const real = play(game, 0);
-  for (const p of past.points.slice(0, 90)) {
+  for (const p of expected.slice(0, 90)) {
     const [home, draw, away] = game.odds(p.minute, stateAt(real, p.minute));
     near(home, p.home, 1e-9, `${p.minute}′`);
     near(draw, p.draw, 1e-9);

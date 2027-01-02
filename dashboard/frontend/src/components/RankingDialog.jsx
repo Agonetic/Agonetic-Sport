@@ -23,7 +23,7 @@ export function RankingTrigger({ target, children, className = "" }) {
   return (
     <button
       type="button"
-      className={`${s.trigger} ${className}`}
+      className={`${s.trigger} phone-hit ${className}`}
       onClick={() => open(target)}
       title={td("shared.viewFullRanking")}
     >

@@ -27,6 +27,7 @@ import {
 import { matchGrade10 } from "../services/grades.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { languageMeta } from "../i18n/engine.js";
+import { dayMonthFormatter } from "../i18n/formatters.js";
 
 import { GradePill, countLabel, tally } from "./HomeGrade.jsx";
 
@@ -125,11 +126,7 @@ function RecentForm({ performance: p, recent, matchIndex, match }) {
   const form = appearances.map((r) =>
     r.match ? r : { ...r, match: known.get(r.matchId) || null },
   );
-  const formDate = new Intl.DateTimeFormat(languageMeta(lang).locale, {
-    day: "numeric",
-    month: "short",
-    timeZone: "UTC",
-  });
+  const formDate = dayMonthFormatter(languageMeta(lang).locale);
   const [formRef, nearby] = useImageIntent(true, true, "400px 480px");
   if (form.length < 2) return null;
   return (
@@ -140,7 +137,7 @@ function RecentForm({ performance: p, recent, matchIndex, match }) {
     >
       <div className="home-plot-head">
         <b>{t("home.recentForm")}</b>
-        <span>{t("home.formGrades", { count: form.length })}</span>
+        <span>{countLabel(t, "home.formGrades", form.length)}</span>
       </div>
       <ol>
         {form.map((r) => {
@@ -292,23 +289,13 @@ export function PlayerOfTheWeek({
         <span className="home-potw-ghost" aria-hidden="true">
           {lastName(p.name)}
         </span>
-        {p.playerId ? (
-          <Link
-            className="home-potw-id"
-            href={f.href("/joueurs/", { id: p.playerId, q: "" })}
-            prefetch={false}
-          >
-            {identity}
-          </Link>
-        ) : (
-          <button
-            type="button"
-            className="home-potw-id"
-            onClick={() => f.setPlayer(p.id)}
-          >
-            {identity}
-          </button>
-        )}
+        <Link
+          className="home-potw-id"
+          href={f.href("/joueurs/", { id: p.playerId, q: "" })}
+          prefetch={false}
+        >
+          {identity}
+        </Link>
         <FollowPlayer player={{ ...p, season: f.season }} />
       </div>
       <div className="home-potw-big">
@@ -440,7 +427,6 @@ export function PlayerOfTheWeek({
 export function AlsoShone({ performances, matches, period }) {
   const f = useFootballData();
   const { lang, t } = useI18n();
-  if (!performances.length) return null;
   const sub = `${
     period
       ? `${weekPeriodLabel(period, lang)}${period.current ? "" : t("common.archivesSuffix")}`
@@ -483,18 +469,12 @@ export function AlsoShone({ performances, matches, period }) {
           );
           return (
             <li key={p.id}>
-              {p.playerId ? (
-                <Link
-                  href={f.href("/joueurs/", { id: p.playerId, q: "" })}
-                  prefetch={false}
-                >
-                  {body}
-                </Link>
-              ) : (
-                <button type="button" onClick={() => f.setPlayer(p.id)}>
-                  {body}
-                </button>
-              )}
+              <Link
+                href={f.href("/joueurs/", { id: p.playerId, q: "" })}
+                prefetch={false}
+              >
+                {body}
+              </Link>
             </li>
           );
         })}

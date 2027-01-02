@@ -1,9 +1,4 @@
 "use client";
-/**
- * Shared ranking primitives for /power-ranking/ (Clubs, Joueurs, Nations).
- * Keeps Top 3 podium cards, score pills, square W/D/L marks, and numeric table alignment identical
- * across every ranking surface (GH #445 / VI-229, vercel.com/design.md discipline).
- */
 import React from "react";
 import Link from "next/link";
 import { Card, Media, Pager, Segments } from "./UI.jsx";
@@ -135,7 +130,15 @@ export function NationsRankingView({
 }) {
   const f = useFootballData();
   const { t, lang, locale, formatNumber } = useI18n();
-  const top = !loading && !error && rows.length > 3 ? rows.slice(0, 3) : null;
+  const top = !loading && !error && rows.length > 3;
+  const eloBadge = (value) => (
+    <RankingScore
+      value={value}
+      digits={0}
+      highThreshold={NATION_ELITE_ELO}
+      title={t("nations.colElo")}
+    />
+  );
   const [index, setIndex] = React.useState(1);
   const [columns, setColumns] = React.useState("elo");
   const items = top ? rows.slice(3) : rows;
@@ -148,7 +151,7 @@ export function NationsRankingView({
     <>
       {top && (
         <RankingTopThree
-          rows={top}
+          rows={rows}
           label={t("ranking.topThreeNationsAria")}
           keyFor={(n) => n.id}
           teamIdFor={(n) => n.id}
@@ -176,12 +179,7 @@ export function NationsRankingView({
                     </small>
                   </span>
                 </Link>
-                <RankingScore
-                  value={r.elo ?? n.elo}
-                  digits={0}
-                  highThreshold={NATION_ELITE_ELO}
-                  title={t("nations.colElo")}
-                />
+                {eloBadge(r.elo ?? n.elo)}
               </>
             );
           }}
@@ -313,14 +311,7 @@ export function NationsRankingView({
                           <strong>{name}</strong>
                         </Link>
                       </th>
-                      <td className="is-num">
-                        <RankingScore
-                          value={r?.elo}
-                          digits={0}
-                          highThreshold={NATION_ELITE_ELO}
-                          title={t("nations.colElo")}
-                        />
-                      </td>
+                      <td className="is-num">{eloBadge(r?.elo)}</td>
                       <td className={`is-num ${deltaClass(r?.eloChange)}`}>
                         {signedNumber(r?.eloChange, 1, locale)}
                       </td>

@@ -37,16 +37,9 @@ import {
   useBreakoutResource,
 } from "../services/ballon-dor.js";
 import { ROLE_BY_LABEL, positionLabelFor } from "../services/power-ranking.js";
+import { dayMonthFormatter } from "../i18n/formatters.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
-// The ranking's players and clubs open their own pages, on the ranking's season.
-function useEntryLinks(entry) {
-  const f = useFootballData();
-  return {
-    player: entry?.playerId && f.href("/joueurs/", { id: entry.playerId }),
-    club: entry?.teamId && f.href("/clubs/", { id: entry.teamId }),
-  };
-}
 function Cell({ href, className, children, ...props }) {
   return href ? (
     <Link className={className} href={href} prefetch={false} {...props}>
@@ -130,19 +123,29 @@ function AwardCriteriaCard({ entry, criteria }) {
 }
 
 const labels = {
-  fr: ["Course", "Évolution du score", "Titulaires", "Points par critère"],
-  en: ["Race", "Score change", "Regulars", "Points by criterion"],
-  de: ["Rennen", "Punktetrend", "Stammspieler", "Punkte je Kriterium"],
-  it: ["Corsa", "Variazione del punteggio", "Titolari", "Punti per criterio"],
+  fr: ["Course", "Évolution du score", "Classés", "Points par critère"],
+  en: ["Race", "Score change", "Ranked", "Points by criterion"],
+  de: ["Rennen", "Punktetrend", "Platzierte", "Punkte je Kriterium"],
+  it: [
+    "Corsa",
+    "Variazione del punteggio",
+    "In classifica",
+    "Punti per criterio",
+  ],
   es: [
     "Carrera",
     "Evolución de la puntuación",
-    "Titulares",
+    "Clasificados",
     "Puntos por criterio",
   ],
-  nl: ["Race", "Scoreverloop", "Basisspelers", "Punten per criterium"],
-  pt: ["Corrida", "Variação da pontuação", "Titulares", "Pontos por critério"],
-  ru: ["Гонка", "Изменение баллов", "Основные игроки", "Баллы по критериям"],
+  nl: ["Race", "Scoreverloop", "Geklasseerd", "Punten per criterium"],
+  pt: [
+    "Corrida",
+    "Variação da pontuação",
+    "Classificados",
+    "Pontos por critério",
+  ],
+  ru: ["Гонка", "Изменение баллов", "В рейтинге", "Баллы по критериям"],
 };
 function useLabels() {
   const { lang } = useI18n();
@@ -183,16 +186,11 @@ function Score({ row, hover }) {
 }
 
 function Identity({ row, board }) {
-  const { player } = useEntryLinks(row);
+  const f = useFootballData();
   const content = (
     <>
       <span className="rb-number">{row.rank}</span>
-      <Media
-        name={row.name}
-        url={row.imageUrl}
-        kind="player"
-        className="player-avatar"
-      />
+      <Media name={row.name} url={row.imageUrl} kind="player" />
       <span className="rb-name" title={row.name}>
         {row.name}
       </span>
@@ -201,27 +199,25 @@ function Identity({ row, board }) {
   return board ? (
     <button {...board.pickProps(row)}>{content}</button>
   ) : (
-    <Cell href={player} className="rb-inline">
+    <Cell
+      href={row.playerId && f.href("/joueurs/", { id: row.playerId })}
+      className="rb-inline"
+    >
       {content}
     </Cell>
   );
 }
 
 function Club({ row }) {
-  const { club } = useEntryLinks(row);
+  const f = useFootballData();
   return (
     <Cell
       className="rb-inline"
-      href={club}
+      href={row.teamId && f.href("/clubs/", { id: row.teamId })}
       title={row.team}
       aria-label={row.team}
     >
-      <Media
-        name={row.team}
-        url={row.teamImageUrl}
-        kind="club"
-        className="crest"
-      />
+      <Media name={row.team} url={row.teamImageUrl} kind="club" />
       <span className="rb-name">{row.team}</span>
     </Cell>
   );
@@ -513,20 +509,10 @@ function RivalSearch({ ranking, player, rival, onPick, toggle }) {
                   {row.rank ? (
                     "#" + row.rank
                   ) : (
-                    <Media
-                      name={row.team}
-                      url={row.teamImageUrl}
-                      kind="club"
-                      className="crest"
-                    />
+                    <Media name={row.team} url={row.teamImageUrl} kind="club" />
                   )}
                 </span>
-                <Media
-                  name={row.name}
-                  url={row.imageUrl}
-                  kind="player"
-                  className="player-avatar"
-                />
+                <Media name={row.name} url={row.imageUrl} kind="player" />
                 <span>
                   <strong>{row.name}</strong>
                   <small>{row.team}</small>
@@ -638,12 +624,7 @@ function PlayerFocus({
               href={f.href("/joueurs/", { id: row.playerId })}
               subtitle={
                 <>
-                  <Media
-                    name={row.team}
-                    url={row.teamImageUrl}
-                    kind="club"
-                    className="crest"
-                  />
+                  <Media name={row.team} url={row.teamImageUrl} kind="club" />
                   {rival ? (
                     row.rank ? (
                       "#" + row.rank
@@ -1216,8 +1197,8 @@ function Breakouts({ entries }) {
 // This published top 30 was retained with the gallery on 14 Dec 2026.
 // /api/rankings/award?season=2026%2F2027&limit=30 has no historical query.
 // Compare by stable IDs only, within the same season and model version.
-// v3 made it. v3.1 only leaves the friendlies out and none of these thirty had
-// played one: the rows are the same, so the file carries v3.1.
+// The v3.1 exclusion of friendlies can change the reference population
+// even for players who did not play one. Keep the saved v3 scores as published.
 export default function PlayerRankingPage({ archive }) {
   const reference = React.useMemo(
     () => new Map(archive.rows.map((row) => [row.playerId, row])),
@@ -1243,31 +1224,31 @@ export default function PlayerRankingPage({ archive }) {
   const season = f.season,
     rows = award.value;
   const hover = useHoverBubble({ width: 310, interactive: true });
-  const past =
-    params.get("awardDate") === archive.method.computedAt.slice(0, 10);
+  const archiveDate = archive.method.computedAt;
+  const archiveDay = archiveDate.slice(0, 10);
+  const past = params.get("awardDate") === archiveDay;
   const published = isPublishedAwardRanking(rows);
   const method = rows?.[0]?.awardMethod;
-  const comparable =
+  const computedAt = method?.computedAt;
+  const publication =
+    typeof computedAt === "string" ? Date.parse(computedAt) : NaN;
+  const dated = Number.isFinite(publication);
+  const hasArchive =
     view !== "breakouts" &&
     published &&
     !settled &&
     season === archive.season &&
-    method?.version === archive.method.version &&
-    Number.isFinite(Date.parse(method.computedAt)) &&
-    method.computedAt?.slice(0, 10) > archive.method.computedAt.slice(0, 10);
-  const isPast = comparable && past;
+    Boolean(method?.version) &&
+    dated &&
+    computedAt.slice(0, 10) > archiveDay;
+  const differentMethods =
+    hasArchive && method.version !== archive.method.version;
+  const isPast = hasArchive && past;
   const ranking = isPast ? archive.rows : rows;
-  const previous = comparable && !past ? reference : null;
-  const formatter = new Intl.DateTimeFormat(locale, {
-    day: "numeric",
-    month: "short",
-    timeZone: "UTC",
-  });
-  const date =
-    method?.computedAt && Number.isFinite(Date.parse(method.computedAt))
-      ? formatter.format(new Date(method.computedAt))
-      : "";
-  const from = formatter.format(new Date(archive.method.computedAt));
+  const previous = hasArchive && !differentMethods && !past ? reference : null;
+  const formatter = dayMonthFormatter(locale);
+  const date = dated ? formatter.format(publication) : "";
+  const from = formatter.format(new Date(archiveDate));
   const updateParam = (key, next) => {
     hover.close();
     const url = new URL(window.location.href);
@@ -1280,7 +1261,6 @@ export default function PlayerRankingPage({ archive }) {
       path="/classement-joueurs/"
       title={t("nav.playerRanking")}
       className="ranking-page award-page"
-      loader={<RankingSkeleton kind="ballon" />}
       subnav={
         <div className="award-tabs" data-secondary-nav="wrap">
           <Segments
@@ -1306,22 +1286,17 @@ export default function PlayerRankingPage({ archive }) {
               />
             </div>
           )}
-          {comparable && (
+          {hasArchive && (
             <div className="award-dates">
               <Segments
-                label={l.trend}
+                label={differentMethods ? t("report.dateCol") : l.trend}
                 value={past ? "past" : "latest"}
                 items={[
                   ["past", from],
                   ["latest", date],
                 ]}
                 onChange={(v) => {
-                  updateParam(
-                    "awardDate",
-                    v === "past"
-                      ? archive.method.computedAt.slice(0, 10)
-                      : null,
-                  );
+                  updateParam("awardDate", v === "past" ? archiveDay : null);
                 }}
               />
             </div>
@@ -1342,6 +1317,11 @@ export default function PlayerRankingPage({ archive }) {
             </div>
           ) : (
             <div className="rb">
+              {differentMethods && (
+                <span className="rb-sub">
+                  {t("ballonDor.differentMethods")}
+                </span>
+              )}
               {!published && (
                 <span className="rb-sub">
                   {t("ranking.playersFallbackNote")}
@@ -1354,7 +1334,7 @@ export default function PlayerRankingPage({ archive }) {
                 />
               ) : (
                 <Race
-                  archived={isPast && archive.method.computedAt.slice(0, 10)}
+                  archived={isPast && archiveDay}
                   key={season + isPast}
                   {...{ ranking, previous, published, settled, hover, from }}
                   date={isPast ? from : date}

@@ -8,6 +8,8 @@
  * the visitor.
  */
 
+import { browserStorage as storage } from "./browser-state.js";
+
 export const CONSENT_KEY = "vega.consent.v1";
 /** The privacy page's section on cookies and the browser's storage (src/content/legal-privacy.jsx, id `cookies`). */
 export const PRIVACY_HREF = "/confidentialite#cookies";
@@ -74,14 +76,6 @@ export function consentFor(headers) {
     .toUpperCase();
   if (EU_COUNTRIES.has(country)) return "required";
   return OTHER_CONTINENTS.has(continent) ? "none" : "required";
-}
-
-function storage() {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
 }
 
 /** The stored choice still valid at `now`, or null (none, unreadable, from the future or older than six months). */

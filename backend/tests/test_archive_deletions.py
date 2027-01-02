@@ -18,14 +18,13 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from vega import archives  # noqa: E402
 from archive_fixtures import RECENT_GOALS, make_sources  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemas, fresh, other_connection, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -59,18 +58,11 @@ def season(with_copy=True):
 
 
 @unittest.skipUnless(DSN and psycopg and NODE, "requires a disposable local archive deletions DB (VEGA_V2_ARCHIVE_DELETIONS_TEST_DSN), psycopg and node")
-class Base(unittest.TestCase):
+class Base(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_archive_deletions_test":
-            raise RuntimeError("dedicated local archive deletions DB required")
+        require_local_database(DSN, "/vega_v2_archive_deletions_test", "dedicated local archive deletions DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.x = self.db.execute
@@ -82,13 +74,6 @@ class Base(unittest.TestCase):
         self.work = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.work, True)
         self.n = 0
-
-    def other(self):
-        from vega.store import connect_local
-
-        conn = connect_local(DSN)
-        self.addCleanup(conn.close)
-        return conn
 
     def state(self):
         return self.x("""SELECT m.archive_key, m.id, m.status::text, m.home_score, m.away_score, m.home_team_id, m.away_team_id,
@@ -103,21 +88,28 @@ class Base(unittest.TestCase):
         return make_sources(self.work / f"s{self.n}", goals)
 
 
-class RemovalTest(Base):
-    """23a-23e: a reviewed copy's removal binds the row, every event, its dependencies and its twin."""
+class ArchiveCopyFixture:
+    """Prepare a reviewed copy, then plan and apply its removal or retention."""
 
-    def setUp(self):
-        super().setUp()
+    def seed_copy(self):
         with self.db.transaction():
             self.assertIsNone(archives._season(self.db, L, season(), PROVIDER, (), {}, write=True)["refused"])
         self.ids = dict(self.x("SELECT archive_key, id FROM core.matches").fetchall())
         self.copy = self.ids[f"r:{RU2}:0"]
 
-    def plan(self):
-        return archives._season(self.db, L, season(with_copy=False), PROVIDER, COPY, {}, write=False)
+    def plan(self, with_copy=False):
+        return archives._season(self.db, L, season(with_copy=with_copy), PROVIDER, COPY, {}, write=False)
 
-    def apply(self, plan, conn=None):
-        return archives.apply_season(conn or self.db, L, season(with_copy=False), PROVIDER, COPY, plan, {})
+    def apply(self, plan, conn=None, with_copy=False):
+        return archives.apply_season(conn or self.db, L, season(with_copy=with_copy), PROVIDER, COPY, plan, {})
+
+
+class RemovalTest(ArchiveCopyFixture, Base):
+    """23a-23e: a reviewed copy's removal binds the row, every event, its dependencies and its twin."""
+
+    def setUp(self):
+        super().setUp()
+        self.seed_copy()
 
     def goal(self, conn, match, seq=901):
         conn.execute("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, score_home, score_away, player_name)
@@ -142,7 +134,7 @@ class RemovalTest(Base):
 
     def test_23b_a_goal_inserted_during_the_apply_fails_on_its_foreign_key(self):
         plan = self.plan()
-        other = self.other()
+        other = other_connection(self, DSN)
         other.execute("SET lock_timeout = '20s'")
         outcome = {}
 
@@ -169,7 +161,7 @@ class RemovalTest(Base):
 
     def test_23c_an_uncommitted_goal_before_the_locks_is_seen_and_refuses(self):
         plan = self.plan()
-        other = self.other()
+        other = other_connection(self, DSN)
         go, inserted = threading.Event(), threading.Event()
 
         def writer():
@@ -182,7 +174,8 @@ class RemovalTest(Base):
         thread.start()
         inserted.wait(30)
         done = {}
-        applier = threading.Thread(target=lambda: done.setdefault("outcome", self.apply(plan, self.other())))
+        applier = threading.Thread(
+            target=lambda: done.setdefault("outcome", self.apply(plan, other_connection(self, DSN))))
         applier.start()
         time.sleep(1.0)
         self.assertTrue(applier.is_alive())  # waiting on the writer's lock
@@ -214,7 +207,6 @@ class RemovalTest(Base):
         # FAILURE_MODES.md §45 (the owner's decision on §36's m4): the pair is ON DELETE SET NULL and the reader pairs
         # again, a pointer the next pairing gives to the twin that stays. Alone, it no longer holds a reviewed copy.
         from vega.sources import footballdata
-        from vega.store import connect_local
 
         self.pair_copy()
         twin = self.ids[f"r:{RU1}:0"]
@@ -224,8 +216,7 @@ class RemovalTest(Base):
         self.assertEqual(removed[f"r:{RU2}:0"]["released"], ["core.footballdata_matches.match_id"])
         self.assertNotIn("released", removed[f"r:{RU2}:1"])  # an unpaired copy's entry as before
         self.assertNotIn(f"r:{RU2}:0", {m["key"] for m in plan["matches"] if m["class"] == "held"})
-        collect = connect_local(DSN)
-        self.addCleanup(collect.close)
+        collect = other_connection(self, DSN)
         collect.execute("SET ROLE vega_collect")
         self.assertEqual(self.apply(plan, collect), "applied")
         self.assertNotIn(f"r:{RU2}:0", [k for k, *_ in self.state()])
@@ -322,7 +313,7 @@ class DurableApplyTest(Base):
 
     def test_23h_a_second_session_cannot_apply_the_same_plan(self):
         source, digest = self.stored()
-        holder = self.other()
+        holder = other_connection(self, DSN)
         holder.execute("SELECT pg_advisory_lock(%s)", (archives.plan_lock_key(digest),))
         with self.assertRaises(archives.ArchiveError) as caught:
             archives.apply_stored(self.db, source, digest)
@@ -342,7 +333,7 @@ class DurableApplyTest(Base):
             archives.apply_stored(self.db, source, digest)
         self.assertEqual(self.decisions(digest), [("2014/2015", "applied")])
         self.assertIsNone(self.x("SELECT applied_at FROM ops.archive_plans WHERE sha256 = %s", (digest,)).fetchone()[0])
-        report = archives.apply_stored(self.other(), source, digest)
+        report = archives.apply_stored(other_connection(self, DSN), source, digest)
         self.assertEqual(report["seasons"], {"2014/2015": "applied", "2015/2016": "applied"})
         self.assertEqual(report["resumed"], ["2014/2015"])
         self.assertEqual(self.decisions(digest), [("2014/2015", "applied"), ("2015/2016", "applied")])

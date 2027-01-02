@@ -4,13 +4,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import {
   compile,
   defaultI18nContext,
   React,
   renderToStaticMarkup,
+  serviceModules,
   src,
 } from "./support/render-component.mjs";
 import { openPage } from "./support/drive-component.mjs";
@@ -141,19 +141,13 @@ test("OP-1, NF-1: the league table and a first visit to a slow nation use the br
   // The keys of the page itself: under another one, the HTML would hold a skeleton beside its data.
   const { standingsKey } = await src("services/competition-standings.js");
   assert.equal(standingsKey(LEAGUE, SEASON, MANIFEST), tableKey);
-  const text = (file) =>
-    readFile(
-      new URL(`../dashboard/frontend/src/${file}`, import.meta.url),
-      "utf8",
-    );
-  assert.match(
-    await text("components/CompetitionStandings.jsx"),
-    /useResource\(\s*standingsKey\(competition\.id, season, f\.manifest\)/,
-  );
-  assert.match(
-    await text("services/nations.js"),
-    /`nation:\$\{id\}:\$\{season\}`/,
-  );
+  const { useNation } = tree({
+    "services/resources.js": {
+      useResource: (key, loader, enabled) => ({ key, enabled }),
+    },
+  })("services/nations.js");
+  assert.deepEqual(useNation(NATION, SEASON), { key: nationKey, enabled: true });
+  assert.equal(useNation("", SEASON).enabled, false);
 });
 
 test("OP-2: any other answer leaves the page as it was", async () => {
@@ -330,16 +324,14 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
   const answers = {
     [`sportscore-standings:${LEAGUE}:${SEASON}:42`]: table(),
   };
-  const services = {};
-  for (const name of [
+  const services = await serviceModules(
     "uefa-standings",
     "standings-clubs",
     "standings-zones",
     "competition-standings",
     "competition-selector",
     "format",
-  ])
-    services[`../services/${name}.js`] = await src(`services/${name}.js`);
+  );
   const { default: Standings } = await compile(
     "components/CompetitionStandings.jsx",
     {
@@ -375,8 +367,8 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
       "../services/catalog-client.js": { associationRanking: Nothing },
       "../services/resources.js": {
         json: Nothing,
-        useResource: (key) =>
-          key.startsWith("sportscore-") && answers[key]
+        useResource: (key, loader, enabled) =>
+          enabled && key.startsWith("sportscore-") && answers[key]
             ? { value: answers[key], loading: false }
             : { loading: true },
       },
@@ -413,6 +405,21 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
   assert.doesNotMatch(page.html(), /waiting/);
   await page.render({ ...props, season: "2025/2026", fixturesLoading: true });
   assert.match(page.html(), /waiting/);
+
+  // The current edition can fall back to scored fixtures. Only the results
+  // without a usable score count toward the exclusion warning.
+  answers[`sportscore-standings:${LEAGUE}:${SEASON}:43`] = table({ tables: [] });
+  const first = played("m_1", "2026-10-01T20:00:00Z");
+  const partial = { ...first, id: "m_2", score_away: null };
+  const draw = matches => page.render({ ...props, renderLeague: null, matches });
+  await draw([first]);
+  const firstTable = page.html();
+  assert.doesNotMatch(page.html(), /sans score exploitable/);
+  await draw([first, partial]);
+  assert.match(page.html(), /\. 1 match terminé sans score exploitable a été exclu\./);
+  await draw([first, partial, { ...partial, id: "m_3" }]);
+  assert.match(page.html(), /\. 2 matchs terminés sans score exploitable ont été exclus\./);
+  assert.match(firstTable, /Matchs pris en compte : 1/);
 });
 
 test("OP-7: the table's crests wait for the page's code, their place is kept", async (t) => {
@@ -465,8 +472,6 @@ test("OP-8: past that time, the browser drops what the page brought: today's ske
   const refused = () => Promise.reject(new Error("HTTP 503"));
   const Reader = ({ name }) => ((shown = useResource(name, refused)), null);
   const screen = await mount(t);
-  for (const target of [window, document])
-    Object.assign(target, { addEventListener() {}, removeEventListener() {} });
   const open = async (name, until) => {
     bootstrap = {
       resources: { [name]: "of the page" },
@@ -571,6 +576,10 @@ test("OP-9: a league's table opens on the columns it ends on", async () => {
     const html = renderToStaticMarkup(
       React.createElement(Board, { rows: official, competition: { id: LEAGUE }, season: SEASON, matches: [], ...props }),
     );
+    if (props.matches) {
+      assert.equal(html.match(/aria-label="(Points attendus sur les [^"]+)"/)?.[1], "Points attendus sur les prochains matchs (5 maximum)");
+      assert.match(html, /xPts →/);
+    }
     return [...html.matchAll(/<th scope="col" class="([^"]+)"/g)].map(([, name]) => name);
   };
   const { matches } = SEASON_READS[seasonPath].data;

@@ -8,7 +8,11 @@ import { edgeKeyHeaders } from "./api-edge-key.js";
 import { upstreamFetch } from "./bun-proxy.js";
 import { careerMoves } from "../services/career-moves.js";
 import { publicProjection } from "../services/public-half.js";
-import { reportImageUrl, reportUrl } from "../services/report-urls.js";
+import {
+  reportImageUrl,
+  reportUrl,
+  matchesSearch,
+} from "../services/report-urls.js";
 import { clubLeagues } from "../services/club-league.js";
 import { clubMatchIndex } from "../services/club-competitions.js";
 import { withoutResult } from "../services/fixtures.js";
@@ -501,11 +505,11 @@ export function buildMatchReport(
     }
     return row;
   });
+  const ranked = rows
+    .filter((r) => r.grade != null)
+    .sort((a, b) => b.grade - a.grade);
   const best = (teamId) =>
-    rows
-      .filter((r) => r.teamId === teamId && r.grade != null)
-      .sort((a, b) => b.grade - a.grade)
-      .slice(0, 3);
+    ranked.filter((r) => r.teamId === teamId).slice(0, 3);
   const points = (live?.points || []).map((p) => ({
     minute: p.minute,
     home: num(p.home),
@@ -553,10 +557,7 @@ export function buildMatchReport(
     xg: xg ? { home: xg.home, away: xg.away } : null,
     grades: rows,
     best: { home: best(homeId), away: best(awayId) },
-    playerOfMatch:
-      [...rows]
-        .filter((r) => r.grade != null)
-        .sort((a, b) => b.grade - a.grade)[0] || null,
+    playerOfMatch: ranked[0] ?? null,
     labels: reportPercentages(before),
     before: before
       ? {
@@ -612,30 +613,18 @@ export async function apiGet(
   return response.json();
 }
 
-// The query of each route, its parameters in the order the site writes them (services/reports.js).
-const QUERY = {
-  report: ["id", "season"],
-  image: ["id", "n", "season", "lang"],
-};
-
 /** A report route's query as the site writes it (services/reports.js), or null (400): a parameter
  * the site does not send, one given twice or out of order, a value spelled otherwise (another
  * encoding: each spelling would be a new copy in the CDN's cache), an image's n other than 1 to 6,
  * a language other than the site's eight. Whether the id and the season exist is the loader's to
  * say (404). */
 export function reportQuery(url, route) {
-  const order = QUERY[route];
-  if (!order) return null;
-  let last = -1;
-  for (const key of url.searchParams.keys()) {
-    const at = order.indexOf(key);
-    if (at <= last) return null;
-    last = at;
-  }
+  if (route !== "report" && route !== "image") return null;
+  // Comparing the literal query to the builder also checks order, duplicates and extra fields.
   const id = url.searchParams.get("id") ?? "",
     season = url.searchParams.get("season");
   if (route === "report")
-    return written(url, reportUrl(id, season)) ? { id, season } : null;
+    return matchesSearch(url, reportUrl(id, season)) ? { id, season } : null;
   const n = url.searchParams.get("n") ?? "",
     lang = url.searchParams.get("lang");
   if (
@@ -643,15 +632,9 @@ export function reportQuery(url, route) {
     (lang !== null && !SUPPORTED_LANGUAGES.includes(lang))
   )
     return null;
-  return written(url, reportImageUrl(id, Number(n), season, lang))
+  return matchesSearch(url, reportImageUrl(id, Number(n), season, lang))
     ? { id, n: Number(n), season, lang }
     : null;
-}
-
-// The site writes a season's slash %2F (URLSearchParams); a link written by hand may keep it whole.
-function written(url, address) {
-  const search = address.slice(address.indexOf("?"));
-  return url.search === search || url.search === search.replace("%2F", "/");
 }
 
 /** The seasons the site publishes (the manifest's), read at most every ten minutes per process and

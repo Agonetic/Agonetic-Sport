@@ -132,9 +132,6 @@ OPTA_FAMILY = {
     "UEFA_Nations_League": "nations_league",
     "Conference_League": "conference_league",
     "UEFA_Conference_League": "conference_league",
-    "UEFA_Super_Cup": "uefa_super_cup",
-    "Finalissima": "finalissima",
-    "Intl_Friendlies": "friendlies",
 }
 
 CUP_FAMILY = {
@@ -628,8 +625,7 @@ def individual(refs, people, award_matches):
             if gp is not None:
                 gk_mins[p][1] += mins
                 raw_val = _gk_dampened_residual(gp, mins, shots_faced=m.get("shots_faced"), q0=m.get("q0"))
-                if raw_val is not None:
-                    v_by_prg[p][pos][grp] += stakes * raw_val
+                v_by_prg[p][pos][grp] += stakes * raw_val
         else:
             scores = m.get("scores")
             if scores is not None:
@@ -658,8 +654,7 @@ def individual(refs, people, award_matches):
             v_by_pr[p][pos] = total_v
     # Calibrate role denominators strictly on men's reference pool (falling back to all men,
     # then all players only when a role has no men) so women's matches never shift men's scores.
-    men_ref_vols, men_vols, all_vols = defaultdict(list), defaultdict(list), defaultdict(list)
-    men_ref_neffs, men_neffs, all_neffs = defaultdict(list), defaultdict(list), defaultdict(list)
+    men_ref, men, all_players = defaultdict(list), defaultdict(list), defaultdict(list)
     for p, pm in w_by_pr.items():
         is_men = people[p].get("universe", "men") == "men"
         is_ref = is_men and bool(people[p].get("reference"))
@@ -668,26 +663,23 @@ def individual(refs, people, award_matches):
                 continue
             w2 = w_sq_by_pr[p][pos]
             neff = (vol * vol / w2) if w2 > 0.0 else vol
-            all_vols[pos].append((p, vol))
-            all_neffs[pos].append(neff)
+            entry = (p, vol, neff)
+            all_players[pos].append(entry)
             if is_men:
-                men_vols[pos].append((p, vol))
-                men_neffs[pos].append(neff)
+                men[pos].append(entry)
             if is_ref:
-                men_ref_vols[pos].append((p, vol))
-                men_ref_neffs[pos].append(neff)
+                men_ref[pos].append(entry)
     mean_w_by_role = {}
     mean_neff_by_role = {}
     s95_by_role = {}
     lambda_by_role = {}
     d0_ref = 30.0
-    for pos in all_vols:
-        pool_pairs = men_ref_vols.get(pos) or men_vols.get(pos) or all_vols[pos]
-        vs = sorted(vol for _, vol in pool_pairs)
+    for pos in all_players:
+        pool = men_ref.get(pos) or men.get(pos) or all_players[pos]
+        vs = sorted(vol for _, vol, _ in pool)
         med_vol = vs[len(vs) // 2]
         mean_w_by_role[pos] = max(3.0, sum(vs) / len(vs))
-        neffs = men_ref_neffs.get(pos) or men_neffs.get(pos) or all_neffs[pos]
-        bar_neff = max(3.0, sum(neffs) / len(neffs))
+        bar_neff = max(3.0, sum(neff for _, _, neff in pool) / len(pool))
         mean_neff_by_role[pos] = bar_neff
         if pos == level.GOALKEEPER:
             lam_r = float(level.KEEPER_LAMBDA)
@@ -699,8 +691,8 @@ def individual(refs, people, award_matches):
         # over ALL eligible signed rates (02-ballon-dor.md §2.F: Q_0.95(R_r) / 1.644854; never filter
         # out negative rates before taking the 95th percentile, which would estimate Q_0.975 instead).
         min_vol = max(1.0, 0.5 * med_vol)
-        eligible_pairs = [(p, vol) for p, vol in pool_pairs if vol >= min_vol] or pool_pairs
-        signed_rates = sorted(v_by_pr[p][pos] / vol for p, vol in eligible_pairs)
+        eligible = [entry for entry in pool if entry[1] >= min_vol] or pool
+        signed_rates = sorted(v_by_pr[p][pos] / vol for p, vol, _ in eligible)
         q95 = signed_rates[int(0.95 * (len(signed_rates) - 1))] if signed_rates else 0.0
         if q95 > 0.0:
             s95_emp = q95 / 1.644854
@@ -777,7 +769,6 @@ def combine(people, spreads=None, *, fair_play_mode="symmetric_v3"):
     missing_reference = spreads is not None and not spreads
     used = own if not spreads else {**own, **{k: v for k, v in spreads.items() if k != "reference_used"}}
     individual_spread = used.get("individual") or own["individual"]
-    z_individual = {p: zscore(r["individual"], individual_spread[0], individual_spread[1]) for p, r in men.items()}
     scale = {"mode": "concave_bounded", "c": COLLECTIVE_SCALE_C, "source": "fixed"}
     used = {**used, "collective_scale": scale}
     if missing_reference:
@@ -785,7 +776,7 @@ def combine(people, spreads=None, *, fair_play_mode="symmetric_v3"):
     out = {}
     for p, r in men.items():
         fair = (used.get("fair_play") or {}).get(r["position"]) or own["fair_play"].get(r["position"], [0.0, 0.0])
-        zi = z_individual[p]
+        zi = zscore(r["individual"], individual_spread[0], individual_spread[1])
         if "fair_play_minutes" in r:
             covered = float(r.get("fair_play_minutes") or 0.0) > 0.0
         else:
@@ -1049,8 +1040,7 @@ SELECT l.family, l.season_id, l.run_id, h.player_id, h.share::float8
 FROM latest l
 JOIN agg.player_award_honours h
   ON h.run_id = l.run_id AND h.season_id = l.season_id
- AND h.family = l.family AND h.kind = 'international' AND h.reached = 'winner'
-ORDER BY l.family, h.player_id"""
+ AND h.family = l.family AND h.kind = 'international' AND h.reached = 'winner'"""
 
 
 def _read_prev_won(conn, season):
@@ -1334,12 +1324,10 @@ def one_per_competition(teams, competitions, *, honoured=None, minutes=None, fin
     """`teams` ({(edition, team): facts}) reduced to strictly ONE edition per `(competition_key, team)`,
     preferring genuinely completed copies over empty fixture shells or stale scheduled knockout rounds,
     while preserving higher-priority authoritative sources when outcomes are finished."""
-    fin_by_pair = {}
     max_fin_by_group = {}
     for edition, team in teams:
         key, _order = competitions[edition]
         fin_idx = int(finished_rounds.get((edition, team), -1))
-        fin_by_pair[(edition, team)] = fin_idx
         prev_max = max_fin_by_group.get((key, team), -1)
         if fin_idx > prev_max:
             max_fin_by_group[(key, team)] = fin_idx
@@ -1354,7 +1342,7 @@ def one_per_competition(teams, competitions, *, honoured=None, minutes=None, fin
             order,
             honoured,
             minutes,
-            fin_by_pair[(edition, team)],
+            int(finished_rounds.get((edition, team), -1)),
             max_fin_by_group.get((key, team), -1),
         )
         prev = chosen.get((key, team))
@@ -1453,10 +1441,10 @@ def read_inputs(conn, season):
     if unfinished_leagues:
         excluded_unfinished_leagues = {
             ed for (ed,) in conn.execute(
-                """SELECT DISTINCT competition_season_id FROM core.rounds
+                """SELECT competition_season_id FROM core.rounds
                    WHERE competition_season_id = ANY(%s) AND stage IN ('playoff', 'knockout')
                    UNION
-                   SELECT DISTINCT competition_season_id FROM agg.standings
+                   SELECT competition_season_id FROM agg.standings
                    WHERE competition_season_id = ANY(%s) AND (group_name IS NOT NULL OR stage IS NOT NULL)""",
                 (unfinished_leagues, unfinished_leagues),
             ).fetchall()
@@ -1605,8 +1593,7 @@ def with_shootouts(conn, editions, competitions, rows):
     lent = {}
     if finals:
         for mid, hp, ap in lookup(EVENT_SHOOTOUTS, {"ids": [f[0] for f in finals]}):
-            if hp is not None and ap is not None and hp != ap:
-                lent[mid] = (int(hp), int(ap))
+            lent[mid] = (int(hp), int(ap))
         need_copy = [f for f in finals if f[0] not in lent]
         if need_copy:
             copies = lookup(COPIES, {"ids": [f[0] for f in need_copy], "editions": [f[1] for f in need_copy],
@@ -1845,8 +1832,12 @@ def reference_spreads(conn, season, reference_season):
     return {k: ref_spreads[k] for k in ("individual", "fair_play") if k in ref_spreads}
 
 
-def _store(conn, season, started, level_run, reference_season, people, rows, honours, spreads):
+def write(conn, season, started, people, computed, level_run, reference_season):
+    """Store the race computed for the ranking's run, inside its write transaction (started: the
+    run's start; people: people_of(); computed: compute()'s result)."""
     from psycopg.types.json import Jsonb
+
+    rows, honours, spreads = computed
 
     run = conn.execute(
         """INSERT INTO agg.award_runs(season_id, version, started_at, level_run_id, reference_season, players, settings, spreads)
@@ -1903,13 +1894,6 @@ def compute(people, inputs, spreads):
     return rows, honours, used
 
 
-def write(conn, season, started, people, computed, level_run, reference_season):
-    """Store the race computed for the ranking's run, inside its write transaction (started: the
-    run's start; people: people_of(); computed: compute()'s result)."""
-    rows, honours, spreads = computed
-    return _store(conn, season, started, level_run, reference_season, people, rows, honours, spreads)
-
-
 def _stored(conn, season):
     """The published race's run (level run, reference year, version, settings) and its people as stored."""
     run = conn.execute("""SELECT level_run_id, reference_season, version, settings
@@ -1941,10 +1925,10 @@ def reread(conn, season):
     started = conn.execute("SELECT clock_timestamp()").fetchone()[0]
     inputs = read_inputs(conn, season)
     spreads = reference_spreads(conn, season, reference_season)
-    rows, honours, used = compute(people, inputs, spreads)
+    computed = compute(people, inputs, spreads)
     with conn.transaction():
-        _store(conn, season, started, level_run, reference_season, people, rows, honours, used)
-    return len(rows)
+        write(conn, season, started, people, computed, level_run, reference_season)
+    return len(computed[0])
 
 
 # Match reference_spreads before scheduling another run solely for a missing
@@ -2024,8 +2008,7 @@ def due(conn):
                   OR EXISTS (SELECT 1 FROM core.match_events e
                              JOIN core.matches m ON m.season_id = e.season_id AND m.id = e.match_id
                                AND m.match_date >= y.start AND m.match_date < y.stop
-                             WHERE e.season_id IN (r.season_id, r.season_id + 1) AND e.updated_at > r.started_at))
-           ORDER BY 1""", (AWARD_VERSION,)).fetchall()}
+                             WHERE e.season_id IN (r.season_id, r.season_id + 1) AND e.updated_at > r.started_at))""", (AWARD_VERSION,)).fetchall()}
     return sorted(match_due | set(prev_won_stale_seasons(conn)))
 
 

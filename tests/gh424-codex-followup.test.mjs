@@ -6,7 +6,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { resolveProvisionalFallbackDoc } from "../dashboard/frontend/src/services/match-live.js";
-import { navMatch, navRounds } from "../dashboard/frontend/src/services/match-nav.js";
+import { navRounds } from "../dashboard/frontend/src/services/match-nav.js";
+import { toNav } from "./support/round-robin.mjs";
 
 test("PR #424 Codex P2-1: resolveProvisionalFallbackDoc clears retained terminal finish when a strictly newer non-terminal doc resumes play", () => {
   const finished = { match: "m_1", status: "finished", generation: 1, revision: 5, score: { home: 2, away: 1 } };
@@ -46,13 +47,6 @@ test("PR #424 Codex P2-2: inferRounds refuses to skip rounds 2..4 to assign an u
     score_home: round ? 1 : null,
     score_away: round ? 0 : null,
   });
-  const toNav = (list) => ({
-    matches: list.map(navMatch),
-    rounds: Object.fromEntries(
-      list.filter((r) => r.round_name).map((r) => [r.id, { name: r.round_name, playoff: false }]),
-    ),
-  });
-
   // Complete round 1 on Aug 1, advance round-5 fixture on Aug 5, unnamed round-2 fixture on Aug 8
   const groups = navRounds(
     toNav([

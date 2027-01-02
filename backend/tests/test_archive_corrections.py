@@ -17,7 +17,6 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
-from urllib.parse import urlparse
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from vega import archives  # noqa: E402
 from archive_fixtures import GOALS, PREMIER_LEAGUE, make_sources  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemas, fresh, other_connection, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -117,18 +116,11 @@ class FreshImportTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN and psycopg and NODE, "requires a disposable local archive corrections DB (VEGA_V2_ARCHIVE_CORRECTIONS_TEST_DSN), psycopg and node")
-class CorrectionsTest(unittest.TestCase):
+class CorrectionsTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_archive_corrections_test":
-            raise RuntimeError("dedicated local archive corrections DB required")
+        require_local_database(DSN, "/vega_v2_archive_corrections_test", "dedicated local archive corrections DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.x = self.db.execute
@@ -988,15 +980,12 @@ const body=await res.json();console.log(JSON.stringify({status:res.status,etag:r
         self.assertEqual(self.x("SELECT home_team_name FROM core.matches WHERE id = %s", (match,)).fetchone()[0], "Arsenal FC")
 
     def test_22u_a_stored_plan_is_applied_by_its_digest_once(self):
-        from vega.store import connect_local
-
         self.fresh(self.sources())
         self.x("UPDATE core.matches SET home_team_name = 'Arsenal' WHERE archive_key = %s", (ARSENAL,))  # §23: a stored score is a published observation (held); a renamed side is a plain restore
         source = self.sources()
         digest = archives.store_plan(self.db, archives.plan(self.db, source, {SEASON}))
         self.assertEqual(archives._stored(self.db, digest)[0]["seasons"][SEASON]["counts"]["changed"], 1)
-        other = connect_local(DSN)
-        self.addCleanup(other.close)
+        other = other_connection(self, DSN)
         report = archives.apply_stored(other, source, digest)
         self.assertEqual(report["status"], "complete")
         receipt = self.x("SELECT applied_at IS NOT NULL, receipt->>'status' FROM ops.archive_plans WHERE sha256 = %s", (digest,)).fetchone()

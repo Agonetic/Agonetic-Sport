@@ -1,23 +1,9 @@
 "use client";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
-import { goBack, previousPage } from "../services/back-navigation.js";
+import { useBackLink } from "../services/back-navigation.js";
 import { publicPathname } from "../services/route-data.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-
-const PAGE_TITLE_KEYS = Object.freeze({
-  "Vue d’ensemble": "nav.home",
-  Compétitions: "nav.competitions",
-  Archives: "nav.archives",
-  Clubs: "nav.clubs",
-  Nations: "nav.nations",
-  Joueurs: "nav.players",
-  "Power Ranking": "nav.powerRanking",
-  Calendrier: "nav.calendar",
-  "Classement Ballon d’Or": "nav.playerRanking",
-  Rapport: "report.title",
-});
 
 /**
  * A « ← » button: back to the page the visitor came from in this tab, named
@@ -36,46 +22,18 @@ export default function BackLink({
   const { t } = useI18n();
   const pathname = publicPathname(usePathname());
   const search = useSearchParams().toString();
-  const [previous, setPrevious] = useState(null);
-  useEffect(() => {
-    const update = () => setPrevious(previousPage());
-    update();
-    // The router writes history from an insertion effect: read it once that commit is over.
-    let timer;
-    const later = () => {
-      clearTimeout(timer);
-      timer = setTimeout(update, 0);
-    };
-    const navigation = window.navigation;
-    navigation?.addEventListener?.("currententrychange", later);
-    return () => {
-      clearTimeout(timer);
-      navigation?.removeEventListener?.("currententrychange", later);
-    };
-  }, [pathname, search]);
-  const onClick = (event) => {
-    if (
-      event.defaultPrevented ||
-      event.button !== 0 ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey
-    )
-      return;
-    if (previous) {
-      event.preventDefault();
-      goBack(previous.steps);
-    } else if (onFallback) {
+  const {
+    previous,
+    label: previousLabel,
+    onClick,
+  } = useBackLink(pathname, t, {
+    search,
+    onFallback(event) {
+      if (!onFallback) return;
       event.preventDefault();
       onFallback();
-    }
-  };
-  const previousLabel = previous?.label
-    ? PAGE_TITLE_KEYS[previous.label]
-      ? t(PAGE_TITLE_KEYS[previous.label])
-      : previous.label
-    : null;
+    },
+  });
   const content = (
     <>
       {prefix}

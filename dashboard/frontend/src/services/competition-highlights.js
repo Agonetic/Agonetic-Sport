@@ -1,3 +1,4 @@
+import { isFinished } from "./fixtures.js";
 import {
   orderCompetitionMatches,
   upcomingCompetitionMatches,
@@ -15,12 +16,6 @@ export function highlightScore(match, side) {
 
 function validScore(value) {
   return Number.isInteger(value) && value >= 0;
-}
-
-function isFinished(match) {
-  return (
-    match.status === "finished" || (!match.status && match.finished === true)
-  );
 }
 
 function hasScore(match) {

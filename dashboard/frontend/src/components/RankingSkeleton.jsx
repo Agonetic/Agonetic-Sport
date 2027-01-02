@@ -1,15 +1,7 @@
 "use client";
 import React from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-
-const line = (width, height) => (
-  <span
-    className="skeleton-line"
-    aria-hidden="true"
-    style={{ width, height }}
-  />
-);
-const NAME_WIDTHS = ["46%", "38%", "52%", "34%", "44%", "40%", "50%", "36%"];
+import { line, nameLine } from "./skeleton-line.jsx";
 
 /** Reserve space for the filters and ranking while their data arrives. */
 export default function RankingSkeleton({ kind = "ballon", label }) {
@@ -63,7 +55,7 @@ export default function RankingSkeleton({ kind = "ballon", label }) {
           <div key={i} className="ranking-skeleton-row">
             {line("20px")}
             <span className="skeleton-line ranking-skeleton-dot" />
-            {line(NAME_WIDTHS[i % NAME_WIDTHS.length])}
+            {nameLine(i)}
             <span className="skeleton-line skeleton-pill ranking-skeleton-pill" />
           </div>
         ))}

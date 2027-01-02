@@ -4,7 +4,7 @@
 // whose drift test compares them with main), the weights and the week SQL functions.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
+import { asOwner } from "./owner.mjs";
 import { context, counting, get, skip, vacuum } from "./context.mjs";
 
 const home = "/api/read/home?season=2025/2026&leagues=all";
@@ -137,15 +137,6 @@ test("home: the latest played week stays while the new week has no result", { sk
 
 // docs/audits/2026-12-25/FAILURE_MODES_HOME_READ.md, section A.
 const HEAVY = "/api/read/home?season=2025/2026&leagues=l_3FJFUl";
-async function asOwner(run) {
-  const client = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await client.connect();
-  try {
-    return await run(client);
-  } finally {
-    await client.end();
-  }
-}
 
 test("a paused match stays on the national and local home cards until play resumes", { skip }, () =>
   asOwner(async (client) => {

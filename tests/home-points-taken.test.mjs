@@ -25,6 +25,12 @@ const THIRD = club("t_third1", 1, 4, 7, 8, 11, 11, 14, 14, 17, 20, 23, 23, 24, 2
 const LEVEL = club("t_level1", 3, 4, 7, 8, 11, 11, 14, 14, 17, 17, 20, 20, 23, 24);
 const ROWS = [FIRST, DOCKED, THIRD, LEVEL];
 
+const { ChartGrid } = await compile("components/HomeCommon.jsx", {
+  "../services/club-names.js": await src("services/club-names.js"),
+  "../services/format.js": await src("services/format.js"),
+  "../services/fixtures.js": await src("services/fixtures.js"),
+  "../services/match-clock.js": await src("services/match-clock.js"),
+});
 const stubs = {
   "next/link": { __esModule: true, default: ({ children, href, prefetch, ...rest }) => h("a", { href, ...rest }, children) },
   "./Icon.jsx": { __esModule: true, default: () => null },
@@ -36,7 +42,7 @@ const stubs = {
   "../hooks/useBoxWidth.js": (await src("hooks/useBoxWidth.js")).default,
   "../hooks/useCrestColours.js": { __esModule: true, default: () => ({}) },
   "../services/home-race.js": await src("services/home-race.js"),
-  "./HomeCommon.jsx": { ChartTip: () => null, Kicker: ({ children }) => children, FormDots: () => null, clubLabel: (name) => name, ordinal: (n) => `${n}e`, relativeDay: () => "Demain", fixtureHref: () => "#" },
+  "./HomeCommon.jsx": { ChartGrid, ChartTip: () => null, Kicker: ({ children }) => children, FormDots: () => null, clubLabel: (name) => name, ordinal: (n) => `${n}e`, relativeDay: () => "Demain", fixtureHref: () => "#" },
   "./HomeGrade.jsx": { countLabel: String },
   // Absent before the fix: the blocks then write what the API sends.
   "../hooks/usePointsTaken.js": await src("hooks/usePointsTaken.js").catch(() => ({})),
@@ -63,6 +69,15 @@ async function race(taken, rows = ROWS) {
   }));
 }
 const behind = (diff) => t("home.pointsBehind", { diff });
+
+test("the title chart counts matchdays separately from the clubs in the race", async () => {
+  const { default: TitleRace } = await compile("components/HomeTitleRace.jsx", stubs);
+  for (const played of [1, 2]) {
+    const rows = [club("a", ...[3, 6].slice(0, played)), club("b", ...[0, 0].slice(0, played))];
+    const html = draw(TitleRace, { tables: [{ leagueId: LEAGUE, played, rows }], competitions: new Map(), initial: LEAGUE }, {});
+    assert.match(html, played === 1 ? /top 2 après 1 journée"/ : /top 2 après 2 journées"/);
+  }
+});
 
 test("HP-1: a point taken leaves the race's figure, the end of its curve, its order and its gaps", async () => {
   const [first, docked, third] = await race({ t_docked: 1 });

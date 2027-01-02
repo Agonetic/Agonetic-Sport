@@ -4,7 +4,6 @@
  * average, blue above for the home side, orange below for the away side; the goals in a lane
  * above with scorer and score. Drawn at its measured width; the panels stack on a phone. */
 import React, { useId, useState } from "react";
-import { Card } from "./UI.jsx";
 import { useHoverBubble } from "./HoverCard.jsx";
 import useBoxWidth from "../hooks/useBoxWidth.js";
 import { momentumPanels } from "../services/match-momentum.js";
@@ -21,7 +20,7 @@ const GAP = 40,
   CHAR = 6.6;
 
 /** Goal labels in rows, so that two close goals never write over each other. */
-function goalRows(goals, x, width, ogSuffix = " (c.s.c.)") {
+function goalRows(goals, x, width, ogSuffix) {
   const ends = [];
   return goals.map((g) => {
     const text = `${g.label} ${g.player || ""}${g.ownGoal ? ogSuffix : ""} ${g.score.join("–")}`;
@@ -37,18 +36,13 @@ function goalRows(goals, x, width, ogSuffix = " (c.s.c.)") {
   });
 }
 
-/** A minute's x: the middle of its slot, every slot the same width. */
-const slotX = (panel, width) => (minute) =>
-  (panel.points.findIndex((p) => p.minute === minute) + 0.5) *
-  (width / panel.points.length);
 const laneOf = (placed) =>
   placed.length ? Math.max(...placed.map((g) => g.row)) * ROW + ROW + 8 : 8;
 
 function Panel({
   match,
-  panel,
-  goals,
-  width,
+  frame: { panel, width, slot, x, placed },
+  ogSuffix,
   phone,
   labels,
   at,
@@ -59,10 +53,6 @@ function Panel({
   const { t: tr, td } = useI18n();
   const clip = useId().replace(/:/g, "");
   const n = panel.points.length;
-  const slot = width / n;
-  const x = slotX(panel, width);
-  const ogSuffix = ` ${td("match.ogDots")}`;
-  const placed = goalRows(goals, x, width, ogSuffix);
   const lane = shared ?? laneOf(placed);
   const plot = phone ? 150 : 200;
   const top = lane,
@@ -262,8 +252,7 @@ function Panel({
   );
 }
 
-/** `bare`: the chart without its own card (a view of the Résumé's « Le match minute par minute »). */
-export default function MatchMomentum({ match, points, events, bare = false }) {
+export default function MatchMomentum({ match, points, events }) {
   const { td } = useI18n();
   const data = momentumPanels(points, events, { match });
   const [ref, measured] = useBoxWidth(900);
@@ -274,26 +263,30 @@ export default function MatchMomentum({ match, points, events, bare = false }) {
   const phone = measured < PHONE;
   const slots = panels.reduce((a, p) => a + p.points.length, 0);
   const free = measured - (phone ? 0 : GAP * (panels.length - 1));
-  const widthOf = (p) =>
-    Math.floor(phone ? measured : (free * p.points.length) / slots);
   const side = (v) => (v > 0 ? match.home.name : match.away.name);
   const ogSuffix = ` ${td("match.ogDots")}`;
+  const frames = panels.map((panel, i) => {
+    const width = Math.floor(
+      phone ? measured : (free * panel.points.length) / slots,
+    );
+    // Each minute is unique within its panel, including the fractional stoppage slots.
+    const slot = width / panel.points.length;
+    const positions = new Map(
+      panel.points.map((p, index) => [p.minute, (index + 0.5) * slot]),
+    );
+    const x = (minute) => positions.get(minute);
+    const placed = goalRows(
+      goals.filter((g) => g.panel === i),
+      x,
+      width,
+      ogSuffix,
+    );
+    return { panel, width, slot, x, placed };
+  });
   // Side by side, every panel keeps the same goal lane: their zero lines stay level.
   const lane = phone
     ? undefined
-    : Math.max(
-        ...panels.map((p, i) => {
-          const w = widthOf(p);
-          return laneOf(
-            goalRows(
-              goals.filter((g) => g.panel === i),
-              slotX(p, w),
-              w,
-              ogSuffix,
-            ),
-          );
-        }),
-      );
+    : Math.max(...frames.map(({ placed }) => laneOf(placed)));
   const pick = (point, event) => {
     setAt(point);
     bubble.show(
@@ -332,21 +325,19 @@ export default function MatchMomentum({ match, points, events, bare = false }) {
     setAt(null);
     bubble.hide();
   };
-  const Frame = bare ? React.Fragment : Card;
   return (
-    <Frame {...(bare ? {} : { title: td("match.momentumTitle") })}>
+    <>
       <div
         ref={ref}
         data-chart="momentum"
         className={`${s.chart} ${phone ? s.stacked : ""}`.trim()}
       >
-        {panels.map((panel, i) => (
+        {frames.map((frame, i) => (
           <Panel
-            key={panel.key}
+            key={frame.panel.key}
             match={match}
-            panel={panel}
-            goals={goals.filter((g) => g.panel === i)}
-            width={widthOf(panel)}
+            frame={frame}
+            ogSuffix={ogSuffix}
             phone={phone}
             labels={phone || i === 0}
             lane={lane}
@@ -357,6 +348,6 @@ export default function MatchMomentum({ match, points, events, bare = false }) {
         ))}
       </div>
       {bubble.bubble}
-    </Frame>
+    </>
   );
 }

@@ -46,7 +46,6 @@ print(json.dumps(result, allow_nan=False))
 
 class FrozenRunner:
     def __init__(self, root: Path, interpreter: str | None):
-        self.root = root.resolve()
         runtime = dict(python_executable=interpreter) if interpreter else dict(runner_argv=UV_RUNNER)
         self.bundle = matchnet.verify_matchnet_bundle(root, expected_manifest_sha256=PIN, **runtime)
         self.files = self.bundle.file_hashes

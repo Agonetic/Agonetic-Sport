@@ -27,7 +27,6 @@ for (const [name, code] of Object.entries({
   Czechia: "cz",
   "Republic of Ireland": "ie",
   "Bosnia-Herzegovina": "ba",
-  "Bosnia & Herzegovina": "ba",
   "Cape Verde": "cv",
   "Ivory Coast": "ci",
   "DR Congo": "cd",
@@ -119,7 +118,6 @@ const LABELS = {
   pf: "Tahiti",
   bq: "Bonaire",
 };
-// The teams of the past (the World Cup's archives): a name, no flag.
 const PAST_TEAMS = Object.fromEntries(
   Object.entries({
     "West Germany": "Allemagne de l’Ouest",

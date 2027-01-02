@@ -19,17 +19,15 @@ a withdrawn fixture stays on the site, or a concurrent writer claims the propose
 
 import copy
 from datetime import timedelta
-import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -40,7 +38,8 @@ from test_source_snapshots import (  # noqa: E402
     EDITIONS, FIXTURES, FOLDER, NOW, ROUND_RESULTS, blocked, league, matchday_source, serve_editions,
 )
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from read_http import read_http  # noqa: E402
+from template_base import DropSchemas, fresh, plan_nodes, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -55,18 +54,11 @@ OM_EDITION = f"open-matchday:{FOLDER}:2026/2027"
 
 @required(DSN and psycopg and NODE and HTTP_READY,
           "requires a disposable local snapshot roles DB (VEGA_V2_SNAPSHOT_ROLES_TEST_DSN), psycopg, node and backend/api/node_modules")
-class RolesBase(unittest.TestCase):
+class RolesBase(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_snapshot_roles_test":
-            raise RuntimeError("dedicated local snapshot roles DB required")
+        require_local_database(DSN, "/vega_v2_snapshot_roles_test", "dedicated local snapshot roles DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         from vega.store import connect_local
@@ -83,10 +75,7 @@ class RolesBase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def read(self, *requests):
-        done = subprocess.run([NODE, str(ROOT / "tests" / "read_http.mjs"), DSN, json.dumps(list(requests))],
-                              capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout.strip().splitlines()[-1])
+        return read_http(self, NODE, DSN, requests)
 
     def failures(self):
         return self.x("SELECT error_code, message FROM ops.parse_failures ORDER BY id").fetchall()
@@ -721,13 +710,7 @@ class OpenMatchdayRolesTest(RolesBase):
             self.assertIn("season_id", sql)
             plan = self.db.execute("EXPLAIN (FORMAT JSON) " + sql, params).fetchone()[0][0]["Plan"]
 
-            def relations(node):
-                out = [node["Relation Name"]] if "Relation Name" in node else []
-                for child in node.get("Plans", []):
-                    out.extend(relations(child))
-                return out
-
-            scanned = set(relations(plan))
+            scanned = {node["Relation Name"] for node in plan_nodes(plan) if "Relation Name" in node}
             self.assertFalse(any("s2024" in r for r in scanned), f"unpruned 2024 partition in {scanned}")
 
 

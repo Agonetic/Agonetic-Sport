@@ -1770,7 +1770,7 @@ def _num(v):
     return None if v is None else float(v)
 
 
-def parse_formation(formation):
+def parse_formation(formation: str | None) -> list[int]:
     """Parse dashed ('4-2-3-1') or compact ('4231', '41212', '343') formations into positive line counts summing to 10."""
     raw = (formation or "").strip()
     if not raw:
@@ -1811,21 +1811,15 @@ def role_of(formation, pos, top):
         return "full_back"
     if row == 5:
         return "full_back" if place in (1, 9) else "defensive_midfielder"
+    if row in (6, 7, 8) and wide:
+        return "full_back" if back_three else "winger"
     if row in (6, 7):
-        if wide:
-            return "full_back" if back_three else "winger"
-        if row == 7:
-            return "central_midfielder"
-        return "central_midfielder" if place in (3, 7) else "defensive_midfielder"
+        return "central_midfielder" if row == 7 or place in (3, 7) else "defensive_midfielder"
     if row == 8:
-        if wide:
-            return "full_back" if back_three else "winger"
         # Behind a single holding midfielder the row is the midfield itself.
         return "central_midfielder" if len(lines) >= 3 and lines[1] == 1 else "winger"
     if row == 9:
-        if wide:
-            return "winger"
-        return "centre_forward" if (top or pos) // 10 == 9 else "winger"
+        return "centre_forward" if not wide and (top or pos) // 10 == 9 else "winger"
     if row in (10, 11):
         if wide:
             return "winger"
@@ -2548,7 +2542,6 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     level_cells = reading["cells"] if reading else {}
     level_components = reading.get("components") if reading else {}
     # The race: the individual part is cumulative VOR of the year's measured award matches alone (no predictive shrinkage).
-    award_people, award_race_rows = {}, ({}, [], {})
     if award_failed is None:
         try:
             award_people = {} if partial or not level_rows else award.people_of(
@@ -2860,28 +2853,27 @@ def read_grade_references(conn, season):
     return {"roles": roles, "spreads": spreads, "quantiles": dict(quantiles)}
 
 
+def _elo_settings(indent):
+    return f"""SELECT n.version, n.national_teams, n.national_teams_md5,
+{indent}       c.version AS club_version, c.margin_lam AS club_lam, c.margin_a AS club_a,
+{indent}       c.margin_b AS club_b, c.pooled_home_prior AS club_home_prior
+{indent}FROM agg.power_runs e
+{indent}LEFT JOIN agg.nation_elo_runs n ON n.run_id = e.id
+{indent}LEFT JOIN agg.club_elo_runs c ON c.run_id = e.id"""
+
+
 # The years whose published ranking has players and read another national Elo than the one in service (§56). The Elo
 # run a ranking read is the last one, published or superseded, finished at or before the ranking's start (refresh_players
 # takes that time before its read); what a run was is its row of agg.nation_elo_runs (§53, §55): the national method and the
 # national teams it read. No row, or no national set, is a value of its own (a run from before 168, from before 170).
 # Without a published Elo run there is nothing to compare.
-NATION_STALE = """
-WITH served AS (SELECT n.version, n.national_teams, n.national_teams_md5,
-                       c.version AS club_version, c.margin_lam AS club_lam, c.margin_a AS club_a,
-                       c.margin_b AS club_b, c.pooled_home_prior AS club_home_prior
-                FROM agg.power_runs e
-                LEFT JOIN agg.nation_elo_runs n ON n.run_id = e.id
-                LEFT JOIN agg.club_elo_runs c ON c.run_id = e.id
+NATION_STALE = f"""
+WITH served AS ({_elo_settings(' ' * 16)}
                 WHERE e.kind = 'elo' AND e.status = 'published' ORDER BY e.id DESC LIMIT 1)
 SELECT p.season_id
 FROM agg.power_runs p
 CROSS JOIN served s
-LEFT JOIN LATERAL (SELECT n.version, n.national_teams, n.national_teams_md5,
-                          c.version AS club_version, c.margin_lam AS club_lam, c.margin_a AS club_a,
-                          c.margin_b AS club_b, c.pooled_home_prior AS club_home_prior
-                   FROM agg.power_runs e
-                   LEFT JOIN agg.nation_elo_runs n ON n.run_id = e.id
-                   LEFT JOIN agg.club_elo_runs c ON c.run_id = e.id
+LEFT JOIN LATERAL ({_elo_settings(' ' * 19)}
                    WHERE e.kind = 'elo' AND e.status IN ('published', 'superseded') AND e.finished_at <= p.started_at
                    ORDER BY e.finished_at DESC, e.id DESC LIMIT 1) r ON true
 WHERE p.kind = 'players' AND p.status = 'published' AND p.players > 0

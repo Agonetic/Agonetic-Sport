@@ -139,7 +139,7 @@ export default function MatchWinProbability({ match, chart, bare = false }) {
       ? ` ${td("match.aetAbbr")}`
       : "";
   const head = at
-    ? `${minuteLabel(at.minute)}′${at.score ? ` · ${scoreText(at)}` : ""}`
+    ? `${at.label ?? minuteLabel(at.minute) + "′"}${at.score ? ` · ${scoreText(at)}` : ""}`
     : live
       ? shootout
         ? `${td("match.shootoutTitle")}${pens ? ` · ${pens}` : ""}`

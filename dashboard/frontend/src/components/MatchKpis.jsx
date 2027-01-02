@@ -220,7 +220,6 @@ export default function MatchKpis({ match }) {
           <HoverCard
             key={stat.key}
             className={s.kpi}
-            fit
             label={td("match.detailSuffix", { label: displayLabel })}
             content={
               <Detail
@@ -251,7 +250,6 @@ export default function MatchKpis({ match }) {
       {discipline && (
         <HoverCard
           className={s.kpi}
-          fit
           label={td("match.detailSuffix", { label: disciplineLabel })}
           content={
             <Detail

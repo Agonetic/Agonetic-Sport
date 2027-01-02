@@ -62,21 +62,24 @@ html[data-theme="light"] {
   flex: 1 1 auto;
   align-items: center;
   gap: 18px;
-  min-width: min(100%, max-content);
 }
 :root .team-page .team-hero-top > .team-hero-bar {
   margin-left: auto;
 }
-:root .team-page .team-hero-mark {
+:root .team-page .team-hero-mark,
+.team-skeleton .team-hero-mark {
   display: grid;
   flex: 0 0 var(--media-64);
   place-items: center;
   width: var(--media-64);
   height: var(--media-64);
 }
-:root .team-page .team-hero-mark > * {
+:root .team-page .team-hero-mark > *,
+.team-skeleton .team-hero-mark > * {
   width: var(--media-64) !important;
   height: var(--media-64) !important;
+}
+:root .team-page .team-hero-mark > * {
   flex-basis: var(--media-64) !important;
   border: 0;
   background: transparent;
@@ -85,15 +88,18 @@ html[data-theme="light"] {
 :root .team-page .team-hero-words {
   min-width: 0;
 }
-:root .team-page .team-hero-name {
+:root .team-page .team-hero-name,
+.team-skeleton .team-hero-name {
   margin: 0;
-  overflow: hidden;
   color: var(--ink-strong);
-  font-family: var(--font-display);
   font-size: 34px;
   font-weight: 650;
   letter-spacing: -0.028em;
   line-height: 1.08;
+}
+:root .team-page .team-hero-name {
+  overflow: hidden;
+  font-family: var(--font-display);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -133,11 +139,6 @@ html[data-theme="light"] {
   width: auto;
   min-width: 0;
 }
-:root
-  .team-page
-  .team-hero-track
-  .home-settings-segment
-  + .home-settings-segment,
 :root
   .team-page
   .team-hero-track
@@ -197,7 +198,8 @@ html[data-theme="light"] {
   min-width: 0;
   padding: 0 16px;
 }
-:root .team-page .team-fig:first-child {
+:root .team-page .team-fig:first-child,
+.team-skeleton .team-fig:first-child {
   padding-left: 0;
 }
 :root .team-page .team-fig + .team-fig {
@@ -259,14 +261,6 @@ html[data-theme="light"] {
 :root .team-page .data-table :is(th, td) {
   border-color: var(--veil-line);
   background-color: transparent;
-}
-:root .team-page .segmented-control {
-  gap: 2px;
-  padding: 3px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--pill-track);
-  box-shadow: inset 0 0 0 1px var(--pill-quiet);
 }
 :root .team-page .segmented-control button {
   height: 30px;
@@ -397,25 +391,6 @@ html[data-theme="light"] {
   height: var(--media-64);
   border-radius: 999px;
 }
-.team-skeleton .team-hero-mark {
-  display: grid;
-  flex: 0 0 var(--media-64);
-  place-items: center;
-  width: var(--media-64);
-  height: var(--media-64);
-}
-.team-skeleton .team-hero-mark > * {
-  width: var(--media-64) !important;
-  height: var(--media-64) !important;
-}
-.team-skeleton .team-hero-name {
-  margin: 0;
-  color: var(--ink-strong);
-  font-size: 34px;
-  font-weight: 650;
-  letter-spacing: -0.028em;
-  line-height: 1.08;
-}
 .team-skeleton .team-hero-sub {
   margin: 6px 0 0;
   color: var(--muted);
@@ -436,9 +411,6 @@ html[data-theme="light"] {
 }
 .team-skeleton .team-fig {
   padding: 0 16px;
-}
-.team-skeleton .team-fig:first-child {
-  padding-left: 0;
 }
 .team-skeleton .team-fig .skeleton-line {
   max-width: 100%;
@@ -526,10 +498,6 @@ html[data-theme="light"] {
   }
 }
 @media (max-width: 640px) {
-  :root .team-page .team-hero {
-    margin: 0 0 12px;
-    padding: 18px 16px 14px;
-  }
   :root .team-page .team-hero-mark,
   :root .team-page .team-hero-mark > * {
     flex-basis: var(--media-48) !important;
@@ -537,18 +505,13 @@ html[data-theme="light"] {
     height: var(--media-48) !important;
   }
   :root .team-page .team-hero-name {
-    font-size: 26px;
     white-space: normal;
-  }
-  :root .team-page .team-hero-sub {
-    font-size: 13px;
   }
   /* The track on its own row across the head, then « Favoris » and « Rapport » half and half. */
   :root .team-page .team-hero-bar {
     display: grid;
     flex: 1 1 100%;
     grid-template-columns: 1fr 1fr;
-    gap: 8px;
   }
   :root .team-page .team-hero-bar > :only-child,
   :root .team-page .team-hero-track,
@@ -565,15 +528,6 @@ html[data-theme="light"] {
   :root .team-page .team-hero-track .home-settings-segment {
     width: 100%;
     justify-content: center;
-  }
-  :root .team-page .team-fig dd {
-    font-size: 20px;
-  }
-  :root .team-page .team-fig-lead dd {
-    font-size: 28px;
-  }
-  :root .team-page .research-tabs {
-    width: 100%;
   }
   :root .team-page .card > .card-header {
     padding: 16px 14px 4px;
@@ -598,8 +552,6 @@ html[data-theme="light"] {
   .team-skeleton-chart > div {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-@media (max-width: 640px) {
   /* « Europe » alone in the bar on a phone: the level is in its panel and its name. */
   :root .team-page .team-hero-track .team-wide {
     display: none;

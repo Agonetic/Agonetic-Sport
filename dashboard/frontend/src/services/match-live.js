@@ -22,13 +22,16 @@ export const LIVE_PERIODS = {
   penalties: "Tirs au but",
 };
 const GOALS = new Set(["goal", "own_goal", "penalty_goal"]);
-const EVENT_LABELS = {
+export const SCORE_EVENTS = {
   goal: "But",
   own_goal: "But contre son camp",
   penalty_goal: "But sur penalty",
   missed_penalty: "Penalty manqué",
   yellow_card: "Carton jaune",
   red_card: "Carton rouge",
+};
+const EVENT_LABELS = {
+  ...SCORE_EVENTS,
   substitution: "Remplacement",
   var: "Décision vidéo",
 };
@@ -184,7 +187,7 @@ function abandonedStatusInfo(statusReason) {
 }
 
 const count = (n) => Number.isInteger(n) && n >= 0;
-const scorePair = (pair) =>
+export const scorePair = (pair) =>
   count(pair?.home) && count(pair?.away) ? [pair.home, pair.away] : null;
 
 /** The words of the state: { label, clock, tone } with tone "live" (in play), "pause", "stale" or "over". */
@@ -800,6 +803,11 @@ export function liveEventsToLineupEvents(live) {
   const out = [];
   for (const e of live?.events || []) {
     if (!e || e.cancelled || e.period === "penalties") continue;
+    const time = {
+      minute: e.minute,
+      minuteAdded: e.minuteAdded,
+      period: e.period,
+    };
     const goal = GOALS.has(e.type);
     if (goal || e.type === "yellow_card" || e.type === "red_card") {
       if (!e.player) continue;
@@ -810,9 +818,7 @@ export function liveEventsToLineupEvents(live) {
             ? "yellowcard"
             : "redcard",
         ...(goal && { is_own_goal: e.type === "own_goal" }),
-        minute: e.minute,
-        minuteAdded: e.minuteAdded,
-        period: e.period,
+        ...time,
         player: { id: e.player, name: cleanLivePlayerName(e.playerName) },
       });
     } else if (e.type === "substitution") {
@@ -820,9 +826,7 @@ export function liveEventsToLineupEvents(live) {
       const inName = cleanLivePlayerName(e.playerName);
       out.push({
         event_type: "substitution",
-        minute: e.minute,
-        minuteAdded: e.minuteAdded,
-        period: e.period,
+        ...time,
         // Core /events puts outgoing player in `player` and incoming substitute in `sub_in_player`.
         player:
           e.relatedPlayer || outName

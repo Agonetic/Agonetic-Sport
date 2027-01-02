@@ -6,7 +6,6 @@ import Link from "next/link";
 import { upcomingFixtures, zonedDay } from "../services/fixtures.js";
 import { formatClock, useVisitorTimeZone } from "../i18n/formatters.js";
 import { useFootball } from "../hooks/FootballContext.jsx";
-import { useCardFold } from "./PhoneFold.jsx";
 import {
   advancedMetric,
   median,
@@ -174,30 +173,19 @@ const goalsAndAssists = (row) =>
 const shortDate = (value, locale = "fr-FR") =>
   value ? formatDayMonthIso(value, locale) || "—" : "—";
 
-/** `fold`: on a phone the card shows closed, its heading alone (PhoneFold). */
-function Card({
-  title,
-  term,
-  text,
-  actions,
-  children,
-  fold = false,
-  className = "",
-}) {
-  const f = useCardFold(fold, title);
+function Card({ title, term, text, actions, children, className = "" }) {
   return (
-    <section className={`${s.card} ${className}`.trim()} {...f.section}>
-      <div className={s.cardHead} {...f.head}>
+    <section className={`${s.card} ${className}`.trim()}>
+      <div className={s.cardHead}>
         <div>
           <h3>
             <Term label={term || title}>{title}</Term>
           </h3>
-          {text && <p className={f.part || undefined}>{text}</p>}
+          {text && <p>{text}</p>}
         </div>
         {actions}
-        {f.button}
       </div>
-      {f.wrap(children)}
+      {children}
     </section>
   );
 }
@@ -211,7 +199,6 @@ function Pending({ ready, children }) {
   );
 }
 
-/** The season's six figures, for every competition or the one picked in the bar. */
 const SeasonKpis = React.memo(function SeasonKpis({ subject, season, mode }) {
   const { t, td, locale } = useI18n();
   const everyFigure = useAccess("playerStats") === "open";
@@ -484,7 +471,6 @@ function TraitTable({ high, low, metrics }) {
 
 const ordinalP = (value) => `P${Math.round(value)}`;
 
-/** Plain-language summary written from the player's own figures. */
 function ScoutReading({ profile, best, traits }) {
   const { t, td, locale } = useI18n();
   const goals = seasonMetric(profile, "goals", "per90");
@@ -581,12 +567,8 @@ function formItem(row, match) {
   };
 }
 
-function RecentForm({ profile, matches, onTab }) {
+function RecentForm({ profile, index, onTab }) {
   const { td, locale } = useI18n();
-  const index = useMemo(
-    () => new Map((matches || []).map((match) => [match.id, match])),
-    [matches],
-  );
   const recent = [...profile.rows]
     .filter((row) => Number.isFinite(row.grade))
     .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")))
@@ -629,7 +611,7 @@ function RecentForm({ profile, matches, onTab }) {
 // The same selected appearance is highlighted in both the timeline and the log.
 const ProductionTimeline = React.memo(function ProductionTimeline({
   subject,
-  matches,
+  index,
   mode,
   actual,
   onActual,
@@ -638,7 +620,6 @@ const ProductionTimeline = React.memo(function ProductionTimeline({
   onChoose,
 }) {
   const { t, td, locale } = useI18n();
-  const index = new Map((matches || []).map((m) => [m.id, m]));
   const f = useFootball();
   const group = subject.role?.group;
   // What a plan opens gives its place to the nearest figure everyone reads.
@@ -685,9 +666,7 @@ const ProductionTimeline = React.memo(function ProductionTimeline({
         Number.isFinite(row[k])
           ? mode === "total"
             ? row[k]
-            : row.minutes > 0
-              ? (row[k] * 90) / row.minutes
-              : null
+            : (row[k] * 90) / row.minutes
           : null,
       );
       const numbers = values.map((v, i) =>
@@ -716,16 +695,10 @@ const ProductionTimeline = React.memo(function ProductionTimeline({
   const href = selected?.matchId?.startsWith("m_")
     ? gameHref(f, selected)
     : null;
-  const max = Math.max(
-    1,
-    ...games.flatMap((g) => g.values.filter(Number.isFinite)),
-  );
+  const finite = games.flatMap((g) => g.values.filter(Number.isFinite));
+  const max = Math.max(1, ...finite);
   const step = max <= 2 ? 0.5 : Math.ceil(max / 4);
-  const floor =
-    Math.floor(
-      Math.min(0, ...games.flatMap((g) => g.values.filter(Number.isFinite))) /
-        step,
-    ) * step;
+  const floor = Math.floor(Math.min(0, ...finite) / step) * step;
   const scale = Math.ceil(max / step) * step - floor;
   const baseline = (-floor / scale) * 100;
   return (
@@ -868,10 +841,9 @@ function gameHref(f, row) {
     sourceSeason: row.season || f.season,
   });
 }
-function PerformanceTables({ subject, matches, onTab, chosen }) {
+function PerformanceTables({ subject, index, onTab, chosen }) {
   const f = useFootball();
   const { t, td, locale } = useI18n();
-  const index = new Map((matches || []).map((m) => [m.id, m]));
   const recent = [...subject.rows]
     .sort((a, b) => String(b.date).localeCompare(String(a.date)))
     .slice(0, 7);
@@ -1030,16 +1002,21 @@ export default function PlayerScoutOverview({
   onChoose,
 }) {
   const { t, td, locale } = useI18n();
-  const matches = useMemo(
-    () => [...(fixtures || []), ...(collected || [])],
+  const matchIndex = useMemo(
+    () =>
+      new Map(
+        [...(fixtures || []), ...(collected || [])].map((match) => [
+          match.id,
+          match,
+        ]),
+      ),
     [fixtures, collected],
   );
   const group = profile.role?.group;
   const metrics = useMemo(() => {
-    const keys = new Set([
-      ...(PIZZA_KEYS[group] || PIZZA_KEYS.O),
-      ...scoutFamilies(group).flatMap((section) => section.keys),
-    ]);
+    const keys = new Set(
+      scoutFamilies(group).flatMap((section) => section.keys),
+    );
     const result = new Map();
     for (const key of keys) {
       const metric = advancedMetric(profile, key, cohorts);
@@ -1145,7 +1122,7 @@ export default function PlayerScoutOverview({
         <ProductionTimeline
           subject={subject}
           mode={mode}
-          matches={matches}
+          index={matchIndex}
           actual={actual}
           onActual={setActual}
           onTab={onTab}
@@ -1204,14 +1181,12 @@ export default function PlayerScoutOverview({
         />
       </div>
       {detail === "performance" && (
-        <>
-          <PerformanceTables
-            subject={subject}
-            matches={matches}
-            chosen={active}
-            onTab={onTab}
-          />
-        </>
+        <PerformanceTables
+          subject={subject}
+          index={matchIndex}
+          chosen={active}
+          onTab={onTab}
+        />
       )}
       {detail === "info" && (
         <>
@@ -1224,7 +1199,7 @@ export default function PlayerScoutOverview({
       {detail === "role" && (
         <>
           <div className={s.block}>
-            <RecentForm profile={subject} matches={matches} onTab={onTab} />
+            <RecentForm profile={subject} index={matchIndex} onTab={onTab} />
           </div>
           <PlanGate
             feature="playerStats"
@@ -1324,10 +1299,9 @@ export default function PlayerScoutOverview({
 // The badge's shade by the grade's tail share of full matches (grades.js): 10 to 90.
 const gradeShade = (grade) => [10, 30, 50, 70, 90][gradeTone(grade) - 1];
 
-/** Version C match log: Agonetic grade curve and one row per published appearance. */
 /**
  * The Matchs tab. « Par compétition » sums the profile's (finished) matches; the period's table and
- * its grade plot list `logRows`, every played observation (VI-23 stage 6, §15).
+ * its grade plot use every played observation in aggregateSeason's newest-first order (VI-23 stage 6, §15).
  */
 export function PlayerGames({
   profile,
@@ -1354,9 +1328,9 @@ export function PlayerGames({
     () => new Map((matches || []).map((match) => [match.id, match])),
     [matches],
   );
-  const rows = logRows
-    .filter((r) => competition === "all" || r.league === competition)
-    .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  const rows = logRows.filter(
+    (r) => competition === "all" || r.league === competition,
+  );
   const selected = rows.find((r) => r.matchId === chosen) || rows[0];
   const group = profile.role?.group;
   const attack = !["M", "D", "G"].includes(group);
@@ -1731,10 +1705,7 @@ export function PlayerScoutStats({ profile, cohorts, mode, ready }) {
           }),
         );
   const passes = profile.rows.filter(
-    (r) =>
-      r.minutes > 0 &&
-      Number.isFinite(r.passesAttempted) &&
-      Number.isFinite(r.xa),
+    (r) => Number.isFinite(r.passesAttempted) && Number.isFinite(r.xa),
   );
   const sum = (k) => passes.reduce((v, r) => v + r[k], 0);
   const volume = sum("passesAttempted");
@@ -2204,7 +2175,12 @@ export function PlayerScoutCompare({ profile, cohorts, ready, sample }) {
           <PercentileTable columns={columns} keys={keys} />
         </section>
       ) : (
-        <SideBySide profile={profile} cohorts={cohorts} columns={columns} />
+        <SideBySide
+          profile={profile}
+          cohorts={cohorts}
+          columns={columns}
+          shared={shared}
+        />
       )}
       {selected[0] && (
         <Link
@@ -2238,6 +2214,23 @@ function bestOf(values) {
   return known.length ? Math.max(...known) : null;
 }
 
+function percentileCells(columns, values) {
+  const best = bestOf(values);
+  return values.map((value, index) => (
+    <td
+      key={columns[index].id}
+      className={s.num}
+      style={
+        value != null && value === best
+          ? { color: "var(--ink-strong)", fontWeight: 700 }
+          : undefined
+      }
+    >
+      {value ?? "—"}
+    </td>
+  ));
+}
+
 function PercentileTable({ columns, keys }) {
   const { t, td, lang } = useI18n();
   const glossary = useGlossary(lang);
@@ -2262,7 +2255,6 @@ function PercentileTable({ columns, keys }) {
           <tbody>
             {keys.map((key) => {
               const values = columns.map((column) => column.values[key]);
-              const best = bestOf(values);
               const displayLabel = localizedLabel(key, t, td);
               return (
                 <tr key={key}>
@@ -2273,19 +2265,7 @@ function PercentileTable({ columns, keys }) {
                       label={displayLabel}
                     />
                   </th>
-                  {values.map((value, index) => (
-                    <td
-                      key={columns[index].id}
-                      className={s.num}
-                      style={
-                        value != null && value === best
-                          ? { color: "var(--ink-strong)", fontWeight: 700 }
-                          : undefined
-                      }
-                    >
-                      {value ?? "—"}
-                    </td>
-                  ))}
+                  {percentileCells(columns, values)}
                 </tr>
               );
             })}
@@ -2297,7 +2277,7 @@ function PercentileTable({ columns, keys }) {
 }
 
 /** « Côte à côte »: every family of indicators, one column per profile. */
-function SideBySide({ profile, cohorts, columns }) {
+function SideBySide({ profile, cohorts, columns, shared }) {
   const { t, td, lang, locale } = useI18n();
   const glossary = useGlossary(lang);
   const families = scoutFamilies(profile.role?.group)
@@ -2308,13 +2288,9 @@ function SideBySide({ profile, cohorts, columns }) {
       ),
     }))
     .filter((family) => family.keys.length);
-  const shared = families
-    .flatMap((f) => f.keys)
-    .filter((key) => columns.every((c) => c.values[key] != null));
   const averages = columns.map((column) =>
     averageScore(shared.map((key) => column.values[key])),
   );
-  const best = bestOf(averages);
   return (
     <section className={`${s.block} ${s.tableCard}`}>
       <div className="table-scroll">
@@ -2411,19 +2387,7 @@ function SideBySide({ profile, cohorts, columns }) {
                   {td("player.scompare.avgRow")}
                 </Term>
               </th>
-              {averages.map((value, index) => (
-                <td
-                  key={columns[index].id}
-                  className={s.num}
-                  style={
-                    value != null && value === best
-                      ? { color: "var(--ink-strong)", fontWeight: 700 }
-                      : undefined
-                  }
-                >
-                  {value ?? "—"}
-                </td>
-              ))}
+              {percentileCells(columns, averages)}
             </tr>
           </tbody>
         </table>

@@ -39,7 +39,6 @@ def _piecewise(val, knots):
         if v <= x1:
             t = (v - x0) / (x1 - x0) if x1 > x0 else 0.0
             return y0 + t * (y1 - y0)
-    return knots[-1][1]
 
 
 def opta_to_meters(x, y):
@@ -87,18 +86,26 @@ GROUP BY z.situation, z.body, round(z.d::numeric), round((z.th * 20)::numeric)
 """
 PENALTIES = f"SELECT count(*)::integer, (count(*) FILTER (WHERE s.outcome = 'goal'))::integer {_SHOTS} AND s.situation = 'penalty'"
 
+def _shot_probability_sql(*, repair=False):
+    # Only repair treats a missing log-distance coefficient as zero.
+    log_distance = "coalesce(%(log_distance)s::float8, 0)" if repair else "%(log_distance)s::float8"
+    indent = " " * (30 if repair else 4)
+    first = indent if repair else indent + "  "
+    return f"""CASE WHEN z.penalty THEN %(penalty)s::float8 ELSE 1 / (1 + exp(-greatest(-30::float8, least(30::float8,
+{first}%(intercept)s::float8 + %(angle)s::float8 * z.th + %(distance)s::float8 * z.d + %(distance_sq)s::float8 * z.d * z.d / 100
+{indent}+ %(angle_distance)s::float8 * z.th * z.d / 10 + {log_distance} * ln(1 + z.d)
+{indent}+ CASE z.body WHEN 'header' THEN %(header)s::float8 + %(header_distance)s::float8 * z.d / 10 WHEN 'other' THEN %(other_body)s::float8 ELSE 0 END
+{indent}+ CASE z.situation WHEN 'from_corner' THEN %(from_corner)s::float8 WHEN 'set_piece' THEN %(set_piece)s::float8
+{indent}    WHEN 'fast_break' THEN %(fast_break)s::float8 WHEN 'free_kick' THEN %(free_kick)s::float8
+{indent}    WHEN 'throw_in_set_piece' THEN %(throw_in)s::float8 WHEN 'individual_play' THEN %(individual_play)s::float8 ELSE 0 END)))) END"""
+
+
 def _scores(scope):
     """Keep the geometry, eligibility and coefficients common to all refreshes."""
     return f"""
 SELECT z.season_id, z.match_id, z.shot_no,
   -- The logit bounded at ±30 before the sigmoid, as probability() bounds it.
-  CASE WHEN z.penalty THEN %(penalty)s::float8 ELSE 1 / (1 + exp(-greatest(-30::float8, least(30::float8,
-      %(intercept)s::float8 + %(angle)s::float8 * z.th + %(distance)s::float8 * z.d + %(distance_sq)s::float8 * z.d * z.d / 100
-    + %(angle_distance)s::float8 * z.th * z.d / 10 + %(log_distance)s::float8 * ln(1 + z.d)
-    + CASE z.body WHEN 'header' THEN %(header)s::float8 + %(header_distance)s::float8 * z.d / 10 WHEN 'other' THEN %(other_body)s::float8 ELSE 0 END
-    + CASE z.situation WHEN 'from_corner' THEN %(from_corner)s::float8 WHEN 'set_piece' THEN %(set_piece)s::float8
-        WHEN 'fast_break' THEN %(fast_break)s::float8 WHEN 'free_kick' THEN %(free_kick)s::float8
-        WHEN 'throw_in_set_piece' THEN %(throw_in)s::float8 WHEN 'individual_play' THEN %(individual_play)s::float8 ELSE 0 END)))) END,
+  {_shot_probability_sql()},
   %(model)s, z.shot_version
 FROM (SELECT s.season_id, s.match_id, s.shot_no, s.shot_version, s.situation IS NOT DISTINCT FROM 'penalty' AS penalty,
         coalesce(s.situation::text, 'regular_play') AS situation, coalesce(s.body_part::text, 'right_foot') AS body, {_GEOMETRY}
@@ -262,8 +269,6 @@ def _release(beta, gradient, hessian, held, limits, enough):
 def _newton(gradient, hessian, free):
     """The Newton step on the free coefficients and its decrement, -g·step (twice the fall of
     the objective it predicts)."""
-    if not free:
-        return [], 0.0
     step = _solve([[hessian[i][j] for j in free] for i in free], [-gradient[i] for i in free])
     return step, -sum(gradient[i] * s for i, s in zip(free, step))
 

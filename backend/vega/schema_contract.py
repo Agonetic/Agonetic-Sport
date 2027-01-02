@@ -50,6 +50,23 @@ PITCHAPI_PLAYER_KEYS.update(
         "matchstats.headers.tackles": "tackles",
         "duel_won": "duels_won",
         "duel_lost": "duels_lost",
+        # Exact provider spellings confirmed from the existing typed collector definitions.
+        "Offsides": "offsides",
+        "clearance_off_the_line": "clearances_off_line",
+        "conceded_penalties": "penalties_conceded",
+        "expected_goals_on_target_faced": "xgot_faced",
+        "headed_clearance": "headed_clearances",
+        "keeper_diving_save": "diving_saves",
+        "keeper_high_claim": "high_claims",
+        "keeper_sweeper": "sweeper_actions",
+        "last_man_tackle": "last_man_tackles",
+        "saved_penalties": "penalties_saved",
+        # Explicit physical-metric spellings from the existing provider adapter.
+        "physical_metrics_distance_covered": "distance_m",
+        "physical_metrics_topspeed": "top_speed_kmh",
+        "physical_metrics_number_of_sprints": "sprints",
+        "physical_metrics_running": "running_m",
+        "physical_metrics_sprinting": "sprinting_m",
     }
 )
 PITCHAPI_TEAM_KEYS = {name: name for name in TEAM_STATS_COLUMNS}
@@ -64,33 +81,18 @@ PITCHAPI_TEAM_KEYS.update(
         "expected_goals_on_target": "xgot",
         "expected_goals_open_play": "xg_open_play",
         "expected_goals_set_play": "xg_set_play",
-    }
-)
-
-# Exact provider spellings confirmed from the existing typed collector definitions.
-PITCHAPI_PLAYER_KEYS.update(
-    {
-        "Offsides": "offsides",
-        "clearance_off_the_line": "clearances_off_line",
-        "conceded_penalties": "penalties_conceded",
-        "expected_goals_on_target_faced": "xgot_faced",
-        "headed_clearance": "headed_clearances",
-        "keeper_diving_save": "diving_saves",
-        "keeper_high_claim": "high_claims",
-        "keeper_sweeper": "sweeper_actions",
-        "last_man_tackle": "last_man_tackles",
-        "saved_penalties": "penalties_saved",
-    }
-)
-
-# Explicit team spellings observed by the metadata-only pilot.
-PITCHAPI_TEAM_KEYS.update(
-    {
+        # Explicit team spellings observed by the metadata-only pilot.
         "big_chance_missed_title": "big_chances_missed",
         "duel_won": "duels_won",
         "expected_goals_non_penalty": "npxg",
         "Offsides": "offsides",
         "player_throws": "throw_ins",
+        # Physical figures on the team endpoint use the players' spellings (migration 074).
+        "physical_metrics_distance_covered": "distance_m",
+        "physical_metrics_number_of_sprints": "sprints",
+        "physical_metrics_running": "running_m",
+        "physical_metrics_sprinting": "sprinting_m",
+        "physical_metrics_walking": "walking_m",
     }
 )
 PLAYER_TOTAL_KEYS = {
@@ -100,16 +102,6 @@ PLAYER_TOTAL_KEYS = {
     "long_balls_accurate": "long_balls_total",
 }
 
-# Explicit physical-metric spellings from the existing provider adapter.
-PITCHAPI_PLAYER_KEYS.update(
-    {
-        "physical_metrics_distance_covered": "distance_m",
-        "physical_metrics_topspeed": "top_speed_kmh",
-        "physical_metrics_number_of_sprints": "sprints",
-        "physical_metrics_running": "running_m",
-        "physical_metrics_sprinting": "sprinting_m",
-    }
-)
 # The team endpoint can publish a count and percentage with no total.
 TEAM_STATS_COLUMNS["accurate_passes_pct"] = "real"
 
@@ -119,15 +111,6 @@ TEAM_STATS_COLUMNS["accurate_passes_pct"] = "real"
 # figure and its entries (074 adds their columns); a player's walking distance and the
 # penalties a keeper saved in a shoot-out. A player's walking, running and sprinting
 # distances come with his total distance, which is his distance covered.
-PITCHAPI_TEAM_KEYS.update(
-    {
-        "physical_metrics_distance_covered": "distance_m",
-        "physical_metrics_number_of_sprints": "sprints",
-        "physical_metrics_running": "running_m",
-        "physical_metrics_sprinting": "sprinting_m",
-        "physical_metrics_walking": "walking_m",
-    }
-)
 SOURCE_ONLY_TEAM_COLUMNS = {
     "poss_won_att_3rd": "smallint", "poss_won_mid_3rd": "smallint", "poss_won_def_3rd": "smallint", "recoveries": "smallint",
     "final_third_entries": "smallint", "penalty_area_entries": "smallint",

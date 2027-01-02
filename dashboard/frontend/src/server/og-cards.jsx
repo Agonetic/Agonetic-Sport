@@ -112,6 +112,101 @@ function Tile({ label, value, sub, color = INK }) {
   );
 }
 
+function ProfileHeader({ seo, images, kind, sub, fallback }) {
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 28,
+        marginTop: 8,
+      }}
+    >
+      <OgMedia
+        src={seo.imageUrl}
+        images={images}
+        size={96}
+        kind={kind}
+        name={seo.name}
+      />
+      <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
+        <div
+          style={{
+            display: "flex",
+            fontSize: 54,
+            fontWeight: 700,
+            lineHeight: 1.08,
+          }}
+        >
+          {seo.name || fallback}
+        </div>
+        <div
+          style={{
+            display: "flex",
+            fontSize: 26,
+            color: MUTED,
+            marginTop: 8,
+          }}
+        >
+          {sub}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MatchSide({ src, name, images, label, away = false }) {
+  const crest = (
+    <OgMedia src={src} images={images} size={64} kind="club" name={name} />
+  );
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        ...(away && { justifyContent: "flex-end" }),
+        gap: 18,
+        flex: 1,
+        minWidth: 0,
+      }}
+    >
+      {!away && crest}
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          ...(away && { alignItems: "flex-end" }),
+          flex: 1,
+          minWidth: 0,
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            fontSize: String(name || "").length > 17 ? 28 : 34,
+            fontWeight: 700,
+            lineHeight: 1.12,
+            ...(away && { textAlign: "right" }),
+          }}
+        >
+          {name || label}
+        </div>
+        <div
+          style={{
+            display: "flex",
+            fontSize: 19,
+            color: MUTED,
+            marginTop: 6,
+          }}
+        >
+          {label}
+        </div>
+      </div>
+      {away && crest}
+    </div>
+  );
+}
+
 function Frame({ kicker, children }) {
   return (
     <div
@@ -226,44 +321,13 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
       <Frame
         kicker={season ? `${copy.playerKicker} · ${season}` : copy.playerKicker}
       >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 28,
-            marginTop: 8,
-          }}
-        >
-          <OgMedia
-            src={seo.imageUrl}
-            images={images}
-            size={96}
-            kind="player"
-            name={seo.name}
-          />
-          <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
-            <div
-              style={{
-                display: "flex",
-                fontSize: 54,
-                fontWeight: 700,
-                lineHeight: 1.08,
-              }}
-            >
-              {seo.name || copy.playerFallback}
-            </div>
-            <div
-              style={{
-                display: "flex",
-                fontSize: 26,
-                color: MUTED,
-                marginTop: 8,
-              }}
-            >
-              {sub}
-            </div>
-          </div>
-        </div>
+        <ProfileHeader
+          seo={seo}
+          images={images}
+          kind={kind}
+          sub={sub}
+          fallback={copy.playerFallback}
+        />
         <div style={{ display: "flex", gap: 22 }}>
           <Tile
             label={tileLabel}
@@ -283,7 +347,6 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
                     : cardFormat(copy.matchesLong, { count: seo.matches })
                   : copy.season
             }
-            color={INK}
           />
           <Tile
             label={copy.assists}
@@ -313,44 +376,13 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
       <Frame
         kicker={season ? `${copy.clubKicker} · ${season}` : copy.clubKicker}
       >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 28,
-            marginTop: 8,
-          }}
-        >
-          <OgMedia
-            src={seo.imageUrl}
-            images={images}
-            size={96}
-            kind="club"
-            name={seo.name}
-          />
-          <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
-            <div
-              style={{
-                display: "flex",
-                fontSize: 54,
-                fontWeight: 700,
-                lineHeight: 1.08,
-              }}
-            >
-              {seo.name || copy.clubFallback}
-            </div>
-            <div
-              style={{
-                display: "flex",
-                fontSize: 26,
-                color: MUTED,
-                marginTop: 8,
-              }}
-            >
-              {sub}
-            </div>
-          </div>
-        </div>
+        <ProfileHeader
+          seo={seo}
+          images={images}
+          kind={kind}
+          sub={sub}
+          fallback={copy.clubFallback}
+        />
         <div style={{ display: "flex", gap: 22 }}>
           <Tile
             label={copy.powerRanking}
@@ -386,7 +418,6 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
             sub={
               seo.xgFor != null ? `${num(seo.xgFor, 2)} xG / m.` : copy.season
             }
-            color={INK}
           />
         </div>
       </Frame>
@@ -404,7 +435,6 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
     ]
       .filter(Boolean)
       .join(" · ") || copy.matchKicker;
-  const teamFontSize = (name) => (String(name || "").length > 17 ? 28 : 34);
   return (
     <Frame kicker={kicker}>
       <div
@@ -416,52 +446,12 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
           marginTop: 12,
         }}
       >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 18,
-            flex: 1,
-            minWidth: 0,
-          }}
-        >
-          <OgMedia
-            src={seo.homeImageUrl}
-            images={images}
-            size={64}
-            kind="club"
-            name={seo.homeName}
-          />
-          <div
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              flex: 1,
-              minWidth: 0,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                fontSize: teamFontSize(seo.homeName),
-                fontWeight: 700,
-                lineHeight: 1.12,
-              }}
-            >
-              {seo.homeName || copy.home}
-            </div>
-            <div
-              style={{
-                display: "flex",
-                fontSize: 19,
-                color: MUTED,
-                marginTop: 6,
-              }}
-            >
-              {copy.home}
-            </div>
-          </div>
-        </div>
+        <MatchSide
+          src={seo.homeImageUrl}
+          name={seo.homeName}
+          images={images}
+          label={copy.home}
+        />
 
         <div
           style={{
@@ -479,55 +469,13 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
           {hasScore ? `${seo.homeScore} – ${seo.awayScore}` : "VS"}
         </div>
 
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "flex-end",
-            gap: 18,
-            flex: 1,
-            minWidth: 0,
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "flex-end",
-              flex: 1,
-              minWidth: 0,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                fontSize: teamFontSize(seo.awayName),
-                fontWeight: 700,
-                lineHeight: 1.12,
-                textAlign: "right",
-              }}
-            >
-              {seo.awayName || copy.away}
-            </div>
-            <div
-              style={{
-                display: "flex",
-                fontSize: 19,
-                color: MUTED,
-                marginTop: 6,
-              }}
-            >
-              {copy.away}
-            </div>
-          </div>
-          <OgMedia
-            src={seo.awayImageUrl}
-            images={images}
-            size={64}
-            kind="club"
-            name={seo.awayName}
-          />
-        </div>
+        <MatchSide
+          src={seo.awayImageUrl}
+          name={seo.awayName}
+          images={images}
+          label={copy.away}
+          away
+        />
       </div>
 
       <div style={{ display: "flex", gap: 22 }}>
@@ -545,7 +493,6 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
           label={copy.competition}
           value={cardRound(seo.round, copy) || seo.league || copy.matchFallback}
           sub={seo.league || BRAND_NAME}
-          color={INK}
         />
         <Tile
           label={copy.venueDate}

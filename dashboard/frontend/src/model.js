@@ -9,6 +9,15 @@ export const currentLocale = () =>
 /** Pure, null-aware helpers shared by the views and regression tests. */
 export const isNumber = (value) =>
   typeof value === "number" && Number.isFinite(value);
+export function sortedMedian(ordered) {
+  const i = Math.floor(ordered.length / 2);
+  return ordered.length
+    ? ordered.length % 2
+      ? ordered[i]
+      : (ordered[i - 1] + ordered[i]) / 2
+    : null;
+}
+
 export const normalizeText = (value) =>
   foldLetters(
     String(value ?? "")

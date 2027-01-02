@@ -98,14 +98,10 @@ test('all thirteen live families use the match routes and preserve a successful 
     assert.equal(result.data, null);
   }
   assert.equal(calls.length, 13); // One read per family.
-  const routes = new Set(calls.map(call => call.url));
-  assert.ok(routes.has(`/api/matches/${match.id}`));
-  assert.ok(routes.has(`/api/matches/${match.id}/players/halves`));
-  assert.ok(routes.has(`/api/matches/${match.id}/advanced/players`));
-  assert.ok(routes.has(`/api/matches/${match.id}/advanced/network`));
-  assert.ok(routes.has(`/api/matches/${match.id}/heatmaps`));
-  assert.equal(routes.size, 13);
-  assert.ok([...routes].every(route => route.startsWith(`/api/matches/${match.id}`)));
+  const base = `/api/matches/${match.id}`;
+  const routes = calls.map(call => call.url);
+  assert.equal(new Set(routes).size, 13);
+  assert.deepEqual(routes, FAMILIES.map(family => family === 'match' ? base : `${base}/${family}`));
   assert.doesNotMatch(JSON.stringify(calls), /x-api-key|pk_live_|pk_test_|authorization/i);
 });
 

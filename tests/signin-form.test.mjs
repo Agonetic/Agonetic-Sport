@@ -114,8 +114,6 @@ async function refused(t, refusal) {
     query: "mode=oubli",
     client: {
       emailOtp: { requestPasswordReset: async () => ({}), resetPassword: async () => ({ error: { code: refusal } }) },
-      requestPasswordReset: async () => ({}),
-      forgetPassword: { emailOtp: async () => ({}) },
     },
   });
   const type = (name, value) => form.fire(field(name), "onChange", { target: { value } });

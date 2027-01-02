@@ -2,11 +2,7 @@
 :root,
 html[data-theme="dark"] {
   --home-win: var(--win);
-  --home-draw: #6e7581;
   --home-loss: var(--danger);
-}
-html[data-theme="light"] {
-  --home-draw: #a3adba;
 }
 .home-kicker {
   display: inline-flex;
@@ -26,10 +22,6 @@ html[data-theme="light"] {
 .home-crest-md {
   width: var(--media-28);
   height: var(--media-28);
-}
-.home-crest-lg {
-  width: var(--media-64);
-  height: var(--media-64);
 }
 .home-avatar-sm {
   width: var(--media-28);
@@ -97,14 +89,6 @@ html[data-theme="light"] {
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
-/* A tournament's long name (« The Kallang Football Series ») stays on one line. */
-.home-tick-top > span:first-child {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .home-tick-draw {
   flex: none;
   color: var(--muted);
@@ -156,7 +140,6 @@ html[data-theme="light"] {
 }
 .home-tick-live[data-tone="stale"] .home-tick-dot {
   background: var(--muted);
-  animation: none;
 }
 @keyframes homeTickBeat {
   0%,
@@ -178,11 +161,6 @@ html[data-theme="light"] {
     transform: scale(2.667);
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .home-tick-live[data-tone="live"] .home-tick-dot {
-    animation: none;
-  }
-}
 .home-tick-team {
   display: flex;
   align-items: center;
@@ -200,8 +178,9 @@ html[data-theme="light"] {
   color: inherit;
   text-decoration: none;
 }
+/* A tournament's long name (« The Kallang Football Series ») stays on one line. */
 .home-tick-team span:not(.crest, .national-flag),
-.home-tick-club span:not(.crest, .national-flag) {
+.home-tick-top > span:first-child {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -324,6 +303,7 @@ html[data-theme="light"] {
   display: flex;
   align-items: center;
   line-height: 0.95;
+  color: var(--ink-strong);
 }
 .home-score-value i {
   font-style: normal;
@@ -548,14 +528,12 @@ html[data-theme="light"] {
   font-weight: 400;
 }
 @media (max-width: 979px) {
+  .home-span-3,
   .home-span-4,
   .home-span-5,
   .home-span-6,
   .home-span-7,
   .home-span-8 {
-    grid-column: span 12;
-  }
-  .home-span-3 {
     grid-column: span 12;
   }
   .home-stack {
@@ -570,16 +548,11 @@ html[data-theme="light"] {
   .home-match-side,
   .home-match-side.is-home {
     flex-direction: column;
-    gap: 6px;
     text-align: center;
   }
   .home-match-side small,
   .home-match-side.is-home small {
     justify-content: center;
-  }
-  .home-crest-lg {
-    width: var(--media-48);
-    height: var(--media-48);
   }
   .home-section-head h2 span {
     display: block;
@@ -654,6 +627,7 @@ a.home-tick-team:hover span:not(.crest),
 .home-tip-row b {
   margin-left: auto;
   padding-left: 10px;
+  white-space: nowrap;
 }
 .home-tip-row i {
   flex: none;
@@ -679,15 +653,6 @@ a.home-tick-team:hover span:not(.crest),
   background: none;
   font: inherit;
   cursor: pointer;
-}
-.home-scorer:hover,
-.home-scorer.is-active {
-  color: var(--ink-strong);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.home-score-value {
-  color: var(--ink-strong);
 }
 .home-score-value:hover {
   color: var(--accent);
@@ -787,9 +752,6 @@ a.home-tick-team:hover span:not(.crest),
   color: var(--muted);
   font-weight: 500;
 }
-.home-tip-row b {
-  white-space: nowrap;
-}
 /* Shot path towards the goal, drawn on hover */
 .home-shot-path {
   animation: home-shot-path 0.35s ease-out;
@@ -823,10 +785,6 @@ a.home-tick-team:hover span:not(.crest),
   margin-left: auto;
 }
 @media (max-width: 640px) {
-  /* The results strip: compact rows, its sizes in phone-density.css (GH #422). */
-  .home-tick-top {
-    align-items: center;
-  }
   /* A card's link or switch goes under its title when both do not fit. */
   .home-card-head {
     flex-wrap: wrap;

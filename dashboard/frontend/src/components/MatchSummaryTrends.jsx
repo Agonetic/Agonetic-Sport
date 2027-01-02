@@ -2,9 +2,10 @@
 import React, { useMemo, useState } from "react";
 import useMatchSection from "../hooks/useMatchSection.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { localizeActionCount } from "../i18n/details-client.js";
 import { momentumPanels } from "../services/match-momentum.js";
 import { shareTriplet } from "../services/forecasts.js";
-import { teamXgBeside } from "../services/match-summary.js";
+import { pressureEvents, teamXgBeside } from "../services/match-summary.js";
 import { clockOf } from "../services/match-clock.js";
 import { number } from "../services/format.js";
 import useBoxWidth from "../hooks/useBoxWidth.js";
@@ -28,7 +29,6 @@ export function Activity({ match, cells }) {
   const { td } = useI18n();
   const [selected, set] = useState(null);
   const [hover, setHover] = useState(null);
-  if (!cells) return null;
   const max = Math.max(1, ...cells.map((c) => Math.abs(c.home - c.away)));
   const current = hover ?? selected;
   const counts =
@@ -40,10 +40,7 @@ export function Activity({ match, cells }) {
       : cells[current];
   const describe = (c) =>
     sides
-      .map(
-        (side) =>
-          `${match[side].name} ${td("match.actionsCount", { count: c[side] })}`,
-      )
+      .map((side) => `${match[side].name} ${localizeActionCount(c[side], td)}`)
       .join(" · ");
   return (
     <section className="ms-control">
@@ -550,6 +547,7 @@ function MatchClock({
 
 export function MatchStory({
   match,
+  review,
   chart,
   windowed,
   active,
@@ -565,7 +563,6 @@ export function MatchStory({
 }) {
   const { td } = useI18n();
   const momentum = useMatchSection(match, "momentum");
-  const events = useMatchSection(match, "events");
   const [expanded, expand] = useState(false);
   // Stoppage time is fractional in the pressure feed. The 45+ samples
   // belong to the first half even though the next axis starts at 45.
@@ -665,9 +662,8 @@ export function MatchStory({
             {view === "momentum" ? (
               <MatchMomentum
                 match={match}
-                events={events.data?.events}
+                events={pressureEvents(review)}
                 points={momentum.data?.points}
-                bare
               />
             ) : (
               <MatchWinProbability chart={chart} match={match} bare />

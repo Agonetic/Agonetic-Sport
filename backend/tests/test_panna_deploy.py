@@ -32,8 +32,7 @@ class PannaDeployTest(unittest.TestCase):
 
     def state(self, switch):
         state = accounts.base_state()
-        if switch is not None:
-            state["params"][SWITCH] = {"Type": "String", "Value": switch}
+        state["params"][SWITCH] = {"Type": "String", "Value": switch}
         return state
 
     def assert_panna_false(self, run):

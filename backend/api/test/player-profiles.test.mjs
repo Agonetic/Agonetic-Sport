@@ -4,9 +4,9 @@
 // A correction between resolving the scope and selecting the body must not attach
 // a new page to an old version, even if the global generation never changed.
 // An edition added between those statements invalidates the plan's bound IDs.
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
+import { registerOwner } from "./owner.mjs";
 import { createHandler } from "../src/handler.mjs";
 import { context, get, profilesAlone, skip } from "./context.mjs";
 
@@ -16,12 +16,7 @@ const dated = [profiles, list].map(url => url + "&from=2025-09-01&whole=1");
 const queries = (response) => Number(/desc="(\d+) quer/.exec(response.headers.get("server-timing"))[1]);
 
 let owner;
-before(async () => {
-  if (skip) return;
-  owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-});
-after(() => owner?.end());
+registerOwner(skip, (client) => { owner = client; });
 
 test("the profiles are the list's, without what a list adds to them", { skip }, async () => {
   const full = (await get(list)).body;

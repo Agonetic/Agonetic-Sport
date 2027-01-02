@@ -76,7 +76,7 @@ const EXACT = {
   "tendon irritation": "Irritation du tendon",
   tendonitis: "Tendinite",
   tendinitis: "Tendinite",
-  "patellar tendon problems": "Tendinite rotulienne",
+  "patellar tendon problems": "Problème au tendon rotulien",
   "meniscus tear": "Déchirure du ménisque",
   "torn meniscus": "Déchirure du ménisque",
   "tear of the lateral meniscus": "Déchirure du ménisque externe",

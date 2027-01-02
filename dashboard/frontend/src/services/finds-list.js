@@ -1,11 +1,11 @@
 // The players of « Pépites »: the API's season list, kept by the site with only what the tool reads
 // (app/api/finds, docs/FAILURE_MODES_TOOLS.md SP-6 to SP-9), for the plan that opens it.
-import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
+import { FIVE } from "../../../shared/competition-scope.js";
 import { again } from "./again.js";
 import { PROFILES, rate } from "./finds.js";
 import { SOURCES } from "./true-level.js";
 
-export const FIVE = EUROPE_FOCUS.slice(0, 5);
+export { FIVE };
 export const LEAST = 90;
 
 /** « 2026/2027 » for the « 2026-2027 » of an address, "" for anything else. */
@@ -64,9 +64,8 @@ const measures = (role) => [
 export const EXAMPLE = { role: "M", kind: "keeper", most: 900 };
 export function exampleOf(players) {
   const { role, kind, most } = EXAMPLE;
-  const [best] = rate(eligible(players), PROFILES[role][kind], role).filter(
-    (row) => row.minutes <= most,
-  );
+  const samples = eligible(players).filter((player) => player.minutes <= most);
+  const [best] = rate(samples, PROFILES[role][kind], role);
   return (
     best && {
       role,

@@ -3,7 +3,12 @@ import test from "node:test";
 import nextConfig from "../dashboard/frontend/next.config.mjs";
 import { actorReadKey, actorReadParams } from "../dashboard/frontend/src/services/actor-reads.js";
 import { matchResourceKey } from "../dashboard/frontend/src/services/match-resources.js";
+import { prepareEntityBootstrap, resolveEntityId } from "../dashboard/frontend/src/server/entity-bootstrap.js";
+import {
+  buildSitemapEntries, entityMetadata, entityJsonLd, websiteJsonLd, safeJsonLd,
+} from "../dashboard/frontend/src/server/seo.js";
 import { compile } from "./support/render-component.mjs";
+import { loadCard, walkText } from "./support/og-card.mjs";
 
 const MANIFEST = {
   storage: "aws-relational",
@@ -20,7 +25,6 @@ const MANIFEST = {
 };
 
 test("the requested player link describes appearances under the current key", async () => {
-  const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
   const current = "p_aaaab1";
   const matches = ["m_aaaaa1", "m_aaaaa3", "m_aaaaa5"].map((id) => ({ id, status: "finished" }));
   const appearances = matches.map(({ id }, index) => ({
@@ -54,10 +58,6 @@ test("the requested player link describes appearances under the current key", as
 });
 
 test("LOT1C-1: prepareEntityBootstrap handles player/club/match, Agonetic-native IDs, cache keys, versioned reads, and fallbacks", async () => {
-  const { prepareEntityBootstrap, resolveEntityId } = await import(
-    "../dashboard/frontend/src/server/entity-bootstrap.js"
-  );
-
   // The full reads below and LOT1C-9 cover the other valid forms.
   assert.equal(resolveEntityId("club", "t_v0000456"), "t_v0000456");
   assert.equal(resolveEntityId("match", "m_v0000789"), "m_v0000789");
@@ -220,11 +220,7 @@ test("LOT1C-1: prepareEntityBootstrap handles player/club/match, Agonetic-native
   assert.equal(await prepareEntityBootstrap("match", new URLSearchParams("id=m_8kQ2pL"), failingFetch), null);
 });
 
-test("LOT1C-2: entityMetadata, entityJsonLd, websiteJsonLd and safeJsonLd produce clean SEO & XSS-safe JSON-LD", async () => {
-  const { entityMetadata, entityJsonLd, websiteJsonLd, safeJsonLd } = await import(
-    "../dashboard/frontend/src/server/seo.js"
-  );
-
+test("LOT1C-2: entityMetadata, entityJsonLd, websiteJsonLd and safeJsonLd produce clean SEO & XSS-safe JSON-LD", () => {
   // Directory fallback without id
   const dirMeta = entityMetadata("player", null, null);
   assert.equal(dirMeta.title, "Joueurs");
@@ -268,7 +264,6 @@ test("LOT1C-2: entityMetadata, entityJsonLd, websiteJsonLd and safeJsonLd produc
 
 test("LOT1C-3: robots.js and sitemap.js cover public routes, block private/API paths, and append dynamic entities", async () => {
   const robots = (await import("../dashboard/frontend/app/robots.js")).default;
-  const { buildSitemapEntries } = await import("../dashboard/frontend/src/server/seo.js");
 
   const r = robots();
   assert.equal(r.sitemap, "https://app.agonetic.com/sitemap.xml");
@@ -296,12 +291,7 @@ test("LOT1C-4: og-cards renders 1200x630 landscape cards for player/club/match a
     ["./src/server/fonts/**"],
     "next.config.mjs must trace Inter fonts for /api/og",
   );
-  const brandMark = await import("../dashboard/frontend/src/brand-mark.js");
-  const format = await import("../dashboard/frontend/src/services/format.js");
-  const ogMod = await compile("server/og-cards.jsx", {
-    "../brand-mark.js": brandMark,
-    "../services/format.js": format,
-  });
+  const ogMod = await loadCard(compile);
   assert.equal(ogMod.WIDTH, 1200);
   assert.equal(ogMod.HEIGHT, 630);
   for (const kind of ["player", "club", "match"]) {
@@ -345,7 +335,6 @@ test("LOT1C-4: og-cards renders 1200x630 landscape cards for player/club/match a
 });
 
 test("LOT1C-6: actor bootstrap handles multi-page pagination without seeding page 1 as complete", async () => {
-  const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
 
   // Case A: 2 pages -> fetches page 2 and merges both pages cleanly
   const twoPageFetch = async (url) => {
@@ -423,20 +412,7 @@ test("LOT1C-6: actor bootstrap handles multi-page pagination without seeding pag
 });
 
 test("LOT1C-7: og-cards follows shared mediaInitials contract and official Media sizes (96/64)", async () => {
-  const brandMark = await import("../dashboard/frontend/src/brand-mark.js");
-  const format = await import("../dashboard/frontend/src/services/format.js");
-  const ogMod = await compile("server/og-cards.jsx", {
-    "../brand-mark.js": brandMark,
-    "../services/format.js": format,
-  });
-
-  const walkText = (node) => {
-    if (node == null || typeof node === "boolean") return "";
-    if (typeof node === "string" || typeof node === "number") return String(node);
-    if (Array.isArray(node)) return node.map(walkText).join(" ");
-    if (typeof node.type === "function") return walkText(node.type(node.props));
-    return walkText(node.props?.children);
-  };
+  const ogMod = await loadCard(compile);
 
   // Kevin De Bruyne must produce "KD" (surname particle rule), NOT "KB"
   const kdbTree = ogMod.ogCard("player", { id: "p_111111", season: "2026/2027", seo: { name: "Kevin De Bruyne" } }, {});
@@ -450,8 +426,7 @@ test("LOT1C-7: og-cards follows shared mediaInitials contract and official Media
   assert.doesNotMatch(emptyText, /\?/, "neutral shell must never render '?'");
 });
 
-test("LOT1C-8: match JSON-LD startDate uses ISO timeUtc directly without double date prefix", async () => {
-  const { entityJsonLd } = await import("../dashboard/frontend/src/server/seo.js");
+test("LOT1C-8: match JSON-LD startDate uses ISO timeUtc directly without double date prefix", () => {
   const ld = entityJsonLd("match", "m_1LWSAq", {
     kind: "match",
     id: "m_1LWSAq",
@@ -466,7 +441,6 @@ test("LOT1C-8: match JSON-LD startDate uses ISO timeUtc directly without double 
 });
 
 test("LOT1C-9: prepareEntityBootstrap reuses optimistic read in 1 RTT", async () => {
-  const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
   const playerReads = [];
   const fetchImpl = async (url) => {
     if (url.startsWith("/api/dashboard/manifest")) return MANIFEST;
@@ -492,7 +466,6 @@ test("LOT1C-9: prepareEntityBootstrap reuses optimistic read in 1 RTT", async ()
 });
 
 test("LOT1C-10: player season grade stays separate from power ranking score", async () => {
-  const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
   const fetchImpl = async (url) => {
     if (url.startsWith("/api/dashboard/manifest")) return MANIFEST;
     if (url.startsWith("/api/read/player?")) {
@@ -519,7 +492,6 @@ test("LOT1C-10: player season grade stays separate from power ranking score", as
 });
 
 test("LOT1C-11: season summaries count strictly finished matches and include finished fixtures without detail records", async () => {
-  const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
 
   // Player: 1 finished (1 goal, gradeZ 0), 1 in_play with live score (2 goals, gradeZ 4), 1 missing match record (3 goals)
   const playerFetch = async (url) => {
@@ -585,21 +557,7 @@ test("LOT1C-11: season summaries count strictly finished matches and include fin
 });
 
 test("LOT1C-12: unobserved player stats stay null (matching seasonMetric) while observed 0 stays 0", async () => {
-  const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
-  const { entityMetadata } = await import("../dashboard/frontend/src/server/seo.js");
-  const brandMark = await import("../dashboard/frontend/src/brand-mark.js");
-  const format = await import("../dashboard/frontend/src/services/format.js");
-  const ogMod = await compile("server/og-cards.jsx", {
-    "../brand-mark.js": brandMark,
-    "../services/format.js": format,
-  });
-  const walkText = (node) => {
-    if (node == null || typeof node === "boolean") return "";
-    if (typeof node === "string" || typeof node === "number") return String(node);
-    if (Array.isArray(node)) return node.map(walkText).join(" ");
-    if (typeof node.type === "function") return walkText(node.type(node.props));
-    return walkText(node.props?.children);
-  };
+  const ogMod = await loadCard(compile);
   const mls = { season: "2026/2027", seo: { name: "Lionel Messi", club: "Inter Miami", league: "MLS", powerScore: 59.7, powerRank: 204 } };
   for (const lang of ["fr", "en", "es", "de", "it", "nl", "pt", "ru"]) {
     const text = walkText(ogMod.ogCard("player", mls, {}, lang));
@@ -607,26 +565,26 @@ test("LOT1C-12: unobserved player stats stay null (matching seasonMetric) while 
     assert.doesNotMatch(text, /Europ[ae]|Европа/u);
   }
 
-
-  // Case 1: finished appearance with goals=2, minutes=90, but assists/xg/xa unobserved (null/undefined)
-  const unobservedFetch = async (url) => {
+  const appearance = (name, stats) => async (url) => {
     if (url.startsWith("/api/dashboard/manifest")) return MANIFEST;
-    if (url.startsWith("/api/read/player?")) {
-      return {
-        meta: { generation: "77" },
-        pagination: { page: 1, pages: 1, total: 1 },
-        data: {
-          competitions: [{ id: "l_3FJFUl", name: "Ligue 1", country: "FRA" }],
-          matches: [{ id: "m1", status: "finished", date: "2026-10-01", home: { id: "t1", score: 2 }, away: { id: "t2", score: 0 } }],
-          appearances: [
-            { id: "m1:p_2e0FPo", playerId: "p_2e0FPo", name: "No Xg Player", matchId: "m1", teamId: "t1", team: "PSG", minutes: 90, goals: 2, assists: null, xa: null },
-          ],
-        },
-      };
-    }
-    return null;
+    if (!url.startsWith("/api/read/player?")) return null;
+    return {
+      meta: { generation: "77" },
+      pagination: { page: 1, pages: 1, total: 1 },
+      data: {
+        competitions: [{ id: "l_3FJFUl", name: "Ligue 1", country: "FRA" }],
+        matches: [{ id: "m1", status: "finished", date: "2026-10-01", home: { id: "t1", score: stats.goals }, away: { id: "t2", score: 0 } }],
+        appearances: [
+          { id: "m1:p_2e0FPo", playerId: "p_2e0FPo", name, matchId: "m1", teamId: "t1", team: "PSG", minutes: 90, ...stats },
+        ],
+      },
+    };
   };
-  const uBoot = await prepareEntityBootstrap("player", new URLSearchParams("id=p_2e0FPo"), unobservedFetch, Date.parse("2026-11-29T12:00:00Z"));
+  const page = (name, stats) =>
+    prepareEntityBootstrap("player", new URLSearchParams("id=p_2e0FPo"), appearance(name, stats), Date.parse("2026-11-29T12:00:00Z"));
+
+  // No xg field at all, explicit null for assists and xa.
+  const uBoot = await page("No Xg Player", { goals: 2, assists: null, xa: null });
   assert.equal(uBoot.entityReady.seo.minutes, 90);
   assert.equal(uBoot.entityReady.seo.goals, 2);
   assert.equal(uBoot.entityReady.seo.assists, null, "unobserved assists must stay null, not 0");
@@ -635,41 +593,22 @@ test("LOT1C-12: unobserved player stats stay null (matching seasonMetric) while 
 
   const uMeta = entityMetadata("player", "p_2e0FPo", uBoot.entityReady);
   assert.match(uMeta.description, /2 buts/, `description should keep observed goals: ${uMeta.description}`);
-  assert.doesNotMatch(uMeta.description, /0 passes/, `description must not fabricate 0 assists: ${uMeta.description}`);
+  assert.doesNotMatch(uMeta.description, /0 passe/, `description must not fabricate 0 assists: ${uMeta.description}`);
 
   const uOgText = walkText(ogMod.ogCard("player", uBoot.entityReady, {}));
   assert.doesNotMatch(uOgText, /xG/, `OG card must omit xG when unobserved, got: ${uOgText}`);
   assert.match(uOgText, /Passes décisives\s+—/, `OG card must display — for unobserved assists, got: ${uOgText}`);
 
-  // Case 2: explicitly observed 0 goals, 0 assists, 0 xg
-  const zeroFetch = async (url) => {
-    if (url.startsWith("/api/dashboard/manifest")) return MANIFEST;
-    if (url.startsWith("/api/read/player?")) {
-      return {
-        meta: { generation: "77" },
-        pagination: { page: 1, pages: 1, total: 1 },
-        data: {
-          competitions: [{ id: "l_3FJFUl", name: "Ligue 1", country: "FRA" }],
-          matches: [{ id: "m1", status: "finished", date: "2026-10-01", home: { id: "t1", score: 0 }, away: { id: "t2", score: 0 } }],
-          appearances: [
-            { id: "m1:p_2e0FPo", playerId: "p_2e0FPo", name: "Zero Stat Player", matchId: "m1", teamId: "t1", team: "PSG", minutes: 90, goals: 0, assists: 0, xg: 0, xa: 0 },
-          ],
-        },
-      };
-    }
-    return null;
-  };
-  const zBoot = await prepareEntityBootstrap("player", new URLSearchParams("id=p_2e0FPo"), zeroFetch, Date.parse("2026-11-29T12:00:00Z"));
+  const zBoot = await page("Zero Stat Player", { goals: 0, assists: 0, xg: 0, xa: 0 });
   assert.equal(zBoot.entityReady.seo.goals, 0, "explicitly observed 0 goals must stay 0");
   assert.equal(zBoot.entityReady.seo.assists, 0, "explicitly observed 0 assists must stay 0");
   assert.equal(zBoot.entityReady.seo.xg, 0, "explicitly observed 0 xg must stay 0");
   assert.equal(zBoot.entityReady.seo.xa, 0, "explicitly observed 0 xa must stay 0");
   const zMeta = entityMetadata("player", "p_2e0FPo", zBoot.entityReady);
-  assert.match(zMeta.description, /0 buts, 0 passes décisives/, `description should keep explicitly observed zeros: ${zMeta.description}`);
+  assert.match(zMeta.description, /1 match, 0 but, 0 passe décisive/, `description should keep explicitly observed zeros: ${zMeta.description}`);
 });
 
 test("player page seeds only the requested player's identity and season level, preserving response age", async () => {
-  const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
   const { playerPowerResource } = await import("../dashboard/frontend/src/services/ballon-dor.js");
   const { playerRecordResource } = await import("../dashboard/frontend/src/services/player-prefetch.js");
   const id = "p_2e0FPo", season = MANIFEST.defaultSeason;

@@ -1,6 +1,9 @@
 "use client";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import useMediaQuery from "../hooks/useMediaQuery.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { localizePassCount } from "../i18n/details-client.js";
+import { pluralKey } from "../i18n/engine.js";
 import { number } from "../services/format.js";
 import {
   passGraph,
@@ -267,20 +270,9 @@ function Pitch({
 }) {
   const { td } = useI18n();
   // Keep the labels upright on a portrait pitch. Both teams stay horizontal in comparison mode.
-  const [portrait, setPortrait] = useState(false);
-  useEffect(() => {
-    if (!rotateOnMobile) {
-      setPortrait(false);
-      return;
-    }
-    const narrow = window.matchMedia(
-      "(max-width:640px) and (orientation:portrait)",
-    );
-    const apply = () => setPortrait(narrow.matches);
-    apply();
-    narrow.addEventListener("change", apply);
-    return () => narrow.removeEventListener("change", apply);
-  }, [rotateOnMobile]);
+  const portrait = useMediaQuery(
+    rotateOnMobile ? "(max-width:640px) and (orientation:portrait)" : null,
+  );
   const at = useMemo(() => layout(graph, portrait), [graph, portrait]);
   const [hover, setHover] = useState(null);
   const overview = linksFor(graph, links, []);
@@ -396,8 +388,8 @@ function Pitch({
         const label = td("match.networkEdgeAria", {
           a: nameOf(graph, p.a),
           b: nameOf(graph, p.b),
-          ab: p.ab,
-          ba: p.ba,
+          ab: localizePassCount(p.ab, td),
+          ba: localizePassCount(p.ba, td),
         });
         return (
           <line
@@ -431,8 +423,8 @@ function Pitch({
         const { sent, received } = graph.totals.get(id);
         const caption = td("match.networkNodeAria", {
           name: player.name,
-          given: number(sent),
-          received: number(received),
+          given: localizePassCount(sent, td),
+          received: localizePassCount(received, td),
         });
         const muted = pin.length && !lit.has(id);
         return (
@@ -730,7 +722,7 @@ function Network({
                   (until
                     ? `0–${clock(until)}`
                     : td("match.fullMatchLower"))}{" "}
-                · {td("match.passesCount", { count: number(graph.total) })}
+                · {localizePassCount(graph.total, td)}
               </span>
             </div>
             {solo && !matrix && pin.length === 1 && (
@@ -824,6 +816,7 @@ function Attempts({ traces, side, club }) {
     (e) =>
       (!period || +period === e.period) && (!player || player === e.player),
   );
+  const successful = shown.filter((e) => e.complete).length;
   const color = side === "home" ? "var(--home)" : "var(--away)";
   return (
     <section className="pn-team pn-attempts">
@@ -862,8 +855,8 @@ function Attempts({ traces, side, club }) {
       {shown.length ? (
         <>
           <small className="pn-note">
-            {td("match.network.success", {
-              successful: number(shown.filter((e) => e.complete).length),
+            {td(pluralKey("match.network.success", successful), {
+              successful: number(successful),
               total: number(shown.length),
             })}
           </small>
@@ -1001,12 +994,7 @@ export default function Networks({
               aria-pressed={!compare && current.side === side}
               onClick={() => setChoice(side)}
             >
-              <Media
-                url={club.imageUrl}
-                name={club.name}
-                kind="club"
-                size={18}
-              />
+              <Media url={club.imageUrl} name={club.name} kind="club" />
               <span>{clubLabel(club.name)}</span>
             </button>
           ))}

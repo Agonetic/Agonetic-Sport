@@ -144,7 +144,6 @@ a.stripChip:focus-visible {
   display: flex;
   flex-direction: column;
   width: min(320px, calc(100vw - 24px));
-  max-height: min(360px, calc(100vh - 32px));
   border: 1px solid var(--border);
   border-radius: 16px;
   background: var(--surface, var(--bg));

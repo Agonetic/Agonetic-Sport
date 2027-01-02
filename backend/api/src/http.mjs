@@ -32,6 +32,15 @@ export function validateParams(params, allowed) {
     reject(400, "Paramètres invalides.");
 }
 
+/** Check the whole query before individual values, then report any missing required field. */
+export function validate(p, spec, required = false) {
+  const keys = Object.keys(spec);
+  validateParams(p, keys);
+  for (const [k, v] of p) if (!spec[k].test(v)) reject(400, "Paramètre invalide.");
+  if (required && keys.some((k) => !p.has(k))) reject(400, "Paramètre manquant.");
+  return Object.fromEntries(p);
+}
+
 /** A calendar day, YYYY-MM-DD, that PostgreSQL's date holds too: JavaScript has a year 0, PostgreSQL has none. */
 export const calendarDay = (value) =>
   /^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from vega import transfermarkt as tm
-from template_base import ResetRoleAndDropSchemas, fresh, is_disposable_local_dsn
+from template_base import DropSchemas, ResetRoleAndDropSchemas, fresh, is_disposable_local_dsn
 
 try:
     import psycopg
@@ -227,7 +227,7 @@ def _reader(conn, fetch, *, default_sleep=False, **options):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
-class ReaderTest(unittest.TestCase):
+class ReaderTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         if not is_disposable_local_dsn(DSN, exact=("vega_v2_sources_test",), prefixes=("vega_v2_sources_test_", "vega_v2_tc_")):
@@ -254,11 +254,6 @@ class ReaderTest(unittest.TestCase):
         for key, p in (("342229", 10), ("288230", 11), ("487969", 12), ("580195", 15), ("93720", 20)):
             x("""INSERT INTO core.player_fact_observations(source, source_player_id, player_id, source_url, observed_on)
                  VALUES ('transfermarkt_snapshot', %s, %s, %s, '2026-07-06')""", (key, p, f"https://www.transfermarkt.com/-/profil/spieler/{key}"))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def drain(self, reader):
         for _ in range(200):
@@ -732,7 +727,6 @@ class ReaderTest(unittest.TestCase):
             fresh_r2 = _reader(self.db, FakeApi(), clock=lambda: now)
             k2, u2 = fresh_r2.next_units()
             self.assertEqual(k2, "profile")
-            self.assertIn("999999", [k for k, _p in u2])
             self.assertEqual(u2[0][0], "999999")
 
             # Also verify non-starved fairness slice (starved_only=False) puts unread '999999' ahead of 105 already-read profiles!

@@ -16,12 +16,11 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vega import scope  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemas, fresh, plan_nodes, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -32,18 +31,11 @@ KEPT, NAMED = "l_purgeA", "l_purgeB"  # two removed PitchAPI leagues (scope.REMO
 
 
 @unittest.skipUnless(DSN and psycopg, "requires a disposable local scope purge DB (VEGA_V2_SCOPE_PURGE_TEST_DSN) and psycopg")
-class PurgeUnderRolesTest(unittest.TestCase):
+class PurgeUnderRolesTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_scope_purge_test":
-            raise RuntimeError("dedicated local scope purge DB required")
+        require_local_database(DSN, "/vega_v2_scope_purge_test", "dedicated local scope purge DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         from vega.store import connect_local
@@ -479,6 +471,19 @@ class PurgeUnderRolesTest(unittest.TestCase):
         self.assertEqual(self.x("SELECT row_number, match_id FROM core.footballdata_matches WHERE file_key = 'E0/2019'").fetchall(), [(2, None)])
         self.assertEqual(self.privileges(), grants)
 
+    def assert_held(self, held, gone, proof_table):
+        before, grants = self.held_state(*held), self.privileges()
+        removed, printed = self.purge()
+        self.assertEqual(removed, {"competitions": 1, "editions": 1, "matches": 2, "held": 1})
+        self.assertIn(f"scope purge held competition={held[0]} tables=core.{proof_table}", printed)
+        self.assertEqual(self.held_state(*held), before)  # nothing removed, agg and the ranking untouched
+        self.assertEqual(self.held_state(*gone), (0, 0, 0, 0, [("purged",)], 0))
+        return grants
+
+    def assert_still_held(self, grants):
+        self.assertEqual(self.purge()[0], {"held": 1})
+        self.assertEqual(self.privileges(), grants)
+
     def test_35k_a_competition_an_artwork_proof_names_is_held_whole(self):
         held = self.league(KEPT, "2024/2025")
         gone = self.league(NAMED, "2025/2026")
@@ -486,15 +491,9 @@ class PurgeUnderRolesTest(unittest.TestCase):
         self.x("""INSERT INTO core.family_artwork_qualifications(competition_id, asset_id, certificate, manifest_sha256)
                   VALUES (%s, %s, '{"asset_role": "competition_logo", "competition_identity_only": "true"}'::jsonb, %s)""",
                (held[0], asset, "3" * 64))
-        before, grants = self.held_state(*held), self.privileges()
-        removed, printed = self.purge()
-        self.assertEqual(removed, {"competitions": 1, "editions": 1, "matches": 2, "held": 1})
-        self.assertIn(f"scope purge held competition={held[0]} tables=core.family_artwork_qualifications", printed)
-        self.assertEqual(self.held_state(*held), before)  # nothing removed, agg and the ranking untouched
-        self.assertEqual(self.held_state(*gone), (0, 0, 0, 0, [("purged",)], 0))
+        grants = self.assert_held(held, gone, "family_artwork_qualifications")
         self.assertEqual(self.x("SELECT count(*) FROM core.family_artwork_qualifications").fetchone()[0], 1)
-        self.assertEqual(self.purge()[0], {"held": 1})
-        self.assertEqual(self.privileges(), grants)
+        self.assert_still_held(grants)
 
     def test_36e_a_competition_a_match_attestation_names_is_held_whole(self):
         # FAILURE_MODES.md §36 (Fable's m2): 143's attestation names its match by (match_id, season_id).
@@ -506,17 +505,11 @@ class PurgeUnderRolesTest(unittest.TestCase):
         self.x("""INSERT INTO core.archive_match_attestations(season_id, match_id, canonical_key, canonical_date, authority_key,
                                                               proof_sha256, proof)
                   VALUES (%s, %s, 'r:test-purge:1', %s, 'test:purge-attested', %s, '{}'::jsonb)""", (held[2], match, day, "4" * 64))
-        before, grants = self.held_state(*held), self.privileges()
-        removed, printed = self.purge()
-        self.assertEqual(removed, {"competitions": 1, "editions": 1, "matches": 2, "held": 1})
-        self.assertIn(f"scope purge held competition={held[0]} tables=core.archive_match_attestations", printed)
-        self.assertEqual(self.held_state(*held), before)  # the result, its edition, agg and the ranking stay
+        grants = self.assert_held(held, gone, "archive_match_attestations")
         self.assertEqual(self.x("SELECT archive_key, home_score, away_score FROM core.matches WHERE id = %s", (match,)).fetchone(),
                          ("r:test-purge:1", 1, 0))
-        self.assertEqual(self.held_state(*gone), (0, 0, 0, 0, [("purged",)], 0))
         self.assertEqual(self.x("SELECT match_id, canonical_key FROM core.archive_match_attestations").fetchall(), [(match, "r:test-purge:1")])
-        self.assertEqual(self.purge()[0], {"held": 1})
-        self.assertEqual(self.privileges(), grants)
+        self.assert_still_held(grants)
 
     def test_46l_a_competition_a_side_correction_names_is_held_whole(self):
         # FAILURE_MODES.md §46: 156's journal names its match by (match_id, season_id); the collection role only adds to it.
@@ -526,15 +519,9 @@ class PurgeUnderRolesTest(unittest.TestCase):
                              (held[1],)).fetchone()
         self.x("""INSERT INTO core.team_side_corrections(match_id, season_id, side, from_team, to_team, from_key, to_key, correction, proof_sha256)
                   VALUES (%s, %s, 'home', %s, %s, 't_test01', 't_test02', 'test-side', %s)""", (match, held[2], home, home + 100000, "5" * 64))
-        before, grants = self.held_state(*held), self.privileges()
-        removed, printed = self.purge()
-        self.assertEqual(removed, {"competitions": 1, "editions": 1, "matches": 2, "held": 1})
-        self.assertIn(f"scope purge held competition={held[0]} tables=core.team_side_corrections", printed)
-        self.assertEqual(self.held_state(*held), before)
-        self.assertEqual(self.held_state(*gone), (0, 0, 0, 0, [("purged",)], 0))
+        grants = self.assert_held(held, gone, "team_side_corrections")
         self.assertEqual(self.x("SELECT match_id, correction FROM core.team_side_corrections").fetchall(), [(match, "test-side")])
-        self.assertEqual(self.purge()[0], {"held": 1})
-        self.assertEqual(self.privileges(), grants)
+        self.assert_still_held(grants)
 
     def test_GH173_b_scope_purge_prunes_player_partitions_by_season(self):
         # Create partitions across two seasons, purge only 2025/2026, and verify the player_match_stats and
@@ -572,10 +559,8 @@ class PurgeUnderRolesTest(unittest.TestCase):
         examined = set()
         for plan in captured:
             self.assertEqual(plan["Temp Written Blocks"], 0)
-            nodes = [plan]
             partitions = set()
-            for node in nodes:
-                nodes.extend(node.get("Plans", []))
+            for node in plan_nodes(plan):
                 name = node.get("Relation Name", "")
                 if "_s20" in name:
                     partitions.add(name.rsplit("_s", 1)[1])

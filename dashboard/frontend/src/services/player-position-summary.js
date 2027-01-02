@@ -15,12 +15,7 @@ const LINES = {
 export function playerPositionSummary(history, id) {
   const groups = new Map();
   for (const { row } of playerCareerObservations(history, id)) {
-    if (
-      typeof row.minutes !== "number" ||
-      !Number.isFinite(row.minutes) ||
-      row.minutes <= 0
-    )
-      continue;
+    if (!Number.isFinite(row.minutes) || row.minutes <= 0) continue;
     const role = positionOf(row);
     const label = role?.label || "Poste inconnu";
     const lineCode = canonicalPositionLine(role);

@@ -70,7 +70,6 @@ test("arithmetic peer mean and its rank use the same asymmetric distribution", (
   assert.equal(axis.maximum, 8);
   assert.equal(axis.peers, 40);
   assert.ok(axis.meanPercentile > 50);
-  assert.notEqual(axis.meanPercentile, 50);
 });
 test("a small complete sample has a descriptive mean without invented percentile", () => {
   const target = profile("O", 4);

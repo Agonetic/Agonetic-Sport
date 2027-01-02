@@ -10,6 +10,13 @@ export function optionalData(error, fallback = null) {
   return fallback;
 }
 
+/** A missing response is expected on these reads. Keep every other rejection. */
+export const nullOn404Message = (error) =>
+  /\bHTTP 404\b/.test(error?.message || "") ? null : Promise.reject(error);
+
+export const nullOn404 = (error) =>
+  error?.status === 404 ? null : nullOn404Message(error);
+
 /** Shared, bounded client reads. A failed refresh never discards a valid value. */
 export function createResourceCache({
   maxAge = 5 * 60_000,

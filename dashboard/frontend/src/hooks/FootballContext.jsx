@@ -1,6 +1,6 @@
 "use client";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useStaticQuery } from "./useStaticRender.js";
+import { useBrowserState, useStaticQuery } from "./useStaticRender.js";
 import { keptState } from "./useEntryState.js";
 import React, {
   createContext,
@@ -64,10 +64,7 @@ import {
   slimManifestLacks,
 } from "../services/bootstrap-manifest.js";
 import usePublishedDataRefresh from "./usePublishedDataRefresh.js";
-import {
-  createBrowserStateStore,
-  useBrowserState,
-} from "../services/browser-state.js";
+import { createBrowserStateStore } from "../services/browser-state.js";
 import {
   compactGeneration,
   compactCatalogue,
@@ -1131,15 +1128,28 @@ export function FootballProvider({
     setMatchFilter("all");
   }
   const comparison = selectedPerformances.map((row) => row.id);
+  // The compact read leaves the index when the card closes. Keep the fixture,
+  // never its provisional totals, so a later correction can still take effect.
+  function comparisonRow(id, retained) {
+    const row = appearanceIndex().get(id);
+    if (!row || (retained && row.season !== retained.season)) return retained;
+    if (row.goals != null && row.assists != null) return row;
+    const match = compactPerformance
+      ? performanceSummary.value?.data.match
+      : matchIndex.get(row.matchId);
+    return match &&
+      match.id === row.matchId &&
+      match.season === row.season &&
+      match.home.score == null
+      ? { ...row, comparisonMatch: match }
+      : row;
+  }
   function setComparison(next) {
     setSelectedPerformances((previous) => {
       const ids =
         typeof next === "function" ? next(previous.map((row) => row.id)) : next;
       return ids
-        .map(
-          (id) =>
-            previous.find((row) => row.id === id) || appearanceIndex().get(id),
-        )
+        .map((id) => previous.find((row) => row.id === id) || comparisonRow(id))
         .filter(Boolean);
     });
   }
@@ -1271,9 +1281,7 @@ export function FootballProvider({
       performanceSelection: [selectedPerformances, setSelectedPerformances],
       comparison,
       get comparisonRows() {
-        return selectedPerformances.map(
-          (row) => appearanceIndex().get(row.id) || row,
-        );
+        return selectedPerformances.map((row) => comparisonRow(row.id, row));
       },
       setComparison,
       toggle,
@@ -1332,9 +1340,7 @@ export function FootballProvider({
       navigationHref,
       comparison,
       get comparisonRows() {
-        return selectedPerformances.map(
-          (row) => appearanceIndex().get(row.id) || row,
-        );
+        return uiValue.comparisonRows;
       },
       setComparison,
       toggle,

@@ -3678,6 +3678,16 @@ def _covers_stored_events(cur, sid, mid, rows, known_keys, pair_pids=None, *, kn
     """
     if not rows:
         return False
+    # These full and two-player rewrites do not retain the raw match report.
+    # Counting goals at a minute cannot verify a conversion or its taker.
+    from .reviewed_own_goals import reports
+    signed = [key for key, report in reports().items() if report.get("scored_penalties")]
+    if signed and cur.execute(
+        """SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='opta'
+             AND entity_id=%s AND provider_key=ANY(%s) LIMIT 1""", (mid, signed),
+    ).fetchone():
+        return False
+
     def evidence(events):
         counts = Counter()
         for kind, minute, actor, entering, team in events:

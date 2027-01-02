@@ -524,7 +524,7 @@ def template_keys(path):
 
 # --- the worker stack's services ---------------------------------------------------------------------------------------
 
-def services_after(state, stack, before_params, before_sha):
+def services_after(state, stack):
     """The two services after a change of the worker stack: a new revision when what their task runs changed."""
     params = stack["parameters"]
     now = len(open(os.environ["FAKE_LOG"]).read().splitlines())
@@ -556,6 +556,9 @@ def services_after(state, stack, before_params, before_sha):
             service["starts"] += 1
         service.update(desired=desired, fingerprint=fingerprint, image=params.get("ImageTag"))
         service["timeline"].append([now, desired, params.get("ImageTag")])
+        stack["outputs"][f"{name.title()}TaskDefinition"] = (
+            f"arn:aws:ecs:us-east-2:{state['account']}:task-definition/vega-v2-{name}:{service['revision']}")
+    migrate_revision(state, stack)
 
 
 def steal(state, owner):
@@ -706,6 +709,15 @@ def aws(argv):
                 log("applied-lost", [name])
                 timeout("cloudformation")
 
+        def after_stop():
+            hang = faults.get("hang_after_stop")
+            if hang:
+                log("hang", [name], seconds=hang)
+                raise _Hang(hang)
+            thief = faults.pop("steal_after_stop", None)
+            if thief:
+                steal(state, thief)
+
         if op == "deploy":
             refuse(f"cloudformation:Deploy:{name}", "CreateChangeSet")
             template = value(opts, "template-file")
@@ -742,7 +754,7 @@ def aws(argv):
             stack = stacks.setdefault(name, {"status": "CREATE_COMPLETE", "outputs": {}, "parameters": {}, "region": region})
             if created:
                 stack["outputs"].update(state.get("created_outputs", {}).get(name, {}))
-            before_params, before_sha = dict(stack["parameters"]), stack.get("template_sha")
+            before_desired = stack["parameters"].get("DesiredCount")
             keys = template_keys(template)
             for key in keys:
                 stack["parameters"].setdefault(key, "")
@@ -762,22 +774,10 @@ def aws(argv):
                 if created:
                     state["s3"]["buckets"].setdefault(f"vega-v2-releases-{state['account']}-{state.get('region', 'us-east-2')}", {})
                     state["ecr"]["repository"] = True
-                stack["outputs"]["WorkerTaskDefinition"] = ""
-                services_after(state, stack, before_params, before_sha)
-                stack["outputs"]["WorkerTaskDefinition"] = (
-                    f"arn:aws:ecs:us-east-2:{state['account']}:task-definition/vega-v2-worker:{state['services']['worker']['revision']}")
-                stack["outputs"]["BackfillTaskDefinition"] = (
-                    f"arn:aws:ecs:us-east-2:{state['account']}:task-definition/vega-v2-backfill:{state['services']['backfill']['revision']}")
-                migrate_revision(state, stack)
+                services_after(state, stack)
             save_change()
-            if name == "vega-v2-worker" and stack["parameters"].get("DesiredCount") == "0" and before_params.get("DesiredCount") != "0":
-                hang = faults.get("hang_after_stop")
-                if hang:
-                    log("hang", [name], seconds=hang)
-                    raise _Hang(hang)
-                thief = faults.pop("steal_after_stop", None)
-                if thief:
-                    steal(state, thief)
+            if name == "vega-v2-worker" and stack["parameters"].get("DesiredCount") == "0" and before_desired != "0":
+                after_stop()
             return
         if op == "update-stack":
             refuse(f"cloudformation:UpdateStack:{name}", "UpdateStack")
@@ -806,28 +806,14 @@ def aws(argv):
                 fail("ValidationError", "UpdateStack", "No updates are to be performed.")
             if faults.get("update-stack", {}).get(name) == "fail":
                 fail("ValidationError", "UpdateStack", "the update failed and rolled back", 255)
-            before_params = dict(stack["parameters"])
             stack["parameters"] = new
             stack["status"] = "UPDATE_COMPLETE"
             state.setdefault("resets", []).extend(f"{name}:{k}" for k in reset)
             if name == "vega-v2-worker":
-                services_after(state, stack, before_params, stack.get("template_sha"))
-                # The task definitions' outputs name the revisions the services run now, as after `deploy`.
-                for service, output in (("worker", "WorkerTaskDefinition"), ("backfill", "BackfillTaskDefinition")):
-                    stack["outputs"][output] = (f"arn:aws:ecs:us-east-2:{state['account']}:task-definition/vega-v2-{service}:"
-                                                f"{state['services'][service]['revision']}")
-                migrate_revision(state, stack)
+                services_after(state, stack)
             save_change()
-            hang = faults.get("hang_after_stop")
-            if hang and name == "vega-v2-worker" and new.get("DesiredCount") == "0":
-                log("hang", [name], seconds=hang)
-                raise _Hang(hang)
-            thief = faults.pop("steal_after_stop", None)
-            if thief and name == "vega-v2-worker" and new.get("DesiredCount") == "0":
-                steal(state, thief)
-            elif thief:
-                faults["steal_after_stop"] = thief
-                save(state)
+            if name == "vega-v2-worker" and new.get("DesiredCount") == "0":
+                after_stop()
             return
         if op == "wait":
             return

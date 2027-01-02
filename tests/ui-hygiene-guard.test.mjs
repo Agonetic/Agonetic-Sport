@@ -99,6 +99,56 @@ test("UI-HYGIENE-2: no visible 'Source :' labels or provider names in i18n dicti
   assert.deepEqual(violations, [], `i18n source-mention leaks:\n${violations.join("\n")}`);
 });
 
+function scanVisibleJsx(violations, file, raw) {
+  const rel = relPath(file);
+  const ast = babel.parseSync(raw, {
+    filename: file,
+    parserOpts: { sourceType: "module", plugins: ["jsx"] },
+    babelrc: false,
+    configFile: false,
+  });
+
+  function inspect(value, kind) {
+    const literal = value?.type === "JSXExpressionContainer" ? value.expression : value;
+    if (literal?.type === "StringLiteral") {
+      checkVisibleText(violations, rel, literal.loc?.start.line ?? 0, kind ?? "JSX child string", literal.value);
+    } else if (literal?.type === "TemplateLiteral") {
+      for (const q of literal.quasis) {
+        checkVisibleText(violations, rel, q.loc?.start.line ?? 0, kind ?? "JSX child template", q.value.cooked ?? q.value.raw);
+      }
+    }
+  }
+
+  walkAst(ast, (node) => {
+    if (node.type === "JSXText") {
+      checkVisibleText(violations, rel, node.loc?.start.line ?? 0, "JSX text", node.value);
+    } else if (node.type === "JSXAttribute" && node.name?.type === "JSXIdentifier" && UI_TEXT_ATTRS.has(node.name.name)) {
+      inspect(node.value, `JSX ${node.name.name}`);
+    } else if (node.type === "JSXElement" || node.type === "JSXFragment") {
+      for (const child of node.children) inspect(child);
+    }
+  });
+}
+
+test("the wording guard inspects literal parts of visible JSX attributes and children", () => {
+  const violations = [];
+  scanVisibleJsx(violations, path.join(FRONTEND_SRC, "sample.jsx"), [
+    '<div data-id="opta" title={`Source : ${name}`}>',
+    '  <span>{`Value for ${name} (Opta)`}</span>',
+    '  <>{`Source : ${name}`}</>',
+    '  <p>{"FBref"}</p>',
+    '  <img alt="Wikidata" />',
+    '</div>',
+  ].join("\n"));
+  assert.deepEqual(violations, [
+    "dashboard/frontend/src/sample.jsx:1 JSX title contains 'Source :': Source :",
+    "dashboard/frontend/src/sample.jsx:2 JSX child template mentions provider 'Opta': (Opta)",
+    "dashboard/frontend/src/sample.jsx:3 JSX child template contains 'Source :': Source :",
+    "dashboard/frontend/src/sample.jsx:4 JSX child string mentions provider 'FBref': FBref",
+    "dashboard/frontend/src/sample.jsx:5 JSX alt mentions provider 'Wikidata': Wikidata",
+  ]);
+});
+
 test("UI-HYGIENE-3: no visible 'Source :' labels or provider names in JSX text/attributes outside legal licences", () => {
   const uiFiles = CODE_FILES.filter((file) => {
     const rel = relPath(file);
@@ -114,59 +164,7 @@ test("UI-HYGIENE-3: no visible 'Source :' labels or provider names in JSX text/a
 
   const violations = [];
   for (const file of uiFiles) {
-    const rel = relPath(file);
-    const raw = fs.readFileSync(file, "utf8");
-    const ast = babel.parseSync(raw, {
-      filename: file,
-      parserOpts: { sourceType: "module", plugins: ["jsx"] },
-      babelrc: false,
-      configFile: false,
-    });
-
-    walkAst(ast, (node) => {
-      if (node.type === "JSXText") {
-        checkVisibleText(violations, rel, node.loc?.start.line ?? 0, "JSX text", node.value);
-      } else if (node.type === "JSXAttribute") {
-        const attrName =
-          node.name?.type === "JSXIdentifier" ? node.name.name : null;
-        if (!attrName || !UI_TEXT_ATTRS.has(attrName)) return;
-        const val = node.value;
-        if (val?.type === "StringLiteral") {
-          checkVisibleText(violations, rel, val.loc?.start.line ?? 0, `JSX ${attrName}`, val.value);
-        } else if (val?.type === "JSXExpressionContainer" && val.expression?.type === "StringLiteral") {
-          checkVisibleText(
-            violations,
-            rel,
-            val.expression.loc?.start.line ?? 0,
-            `JSX ${attrName}`,
-            val.expression.value,
-          );
-        } else if (val?.type === "JSXExpressionContainer" && val.expression?.type === "TemplateLiteral") {
-          for (const q of val.expression.quasis) {
-            checkVisibleText(
-              violations,
-              rel,
-              q.loc?.start.line ?? 0,
-              `JSX ${attrName}`,
-              q.value.cooked ?? q.value.raw,
-            );
-          }
-        }
-      } else if (node.type === "JSXElement" || node.type === "JSXFragment") {
-        // Direct string literal rendered as JSX child: <p>{"Source : PitchAPI"}</p>
-        for (const child of node.children || []) {
-          if (child.type === "JSXExpressionContainer" && child.expression?.type === "StringLiteral") {
-            checkVisibleText(
-              violations,
-              rel,
-              child.expression.loc?.start.line ?? 0,
-              "JSX child string",
-              child.expression.value,
-            );
-          }
-        }
-      }
-    });
+    scanVisibleJsx(violations, file, fs.readFileSync(file, "utf8"));
   }
 
   assert.deepEqual(violations, [], `Visible UI provider/source leaks:\n${violations.join("\n")}`);

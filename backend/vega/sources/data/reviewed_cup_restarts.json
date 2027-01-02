@@ -1,0 +1,38 @@
+[
+  {
+    "match": "5zbgqkxzhf963ka2uf7p6ccus",
+    "date": "2023-11-02",
+    "season": 2023,
+    "clubs": ["c8ns6z3u8kxldv1zh1evu10rv","oixiuu0oh03xkgfdrnpnv1uc"],
+    "competition": "Turkish_Cup",
+    "half": [0,0],
+    "result": ["4-0","0-0","4-0",null],
+    "report": ["4205359","TRP","3205","74664"],
+    "restart": ["away","6af78a1u2vcrve2orrermsa8l","8hjwol3qxtjnrckapvfnzzb6y","50774"],
+    "source": "https://www.tff.org/Default.aspx?macId=256518&pageId=29"
+  },
+  {
+    "match": "5a1hcqjs4qnhosrftsmjle2ok",
+    "date": "2024-01-18",
+    "season": 2023,
+    "clubs": ["cw4lbdzlqqdvbkdkz00c9ye49","cjbaf8s09qoa1n11r33gc560x"],
+    "competition": "Turkish_Cup",
+    "half": [0,0],
+    "result": ["2-1","1-1","2-1",null],
+    "report": ["4238963","TRP","2293","1467"],
+    "restart": ["away","1spzg8s09btgq2dqadi53l7xm","9mjzy2s8qv0a5qw9pyhs112ol","745233"],
+    "source": "https://www.tff.org/Default.aspx?macId=260541&pageID=528"
+  },
+  {
+    "match": "ahs6dvl1le6o08waszaqoc5ck",
+    "date": "2024-02-08",
+    "season": 2023,
+    "clubs": ["embqktr41hfzczc8uav1scmcn","2yab38jdfl0gk2tei1mq40o06"],
+    "competition": "Turkish_Cup",
+    "half": [1,0],
+    "result": ["1-2","1-1","1-2",null],
+    "report": ["4271577","TRP","820","449"],
+    "restart": ["away","3fatiz92fyc3cn91ca11i0iqd","5brwa0y63724t6s3y6gtz28yx","221321"],
+    "source": "https://www.tff.org/Default.aspx?macId=261328&pageID=29"
+  }
+]

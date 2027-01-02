@@ -17,7 +17,7 @@
 import { packPartition } from "../partition-wire.mjs";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { assembleMatch, matchRecordColumns } from "../match-record.mjs";
-import { fixture, nextPage, pageArgs, tag } from "./matches.mjs";
+import { fixture, listParam, nextPage, pageArgs, tag } from "./matches.mjs";
 import { appearanceRecord } from "./performance.mjs";
 import { editionCounts, editionDigest } from "./system.mjs";
 
@@ -34,12 +34,6 @@ const editionSql = (season, league) =>
 const SEASON_ID = "$1::smallint",
   SCOPE = `x.season_id=${SEASON_ID} AND x.competition_season_id=$2::int`;
 
-const ids = (params, key, pattern) => {
-  const raw = params.get(key) || "",
-    values = raw ? raw.split(",") : [];
-  if (values.length > 8 || values.some((v) => !pattern.test(v))) reject(400, "Identifiants invalides.");
-  return [...new Set(values)].sort();
-};
 const group = (rows) => {
   const out = {};
   for (const r of rows) if (r.league_id) ((out[r.id] ??= {})[r.season] ??= []).push(r.league_id);
@@ -51,8 +45,8 @@ const group = (rows) => {
 // was read (a timeout on 10 November 2026).
 async function scoutingRoutes(req, params, read) {
   validateParams(params, ["player", "team"]);
-  const players = ids(params, "player", /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/),
-    teams = ids(params, "team", /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/);
+  const players = listParam(params, "player", /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/, 8),
+    teams = listParam(params, "team", /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/, 8);
   if (!players.length && !teams.length) reject(400, "Précisez les identifiants.");
   const [known] = await read(
     `WITH rp AS (

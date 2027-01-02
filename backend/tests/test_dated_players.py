@@ -21,7 +21,7 @@ import os
 import unittest
 from unittest import mock
 
-from template_base import fresh, is_disposable_local_dsn
+from template_base import fresh, is_disposable_local_dsn, other_connection, plan_nodes
 
 
 DSN = os.getenv("VEGA_V2_AGG_TEST_DSN")
@@ -153,10 +153,8 @@ class DatedPlayers(unittest.TestCase):
 
     def test_late_commit_survives_refresh_and_idle_calculator_drain(self):
         from vega import calculator
-        from vega.store import connect_local
 
-        late = connect_local(DSN)
-        self.addCleanup(late.close)
+        late = other_connection(self, DSN)
         late.execute("SET ROLE vega_collect")
         late.execute("SET statement_timeout='2s'")
         self.x("DELETE FROM ops.dated_player_pending")
@@ -240,11 +238,8 @@ class DatedPlayers(unittest.TestCase):
         self.assertEqual((self.ready(), self.marks()), ([2, 3], [1, 4]))
 
     def test_RG3_a_calculator_on_the_season_the_matches_wait(self):
-        from vega.store import connect_local
-
         self.regrade()
-        other = connect_local(DSN)
-        self.addCleanup(other.close)
+        other = other_connection(self, DSN)
         other.execute("SET lock_timeout='5s'")
         with other.transaction():
             other.execute("SELECT pg_advisory_xact_lock(92249, 2025)")
@@ -336,12 +331,8 @@ class DatedPlayers(unittest.TestCase):
         plan = self.x("""EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
             SELECT * FROM agg.dated_player_input(2025::smallint,ARRAY[1,2,3])""").fetchone()[0][0]["Plan"]
         self.assertEqual(plan["Temp Written Blocks"], 0)
-        def walk(node):
-            yield node
-            for child in node.get("Plans", []):
-                yield from walk(child)
         seen = set()
-        for node in walk(plan):
+        for node in plan_nodes(plan):
             relation = node.get("Relation Name", "")
             if relation.startswith(("player_match_stats_", "lineup_players_")):
                 self.assertTrue(relation.endswith("_s2025"), relation)
@@ -373,6 +364,14 @@ class DatedPlayers(unittest.TestCase):
             done = dated_players.drain(self.db, limit=limit, clock=lambda: self.now)
         self.x("RESET ROLE")
         return done, said.getvalue()
+
+    def finish_round(self):
+        # The fixture has 320 matches. D7 excludes 319 and adds only 902 in scope.
+        # Allow one match per pass and one final idle pass.
+        for _ in range(321):
+            if not self.drain()[0]:
+                return
+        self.fail("the dated player round did not finish in 321 passes")
 
     def written(self):
         return [self.x(f"SELECT count(*), max(xmin::text::bigint) FROM agg.{table}").fetchone() for table in ("dated_player_facts", "dated_player_state")]
@@ -430,8 +429,7 @@ class DatedPlayers(unittest.TestCase):
 
     def test_D3_nothing_left_nothing_written_and_a_new_round_after_six_hours(self):
         self.unqueued()
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         before = self.written()
         self.x("INSERT INTO core.matches(id,season_id,competition_season_id,source,status,match_date) VALUES(900,2025,1,'pitchapi','finished','2025-12-01')")
         self.now += 6 * 3600 - 1
@@ -455,8 +453,7 @@ class DatedPlayers(unittest.TestCase):
         others = [match for match in range(1, 321) if match != 300]
         self.assertEqual(self.drain(), (63, "dated_player_refresh error=RaiseException matches=64\ndated_player_refresh refused=1 first=[300]\n"))
         self.assertEqual(self.ready(), [match for match in others if match > 256])
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         self.assertEqual(self.ready(), others)
         self.assertEqual(self.drain()[0], 0)
         # Still refused: alone in its page.
@@ -496,8 +493,7 @@ class DatedPlayers(unittest.TestCase):
                                             "dated_player_refresh refused=1 first=[260] stopped=LockNotAvailable at=270 left=51\n"))
         self.assertEqual(self.ready(), [257, 258, 259, *range(261, 270)])
         self.x("DROP TRIGGER refuse ON agg.dated_player_facts")
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         self.now += 6 * 3600
         self.assertEqual(self.drain(), (52, ""))
         self.assertEqual(self.ready(), list(range(1, 321)))
@@ -523,13 +519,11 @@ class DatedPlayers(unittest.TestCase):
 
     def test_D5_source_tables_stored_anew(self):
         self.unqueued()
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         self.x("TRUNCATE agg.player_match_grades")
         self.assertEqual(self.ready(), [])
         self.now += 6 * 3600
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         self.assertEqual(self.ready(), list(range(1, 321)))
         self.parity()
 
@@ -548,15 +542,13 @@ class DatedPlayers(unittest.TestCase):
                   INSERT INTO core.matches(id,season_id,competition_season_id,source,status,match_date)
                     VALUES(901,2020,3,'pitchapi','finished','2020-12-01'),(902,2024,2,'pitchapi','finished','2024-12-01');
                   UPDATE core.matches SET status='not_started' WHERE id=319""")
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         self.assertEqual(self.x("SELECT season_id,match_id FROM api.dated_player_ready WHERE season_id<2025").fetchall(), [(2024, 902)])
         self.assertEqual(self.ready(), [*range(1, 319), 320])
 
     def test_D1_a_page_holds_one_season(self):
         self.unqueued()
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         # Left: the last match of 2025/2026 and, below matches that are ready, the first one of 2024/2025.
         self.x("""INSERT INTO core.matches(id,season_id,competition_season_id,source,status,match_date)
                     SELECT i,2024,2,'pitchapi','finished','2024-12-01' FROM generate_series(901,903) i;
@@ -573,8 +565,7 @@ class DatedPlayers(unittest.TestCase):
         from vega import dated_players
 
         self.unqueued()
-        while self.drain()[0]:
-            pass
+        self.finish_round()
         self.x("DELETE FROM agg.dated_player_state WHERE match_id IN (5, 6)")
         self.now += 6 * 3600
         with patch.object(dated_players, "LOOK", 100):
@@ -609,11 +600,8 @@ class DatedPlayers(unittest.TestCase):
         self.assertEqual(self.drain()[0], 64)
 
     def test_another_calculator_on_the_season_the_page_waits(self):
-        from vega.store import connect_local
-
         self.unqueued()
-        other = connect_local(DSN)
-        self.addCleanup(other.close)
+        other = other_connection(self, DSN)
         with other.transaction():
             other.execute("SELECT pg_advisory_xact_lock(92249, 2025)")
             self.assertEqual(self.drain(limit=2), (0, ""))

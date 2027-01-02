@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { defaultI18nContext, React } from "./support/render-component.mjs";
+import { rowDraws } from "./support/row-draws.mjs";
 import { mount, tree } from "./support/render-tree.mjs";
 
 const h = React.createElement;
@@ -43,18 +44,7 @@ async function evening(
   shown,
   matches = IDS.map((id) => fixture(id)),
 ) {
-  t.mock.timers.enable({
-    apis: ["Date", "setTimeout", "setInterval"],
-    now: NOW,
-  });
-  const contexts = Object.fromEntries(
-    ["i18n", "football", "scores"].map((name) => [
-      name,
-      React.createContext(null),
-    ]),
-  );
-  const read = (name) => () => React.useContext(contexts[name]);
-  let drawn = [];
+  const { read, note, watch } = rowDraws(t, NOW, ["i18n", "football", "scores"]);
   const load = tree({
     "next/navigation": { useSearchParams: () => new URLSearchParams() },
     "i18n/I18nProvider.jsx": { useI18n: read("i18n") },
@@ -67,7 +57,7 @@ async function evening(
       useStaticTime: (time) => time,
     },
     "hooks/useLiveScores.js": byDefault(read("scores")),
-    ...stubs((match, score) => drawn.push([match, score]), matches),
+    ...stubs(note, matches),
   });
   const element = shown(load, matches);
   const football = {
@@ -76,38 +66,19 @@ async function evening(
     client: {},
     href: (path, params) => `${path}?${new URLSearchParams(params)}`,
   };
-  let state = {
+  const initial = {
     i18n: defaultI18nContext,
     football,
     scores: Object.fromEntries(IDS.map((id) => [id, live(id, 1)])),
   };
   const page = await mount(t);
-  const change = async (next) => {
-    drawn = [];
-    state = { ...state, ...next };
-    await page.render(
-      Object.entries(state).reduce(
-        (inner, [name, value]) => h(contexts[name].Provider, { value }, inner),
-        element,
-      ),
-    );
-    return drawn;
-  };
+  const { change, state, tick } = watch(page, element, initial);
   // Twice at the opening: in Paris time, then in the visitor's.
   assert.deepEqual(
     [...new Set((await change({})).map(([id]) => id))].sort(),
     IDS,
   );
-  return {
-    change,
-    scores: () => state.scores,
-    football,
-    tick: async (ms) => (
-      (drawn = []),
-      await page.act(() => t.mock.timers.tick(ms)),
-      drawn
-    ),
-  };
+  return { change, scores: () => state().scores, football, tick };
 }
 
 const round = [

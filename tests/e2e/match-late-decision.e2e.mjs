@@ -166,6 +166,8 @@ try {
       .getAttribute("data-span", { timeout: 8000 });
     if (Number(span) !== minutes)
       failed.push([status, expected, minutes, Number(span)]);
+    if (/90′\s*1\s*–\s*1/.test(label) !== (summary.extraTime === true))
+      failed.push([status, expected, "regulation", label]);
     if (
       !label.includes(expected) ||
       (!expected && /prolongation|tirs au but/.test(label)) ||

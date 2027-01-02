@@ -81,12 +81,14 @@ try {
     const [regular, direct, both, extra] = (await games.allInnerTexts()).map(
       (s) => s.toLowerCase().replace(/\s+/g, " "),
     );
-    assert.doesNotMatch(regular, /tirs au but|prolongation/);
+    assert.doesNotMatch(regular, /tirs au but|prolongation|90′/);
     assert.match(direct, /0 – 0.*tirs au but 6 – 5/);
-    assert.doesNotMatch(direct, /prolongation/);
+    assert.doesNotMatch(direct, /prolongation|90′/);
     assert.match(both, /1 – 1.*prolongation.*tirs au but 4 – 2/);
     assert.match(extra, /2 – 1.*prolongation/);
     assert.doesNotMatch(extra, /tirs au but/);
+    assert.match(both, /90′ 1\s*–\s*1/);
+    assert.match(extra, /90′ 1\s*–\s*1/);
     console.log("International score and decision", width, "OK");
     await page.close();
   }

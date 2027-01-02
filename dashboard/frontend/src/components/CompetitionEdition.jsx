@@ -456,12 +456,14 @@ export default function CompetitionEdition({
           onClear={() => onHighlight?.("")}
         />
       )}
-      <Segments
-        value={chosen}
-        onChange={changeView}
-        label={t("competitions.viewAria")}
-        items={views}
-      />
+      {views.length > 1 && (
+        <Segments
+          value={chosen}
+          onChange={changeView}
+          label={t("competitions.viewAria")}
+          items={views}
+        />
+      )}
     </EditionHeader>
   );
   return (

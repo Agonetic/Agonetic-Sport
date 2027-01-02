@@ -358,7 +358,9 @@ export function PhaseBars({
               </RankingTrigger>
               <Hint
                 text={explain(
-                  phase.key === "defence" ? "Défense du club" : phase.label,
+                  { defence: "Défense du club", pressing: "Duels gagnés" }[
+                    phase.key
+                  ] || phase.label,
                   glossary,
                 )}
                 label={name}

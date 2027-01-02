@@ -42,7 +42,7 @@ from .catalog import (
 )
 from . import reviewed_own_goals, reviewed_replays, reviewed_results, shot_boundaries
 from .extra_time import settle_extra_time
-from .halves import ACTIONS, KeptHalves, RawHalves, Row, _without_raw, credit_own_goals, facts_of, order_halves
+from .halves import ACTIONS, KeptHalves, RawHalves, Row, _by_season, _without_raw, credit_own_goals, facts_of, order_halves
 from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome as _map_shot_outcome, taker_label
 from .reconcile import (
     FixtureCoverage,
@@ -341,10 +341,9 @@ def _opta_match_map_with_status(conn) -> tuple[dict[str, tuple[int, int]], set[s
            WHERE p.entity_type='match' AND p.provider='opta'
            ORDER BY p.is_current DESC, p.updated_at DESC"""
     ):
-        if pkey not in out:
-            out[pkey] = (mid, sid)
-            if not is_cur:
-                retired.add(pkey)
+        out[pkey] = (mid, sid)
+        if not is_cur:
+            retired.add(pkey)
     return out, retired
 
 
@@ -449,6 +448,14 @@ def _opta_player_map(conn, *, held=None) -> dict[str, int]:
     return out
 
 
+def _games_by_season(match_season_pairs):
+    """Group (match, season) pairs in season encounter order, with sorted unique match IDs."""
+    seasons = defaultdict(set)
+    for mid, sid in match_season_pairs:
+        seasons[sid].add(mid)
+    return {sid: sorted(ids) for sid, ids in seasons.items()}
+
+
 def _mark_family_opta(conn, match_season_pairs: set[tuple[int, int]], families: tuple[str, ...], *, observations=None) -> set[tuple[int, int]]:
     """The families of these (match, season) come from Opta. Returns the (season, match) this was news for: their coverage
     or their provider moved, which the site shows and counts (agg.editions) even where every row was already the same."""
@@ -457,9 +464,7 @@ def _mark_family_opta(conn, match_season_pairs: set[tuple[int, int]], families: 
         return changed
     season_of = dict(match_season_pairs)
     mids = sorted({m for m, _ in match_season_pairs})
-    by_sid: dict[int, list[int]] = defaultdict(list)
-    for mid, sid in sorted(match_season_pairs):
-        by_sid[sid].append(mid)
+    by_sid = _games_by_season(sorted(match_season_pairs))
     for fam in families:
         for sid, season_mids in by_sid.items():
             changed.update(conn.execute(
@@ -1979,10 +1984,7 @@ def _publish_matches_tx(conn, changed: set[tuple[int, int]], *, event_players: s
     if not changed:
         return
     players = set(event_players or ())
-    by_sid: dict[int, list[int]] = defaultdict(list)
-    for sid, mid in sorted(changed):
-        by_sid[sid].append(mid)
-    for sid, mids in by_sid.items():
+    for sid, mids in _by_season(changed).items():
         players.update(p for p, in conn.execute(
             """SELECT player_id FROM core.player_match_stats WHERE season_id = %(sid)s AND match_id = ANY(%(mids)s)
                UNION SELECT player_id FROM core.lineup_players WHERE season_id = %(sid)s AND match_id = ANY(%(mids)s)""",
@@ -2850,12 +2852,8 @@ def _protect_pending_minutes(conn, match_map, pmap):
     """) if key not in pmap for pid in ids}
     if not waiting:
         return match_map
-    seasons = defaultdict(set)
-    for mid, sid in match_map.values():
-        seasons[sid].add(mid)
     protected = set()
-    for sid, ids in seasons.items():
-        games = sorted(ids)
+    for sid, games in _games_by_season(match_map.values()).items():
         for pos in range(0, len(games), 512):
             protected.update(mid for mid, _, pid, _ in conn.execute(
                 INDEPENDENT_MINUTES_SQL, (sid, games[pos:pos+512])) if pid in waiting)
@@ -3202,21 +3200,20 @@ def load_player_stats(
                     if (raw_prog_carries is None and is_measured and (raw_carries is not None or vmid in match_has_prog_carries))
                     else raw_prog_carries
                 )
+                passing = (
+                    g("totalPass"), g("penAreaEntries"), g("totalAttAssist"), g("goalAssist"), g("totalThroughBall"),
+                )
+                contests = (g("totalContest"), g("wonContest"), g("dispossessed"), g("secondGoalAssist"))
+                keeping = (g("totalHighClaim"), g("goodHighClaim"), g("totalKeeperSweeper"), g("totalLaunches"))
                 raw_adv_vals = (
-                    g("totalPass"), g("penAreaEntries"), g("totalAttAssist"), g("goalAssist"),
-                    g("totalThroughBall"), g("totalCross"), raw_carries, raw_prog_carries,
-                    g("totalContest"), g("wonContest"), g("dispossessed"), g("secondGoalAssist"),
-                    tkl, intr, blk, clr, duel_w, aer_w, aer_l,
-                    g("totalHighClaim"), g("goodHighClaim"), g("totalKeeperSweeper"), g("totalLaunches"),
+                    *passing, g("totalCross"), raw_carries, raw_prog_carries, *contests,
+                    tkl, intr, blk, clr, duel_w, aer_w, aer_l, *keeping,
                 )
                 if any(v is not None for v in raw_adv_vals):
                     adv_rows.append((
                         sid, vmid, vtid, vpid, mins_played,
-                        g("totalPass"), g("penAreaEntries"), g("totalAttAssist"), g("goalAssist"),
-                        g("totalThroughBall"), total_cross, raw_carries, prog_carries,
-                        g("totalContest"), g("wonContest"), g("dispossessed"), g("secondGoalAssist"),
-                        tkl, intr, blk, clr, duel_w, aer_tot, aer_w,
-                        g("totalHighClaim"), g("goodHighClaim"), g("totalKeeperSweeper"), g("totalLaunches"),
+                        *passing, total_cross, raw_carries, prog_carries, *contests,
+                        tkl, intr, blk, clr, duel_w, aer_tot, aer_w, *keeping,
                     ))
                     adv_touched.add((vmid, sid))
 
@@ -3596,6 +3593,8 @@ def load_xmetrics(
         ("aerial_poss_woe", safe_real), ("takeon_woe", safe_real), ("tackle_poss_woe", safe_real),
         ("containment_woe", safe_real),
     ]
+    positions = {key: i for i, (key, _) in enumerate(xm_cols)}
+    player_patch = [positions[key] for key in ("xg", "npxg", "xgot", "xa", "gsaa", "xgot_faced")]
     total_rows = 0
     written = 0
     # P1-7 + R2-P1-4b + R4-P1-5 + R5-P1-2 + R6-P1-1/2: Deduplicate per (sid, vmid, vpid) (matching
@@ -3627,12 +3626,7 @@ def load_xmetrics(
                 continue
             vtid = team_map.get(safe_str(cols["team_id"][i]) or "")
             vals = [fn(cols[c][i]) if c in cols else None for c, fn in xm_cols]
-            xg = safe_real(cols["xg"][i]) if "xg" in cols else None
-            npxg = safe_real(cols["npxg"][i]) if "npxg" in cols else None
-            xgot = safe_real(cols["xgot"][i]) if "xgot" in cols else None
-            xa = safe_real(cols["xa"][i]) if "xa" in cols else None
-            gsaa = safe_real(cols["gsaa"][i]) if "gsaa" in cols else None
-            xgot_f = safe_real(cols["xgot_faced"][i]) if "xgot_faced" in cols else None
+            xg, npxg, xgot, xa, gsaa, xgot_f = (vals[pos] for pos in player_patch)
             raw_xm.append((
                 omid,
                 (sid, vmid, vtid, vpid, *vals),
@@ -3750,26 +3744,18 @@ def load_xmetrics(
                 else:
                     pitch_preserve_rows.append(row_tup)
             upsert_changed_mids: set[int] = set()
-            if opta_rows:
-                _copy_upsert(
-                    conn, "team_match_stats",
-                    ["season_id", "match_id", "team_id", "period", "xg", "npxg", "xgot"],
-                    opta_rows,
-                    ["season_id", "match_id", "team_id", "period"],
-                    coalesce_update=True,
-                    returning_col="match_id",
-                    changed_out=upsert_changed_mids,
-                )
-            if pitch_preserve_rows:
-                _copy_upsert(
-                    conn, "team_match_stats",
-                    ["season_id", "match_id", "team_id", "period", "xg", "npxg", "xgot"],
-                    pitch_preserve_rows,
-                    ["season_id", "match_id", "team_id", "period"],
-                    preserve_cols={"xg", "npxg", "xgot"},
-                    returning_col="match_id",
-                    changed_out=upsert_changed_mids,
-                )
+            for group, policy in (
+                (opta_rows, {"coalesce_update": True}),
+                (pitch_preserve_rows, {"preserve_cols": {"xg", "npxg", "xgot"}}),
+            ):
+                if group:
+                    _copy_upsert(
+                        conn, "team_match_stats",
+                        ["season_id", "match_id", "team_id", "period", "xg", "npxg", "xgot"],
+                        group,
+                        ["season_id", "match_id", "team_id", "period"],
+                        returning_col="match_id", changed_out=upsert_changed_mids, **policy,
+                    )
             # R6-P1-1 + R6-P1-2 + R7-P1-2: Unified crash-idempotent Opta-only stale-team xG reconciliation
             # across every touched Opta-owned match: for any column with 0 non-NULL core.opta_player_xmetrics
             # rows, converge xg/xgot to the exact core.shots sum (or NULL if no shots, untouched when already
@@ -4069,41 +4055,26 @@ def load_match_actions(
                 eff_rows = []
                 for r in rows:
                     m = r[1]
-                    sid_r = r[9]
-                    if m in remap:
-                        nm = remap[m]
-                        key_t = (sid_r, nm)
-                        if r[0] is not None:
-                            if r[0] in append_evids[key_t]:
-                                continue
-                            append_evids[key_t].add(r[0])
-                        else:
-                            sig = _null_action_sig(r[3], r[4], r[10], r[11], r[12], r[13], r[14], r[5], r[6])
-                            if sig in append_null_sigs[key_t]:
-                                continue
-                            append_null_sigs[key_t].add(sig)
-                        ord_no = append_ord[key_t]
-                        append_ord[key_t] = ord_no + 1
-                        ordinals[nm] = append_ord[key_t]
-                        eff_rows.append((r[0], nm, ord_no, *r[3:]))
-                    elif m in live_mids:
-                        key_t = (sid_r, m)
-                        if key_t in append_targets:
-                            if r[0] is not None:
-                                if r[0] in append_evids[key_t]:
-                                    continue
-                                append_evids[key_t].add(r[0])
-                            else:
-                                sig = _null_action_sig(r[3], r[4], r[10], r[11], r[12], r[13], r[14], r[5], r[6])
-                                if sig in append_null_sigs[key_t]:
-                                    continue
-                                append_null_sigs[key_t].add(sig)
-                            ord_no = append_ord[key_t]
-                            append_ord[key_t] = ord_no + 1
-                            ordinals[m] = append_ord[key_t]
-                            eff_rows.append((r[0], m, ord_no, *r[3:]))
-                        else:
-                            eff_rows.append(r)
+                    if m not in remap and m not in live_mids:
+                        continue
+                    nm = remap.get(m, m)
+                    key_t = (r[9], nm)
+                    if key_t not in append_targets:
+                        eff_rows.append(r)
+                        continue
+                    if r[0] is not None:
+                        if r[0] in append_evids[key_t]:
+                            continue
+                        append_evids[key_t].add(r[0])
+                    else:
+                        sig = _null_action_sig(r[3], r[4], r[10], r[11], r[12], r[13], r[14], r[5], r[6])
+                        if sig in append_null_sigs[key_t]:
+                            continue
+                        append_null_sigs[key_t].add(sig)
+                    ord_no = append_ord[key_t]
+                    append_ord[key_t] = ord_no + 1
+                    ordinals[nm] = append_ord[key_t]
+                    eff_rows.append((r[0], nm, ord_no, *r[3:]))
                 rows = eff_rows
                 to_clear = eff_clear
                 appended_matches |= append_targets
@@ -4132,10 +4103,7 @@ def load_match_actions(
                     halves[(r[9], r[1])].add(r[10], r[0], r[3], r[4], r[12], r[11], r[13], r[5], r[6],
                                              source_player=r[17], source_team=r[16])
 
-    by_sid: dict[int, list[int]] = defaultdict(list)
-    for sid, mid in sorted(kept_matches):
-        by_sid[sid].append(mid)
-    for sid, mids in by_sid.items():
+    for sid, mids in _by_season(kept_matches).items():
         def _drop_tails(sid=sid, mids=mids):
             conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (mids,))
             _publish_matches_tx(conn, {(sid, mid) for mid, in conn.execute(
@@ -4589,23 +4557,16 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
             continue
         match_links.append((ext_id, mid))
         fb_meta_by_ext[ext_id] = (htid, atid, r)
-        used_vega_mids.add(mid)
-        existing_links.add(ext_id)
 
     # P1-3: Commit fallback match_links FIRST under Phase 2 lock order (fixture_ed -> competition_seasons FOR SHARE -> matches FOR UPDATE),
     # and populate fallback team_claims STRICTLY from confirmed RETURNING match claims!
     omd_ids = list(_OMD_PROTECTED_IDS)
     if match_links:
         with conn.transaction():
-            fb_eds = sorted({
-                vega_match_info[mid][1]
-                for _k, mid in match_links
-                if mid in vega_match_info and vega_match_info[mid][1] is not None
-            })
+            fb_eds = sorted({vega_match_info[mid][1] for _k, mid in match_links})
             for ed_id in fb_eds:
                 conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"fixture_ed:{ed_id}",))
-            if fb_eds:
-                conn.execute("SELECT id FROM core.competition_seasons WHERE id = ANY(%s) ORDER BY id FOR SHARE", (fb_eds,))
+            conn.execute("SELECT id FROM core.competition_seasons WHERE id = ANY(%s) ORDER BY id FOR SHARE", (fb_eds,))
             fb_mids = sorted({mid for _k, mid in match_links})
             conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR UPDATE", (fb_mids,))
             current = external_fixture_evidence(conn, fb_mids)

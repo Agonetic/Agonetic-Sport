@@ -19,8 +19,7 @@ from pathlib import Path
 import sys
 import unittest
 from unittest import mock
-from urllib.parse import urlparse
-from template_base import fresh
+from grade_fixture import SQUAD, grade_database, open_grade_roles, squads
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -31,7 +30,6 @@ except ImportError:
     psycopg = None
 
 DSN = os.environ.get("VEGA_V2_GRADES_TEST_DSN")
-SQUAD = (("G", 11), ("D", 32), ("D", 33), ("D", 34), ("D", 35), ("M", 62), ("M", 63), ("M", 64), ("M", 65), ("O", 92), ("O", 93))
 NOW = datetime(2026, 11, 19, 12, tzinfo=timezone.utc)
 AWARD_2020 = 31 * 22  # the calendar league's matches before 1 August 2021 (1 April + 4 n days, n = 0..30), 22 players each
 # The participations no run may grade, by player: (match index in the season league, team side, what it is).
@@ -43,10 +41,7 @@ def league(x, cid, key, label, teams, first_day):
     x("INSERT INTO core.competitions(id,name,kind) VALUES(%s,%s,'league')", (cid, f"League {cid}"))
     x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('competition','pitchapi',%s,%s)", (key, cid))
     x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(%s,%s,2021,%s)", (cid, cid, label))
-    for t in teams:
-        x("INSERT INTO core.teams(id,name) VALUES(%s,%s)", (t, f"Club {t}"))
-        for slot in range(len(SQUAD)):
-            x("INSERT INTO core.players(id,name) VALUES(%s,%s)", (t * 100 + slot, f"P{t * 100 + slot}"))
+    squads(x, teams)
     matches = []
     for n, (home, away) in enumerate((h, a) for h in teams for a in teams if h != a):
         mid, day = cid * 1000 + n, first_day + timedelta(days=4 * n)
@@ -75,17 +70,10 @@ def league(x, cid, key, label, teams, first_day):
 class PlayerGradeReasonsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_grades_test":
-            raise RuntimeError("dedicated local grades DB required")
         from vega import models, power, worker
-        from vega.store import Store, connect_local
 
         cls.power = power
-        db = cls.db = fresh(DSN)
-        with db.transaction():
-            for label in ("2020/2021", "2021/2022"):
-                Store(db).season(label)
+        db = cls.db = grade_database(cls, DSN, ("2020/2021", "2021/2022"))
         x = db.execute
         cls.calendar = league(x, 1, "l_CALEND", "2021", range(1, 9), date(2021, 4, 1))
         cls.season = league(x, 2, "l_SEASON", "2021/2022", range(11, 19), date(2021, 8, 14))
@@ -111,10 +99,7 @@ class PlayerGradeReasonsTest(unittest.TestCase):
              VALUES(3000,3,2021,'openfootball','finished',11,12,1,0,'2021-10-20')""")
         x(stats, (3000, 11, CUP, 62, 90))
         cls.keys[CUP] = 3000
-        calc = cls.calc = connect_local(DSN)
-        calc.execute("SET ROLE vega_calc")
-        cls.read = connect_local(DSN)
-        cls.read.execute("SET ROLE vega_read")
+        calc = open_grade_roles(cls, DSN)
         # Worker.daily's order: the due seasons, the Elo once, then each season's daily models.
         cls.due = worker.due_seasons(db, NOW)
         cls.failure = None

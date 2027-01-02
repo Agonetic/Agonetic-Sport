@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from vega import archives  # noqa: E402
-from test_archive_deletions import COPY, L, PROVIDER, RU1, RU2, season  # noqa: E402
+from test_archive_deletions import ArchiveCopyFixture, L, RU1, RU2  # noqa: E402
 from template_base import fresh, other_connection  # noqa: E402
 
 try:
@@ -30,7 +30,7 @@ DSN = os.environ.get("VEGA_V2_ARCHIVE_GUARDS_TEST_DSN")
 
 
 @unittest.skipUnless(DSN and psycopg, "requires a disposable local archive guards DB (VEGA_V2_ARCHIVE_GUARDS_TEST_DSN) and psycopg")
-class GuardTest(unittest.TestCase):
+class GuardTest(ArchiveCopyFixture, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -49,10 +49,7 @@ class GuardTest(unittest.TestCase):
         self.x("""TRUNCATE core.matches, core.rounds, core.competition_seasons, core.competitions, core.provider_ids, core.teams,
                   core.source_revisions, ops.resource_versions, ops.archive_plans,
                   ops.archive_plan_seasons, ops.archive_removals RESTART IDENTITY CASCADE""")
-        with self.db.transaction():
-            self.assertIsNone(archives._season(self.db, L, season(), PROVIDER, (), {}, write=True)["refused"])
-        self.ids = dict(self.x("SELECT archive_key, id FROM core.matches").fetchall())
-        self.copy = self.ids[f"r:{RU2}:0"]
+        self.seed_copy()
         self.edition = self.x("SELECT id FROM core.competition_seasons WHERE archive_key = %s", (RU2,)).fetchone()[0]
 
     def other(self, role="vega_collect"):
@@ -60,12 +57,6 @@ class GuardTest(unittest.TestCase):
         conn.execute(f"SET ROLE {role}")
         conn.execute("SET lock_timeout = '20s'")
         return conn
-
-    def plan(self, with_copy=False):
-        return archives._season(self.db, L, season(with_copy=with_copy), PROVIDER, COPY, {}, write=False)
-
-    def apply(self, plan, conn=None, with_copy=False):
-        return archives.apply_season(conn or self.db, L, season(with_copy=with_copy), PROVIDER, COPY, plan, {})
 
     def bind_match(self, conn, key):
         conn.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('match', 'vega', %s, %s)",

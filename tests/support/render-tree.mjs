@@ -1,5 +1,6 @@
 // Loads a source of the site with everything it imports, as it is: only what is stubbed is replaced. For the tests that
 // follow one component through its helpers; render-component.mjs isolates one from them.
+import { installGlobals } from "./globals.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
@@ -58,23 +59,17 @@ export function tree(stubs = {}, { from, fallback } = {}) {
 /** Draws on a real React root, for effects and clicks: a document that takes what React writes and keeps nothing. */
 export async function mount(t) {
   const { window, document, element } = renderHost();
-  const before = ["window", "document", "IS_REACT_ACT_ENVIRONMENT"].map(
-    (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)],
-  );
-  Object.assign(globalThis, {
-    window,
-    document,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  const page = requireLocal("react-dom/client").createRoot(element("div"));
+  const restore = installGlobals({ window, document, IS_REACT_ACT_ENVIRONMENT: true });
   const act = (work) => React.act(async () => void (await work()));
+  let page;
   t.after(async () => {
-    await act(() => page.unmount());
-    for (const [name, was] of before)
-      was
-        ? Object.defineProperty(globalThis, name, was)
-        : delete globalThis[name];
+    try {
+      if (page) await act(() => page.unmount());
+    } finally {
+      restore();
+    }
   });
+  page = requireLocal("react-dom/client").createRoot(element("div"));
   return { act, render: (drawing) => act(() => page.render(drawing)) };
 }
 

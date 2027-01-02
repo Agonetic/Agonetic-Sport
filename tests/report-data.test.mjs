@@ -8,7 +8,7 @@ import { buildClubReport, buildMatchReport, buildPlayerReport, currentSeason, gr
 import { reportImages, reportImageUrl, reportSlug } from "../dashboard/frontend/src/services/reports.js";
 import * as brandMark from "../dashboard/frontend/src/brand-mark.js";
 import { SUPPORTED_LANGUAGES, localeOf } from "../dashboard/frontend/src/i18n/config.js";
-import { React, compile, renderToStaticMarkup, src } from "./support/render-component.mjs";
+import { React, compile, renderToStaticMarkup, serviceModules } from "./support/render-component.mjs";
 import { tree } from "./support/render-tree.mjs";
 
 const today = new Date("2026-11-16T10:00:00Z");
@@ -16,6 +16,7 @@ const side = (id, name, score, xg) => ({ id, name, score, xg, imageUrl: null });
 const french = (key, vars) => translateDetail({}, key, vars);
 const pack = (part, lang) => JSON.parse(readFileSync(new URL(`../dashboard/frontend/public/i18n/${part}/${lang}.json`, import.meta.url), "utf8"));
 const { card } = tree({ "brand-mark.js": brandMark })("server/report-cards.jsx");
+const services = await serviceModules("format", "grades", "reports");
 const reportPage = async (report, lang, view = "technical", Grade = () => null) => {
   const [messages, details] = [pack("core", lang), pack("details", lang)];
   const { default: ReportPage } = await compile("views/ReportPage.jsx", {
@@ -25,9 +26,7 @@ const reportPage = async (report, lang, view = "technical", Grade = () => null) 
     "../components/Layout.jsx": ({ children }) => children,
     "../components/UI.jsx": { Card: ({ children }) => children, Grade, Segments: () => null, Skeleton: () => null },
     "../hooks/FootballContext.jsx": { useFootballData: () => ({ href: () => "/" }) },
-    "../services/format.js": await src("services/format.js"),
-    "../services/grades.js": await src("services/grades.js"),
-    "../services/reports.js": await src("services/reports.js"),
+    ...services,
     "../services/resources.js": { useResource: () => ({ value: report }) },
     "../i18n/I18nProvider.jsx": { useI18n: () => ({ lang, locale: lang, t: (key, vars) => translate(messages, key, vars, lang), td: (key, vars) => translateDetail(details, key, vars) }) },
   });

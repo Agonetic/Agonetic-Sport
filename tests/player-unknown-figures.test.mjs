@@ -3,14 +3,13 @@
 //  - the assists of the strip that follows the scroll, when no match of the player carries them, were « 0 ».
 import test from "node:test";
 import assert from "node:assert/strict";
-import { React, compile, renderToStaticMarkup, src } from "./support/render-component.mjs";
+import { React, compile, renderToStaticMarkup, serviceModules } from "./support/render-component.mjs";
 import { aggregateSeason } from "../dashboard/frontend/src/services/season-player.js";
 import { buildCohorts } from "../dashboard/frontend/src/services/scouting.js";
 
 /** A module of which only `own` matters: its other parts give nothing. */
 const partly = (own) => new Proxy(own, { get: (known, name) => known[name] ?? (name === "__esModule" ? true : () => null) });
-const SERVICES = ["fixtures", "format", "glossary", "grades", "player-cohort", "player-match-reading", "previous-season", "scouting", "season-player"];
-const services = Object.fromEntries(await Promise.all(SERVICES.map(async (name) => [`../services/${name}.js`, await src(`services/${name}.js`)])));
+const services = await serviceModules("fixtures", "format", "glossary", "grades", "player-cohort", "player-match-reading", "previous-season", "scouting", "season-player");
 const shown = { Term: ({ children }) => children, Hint: () => null };
 const football = { useFootball: () => ({ href: () => "#", manifest: null }) };
 const h = React.createElement;

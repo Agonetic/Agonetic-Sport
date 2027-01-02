@@ -9,3 +9,20 @@ export function awardRows({ rows, method }) {
       }))
     : null;
 }
+
+export function breakoutEntries(body) {
+  return (body?.rows || []).map((row) => ({ ...row, score: row.percentile }));
+}
+
+export const normalizeLevelBody = (body) =>
+  body
+    ? {
+        ...body,
+        role: body.position ?? body.role ?? null,
+        rows: (body.rows || []).map((r) => ({
+          ...r,
+          role: r.positionKey ?? r.role ?? null,
+          roleRank: r.positionRank ?? r.roleRank ?? null,
+        })),
+      }
+    : null;

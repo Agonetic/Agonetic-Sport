@@ -1,7 +1,11 @@
 // Server-side ISR bootstrap for strategic directory & ranking pages (OPT-3A).
 // Seeds exact client `useResource` keys so cold SSR HTML paints real content without loading skeletons,
 // while failing gracefully to `null` during offline builds or transient API outages.
-import { awardRows } from "../services/award-rows.js";
+import {
+  awardRows,
+  breakoutEntries,
+  normalizeLevelBody,
+} from "../services/award-rows.js";
 import { PAGE_SIZE } from "../services/directory-report.js";
 import { API_ORIGIN } from "../api-origin.js";
 import { edgeKeyHeaders } from "./api-edge-key.js";
@@ -29,6 +33,7 @@ import {
   clubsReadParams,
   compactGeneration,
   compactQuery,
+  compactReadPath,
   playerReadParams,
   supportsCompactRead,
 } from "../services/compact-reads.js";
@@ -51,21 +56,6 @@ import { WORLD_CUP_ID } from "../services/cup-catalog.js";
 import { SPORTSCORE_LEAGUES } from "../services/sportscore-standings.js";
 import { leagueColumns, leagueColumnsKey } from "../services/season-board.js";
 import { shownUntil } from "./shown-until.js";
-
-const breakoutEntries = (body) =>
-  (body?.rows || []).map((row) => ({ ...row, score: row.percentile }));
-const normalizeLevelBody = (body) =>
-  body
-    ? {
-        ...body,
-        role: body.position ?? body.role ?? null,
-        rows: (body.rows || []).map((r) => ({
-          ...r,
-          role: r.positionKey ?? r.role ?? null,
-          roleRank: r.positionRank ?? r.roleRank ?? null,
-        })),
-      }
-    : null;
 
 const origin = process.env.NEXT_PUBLIC_API_ORIGIN || API_ORIGIN;
 const BOOTSTRAP_BUDGET_MS = 1600;
@@ -172,7 +162,6 @@ async function ownResources(
 }
 
 async function readCalendarWeekServer(filters, fetchJson, signal) {
-  if (!filters) return null;
   const matches = [];
   let cursor = null;
   let generation = null;
@@ -202,17 +191,61 @@ async function readCalendarWeekServer(filters, fetchJson, signal) {
   return { matches, complete, generation, last };
 }
 
-function readPlayerRankings(readJson, season, signal) {
-  const read = (name, params) =>
-    readJson(`/api/rankings/${name}?${new URLSearchParams(params)}`, {
+function firstPlayerParams(manifest, season) {
+  const filters = {
+    query: "",
+    league: "all",
+    leagues: [],
+    minutes: 1,
+    basis: "perMatch",
+    ranking: "",
+    match: "all",
+    advanced: EMPTY_ADVANCED,
+  };
+  const ranking = playerDirectoryRanking(filters, true, true);
+  const sort = PLAYER_RANKINGS[ranking]?.sort || {
+    key: "grade",
+    direction: "desc",
+  };
+  return playerReadParams(
+    { manifest, season, focus: "europe", filters },
+    { sort, ranking, page: 1, limit: PAGE_SIZE },
+  );
+}
+
+// The same reads can start before the manifest arrives, then run again only if the season changed.
+function readListing(kind, readJson, season, signal) {
+  if (kind === "archives") return readOpeningArchive(readJson, signal);
+  const read = (path, params) =>
+    readJson(`${path}?${new URLSearchParams(params)}`, {
       revalidate: 300,
       signal,
     });
-  // Only a missing award race (404) opens the level ranking. Retry failures in the browser.
-  return Promise.all([
-    read("award", { season, limit: "30" }).catch(() => undefined),
-    quiet(read("breakouts", { season })),
-  ]);
+  if (kind === "nations") return quiet(read("/api/nations", { season }));
+  if (kind === "power-ranking")
+    return Promise.all([
+      quiet(
+        read("/api/rankings/level", {
+          season,
+          universe: "men",
+          limit: "50",
+          page: "1",
+        }),
+      ),
+      quiet(
+        read("/api/rankings/power", { kind: "clubs", season, limit: "200" }),
+      ),
+    ]);
+  if (kind === "classement-joueurs") {
+    // Only a missing award race (404) opens the level ranking. Retry failures in the browser.
+    return Promise.all([
+      read("/api/rankings/award", { season, limit: "30" }).catch(
+        () => undefined,
+      ),
+      quiet(read("/api/rankings/breakouts", { season })),
+    ]);
+  }
+  return null;
 }
 
 /** The archives' seasons and the list the page opens on: the first page of the latest one. */
@@ -267,54 +300,9 @@ export async function prepareDirectoryBootstrap(
             path,
             kind === "nations" ? NATION_READ : OWN_READ,
           );
-        let speculative = null;
-        if (canSpeculate) {
-          if (kind === "power-ranking") {
-            speculative = Promise.all([
-              quiet(
-                readJson(
-                  "/api/rankings/level?" +
-                    new URLSearchParams({
-                      season: optimisticSeason,
-                      universe: "men",
-                      limit: "50",
-                      page: "1",
-                    }),
-                  { revalidate: 300, signal },
-                ),
-              ),
-              quiet(
-                readJson(
-                  "/api/rankings/power?" +
-                    new URLSearchParams({
-                      kind: "clubs",
-                      season: optimisticSeason,
-                      limit: "200",
-                    }),
-                  { revalidate: 300, signal },
-                ),
-              ),
-            ]);
-          } else if (kind === "classement-joueurs") {
-            speculative = readPlayerRankings(
-              readJson,
-              optimisticSeason,
-              signal,
-            );
-          } else if (kind === "nations") {
-            speculative = quiet(
-              readJson(
-                `/api/nations?${new URLSearchParams({ season: optimisticSeason })}`,
-                {
-                  revalidate: 300,
-                  signal,
-                },
-              ),
-            );
-          } else if (kind === "archives") {
-            speculative = readOpeningArchive(readJson, signal);
-          }
-        }
+        const speculative = canSpeculate
+          ? readListing(kind, readJson, optimisticSeason, signal)
+          : null;
 
         const manifest = await manifestPromise;
         if (!manifest || typeof manifest !== "object") return null;
@@ -341,35 +329,12 @@ export async function prepareDirectoryBootstrap(
             }),
           );
 
+        const listing =
+          speculative && (kind === "archives" || season === optimisticSeason)
+            ? speculative
+            : readListing(kind, readJson, season, signal);
         if (kind === "power-ranking") {
-          const [playersBody, clubsBody] =
-            speculative && season === optimisticSeason
-              ? await speculative
-              : await Promise.all([
-                  quiet(
-                    readJson(
-                      "/api/rankings/level?" +
-                        new URLSearchParams({
-                          season,
-                          universe: "men",
-                          limit: "50",
-                          page: "1",
-                        }),
-                      { revalidate: 300, signal },
-                    ),
-                  ),
-                  quiet(
-                    readJson(
-                      "/api/rankings/power?" +
-                        new URLSearchParams({
-                          kind: "clubs",
-                          season,
-                          limit: "200",
-                        }),
-                      { revalidate: 300, signal },
-                    ),
-                  ),
-                ]);
+          const [playersBody, clubsBody] = await listing;
           if (playersBody) {
             resources[`power-ranking:all:${season}:men:all:1`] =
               normalizeLevelBody(playersBody);
@@ -378,10 +343,7 @@ export async function prepareDirectoryBootstrap(
             resources[`power-ranking:clubs:${season}`] = clubsBody.rows;
           }
         } else if (kind === "classement-joueurs") {
-          const [rawAward, breakoutsBody] =
-            speculative && season === optimisticSeason
-              ? await speculative
-              : await readPlayerRankings(readJson, season, signal);
+          const [rawAward, breakoutsBody] = await listing;
           const key = `power-ranking:players:${season}`;
           if (rawAward?.rows) {
             resources[key] = awardRows(rawAward);
@@ -405,15 +367,7 @@ export async function prepareDirectoryBootstrap(
               breakoutEntries(breakoutsBody);
           }
         } else if (kind === "nations") {
-          const nationsBody =
-            speculative && season === optimisticSeason
-              ? await speculative
-              : await quiet(
-                  readJson(`/api/nations?${new URLSearchParams({ season })}`, {
-                    revalidate: 300,
-                    signal,
-                  }),
-                );
+          const nationsBody = await listing;
           if (nationsBody?.data) {
             resources[`nations:${season}`] = nationsBody.data;
           }
@@ -436,21 +390,18 @@ export async function prepareDirectoryBootstrap(
             query: "",
             range: place.week,
           });
-          if (filters) {
-            const weekData = await readCalendarWeekServer(
-              filters,
-              readJson,
-              signal,
-            );
-            if (weekData) {
-              resources[
-                `calendar-week:${generation}:${JSON.stringify(filters)}:0`
-              ] = weekData;
-            }
+          const weekData = await readCalendarWeekServer(
+            filters,
+            readJson,
+            signal,
+          );
+          if (weekData) {
+            resources[
+              `calendar-week:${generation}:${JSON.stringify(filters)}:0`
+            ] = weekData;
           }
         } else if (kind === "archives") {
-          const { seasons, query, list } = await (speculative ||
-            readOpeningArchive(readJson, signal));
+          const { seasons, query, list } = await listing;
           if (seasons) resources[`archive:indexes:${generation}`] = seasons;
           if (list) {
             const key = archiveReadKey(generation, query);
@@ -461,63 +412,34 @@ export async function prepareDirectoryBootstrap(
               state: { page, season },
             };
           }
-        } else if (kind === "clubs") {
-          if (supportsCompactRead(manifest, "clubs")) {
-            const params = clubsReadParams(manifest, { season });
-            const { versioned: versionedClubs, ...named } = params;
-            const compactGen = params.generation;
-            const httpQuery = compactQuery({
-              ...named,
-              ...(versionedClubs ? { generation: undefined } : {}),
-            });
+        } else if (kind === "clubs" || kind === "joueurs") {
+          const list = kind === "clubs" ? "clubs" : "players";
+          if (supportsCompactRead(manifest, list)) {
+            const params =
+              list === "clubs"
+                ? clubsReadParams(manifest, { season })
+                : firstPlayerParams(manifest, season);
+            const query = compactQuery(params);
+            // The player directory sends versioned=0 for a pinned publication.
+            const path =
+              list === "clubs"
+                ? compactReadPath(list, params)
+                : `/api/read/players?${query}`;
             const body = await quiet(
-              readJson(`/api/read/clubs?${httpQuery}`, {
-                revalidate: 300,
-                signal,
-              }),
+              readJson(path, { revalidate: 300, signal }),
             );
             if (body?.data) {
-              if (versionedClubs && compactGen && body.meta) {
-                body.meta = { ...body.meta, generation: String(compactGen) };
+              if (params.versioned && params.generation && body.meta) {
+                body.meta = {
+                  ...body.meta,
+                  generation: String(params.generation),
+                };
               }
-              resources[`compact:clubs:${compactQuery(params)}:`] = body;
-            }
-          }
-        } else if (kind === "joueurs") {
-          if (supportsCompactRead(manifest, "players")) {
-            const compactGen = compactGeneration(manifest);
-            const filters = {
-              query: "",
-              league: "all",
-              leagues: [],
-              minutes: 1,
-              basis: "perMatch",
-              ranking: "",
-              match: "all",
-              advanced: EMPTY_ADVANCED,
-            };
-            const ranking = playerDirectoryRanking(filters, true, true);
-            const sort = PLAYER_RANKINGS[ranking]?.sort || {
-              key: "grade",
-              direction: "desc",
-            };
-            const params = playerReadParams(
-              { manifest, season, focus: "europe", filters },
-              { sort, ranking, page: 1, limit: PAGE_SIZE },
-            );
-            const clock = params.generation ? "" : compactGen;
-            const httpQuery = compactQuery({
-              ...params,
-            });
-            const body = await quiet(
-              readJson(`/api/read/players?${httpQuery}`, {
-                revalidate: 300,
-                signal,
-              }),
-            );
-            if (body?.data) {
-              resources[`compact:players:${compactQuery(params)}:${clock}`] =
-                body;
+              const clock =
+                list === "players" && !params.generation
+                  ? compactGeneration(manifest)
+                  : "";
+              resources[`compact:${list}:${query}:${clock}`] = body;
             }
           }
         }

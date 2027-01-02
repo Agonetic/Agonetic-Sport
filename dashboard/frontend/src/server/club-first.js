@@ -13,40 +13,17 @@ import {
   readLeagueCohort,
 } from "../services/club-scout.js";
 import { buildEuropePoolFromSummary } from "../../../shared/europe-pool.js";
-import { readBeside, within } from "./page-read.js";
+import { readBeside } from "./page-read.js";
+import { firstReader, READ, SHOWN_MS, UNCHANGED_S } from "./profile-first.js";
 import { officialTable } from "./points-taken.js";
 import { shownUntil, unchangedS } from "./shown-until.js";
 
-// The API gives up a read after 8 s. The last answer kept replaces one later than `waitMs`: an hour old at most, since a
-// match may have ended meanwhile, and up to `UNCHANGED_S` while none of the league has.
-const READ = Object.freeze({
-  waitMs: 250,
-  bareMs: 8000,
-  budgetMs: 8000,
-  keptS: 3600,
-  revalidate: 300,
-});
-const UNCHANGED_S = 6 * 3600;
 // When the league's next match ends does not change within these hours.
 const CALENDAR_READ = Object.freeze({
   ...READ,
   revalidate: 3600,
   keptS: UNCHANGED_S,
 });
-// What the page waits for all of it, counted from its own read of the club. A visitor is there when the page is made for
-// the first time (madeBefore): what is kept is used at once, and the rest is waited for. Without it the visitor waits
-// longer: the page's code, then the same reads (5.3 s on a slow phone, 2.1 s with this wait, CP-16).
-const WAIT_MS = 1200;
-// The clubs of its level play in other leagues: their centiles move a little without a match of its own.
-const SHOWN_MS = 12 * 3600_000;
-
-const readEurope = (fetchJson, season) =>
-  readBeside(
-    fetchJson,
-    `/api/clubs/europe/summary?${new URLSearchParams({ season })}`,
-    READ,
-  );
-
 async function made({
   id,
   season,
@@ -132,13 +109,11 @@ async function made({
  * `table`: the read of its league's table (points-taken.js), when the page made one.
  */
 export function clubFirstReader(fetchJson, season) {
-  const early = readEurope(fetchJson, season);
-  return async ({ leftMs = Infinity, again, ...asked }) => {
-    const europe =
-      asked.season === season ? early : readEurope(fetchJson, asked.season);
-    return within(
-      made({ ...asked, again, europe, fetchJson }),
-      Math.min(WAIT_MS, leftMs),
-    );
-  };
+  const read = firstReader(
+    fetchJson,
+    season,
+    "/api/clubs/europe/summary",
+    made,
+  );
+  return async (options) => read(options);
 }

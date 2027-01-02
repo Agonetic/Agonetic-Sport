@@ -320,8 +320,7 @@ test("C1 the page starts from both answers", async () => {
 });
 
 test("C2 an answer still on its way is waited for", async () => {
-  let arrive;
-  const scores = new Promise((resolve) => { arrive = resolve; });
+  const { promise: scores, resolve: arrive } = Promise.withResolvers();
   await client({ at: Date.now(), config: Promise.resolve(ON), scores }, async ({ reads, fetcher }) => {
     const config = await live.loadLiveConfig({ fetcher });
     const asked = Promise.all([live.readLiveScores({ config, fetcher }), live.readLiveScores({ config, fetcher })]);

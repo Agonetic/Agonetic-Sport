@@ -2,15 +2,11 @@
 // at once: a browser sends the hover and the focus of a tap before its click, and the click toggles.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { React, compile, renderToStaticMarkup, src } from "./support/render-component.mjs";
+import { React, compile, renderToStaticMarkup, serviceModules } from "./support/render-component.mjs";
 import { openPage } from "./support/drive-component.mjs";
 
 const nothing = new Proxy({}, { get: (_, name) => (name === "__esModule" ? true : () => null) });
-const services = {
-  "../services/radar-axis.js": await src("services/radar-axis.js"),
-  "../services/scouting.js": await src("services/scouting.js"),
-  "../services/player-replacements.js": await src("services/player-replacements.js"),
-};
+const services = await serviceModules("radar-axis", "scouting", "player-replacements");
 const h = React.createElement;
 
 /** A radar whose state is kept from one drawing to the next, and the handlers of its axes. */

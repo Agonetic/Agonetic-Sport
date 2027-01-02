@@ -1,3 +1,4 @@
+import { replaceGlobal } from "./support/globals.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { frontendSources } from "./support/frontend-sources.mjs";
@@ -160,11 +161,7 @@ async function openWiki(t, address, writeText, data = buildWikiData("fr")) {
     cancelAnimationFrame: clearTimeout,
     navigator: { clipboard: writeText && { writeText } },
   };
-  for (const [name, value] of Object.entries(own)) {
-    const before = Object.getOwnPropertyDescriptor(globalThis, name);
-    Object.defineProperty(globalThis, name, { value, configurable: true });
-    t.after(() => (before ? Object.defineProperty(globalThis, name, before) : delete globalThis[name]));
-  }
+  for (const [name, value] of Object.entries(own)) replaceGlobal(t, name)(value);
 
   const explorer = await page.mount(WikiExplorer, data);
   // Drive the displayed row's own button, including its choice of target.

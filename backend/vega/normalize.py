@@ -3,7 +3,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime, date, timezone
 from decimal import Decimal, InvalidOperation
-import math
 import re
 from . import scope, seasons as seasons_module
 from .seasons import SPRINTS, vega_edition
@@ -86,10 +85,7 @@ def number(value, kind):
     if kind == "real":
         if abs(n) > Decimal("3.4028234663852886e38"):
             raise NormalizationError("REAL_RANGE")
-        result = float(n)
-        if not math.isfinite(result):
-            raise NormalizationError("REAL_RANGE")
-        return result
+        return float(n)
     raise NormalizationError("INVALID_TYPE")
 
 
@@ -128,6 +124,10 @@ def _ref(out, kind, value, *, required=True):
     # An optional reference the source leaves blank ({"id": "", "name": ""}): none.
     if not required and isinstance(value, dict) and not (value.get("id") or value.get("player_id")):
         return None
+    return _register_ref(out, kind, value).provider_key
+
+
+def _register_ref(out, kind, value):
     if isinstance(value, str):
         key = value
         fields = {}
@@ -158,8 +158,9 @@ def _ref(out, kind, value, *, required=True):
                 raise NormalizationError("INVALID_REFERENCE")
     prefix = {"player": "p", "team": "t", "competition": "l", "match": "m"}[kind]
     key = _key(key, prefix)
-    out.references.append(EntityRef(kind, key, fields))
-    return key
+    ref = EntityRef(kind, key, fields)
+    out.references.append(ref)
+    return ref
 
 
 def _natural(out, kind, value):
@@ -453,9 +454,7 @@ def _advanced(out, item, player):
                         "shot",
                         "defensive",
                     ):
-                        col = "sca_" + cat
-                        if col in cols and col not in row:
-                            row[col] = 0
+                        row.setdefault("sca_" + cat, 0)
                 continue
             if key in cols:
                 row[key] = number(value, cols[key])
@@ -633,15 +632,12 @@ def normalize_family(family, data, *, match_id=None, collector_received_at=None,
                 "position_id",
             },
         )
-        key = _ref(out, family, item)
-        row = {"id": key}
-        for k in ("name", "short_name", "country_code", "image_url"):
-            if k in item:
-                row[k] = item[k]
+        ref = _register_ref(out, family, item)
+        row = {"id": ref.provider_key}
+        keys = ("name", "short_name", "country_code", "image_url")
         if family == "player":
-            for k in ("shirt_number", "position_id"):
-                if k in item:
-                    row[k] = _smallint_or_blank(item[k])
+            keys += ("shirt_number", "position_id")
+        row.update((k, ref.fields[k]) for k in keys if k in ref.fields)
         out.add(family + "s", row)
     elif family == "summary":
         if not scope.kept([data]):
@@ -894,7 +890,8 @@ def normalize_family(family, data, *, match_id=None, collector_received_at=None,
                 )
                 for order, item in enumerate(_list(players if players is not None else [])):
                     item = _object(item)
-                    player = _ref(out, "player", item)
+                    ref = _register_ref(out, "player", item)
+                    player = ref.provider_key
                     if item.get("team_id", team) != team or item.get("side", side) != side:
                         evidence.invalid = True
                     # A player the source lists twice keeps his first entry (starters come first).
@@ -911,19 +908,16 @@ def normalize_family(family, data, *, match_id=None, collector_received_at=None,
                         "lineup_order": number(order, "smallint"),
                     }
                     for k in ("shirt_number", "position_id"):
-                        if k in item:
-                            row[k] = _smallint_or_blank(item[k])
+                        if k in ref.fields:
+                            row[k] = ref.fields[k]
                     if "is_goalkeeper" in item and item["is_goalkeeper"] is not (row.get("position_id") in (0, 11)):
                         evidence.invalid = True
                     if "is_captain" in item:
                         row["is_captain"] = _bool(item["is_captain"])
                     if starter:
-                        for src, dst in [
-                            ("pitch_x", "pitch_x"),
-                            ("pitch_y", "pitch_y"),
-                        ]:
-                            if src in item:
-                                row[dst] = number(item[src], "real")
+                        for coordinate in ("pitch_x", "pitch_y"):
+                            if coordinate in item:
+                                row[coordinate] = number(item[coordinate], "real")
                     out.add("lineup_players", row)
     elif family in ("players", "players_halves"):
         entries = (

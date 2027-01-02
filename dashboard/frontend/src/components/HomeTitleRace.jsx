@@ -11,7 +11,13 @@ import { usePointsTaken } from "../hooks/usePointsTaken.js";
 
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
-import { ChartTip, clubLabel, FormDots, Kicker } from "./HomeCommon.jsx";
+import {
+  ChartGrid,
+  ChartTip,
+  clubLabel,
+  FormDots,
+  Kicker,
+} from "./HomeCommon.jsx";
 import { shortCompetition } from "../services/home-insights.js";
 const RACE_SIZE = 6;
 const P = { l: 26, r: 30, t: 12, b: 22 };
@@ -110,25 +116,7 @@ function RaceChart({ teams, played, focus, onFocus }) {
         onPointerLeave={() => setDay(null)}
       >
         <rect x="0" y="0" width={W} height={H} fill="transparent" />
-        {grid.map((v) => (
-          <g key={v}>
-            <line
-              x1={P.l}
-              x2={W - P.r}
-              y1={Y(v)}
-              y2={Y(v)}
-              className="home-grid"
-            />
-            <text
-              x={P.l - 7}
-              y={Y(v) + 3.5}
-              textAnchor="end"
-              className="home-axis"
-            >
-              {v}
-            </text>
-          </g>
-        ))}
+        <ChartGrid ticks={grid} width={W} padding={P} y={Y} inset={7} />
         {Array.from({ length: n }, (_, i) => i + 1)
           .filter((i) => (n - i) % every === 0)
           .map((i) => (

@@ -606,7 +606,7 @@ test("LOT1C-12: unobserved player stats stay null (matching seasonMetric) while 
 
   const uMeta = entityMetadata("player", "p_2e0FPo", uBoot.entityReady);
   assert.match(uMeta.description, /2 buts/, `description should keep observed goals: ${uMeta.description}`);
-  assert.doesNotMatch(uMeta.description, /0 passes/, `description must not fabricate 0 assists: ${uMeta.description}`);
+  assert.doesNotMatch(uMeta.description, /0 passe/, `description must not fabricate 0 assists: ${uMeta.description}`);
 
   const uOgText = walkText(ogMod.ogCard("player", uBoot.entityReady, {}));
   assert.doesNotMatch(uOgText, /xG/, `OG card must omit xG when unobserved, got: ${uOgText}`);
@@ -636,7 +636,7 @@ test("LOT1C-12: unobserved player stats stay null (matching seasonMetric) while 
   assert.equal(zBoot.entityReady.seo.xg, 0, "explicitly observed 0 xg must stay 0");
   assert.equal(zBoot.entityReady.seo.xa, 0, "explicitly observed 0 xa must stay 0");
   const zMeta = entityMetadata("player", "p_2e0FPo", zBoot.entityReady);
-  assert.match(zMeta.description, /0 buts, 0 passes décisives/, `description should keep explicitly observed zeros: ${zMeta.description}`);
+  assert.match(zMeta.description, /1 match, 0 but, 0 passe décisive/, `description should keep explicitly observed zeros: ${zMeta.description}`);
 });
 
 test("player page seeds only the requested player's identity and season level, preserving response age", async () => {

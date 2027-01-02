@@ -143,8 +143,7 @@ class GradesOnArrivalTest(unittest.TestCase):
         for mid in earlier:
             x(STATS, player_row(2026, mid, 11, SUB, 62, 70, False))
             x("INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter,position_id) VALUES(2026,%s,11,%s,true,62)", (mid, SUB))
-        cls.sub_team = 11 if 11 in (mh, ma) else None
-        assert cls.sub_team, "club 11 plays M"
+        assert 11 in (mh, ma), "club 11 plays M"
         x(STATS, player_row(2026, cls.M, 11, SUB, None, 20, False, assists=False))
         x("INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter,position_id) VALUES(2026,%s,11,%s,false,2)", (cls.M, SUB))
         # A third club's row and a row without any role, in M.
@@ -524,6 +523,8 @@ class GradesOnArrivalTest(unittest.TestCase):
             self.assertStatPlan(sql, params, 1600)
 
     def test_69d_the_matches_the_step_leaves_alone(self):
+        # race(OLD) removes grades outside M. Restore the whole edition, including its sums.
+        self.addCleanup(self.restore_year_run)
         for mid in (self.LIVE, self.PENDING, self.OLD):
             self.race(mid)
         with self.db.transaction():

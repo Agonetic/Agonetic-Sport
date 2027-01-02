@@ -13,9 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 import test_club_doubles as clubs  # noqa: E402
+from player_fixture import PlayerFixture  # noqa: E402
 
 
-class Players(clubs.Base):
+class Players(PlayerFixture, clubs.Base):
     """One club in a league (PitchAPI) and a cup (Opta): the cup's players have a record of their own."""
 
     def setUp(self):
@@ -29,20 +30,11 @@ class Players(clubs.Base):
             told = self.match(self.leagues[season], self.home, self.away, date(season, 9, 1), (1, 0), "pitchapi")
             cup = self.match(self.cups[season], self.home, self.away, date(season, 11, 15), (2, 0), "opta")
             for shirt, player in enumerate(self.kept.values(), 60):
-                self.plays(season, told, player, shirt)
+                self.plays(told, player, shirt, season=season)
             for shirt, player in enumerate(self.left.values(), 10):
-                self.plays(season, cup, player, shirt)
+                self.plays(cup, player, shirt, season=season)
             self.cup = cup
         self.x("UPDATE core.matches SET first_finished_at = match_date")
-
-    def player(self, name, provider):
-        found = self.one("INSERT INTO core.players(name) VALUES (%s) RETURNING id", name)
-        self.key("player", provider, found)
-        return found
-
-    def plays(self, season, match, player, shirt):
-        self.x("INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number) VALUES (%s, %s, %s, %s, true, %s)", season, match, self.home, player, shirt)
-        self.x("INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals, touches) VALUES (%s, %s, %s, %s, 90, 1, 40)", season, match, self.home, player)
 
     def repair(self, dry_run=False, **only):
         from vega.panna.reconcile import repair_duplicate_players

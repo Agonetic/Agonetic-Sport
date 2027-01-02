@@ -25,7 +25,6 @@ test("goal-only keys keep their legacy numbering; a merge the legacy reading did
   const edition = season([
     event("1972-04-05", "Manchester United vs. Manchester City 1:0", "10", "P1", "Manchester United", [1, 0]),
     // One match, captured once with layout whitespace (legacy: unread) and once clean (legacy: read).
-    // (The unread capture holds the final goal: its legacy score is the label's, so nothing is held.)
     event("1972-04-12", "1. FC Köln vs. Bayern München 5:1 \t\t\n\t(Hinspiel 0:3)", "80", "P2", "1. FC Köln", [5, 1]),
     event("1972-04-12", "1. FC Köln vs. Bayern München 5:1 (Hinspiel 0:3)", "5", "P3", "1. FC Köln", [1, 0]),
     event("1972-04-19", "X vs. Y 2:2\n\t(Hinspiel 1:1)", "30", "P4", "X", [1, 0]),

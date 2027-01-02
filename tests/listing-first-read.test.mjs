@@ -10,6 +10,7 @@ import {
   defaultI18nContext,
   React,
   renderToStaticMarkup,
+  serviceModules,
   src,
 } from "./support/render-component.mjs";
 import { openPage } from "./support/drive-component.mjs";
@@ -323,16 +324,14 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
   const answers = {
     [`sportscore-standings:${LEAGUE}:${SEASON}:42`]: table(),
   };
-  const services = {};
-  for (const name of [
+  const services = await serviceModules(
     "uefa-standings",
     "standings-clubs",
     "standings-zones",
     "competition-standings",
     "competition-selector",
     "format",
-  ])
-    services[`../services/${name}.js`] = await src(`services/${name}.js`);
+  );
   const { default: Standings } = await compile(
     "components/CompetitionStandings.jsx",
     {

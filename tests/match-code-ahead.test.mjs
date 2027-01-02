@@ -1,6 +1,7 @@
 // The first match a visitor opens waited for the match page's code, asked for in stages after the tap.
 // NavigationPrefetch reads it ahead for a visitor who scrolls through the matches, asks for it at once when a
 // match is opened, and a finger that lands on a link to scroll no longer downloads that link's page.
+import { replaceGlobal } from "./support/globals.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -40,13 +41,11 @@ async function mount(t, { address = HOME, connection, idle = true, readyState = 
   // What the read ahead was given to ask before each of its steps, and whether it has finished.
   const ahead = { calm: null, finished: true };
   const page = { readyState, scrollY: 200 };
-  const saved = Object.fromEntries(
-    ["window", "document", "navigator", "location"].map((name) => [
-      name,
-      Object.getOwnPropertyDescriptor(globalThis, name),
-    ]),
-  );
-  const define = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  const undo = [];
+  t.after(() => {
+    for (const stop of undo) stop?.();
+  });
+  const define = (name, value) => replaceGlobal(t, name, { writable: true })(value);
   define("location", new URL(address));
   define("navigator", connection ? { connection } : {});
   define("document", {
@@ -67,7 +66,6 @@ async function mount(t, { address = HOME, connection, idle = true, readyState = 
     ...(idle ? { requestIdleCallback: (run) => setTimeout(run, 0) } : {}),
   });
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const undo = [];
   const { default: NavigationPrefetch } = await compile("components/NavigationPrefetch.jsx", {
     react: { useRef: (current) => ({ current }), useEffect: (run) => undo.push(run()) },
     "next/navigation": { useRouter: () => ({ prefetch: (target) => asked.routes.push(target) }) },
@@ -95,12 +93,6 @@ async function mount(t, { address = HOME, connection, idle = true, readyState = 
     },
   });
   NavigationPrefetch();
-  t.after(() => {
-    for (const stop of undo) stop?.();
-    for (const [name, descriptor] of Object.entries(saved))
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-      else delete globalThis[name];
-  });
   const fire = (type, target, event = {}) => {
     for (const run of [...(listeners[type] || [])]) run({ type, target, ...event });
   };
@@ -302,8 +294,7 @@ test("the two steps: nothing once a finger is down, and the second only on a net
     clock = 0,
     idle = Promise.resolve();
   t.mock.method(performance, "now", () => clock);
-  globalThis.window = { requestIdleCallback: (run) => void idle.then(run) };
-  t.after(() => delete globalThis.window);
+  replaceGlobal(t, "window", { writable: true })({ requestIdleCallback: (run) => void idle.then(run) });
   // What the first step says of the network is kept for the visit: each case is another visit.
   const visit = () => src(`services/page-code.js?visit=${++visits}`);
   const read = async (took, calm = () => true) => {

@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import required  # noqa: E402
-from template_base import fresh, plan_nodes  # noqa: E402
+from template_base import DropSchemas, fresh, plan_nodes  # noqa: E402
 from vega import calculator, forecast, inplay, probable, rounds  # noqa: E402
 
 try:
@@ -206,7 +206,7 @@ class TestME5XgAndME6RoundsPure(unittest.TestCase):
 
 
 @required(DSN and psycopg, "requires a disposable local PostgreSQL test DB and psycopg")
-class TestME7DatabaseAndViewsE2E(unittest.TestCase):
+class TestME7DatabaseAndViewsE2E(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -214,11 +214,6 @@ class TestME7DatabaseAndViewsE2E(unittest.TestCase):
             raise RuntimeError("local test DB required")
         cls.db = fresh(DSN)
         cls.seed()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     @classmethod
     def seed(cls):
@@ -475,11 +470,10 @@ class TestME7DatabaseAndViewsE2E(unittest.TestCase):
                     (2025, 601, 5, 'red_card', 'second_half', 80, 0, 2, 102)
              ON CONFLICT DO NOTHING""")
         ev = x("SELECT kind, minute, side, period FROM api.match_inplay_events WHERE season_id = 2025 AND match_key = 601 ORDER BY seq").fetchall()
-        self.assertEqual(len(ev), 3)  # 1 goal (no shootout!), 1 Opta second_yellow, 1 deduped red
-        self.assertEqual([r[0] for r in ev], ["goal", "red", "red"])
+        self.assertEqual([(kind, side) for kind, _, side, _ in ev], [("goal", "home"), ("red", "home"), ("red", "away")])
         self.assertEqual(ev[0][3], "second_half")
 
-        # Postponed match 602 shots & pass edges must be excluded from finished-only views.
+        # Shots in postponed match 602 must be excluded from finished-only views.
         x("""INSERT INTO core.shots(season_id, match_id, shot_no, team_id, player_id, keeper_id, period, outcome, is_on_target, is_blocked, xgot, body_part, is_inside_box, x, y)
              VALUES (2025, 601, 1, 1, 103, 101, 'first_half', 'saved', true, false, 0.35, 'right_foot', true, 95, 34),
                     (2025, 601, 2, 1, 103, 101, 'penalties', 'goal', true, false, 0.79, 'right_foot', true, 94, 34),

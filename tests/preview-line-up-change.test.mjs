@@ -3,16 +3,16 @@
 // page stays (it fell on its error screen).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { React, compile, renderToStaticMarkup, src } from "./support/render-component.mjs";
+import { React, compile, renderToStaticMarkup, serviceModules } from "./support/render-component.mjs";
 import { openPage } from "./support/drive-component.mjs";
 import { outcomeOf, shiftRates } from "../dashboard/frontend/src/services/analysis-models.js";
 
-const services = async (...files) => Object.fromEntries(await Promise.all(files.map(async (file) => [`../services/${file}.js`, await src(`services/${file}.js`)])));
+const services = await serviceModules("analysis-models", "club-analysis", "lineup-swaps", "match-tabs", "standings-zones");
 const player = (id) => ({ player_id: id, name: id, position_id: 6, pitch_x: 0.5, pitch_y: 0.5 });
 
 async function preview(home, overrides) {
   const { default: PreviewAnalysis } = await compile("components/PreviewAnalysis.jsx", {
-    ...(await services("analysis-models", "club-analysis", "lineup-swaps", "match-tabs", "standings-zones")),
+    ...services,
     "../services/forecasts.js": { useSeasonProjection: () => null },
     "../hooks/FootballContext.jsx": { useFootballData: () => ({ season: "2026/2027" }) },
     "../hooks/useForecastModel.js": () => ({ model: { home_slope: 0.6, away_slope: 0.6 }, elos: null, loading: false }),

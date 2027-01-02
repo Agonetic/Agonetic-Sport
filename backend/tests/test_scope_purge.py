@@ -16,12 +16,11 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vega import scope  # noqa: E402
-from template_base import fresh, plan_nodes  # noqa: E402
+from template_base import DropSchemas, fresh, plan_nodes, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -32,18 +31,11 @@ KEPT, NAMED = "l_purgeA", "l_purgeB"  # two removed PitchAPI leagues (scope.REMO
 
 
 @unittest.skipUnless(DSN and psycopg, "requires a disposable local scope purge DB (VEGA_V2_SCOPE_PURGE_TEST_DSN) and psycopg")
-class PurgeUnderRolesTest(unittest.TestCase):
+class PurgeUnderRolesTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_scope_purge_test":
-            raise RuntimeError("dedicated local scope purge DB required")
+        require_local_database(DSN, "/vega_v2_scope_purge_test", "dedicated local scope purge DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         from vega.store import connect_local

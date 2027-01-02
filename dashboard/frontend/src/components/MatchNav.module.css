@@ -314,9 +314,7 @@ button.center:active {
 }
 
 /* ----------------------------------------------------------------------- picker */
-/* The window (§ 73.3, piste A « La fenêtre arrondie », hugo 26 Nov 11 h 08): 10 px corners (28 px first, then 20 px, then 10 px at 11 h 23 to match the bubbles), no frame, no line under the
-   title, the competition's logo before its name, the close button a round quiet pill like the arrows. `:root dialog`
-   puts these above the site's square `.modal` whatever the order the sheets load in. */
+/* Keep the picker above the shared .modal rules regardless of stylesheet order. */
 :root dialog.picker {
   width: min(700px, calc(100vw - 32px));
   /* The same height whichever round is shown: the window does not jump between a round of three days and one of one. */

@@ -29,7 +29,7 @@ from vega.store import Store, StoreError, connect_local
 from vega.worker import (ENDED_FOR, ENDED_TIMES, HEALTHY_AFTER, PUBLISH_ENDED_AFTER, PUBLISH_EVERY, RECOMPUTE_AFTER, RECOMPUTE_PAST_AFTER, RECONNECT_FOR, RETRY_DAILY_AFTER, SideProcess, Worker, _stop_children, connect,
                             due_seasons, error_code, keep_running, main, prefer_as_oom_victim, publish, report, side_loop)
 from cli_signals import run_cli
-from template_base import fresh
+from template_base import DropSchemas, fresh
 from worker_samples import EmptyConnection, EmptyCursor, LockConnection, SeasonConnection, idle_client, readiness
 
 DSN = os.environ.get("VEGA_V2_WORKER_TEST_DSN")
@@ -374,7 +374,7 @@ def set_up_worker(case):
 
 
 @unittest.skipUnless(DSN, "requires dedicated local vega_v2_worker_test DB")
-class WorkerTest(unittest.TestCase):
+class WorkerTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -383,11 +383,6 @@ class WorkerTest(unittest.TestCase):
         ):
             raise RuntimeError("dedicated local worker DB required")
         cls.db = connect_local(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         type(self).db = fresh(DSN, self.db)

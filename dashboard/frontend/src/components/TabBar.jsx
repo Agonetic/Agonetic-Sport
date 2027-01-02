@@ -333,6 +333,26 @@ export default function TabBar({ href }) {
     }
     if (state.moved) followLens(event.clientX);
   };
+  const selectTab = (key, click) => {
+    if (key === active && atRoot(key)) {
+      if (click) click.preventDefault();
+      else placeLens(true);
+      toTop();
+      return;
+    }
+    const destination = target(key);
+    if (isCurrentLocation(destination)) {
+      click?.preventDefault();
+      chooseTab(lang, key, entryKey);
+      if (!click) placeLens(true);
+      return;
+    }
+    chooseTab(lang, key);
+    if (!click) {
+      router.push(destination);
+      placeLens(false);
+    }
+  };
   const onPointerUp = (event) => {
     const state = press.current;
     press.current = null;
@@ -351,20 +371,7 @@ export default function TabBar({ href }) {
     swallowClick();
     const key = tabAt(event.clientX)?.dataset.tab;
     if (!key) return placeLens(false);
-    if (key === active && atRoot(key)) {
-      placeLens(true);
-      toTop();
-      return;
-    }
-    const destination = target(key);
-    if (isCurrentLocation(destination)) {
-      chooseTab(lang, key, entryKey);
-      placeLens(true);
-      return;
-    }
-    chooseTab(lang, key);
-    router.push(destination);
-    placeLens(false);
+    selectTab(key);
   };
   const onPointerCancel = () => {
     press.current = null;
@@ -420,19 +427,7 @@ export default function TabBar({ href }) {
                 event.altKey
               )
                 return;
-              // The current tab, already at its root: back to the top of the page.
-              if (current && atRoot(item.key)) {
-                event.preventDefault();
-                toTop();
-                return;
-              }
-              const destination = target(item.key);
-              if (isCurrentLocation(destination)) {
-                event.preventDefault();
-                chooseTab(lang, item.key, entryKey);
-                return;
-              }
-              chooseTab(lang, item.key);
+              selectTab(item.key, event);
             }}
           >
             <NavIcon name={item.icon} size={22} />

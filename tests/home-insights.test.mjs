@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { archiveSeason, homeShotReview, matchDay, weekPeriodLabel, xgTimeline } from "../dashboard/frontend/src/services/home-insights.js";
+import { archiveSeason, homeShotReview, internationalLabel, matchDay, onPitch, shotMapPoints, weekPeriodLabel, weekTicker, xgTimeline } from "../dashboard/frontend/src/services/home-insights.js";
 
 const L1 = "l_3FJFUl";
 const match = (id, leagueId, date, home, away, hs, as, extra = {}) => ({
@@ -88,8 +88,7 @@ test("expected goals accumulate per team and an own goal counts for the other si
 // T1–T2 (19 Nov 2026, written before the code): the week strip with the national teams' results. During the
 // international break the national teams go first (the user: « vaut mieux mettre les équipes directement que les
 // clubs »), in the API's order (the two sides' Elo), then the clubs by their weight; 8 a day, the 4 latest days.
-test("the week strip puts the national teams first, then the clubs, 8 a day over the 4 latest days", async () => {
-  const { weekTicker, internationalLabel } = await import("../dashboard/frontend/src/services/home-insights.js");
+test("the week strip puts the national teams first, then the clubs, 8 a day over the 4 latest days", () => {
   const club = (id, date, league = "l_x") => ({ id, date, leagueId: league, home: { id: `t_${id}h`, score: 1 }, away: { id: `t_${id}a`, score: 0 } });
   const nation = (id, date, tournament = "Friendly") => ({ id, date, tournament, home: { id: null, name: "Chile", score: 0 }, away: { id: null, name: "Colombia", score: 0 } });
   const results = [club("c1", "2026-11-17"), club("c2", "2026-11-16"), club("c3", "2026-11-16", "l_3FJFUl"), club("c4", "2026-11-12")];
@@ -114,8 +113,7 @@ test("the week strip puts the national teams first, then the clubs, 8 a day over
 // are clamped onto the pitch rectangle without dropping the shot or altering its xG.
 // In acting_ltr, y = 0 is the attacker's right touchline and y = 68 the left; SVG y grows downward,
 // so home (attacking left) keeps y and away (attacking right) inverts y to 68 - y.
-test("shotMapPoints and onPitch clamp out-of-pitch coordinates and preserve left/right orientation", async () => {
-  const { onPitch, shotMapPoints } = await import("../dashboard/frontend/src/services/home-insights.js");
+test("shotMapPoints and onPitch clamp out-of-pitch coordinates and preserve left/right orientation", () => {
   assert.deepEqual(onPitch(18, -4.2), [18, 0]);
   assert.deepEqual(onPitch(-3, 75), [0, 68]);
   assert.deepEqual(onPitch(110, 34), [105, 34]);

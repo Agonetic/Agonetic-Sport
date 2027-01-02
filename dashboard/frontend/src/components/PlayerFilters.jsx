@@ -9,7 +9,7 @@ import {
   EMPTY_ADVANCED,
 } from "../services/advanced-filters.js";
 import { CompetitionPicker, EUROPE_SCOPE } from "./CompetitionPicker.jsx";
-import SeasonFilter from "./SeasonFilter.jsx";
+import SeasonSelect from "./SeasonSelect.jsx";
 import SelectPill from "./SelectPill.jsx";
 import { PLAYER_RANKINGS } from "../services/player-leaderboard.js";
 import { orderedCompetitions } from "../services/competition-selector.js";
@@ -207,7 +207,13 @@ export function Filters({
         aria-label={t("filters.playersBarAria")}
       >
         <div className="pd-scope home-settings">
-          <SeasonFilter f={f} bare />
+          <SeasonSelect
+            controlId="season-filter"
+            value={f.season}
+            seasons={f.manifest.seasons.map((season) => season.id)}
+            onChange={f.changeSeason}
+            bare
+          />
           {competitionPicker}
         </div>
         <AdvancedToggle

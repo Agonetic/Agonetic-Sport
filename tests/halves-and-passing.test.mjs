@@ -33,6 +33,10 @@ test("a club's triangle and pair read as two figures", () => {
   ]);
   // A pair without a triangle (three players never all linked) shows the pair alone.
   assert.equal(passingFacts({ triangle: null, pair: { passes: 9, players: [{ name: "A" }, { name: "B" }] } }).length, 1);
+  assert.deepEqual(passingFacts({
+    triangle: { passes: 9, players: [{ name: "A" }, { name: "B" }, { name: "C" }] },
+    pair: { passes: 7, players: [{ name: "A" }, { name: "" }] },
+  }), [{ label: "Triangle le plus utilisé", passes: 9, players: "A · B · C" }]);
   assert.equal(passingFacts(null), null);
   assert.equal(passingFacts({ triangle: null, pair: null }), null);
 });

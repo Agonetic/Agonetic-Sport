@@ -1,3 +1,4 @@
+import { installGlobals } from "./support/globals.mjs";
 import test from "node:test";
 import { pendingFetcher } from "./support/pending-fetch.mjs";
 import assert from "node:assert/strict";
@@ -475,14 +476,10 @@ test("LC-12 a read that its caller gives up while the line is down is not sent a
 
 function browserEvents(t) {
   const events = new EventTarget();
-  for (const key of ["addEventListener", "removeEventListener"]) {
-    const before = globalThis[key];
-    globalThis[key] = events[key].bind(events);
-    t.after(() => {
-      if (before === undefined) delete globalThis[key];
-      else globalThis[key] = before;
-    });
-  }
+  t.after(installGlobals({
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+  }));
   return events;
 }
 

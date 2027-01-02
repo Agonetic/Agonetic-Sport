@@ -71,7 +71,7 @@
  * GET /api/rankings/award/player?season=&player= — one player's race: his parts and their z, his
  * card points and covered minutes, his rank or the reason he is out of the race, and his honours.
  */
-import { reject, validateParams } from "../http.mjs";
+import { reject, validate as validateSpec, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
 import { confirmedEvents, GOAL_READS } from "../confirmed-goals.mjs";
 import { KEPT_PLAN, seasonPlan } from "../publication.mjs";
@@ -84,12 +84,7 @@ const PLAYER = /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/;
 const iso = (v) => (v instanceof Date ? v.toISOString() : v ?? null);
 const isoTs = (v) => (v == null ? null : v instanceof Date ? v.toISOString() : new Date(v).toISOString());
 
-function validate(p, spec) {
-  validateParams(p, Object.keys(spec));
-  for (const [k, v] of p) if (!spec[k].test(v)) reject(400, "Paramètre invalide.");
-  if (Object.keys(spec).some((k) => !p.has(k))) reject(400, "Paramètre manquant.");
-  return Object.fromEntries(p);
-}
+const validate = (p, spec) => validateSpec(p, spec, true);
 
 // Each path's statements' relations (FAILURE_MODES_OPTIMISATIONS.md GH137A): its validator is their data version,
 // read before the answer. The body and its former tag (W/"catalog-v1-<SHA-256 of the body>") are unchanged.

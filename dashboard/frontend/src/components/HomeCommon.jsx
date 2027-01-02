@@ -82,6 +82,31 @@ export function fixtureHref(f, fixture) {
     tab: "upcoming",
   });
 }
+export function ChartGrid({ ticks, width, padding, y, inset }) {
+  return ticks.map((value) => {
+    const row = y(value);
+    return (
+      <g key={value}>
+        <line
+          x1={padding.l}
+          x2={width - padding.r}
+          y1={row}
+          y2={row}
+          className="home-grid"
+        />
+        <text
+          x={padding.l - inset}
+          y={row + 3.5}
+          textAnchor="end"
+          className="home-axis"
+        >
+          {value}
+        </text>
+      </g>
+    );
+  });
+}
+
 /** Tooltip placed in percent of its positioned parent, flipped near the edges. */
 export function ChartTip({ x, y, children }) {
   if (x == null) return null;

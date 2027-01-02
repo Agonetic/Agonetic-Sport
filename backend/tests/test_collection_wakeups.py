@@ -31,13 +31,12 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemas, fresh, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -115,20 +114,13 @@ def encode(rows):
 
 
 @required(DSN and psycopg, "requires a disposable local collection DB (VEGA_V2_COLLECTION_TEST_DSN) and psycopg")
-class CollectionBase(unittest.TestCase):
+class CollectionBase(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from vega.store import connect_local
 
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_collection_test":
-            raise RuntimeError("dedicated local collection DB required")
+        require_local_database(DSN, "/vega_v2_collection_test", "dedicated local collection DB required")
         cls.db = connect_local(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         from vega.store import connect_local
@@ -606,7 +598,6 @@ class InternationalGoalsTest(CollectionBase):
     def test_57n_display_data_only(self):
         counts = """SELECT (SELECT count(*) FROM core.match_events), (SELECT count(*) FROM core.player_match_stats),
                            (SELECT count(*) FROM agg.team_elo), (SELECT max(updated_at) FROM core.matches)"""
-        from vega import sources
 
         # The editions first, then the goals alone: nothing the rankings or the Elo read changes.
         self.goals_csv = GOALS_HEADER

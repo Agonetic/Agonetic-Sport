@@ -263,6 +263,43 @@ function SyncedSquadPanel({ squad, f, syncing, onRefresh, onEdit, t }) {
   );
 }
 
+function useFantasySearch(query, { season, cartola = false, enabled = true }) {
+  const [results, setResults] = useState([]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!enabled) return;
+    const q = query.trim();
+    if (q.length < 2) {
+      setResults([]);
+      setBusy(false);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(
+      async () => {
+        setBusy(true);
+        try {
+          const hits = cartola
+            ? (await searchCartolaTeams(q, { signal })).teams
+            : (await searchIdentities(q, season, { signal })).players;
+          if (!signal.aborted) setResults(hits || []);
+        } catch {
+          if (!signal.aborted) setResults([]);
+        } finally {
+          if (!signal.aborted) setBusy(false);
+        }
+      },
+      cartola ? 260 : 240,
+    );
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query, season, cartola, enabled]);
+  return [results, setResults, busy];
+}
+
 /** Inline Search + Paste Squad Builder for non-public-API countries (USA MLS, France MPG, Spain LaLiga, etc.). */
 function SquadImportBuilder({
   provider,
@@ -287,8 +324,10 @@ function SquadImportBuilder({
   );
   const [players, setPlayers] = useState(() => existingSquad?.players || []);
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchResults, setSearchResults] = useState([]);
-  const [searching, setSearching] = useState(false);
+  const [searchResults, setSearchResults, searching] = useFantasySearch(
+    searchQuery,
+    { season },
+  );
   const [pasteText, setPasteText] = useState("");
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState("");
@@ -304,35 +343,6 @@ function SquadImportBuilder({
     saving.current = null;
     onClose();
   }
-
-  useEffect(() => {
-    const q = searchQuery.trim();
-    if (q.length < 2) {
-      setSearchResults([]);
-      setSearching(false);
-      return undefined;
-    }
-    let active = true;
-    const controller = new AbortController();
-    const timer = setTimeout(async () => {
-      setSearching(true);
-      try {
-        const res = await searchIdentities(q, season, {
-          signal: controller.signal,
-        });
-        if (active) setSearchResults(res.players || []);
-      } catch {
-        if (active) setSearchResults([]);
-      } finally {
-        if (active) setSearching(false);
-      }
-    }, 240);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [searchQuery, season]);
 
   function addPickedPlayer(cand) {
     if (!cand?.id) return;
@@ -702,8 +712,13 @@ function FantasyProviderRow({
   const [fantraxTeamId, setFantraxTeamId] = useState("");
   const [cartolaSearchOpen, setCartolaSearchOpen] = useState(false);
   const [cartolaQuery, setCartolaQuery] = useState("");
-  const [cartolaHits, setCartolaHits] = useState([]);
-  const [cartolaBusy, setCartolaBusy] = useState(false);
+  const [cartolaHits, setCartolaHits, cartolaBusy] = useFantasySearch(
+    cartolaQuery,
+    {
+      cartola: true,
+      enabled: cartolaSearchOpen && provider.id === "cartola",
+    },
+  );
   const inputId = useId();
   // The form opens on demand: a list of thirty empty fields says nothing.
   const [asked, setAsked] = useState(false);
@@ -717,31 +732,6 @@ function FantasyProviderRow({
   useEffect(() => {
     if (asked) field.current?.focus({ preventScroll: true });
   }, [asked]);
-
-  useEffect(() => {
-    if (!cartolaSearchOpen || provider.id !== "cartola") return undefined;
-    const q = cartolaQuery.trim();
-    if (q.length < 2) {
-      setCartolaHits([]);
-      setCartolaBusy(false);
-      return undefined;
-    }
-    let live = true;
-    const controller = new AbortController();
-    const timer = setTimeout(async () => {
-      setCartolaBusy(true);
-      const res = await searchCartolaTeams(q, { signal: controller.signal });
-      if (live) {
-        setCartolaHits(res.teams || []);
-        setCartolaBusy(false);
-      }
-    }, 260);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [cartolaQuery, cartolaSearchOpen, provider.id]);
 
   const isLive = provider.syncMode === "live_api";
   const syncing = fantasy.syncing.has(provider.id);

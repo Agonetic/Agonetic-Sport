@@ -1,7 +1,9 @@
 // Pure locale formatting & visitor timezone helpers (OPT-1A / OPT-2B).
 // Zero imports of detail dictionaries so non-detail chunks stay lean.
 import { useEffect, useState } from "react";
-import { DEFAULT_LANGUAGE, normalizeLanguage } from "./config.js";
+import { localizeResultLetter as resultLetter } from "./config.js";
+
+export const localizeResultLetter = resultLetter;
 
 export const DEFAULT_TIME_ZONE = "Europe/Paris";
 
@@ -138,40 +140,22 @@ export function formatShortDate(
   );
 }
 
-export function formatShortIsoDate(iso, locale = "fr-FR") {
-  if (!iso) return "—";
+function formatIsoDay(iso, locale, withYear) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso));
   if (!m) return String(iso);
   return formatLocalizedDate(
     new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])),
     locale,
-    { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" },
+    withYear
+      ? { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }
+      : { day: "2-digit", month: "2-digit", timeZone: "UTC" },
   );
+}
+
+export function formatShortIsoDate(iso, locale = "fr-FR") {
+  return iso ? formatIsoDay(iso, locale, true) : "—";
 }
 
 export function formatDayMonthIso(iso, locale = "fr-FR") {
-  if (!iso) return "";
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso));
-  if (!m) return String(iso);
-  return formatLocalizedDate(
-    new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])),
-    locale,
-    { day: "2-digit", month: "2-digit", timeZone: "UTC" },
-  );
-}
-
-const RESULT_LETTER = Object.freeze({
-  fr: { V: "V", N: "N", D: "D" },
-  en: { V: "W", N: "D", D: "L" },
-  es: { V: "G", N: "E", D: "P" },
-  de: { V: "S", N: "U", D: "N" },
-  it: { V: "V", N: "N", D: "P" },
-  nl: { V: "W", N: "G", D: "V" },
-  pt: { V: "V", N: "E", D: "D" },
-  ru: { V: "В", N: "Н", D: "П" },
-});
-
-export function localizeResultLetter(code, lang = DEFAULT_LANGUAGE) {
-  const normalized = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
-  return RESULT_LETTER[normalized]?.[code] || code;
+  return iso ? formatIsoDay(iso, locale, false) : "";
 }

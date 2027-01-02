@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import available, required
 from read_http import read_http
-from template_base import fresh, is_disposable_local_dsn, other_connection
+from template_base import DropSchemas, fresh, is_disposable_local_dsn, other_connection
 
 HAS_PSYCOPG = available("psycopg")
 if HAS_PSYCOPG:
@@ -111,7 +111,7 @@ def record(key, club, joined, until, *, attributes=True, assignments=True, value
 
 
 @required(DSN and HAS_PSYCOPG, "requires disposable local sources DB and psycopg")
-class Base(unittest.TestCase):
+class Base(DropSchemas, unittest.TestCase):
     """A fresh schema per class: every migration, our clubs 11, 22 and 33 linked to the provider's
     keys 11, 22 and 33, and the provider's club 9999 that is not ours."""
 
@@ -130,11 +130,6 @@ class Base(unittest.TestCase):
         for team in (11, 22, 33):
             x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team', 'transfermarkt', %s, %s)", (str(team), team))
         x("INSERT INTO core.provider_clubs(provider, provider_key, name, read_on) VALUES ('transfermarkt', '9999', 'Club Extérieur', current_date)")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.api, self.shift = Provider(), 0

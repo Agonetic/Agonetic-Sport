@@ -7,6 +7,7 @@ import {
   defaultI18nContext,
   React,
   renderToStaticMarkup,
+  serviceModules,
   src,
 } from "./support/render-component.mjs";
 
@@ -95,10 +96,7 @@ const { default: PlayerDirectory } = await compile(
       comparisonKey: () => "",
     },
     "../services/scouting.js": { SCOUT_METRICS: {}, profileValue: () => null },
-    "../services/directory-report.js": await src(
-      "services/directory-report.js",
-    ),
-    "../services/format.js": await src("services/format.js"),
+    ...(await serviceModules("directory-report", "format")),
     "../services/season-player.js": { aggregateSeasonPlayers: () => [] },
     "./UI.jsx": {
       Empty: Nothing,

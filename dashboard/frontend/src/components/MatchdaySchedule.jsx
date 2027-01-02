@@ -35,25 +35,21 @@ const listHashes = {
   not_started: "#upcoming",
 };
 
+const liveFixture = (match) => ({
+  id: match.id,
+  status: match.status,
+  timeUtc: match.time_utc || match.timeUtc || null,
+});
+
 /** Whether a match is worth a live read at that time. */
 const liveAt = (match, at) => {
-  const shaped = {
-    id: match.id,
-    status: match.status,
-    timeUtc: match.time_utc || match.timeUtc || null,
-  };
+  const shaped = liveFixture(match);
   return isLiveWindow(shaped, at) || isProvisionalFallbackWindow(shaped, at);
 };
 
-/** What the feed says of a match, for its row: nothing before it began, nor once its live window is over. */
 const liveProps = (match, ld, { now, t, inplayModel }) => {
   if (!ld || ld.status === "scheduled") return {};
-  const shaped = {
-    id: match.id,
-    status: match.status,
-    timeUtc: match.time_utc || match.timeUtc || null,
-  };
-  const inWin = isLiveWindow(shaped, now);
+  const inWin = isLiveWindow(liveFixture(match), now);
   const isTerm = ld.status === "finished" || ld.status === "abandoned";
   if (!inWin && !isTerm && match.status !== "in_play") return {};
   const tick = liveTickState(ld, { isLive: true, kickoffText: "", t, now });
@@ -214,18 +210,7 @@ export default function MatchdaySchedule({
   const liveCandidateIds = useMemo(
     () =>
       visibleMatches
-        .filter((m) => {
-          if (
-            m.status === "finished" ||
-            m.status === "postponed" ||
-            m.status === "canceled" ||
-            m.status === "abandoned" ||
-            m.status === "awarded"
-          ) {
-            return false;
-          }
-          return m.status === "in_play" || liveAt(m, now);
-        })
+        .filter((m) => m.status === "in_play" || liveAt(m, now))
         .map((m) => m.id),
     [visibleMatches, now],
   );
@@ -262,8 +247,8 @@ export default function MatchdaySchedule({
     setPage(1);
   }
 
-  if (!matches.length) return <Empty>{td("match.noFixturesSeason")}</Empty>;
-  if (!selected) return <Empty>{td("match.noFixturesSeason")}</Empty>;
+  if (!matches.length || !selected)
+    return <Empty>{td("match.noFixturesSeason")}</Empty>;
   // The matchday names answer after the fixtures. Until they do, the calendar would read as one
   // unnamed list (« Journée non renseignée »): the view keeps its loading state instead,
   // unless rounds were already seeded from `initialRounds` or fixture `round_name`.
@@ -291,6 +276,15 @@ export default function MatchdaySchedule({
         />
       </section>
     );
+  const renderRow = (match) => (
+    <ScheduleRow
+      key={match.id}
+      match={match}
+      live={liveScores[match.id] || null}
+      now={now}
+      leagueLayout={leagueLayout}
+    />
+  );
   const schedule = (
     <section
       className="matchday-schedule"
@@ -356,15 +350,7 @@ export default function MatchdaySchedule({
           <p className="matchday-note">{td("match.unknownRoundNote")}</p>
         )}
         {!pageMatches.length && <Empty>{td("player.compMatches.empty")}</Empty>}
-        {pageMatches.map((match) => (
-          <ScheduleRow
-            key={match.id}
-            match={match}
-            live={liveScores[match.id] || null}
-            now={now}
-            leagueLayout={leagueLayout}
-          />
-        ))}
+        {pageMatches.map(renderRow)}
         <Pager
           page={current}
           total={pages}
@@ -382,15 +368,7 @@ export default function MatchdaySchedule({
               {localizeMatchdaySummary(following, td, locale, timeZone)}
             </small>
           </div>
-          {following.matches.map((match) => (
-            <ScheduleRow
-              key={match.id}
-              match={match}
-              live={liveScores[match.id] || null}
-              now={now}
-              leagueLayout={leagueLayout}
-            />
-          ))}
+          {following.matches.map(renderRow)}
         </section>
       )}
     </section>

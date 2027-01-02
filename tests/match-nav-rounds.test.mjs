@@ -6,26 +6,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { navMatch, navRounds, navWindow } from "../dashboard/frontend/src/services/match-nav.js";
+import { placed, roundRobin, toNav as nav, truth } from "./support/round-robin.mjs";
 
 const TEAMS = Array.from({ length: 18 }, (_, i) => ({ id: `t_${String(i + 1).padStart(6, "0")}`, name: `Club ${i + 1}` }));
 const DAY = 86400000;
 const START = Date.parse("2026-08-14T19:00:00Z");
 
-/** A round robin (circle method), one round per week. */
-function season(clubs = 18, legs = 2) {
-  const ids = TEAMS.slice(0, clubs).map((_, i) => i), rounds = [];
-  let ring = ids.slice(1);
-  for (let r = 0; r < clubs - 1; r++) {
-    const order = [0, ...ring], pairs = [];
-    for (let i = 0; i < clubs / 2; i++) pairs.push(r % 2 ? [order[clubs - 1 - i], order[i]] : [order[i], order[clubs - 1 - i]]);
-    rounds.push(pairs);
-    ring = [ring.at(-1), ...ring.slice(0, -1)];
-  }
-  const all = Array.from({ length: legs }, (_, leg) =>
-    leg % 2 ? rounds.map((pairs) => pairs.map(([h, a]) => [a, h])) : rounds,
-  ).flat();
-  return all.flatMap((pairs, r) => pairs.map(([h, a], i) => ({ round: r + 1, h, a, t: START + r * 7 * DAY + Math.floor(i / 3) * DAY + (i % 3) * 7200000 })));
-}
+const season = (clubs = 18, legs = 2) => roundRobin(clubs, START, 3, legs);
 
 /** Only matches in the first eleven rounds have been played and named. */
 function rows({ edit = (x) => x } = {}) {
@@ -38,8 +25,6 @@ function rows({ edit = (x) => x } = {}) {
     };
   });
 }
-const nav = (list) => ({ matches: list.map(navMatch), rounds: Object.fromEntries(list.filter((r) => r.round_name).map((r) => [r.id, { name: r.round_name, playoff: false }])) });
-const truth = (list) => Object.fromEntries(list.map((r) => [r.id, String(r._round)]));
 
 test("the strip crosses round boundaries but the live list includes the whole season", () => {
   const all = rows().slice(0, 18).map(navMatch);
@@ -59,7 +44,6 @@ test("the strip crosses round boundaries but the live list includes the whole se
   assert.equal(one.tiles.length, 1);
   assert.deepEqual(navWindow(groups, "absent").tiles, []);
 });
-const placed = (groups) => Object.fromEntries(groups.flatMap((g) => g.matches.map((m) => [m.id, g.name])));
 const clubs = (g) => new Set(g.matches.flatMap((m) => [m.home.id, m.away.id]));
 
 test("R46 matches that do not make a round stay out: no round is made up, none of the named rounds loses a match", () => {

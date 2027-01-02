@@ -13,14 +13,13 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from vega import archives  # noqa: E402
 from test_archive_deletions import ArchiveCopyFixture, L, RU1, RU2  # noqa: E402
-from template_base import fresh, other_connection  # noqa: E402
+from template_base import DropSchemas, fresh, other_connection, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -30,18 +29,11 @@ DSN = os.environ.get("VEGA_V2_ARCHIVE_GUARDS_TEST_DSN")
 
 
 @unittest.skipUnless(DSN and psycopg, "requires a disposable local archive guards DB (VEGA_V2_ARCHIVE_GUARDS_TEST_DSN) and psycopg")
-class GuardTest(ArchiveCopyFixture, unittest.TestCase):
+class GuardTest(ArchiveCopyFixture, DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_archive_guards_test":
-            raise RuntimeError("dedicated local archive guards DB required")
+        require_local_database(DSN, "/vega_v2_archive_guards_test", "dedicated local archive guards DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.x = self.db.execute

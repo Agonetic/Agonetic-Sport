@@ -7,12 +7,11 @@ from pathlib import Path
 import sys
 import unittest
 from unittest import mock
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vega.sources import curated, identity
-from template_base import fresh
+from template_base import DropSchemas, fresh, require_local_database, seed_seasons
 
 try:
     import psycopg
@@ -214,17 +213,12 @@ class ParseTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
-class SourceIdentityTest(unittest.TestCase):
+class SourceIdentityTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from vega.store import Store
-
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
-            raise RuntimeError("dedicated local sources DB required")
+        require_local_database(DSN, "/vega_v2_sources_test", "dedicated local sources DB required")
         cls.db = fresh(DSN)
-        with cls.db.transaction():
-            Store(cls.db).season("2026/2027")
+        seed_seasons(cls.db, "2026/2027")
         x = cls.db.execute
         x("INSERT INTO core.countries(code) VALUES ('ESP'), ('GER'), ('SCO'), ('ITA'), ('ENG')")
         x("""INSERT INTO core.teams(id, name, country_code, is_national) VALUES (1, 'Spain', 'ESP', true), (2, 'Germany', 'GER', true),
@@ -243,11 +237,6 @@ class SourceIdentityTest(unittest.TestCase):
         x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('match','pitchapi','m_aaaaa1',1)")
         for table in ("teams", "matches", "competitions", "competition_seasons"):
             x(f"SELECT setval(pg_get_serial_sequence('core.{table}', 'id'), 1000)")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def test_scopes_naming_provider_ids_are_recorded(self):
         # SportScore scopes carry PitchAPI league ids (upper case): their status rows must be

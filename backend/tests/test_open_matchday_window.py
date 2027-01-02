@@ -21,13 +21,12 @@ import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from prerequisites import required  # noqa: E402
-from template_base import fresh, other_connection  # noqa: E402
+from template_base import DropSchemas, fresh, other_connection, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -70,7 +69,7 @@ def attested_of(folder):
 
 
 @required(DSN and psycopg, "requires a disposable local window DB (VEGA_V2_WINDOW_TEST_DSN) and psycopg")
-class WindowBase(unittest.TestCase):
+class WindowBase(DropSchemas, unittest.TestCase):
     """A fresh migrated base per test; the writer under vega_collect."""
     attested = None  # None: the module's own attestations; a dict: patched in (RESULTS)
 
@@ -78,15 +77,8 @@ class WindowBase(unittest.TestCase):
     def setUpClass(cls):
         from vega.store import connect_local
 
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_window_test":
-            raise RuntimeError("dedicated local window DB required")
+        require_local_database(DSN, "/vega_v2_window_test", "dedicated local window DB required")
         cls.db = connect_local(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         type(self).db = fresh(DSN, self.db)
@@ -251,8 +243,7 @@ class LeftEdgeTest(WindowBase):
 
 
 class AttestedTest(WindowBase):
-    """41g (English), 41k, 41l, 41q, 41r with both attestation files."""
-    attested = ATTESTED
+    """41g (English), 41k, 41l, 41q, 41r with all three attestation files."""
 
     def test_41g_english_a_score_corrected_inside_the_window_while_results_leave_is_written(self):
         self.assertEqual(self.read({NORTH: version(NORTH, "226252ce7c")})[0], "ok")
@@ -327,7 +318,7 @@ class AttestedTest(WindowBase):
         import importlib
         from vega.sources import open_matchday_history
 
-        self.assertEqual(dict(open_matchday_history.RESULTS), ATTESTED)  # red: the ledger alone
+        self.assertEqual(dict(open_matchday_history.RESULTS), ATTESTED)
         for name in ("open_matchday_history.json", "open_matchday_published.json", "open_matchday_reviewed.json"):
             with self.subTest(name=name):
                 original = (DATA / name).read_bytes()

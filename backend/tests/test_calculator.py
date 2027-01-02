@@ -2,7 +2,6 @@
 
 import os, re, sys, unittest
 from pathlib import Path
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -14,16 +13,14 @@ DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN")
 
 from vega.metric_catalog import NOT_METRICS, PLAYER_METRICS, TEAM_METRICS
 from expected_points import law
-from template_base import fresh
+from template_base import DropSchemas, fresh, require_local_database
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")
-class LeagueFixture(unittest.TestCase):
+class LeagueFixture(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_agg_test":
-            raise RuntimeError("dedicated local agg DB required")
+        require_local_database(DSN, "/vega_v2_agg_test", "dedicated local agg DB required")
         from vega.store import connect_local, Store
 
         cls.db = connect_local(DSN)
@@ -35,11 +32,6 @@ class LeagueFixture(unittest.TestCase):
         with cls.db.transaction():
             Store(cls.db).season("2025/2026")
         cls.build()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     @classmethod
     def build(cls):

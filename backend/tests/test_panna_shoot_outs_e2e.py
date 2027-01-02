@@ -7,6 +7,7 @@ section 25). Written before the implementation.
 
 from datetime import timedelta
 
+from template_base import plan_nodes
 from test_panna_extra_time_e2e import CupFilesCase, card, goal, shot
 from test_panna_halves_e2e import A, CARD, GOAL, H, MISS, TODAY
 
@@ -232,10 +233,8 @@ class ShootOutTest(CupFilesCase):
             plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + KICKS_SQL, args).fetchone()[0][0]["Plan"]
             self.assertEqual(plan["Actual Rows"], 7 if fallback else 6)
             self.assertEqual(plan["Temp Written Blocks"], 0)
-            nodes, seen = [plan], set()
-            while nodes:
-                node = nodes.pop()
-                nodes.extend(node.get("Plans", []))
+            seen = set()
+            for node in plan_nodes(plan):
                 if node["Actual Loops"] and node.get("Relation Name", "").startswith("shots_"):
                     seen.add(node["Relation Name"])
                     self.assertLessEqual(node["Actual Rows"] + node.get("Rows Removed by Filter", 0), 7)

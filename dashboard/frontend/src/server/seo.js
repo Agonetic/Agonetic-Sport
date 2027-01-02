@@ -1,21 +1,19 @@
 import { pages } from "../../../shared/pages.js";
 import {
   DEFAULT_LANGUAGE,
-  LANGUAGE_META,
   localeOf,
   normalizeLanguage,
 } from "../i18n/config.js";
-import {
-  BRAND_NAME,
-  BRAND_SHARE_IMAGE,
-  ORGANIZATION_NAME,
-  SITE_URL,
-} from "../brand-config.js";
+import { BRAND_NAME, ORGANIZATION_NAME, SITE_URL } from "../brand-config.js";
 import { PLANS_PATH, paywallMode } from "../services/plan-access.js";
+import { cardPosition } from "../i18n/position-names.js";
+import { shareMetadata } from "./share-metadata.js";
 import { shareImageUrl } from "./share-image-address.js";
 
 export { SITE_URL };
-const SHARE_IMAGE = BRAND_SHARE_IMAGE;
+
+const counted = (one, other) => (n, rules) =>
+  `${n} ${rules.select(n) === "one" ? one : other}`;
 
 const SEO_COPY = Object.freeze({
   fr: {
@@ -30,9 +28,9 @@ const SEO_COPY = Object.freeze({
     clubStats: (name, season) => `${name} — Analyse & stats ${season}`,
     clubFallback: (name) => `${name} — Club`,
     vegaGrade: (g) => `Score Agonetic ${g}`,
-    matches: (n) => `${n} matchs`,
-    goals: (n) => `${n} buts`,
-    assists: (n) => `${n} passes décisives`,
+    matches: counted("match", "matchs"),
+    goals: counted("but", "buts"),
+    assists: counted("passe décisive", "passes décisives"),
     inSeason: (stat, season) => `${stat} en ${season}`,
     wdl: (w, d, l, pts) => `${w}V ${d}N ${l}D (${pts} pts)`,
     goalsRecord: (gf, ga) => `${gf} buts marqués, ${ga} encaissés`,
@@ -52,9 +50,9 @@ const SEO_COPY = Object.freeze({
     clubStats: (name, season) => `${name} — ${season} analysis & stats`,
     clubFallback: (name) => `${name} — Club`,
     vegaGrade: (g) => `Agonetic Score ${g}`,
-    matches: (n) => `${n} matches`,
-    goals: (n) => `${n} goals`,
-    assists: (n) => `${n} assists`,
+    matches: counted("match", "matches"),
+    goals: counted("goal", "goals"),
+    assists: counted("assist", "assists"),
     inSeason: (stat, season) => `${stat} in ${season}`,
     wdl: (w, d, l, pts) => `${w}W ${d}D ${l}L (${pts} pts)`,
     goalsRecord: (gf, ga) => `${gf} goals scored, ${ga} conceded`,
@@ -74,9 +72,9 @@ const SEO_COPY = Object.freeze({
     clubStats: (name, season) => `${name} — Análisis y estadísticas ${season}`,
     clubFallback: (name) => `${name} — Club`,
     vegaGrade: (g) => `Puntuación Agonetic ${g}`,
-    matches: (n) => `${n} partidos`,
-    goals: (n) => `${n} goles`,
-    assists: (n) => `${n} asistencias`,
+    matches: counted("partido", "partidos"),
+    goals: counted("gol", "goles"),
+    assists: counted("asistencia", "asistencias"),
     inSeason: (stat, season) => `${stat} en ${season}`,
     wdl: (w, d, l, pts) => `${w}G ${d}E ${l}P (${pts} pts)`,
     goalsRecord: (gf, ga) => `${gf} goles a favor, ${ga} en contra`,
@@ -96,9 +94,9 @@ const SEO_COPY = Object.freeze({
     clubStats: (name, season) => `${name} — Analyse & Statistiken ${season}`,
     clubFallback: (name) => `${name} — Klub`,
     vegaGrade: (g) => `Agonetic-Wert ${g}`,
-    matches: (n) => `${n} Spiele`,
-    goals: (n) => `${n} Tore`,
-    assists: (n) => `${n} Vorlagen`,
+    matches: counted("Spiel", "Spiele"),
+    goals: counted("Tor", "Tore"),
+    assists: counted("Vorlage", "Vorlagen"),
     inSeason: (stat, season) => `${stat} in ${season}`,
     wdl: (w, d, l, pts) => `${w}S ${d}U ${l}N (${pts} Pkt.)`,
     goalsRecord: (gf, ga) => `${gf} Tore erzielt, ${ga} Gegentore`,
@@ -118,7 +116,7 @@ const SEO_COPY = Object.freeze({
     clubStats: (name, season) => `${name} — Analisi e statistiche ${season}`,
     clubFallback: (name) => `${name} — Club`,
     vegaGrade: (g) => `Punteggio Agonetic ${g}`,
-    matches: (n) => `${n} partite`,
+    matches: counted("partita", "partite"),
     goals: (n) => `${n} gol`,
     assists: (n) => `${n} assist`,
     inSeason: (stat, season) => `${stat} nel ${season}`,
@@ -140,9 +138,9 @@ const SEO_COPY = Object.freeze({
     clubStats: (name, season) => `${name} — Analyse & statistieken ${season}`,
     clubFallback: (name) => `${name} — Club`,
     vegaGrade: (g) => `Agonetic-score ${g}`,
-    matches: (n) => `${n} wedstrijden`,
-    goals: (n) => `${n} doelpunten`,
-    assists: (n) => `${n} assists`,
+    matches: counted("wedstrijd", "wedstrijden"),
+    goals: counted("doelpunt", "doelpunten"),
+    assists: counted("assist", "assists"),
     inSeason: (stat, season) => `${stat} in ${season}`,
     wdl: (w, d, l, pts) => `${w}W ${d}G ${l}V (${pts} pnt)`,
     goalsRecord: (gf, ga) => `${gf} doelpunten voor, ${ga} tegen`,
@@ -162,9 +160,9 @@ const SEO_COPY = Object.freeze({
     clubStats: (name, season) => `${name} — Análise e estatísticas ${season}`,
     clubFallback: (name) => `${name} — Clube`,
     vegaGrade: (g) => `Pontuação Agonetic ${g}`,
-    matches: (n) => `${n} jogos`,
-    goals: (n) => `${n} gols`,
-    assists: (n) => `${n} assistências`,
+    matches: counted("jogo", "jogos"),
+    goals: counted("gol", "gols"),
+    assists: counted("assistência", "assistências"),
     inSeason: (stat, season) => `${stat} em ${season}`,
     wdl: (w, d, l, pts) => `${w}V ${d}E ${l}D (${pts} pts)`,
     goalsRecord: (gf, ga) => `${gf} gols pró, ${ga} contra`,
@@ -199,7 +197,6 @@ const SEO_COPY = Object.freeze({
 const SECTIONS = {
   player: {
     path: "/joueurs",
-    title: "Joueurs",
     titles: {
       fr: "Joueurs",
       en: "Players",
@@ -214,7 +211,6 @@ const SECTIONS = {
   },
   club: {
     path: "/clubs",
-    title: "Clubs",
     titles: {
       fr: "Clubs",
       en: "Clubs",
@@ -229,7 +225,6 @@ const SECTIONS = {
   },
   match: {
     path: "/matchs",
-    title: "Calendrier",
     titles: {
       fr: "Calendrier",
       en: "Calendar",
@@ -256,16 +251,17 @@ const LEGAL_PATHS = [
 
 const EXCLUDED_SITEMAP_PATHS = new Set(["/calendrier", "/rapport"]);
 
-function playerDescription(seo, copy) {
+function playerDescription(seo, copy, lang) {
   const parts = [];
-  if (seo.position) parts.push(seo.position);
+  if (seo.position) parts.push(cardPosition(seo.position, lang));
   if (seo.club) parts.push(seo.club);
   if (seo.powerScore != null)
     parts.push(copy.vegaGrade(Math.round(seo.powerScore)));
   if (seo.matches != null) {
-    const statParts = [copy.matches(seo.matches)];
-    if (seo.goals != null) statParts.push(copy.goals(seo.goals));
-    if (seo.assists != null) statParts.push(copy.assists(seo.assists));
+    const rules = new Intl.PluralRules(localeOf(lang));
+    const statParts = [copy.matches(seo.matches, rules)];
+    if (seo.goals != null) statParts.push(copy.goals(seo.goals, rules));
+    if (seo.assists != null) statParts.push(copy.assists(seo.assists, rules));
     const stat = statParts.join(", ");
     parts.push(seo.season ? copy.inSeason(stat, seo.season) : stat);
   }
@@ -288,6 +284,11 @@ function clubDescription(seo, copy) {
   return parts.length ? `${parts.join(" · ")}.` : copy.clubDesc;
 }
 
+const matchName = (seo) =>
+  seo.homeScore != null && seo.awayScore != null
+    ? `${seo.homeName} ${seo.homeScore}–${seo.awayScore} ${seo.awayName}`
+    : `${seo.homeName} – ${seo.awayName}`;
+
 function matchDescription(seo, copy) {
   const parts = [];
   if (seo.league)
@@ -307,39 +308,20 @@ function matchDescription(seo, copy) {
 export function entityMetadata(kind, id, entityReady, lang = DEFAULT_LANGUAGE) {
   const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
   const copy = SEO_COPY[code] || SEO_COPY.fr;
-  const ogLocale = LANGUAGE_META[code]?.ogLocale || "fr_FR";
   const section = SECTIONS[kind];
-  const localizedTitle = section.titles?.[code] || section.title;
+  const localizedTitle = section.titles[code] || section.titles.fr;
   const sectionDesc = copy[section.descKey];
   if (!id || !entityReady?.seo) {
     const canonical = id
       ? `${section.path}?id=${encodeURIComponent(id)}`
       : section.path;
-    return {
+    return shareMetadata({
       title: localizedTitle,
       description: sectionDesc,
-      alternates: { canonical },
-      openGraph: {
-        title: `${localizedTitle} — ${BRAND_NAME}`,
-        description: sectionDesc,
-        locale: ogLocale,
-        url: canonical,
-        images: [
-          {
-            url: SHARE_IMAGE,
-            width: 1200,
-            height: 630,
-            alt: ORGANIZATION_NAME,
-          },
-        ],
-      },
-      twitter: {
-        card: "summary_large_image",
-        title: `${localizedTitle} — ${BRAND_NAME}`,
-        description: sectionDesc,
-        images: [SHARE_IMAGE],
-      },
-    };
+      canonical,
+      code,
+      directory: true,
+    });
   }
 
   const { seo, season } = entityReady;
@@ -352,45 +334,29 @@ export function entityMetadata(kind, id, entityReady, lang = DEFAULT_LANGUAGE) {
     title = season
       ? copy.playerStats(seo.name, season)
       : copy.playerFallback(seo.name);
-    description = playerDescription(seo, copy);
+    description = playerDescription(seo, copy, code);
   } else if (kind === "club") {
     title = season
       ? copy.clubStats(seo.name, season)
       : copy.clubFallback(seo.name);
     description = clubDescription(seo, copy);
   } else {
-    const score =
-      seo.homeScore != null && seo.awayScore != null
-        ? `${seo.homeName} ${seo.homeScore}–${seo.awayScore} ${seo.awayName}`
-        : `${seo.homeName} – ${seo.awayName}`;
+    const score = matchName(seo);
     title = seo.league ? `${score} — ${seo.league}` : score;
     description = matchDescription(seo, copy);
   }
 
-  const fullTitle = `${title} — ${BRAND_NAME}`;
-  return {
+  return shareMetadata({
     title,
     description,
-    alternates: { canonical },
-    openGraph: {
-      type: "website",
-      locale: ogLocale,
-      siteName: BRAND_NAME,
-      title: fullTitle,
-      description,
-      url: canonical,
-      images: [{ url: image, width: 1200, height: 630, alt: title }],
-    },
-    twitter: {
-      card: "summary_large_image",
-      title: fullTitle,
-      description,
-      images: [image],
-    },
-  };
+    canonical,
+    code,
+    image,
+    alt: title,
+  });
 }
 
-export function entityJsonLd(kind, id, entityReady) {
+export function entityJsonLd(kind, id, entityReady, lang = DEFAULT_LANGUAGE) {
   if (!id || !entityReady?.seo) return null;
   const { seo } = entityReady;
   const section = SECTIONS[kind];
@@ -402,7 +368,7 @@ export function entityJsonLd(kind, id, entityReady) {
       "@type": "Person",
       name: seo.name,
       url,
-      ...(seo.position ? { jobTitle: seo.position } : {}),
+      ...(seo.position ? { jobTitle: cardPosition(seo.position, lang) } : {}),
       ...(seo.imageUrl ? { image: seo.imageUrl } : {}),
       ...(seo.club
         ? {
@@ -435,10 +401,7 @@ export function entityJsonLd(kind, id, entityReady) {
     };
   }
 
-  const name =
-    seo.homeScore != null && seo.awayScore != null
-      ? `${seo.homeName} ${seo.homeScore}–${seo.awayScore} ${seo.awayName}`
-      : `${seo.homeName} – ${seo.awayName}`;
+  const name = matchName(seo);
   const startDate = seo.time
     ? seo.time.includes("T")
       ? seo.time
@@ -522,36 +485,23 @@ export function buildSitemapEntries({
   for (const legal of LEGAL_PATHS) {
     push(legal, 0.3, "monthly");
   }
-  for (const competition of competitions) {
-    const id = competition?.id || competition?.leagueId;
-    if (typeof id === "string" && /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(id)) {
-      // `?id=` is what the page opens (src/views/CompetitionsPage.jsx); `?league=` is the players' filter.
-      push(`/competitions?id=${encodeURIComponent(id)}`, 0.8, "daily");
+  const leagueId = /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/;
+  const teamId = /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/;
+  const playerId = /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/;
+  const matchId = /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/;
+  const addPages = (rows, path, priority, pattern, fallback) => {
+    for (const row of rows) {
+      const id = row?.id || fallback(row);
+      if (typeof id === "string" && pattern.test(id)) {
+        push(`/${path}?id=${encodeURIComponent(id)}`, priority, "daily");
+      }
     }
-  }
-  for (const club of clubs) {
-    const id = club?.id || club?.teamId;
-    if (typeof id === "string" && /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(id)) {
-      push(`/clubs?id=${encodeURIComponent(id)}`, 0.7, "daily");
-    }
-  }
-  for (const nation of nations) {
-    const id = nation?.id || nation?.teamId;
-    if (typeof id === "string" && /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(id)) {
-      push(`/nations?id=${encodeURIComponent(id)}`, 0.7, "daily");
-    }
-  }
-  for (const player of players) {
-    const id = player?.id || player?.playerId;
-    if (typeof id === "string" && /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(id)) {
-      push(`/joueurs?id=${encodeURIComponent(id)}`, 0.7, "daily");
-    }
-  }
-  for (const match of matches) {
-    const id = match?.id || match?.fixture?.id;
-    if (typeof id === "string" && /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(id)) {
-      push(`/matchs?id=${encodeURIComponent(id)}`, 0.6, "daily");
-    }
-  }
+  };
+  // Competitions open with ?id=. The players' filter uses ?league=.
+  addPages(competitions, "competitions", 0.8, leagueId, (row) => row?.leagueId);
+  addPages(clubs, "clubs", 0.7, teamId, (row) => row?.teamId);
+  addPages(nations, "nations", 0.7, teamId, (row) => row?.teamId);
+  addPages(players, "joueurs", 0.7, playerId, (row) => row?.playerId);
+  addPages(matches, "matchs", 0.6, matchId, (row) => row?.fixture?.id);
   return entries;
 }

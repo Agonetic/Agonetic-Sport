@@ -11,13 +11,12 @@ import json
 import os
 from pathlib import Path
 import shutil
-import struct
 import sys
 import tempfile
 import unittest
-from urllib.parse import urlparse
-import zlib
-from template_base import fresh, other_connection
+
+from artwork_pack import png, sha, write_pack
+from template_base import DropSchemas, fresh, other_connection, require_local_database
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -31,19 +30,7 @@ NOW = datetime(2026, 11, 17, 21, tzinfo=timezone.utc)
 UEFA = "https://img.uefa.com/imgml/TP/teams/logos/70x70/64125.png"
 
 
-def png(width=2, height=2, tone=0):
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    rows = b"".join(b"\x00" + bytes([tone, 0, 0, 255]) * width for _ in range(height))
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
-
-
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2"/></svg>'
-
-
-def sha(body):
-    return hashlib.sha256(body).hexdigest()
 
 
 def record(entity_type, provider, key, name, country, display, origin=None, image_url=None, fmt="png", **extra):
@@ -58,37 +45,12 @@ def record(entity_type, provider, key, name, country, display, origin=None, imag
     }
 
 
-def write_pack(root, records, files, corrupt=None):
-    """The pack's layout: manifest.json, originals/<sha256>, images/<sha256>."""
-    root = Path(root)
-    (root / "originals").mkdir(parents=True, exist_ok=True)
-    (root / "images").mkdir(exist_ok=True)
-    for r in records:
-        if r["origin_sha256"] in files:
-            (root / "originals" / r["origin_sha256"]).write_bytes(files[r["origin_sha256"]])
-        if r["display_sha256"] in files:
-            (root / "images" / r["display_sha256"]).write_bytes(files[r["display_sha256"]])
-    counts = {}
-    for r in records:
-        counts[r["entity_type"]] = counts.get(r["entity_type"], 0) + 1
-    manifest = root / "manifest.json"
-    manifest.write_bytes(json.dumps({"records": len(records), "counts": counts, "attribution": "test", "artwork": records}).encode())
-    return manifest, sha(manifest.read_bytes())
-
-
 @unittest.skipUnless(DSN and psycopg, "requires a disposable local artwork DB (VEGA_V2_ARTWORK_TEST_DSN) and psycopg")
-class ArtworkFixture:
+class ArtworkFixture(DropSchemas):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_artwork_test":
-            raise RuntimeError("dedicated local artwork DB required")
+        require_local_database(DSN, "/vega_v2_artwork_test", "dedicated local artwork DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         x = self.x = self.db.execute

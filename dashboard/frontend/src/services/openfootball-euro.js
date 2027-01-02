@@ -1,6 +1,8 @@
 // The Euros of 1960 to 2016 from openfootball/euro's text files (CC0): one file per edition, written in
 // six layouts over the years (tests/openfootball-euro.test.mjs). 2020 and after are read from euro.json.
 
+import { monthOf } from "./openfootball-cups.js";
+
 // Each edition's real number of matches (the 1968 final was replayed): a file read in part is refused.
 export const EURO_HISTORY_MATCHES = {
   1960: 4,
@@ -75,20 +77,6 @@ const UNDATED = {
 const MISDATED = {
   2016: { "Ireland|Italy": "06-22", "Belgium|Sweden": "06-22" },
 };
-const MONTHS = {
-  jan: 1,
-  feb: 2,
-  mar: 3,
-  apr: 4,
-  may: 5,
-  jun: 6,
-  jul: 7,
-  aug: 8,
-  sep: 9,
-  oct: 10,
-  nov: 11,
-  dec: 12,
-};
 const DATE =
   /^(?:(?:Mo|Tu|We|Th|Fr|Sa|Su)[a-z]*\.?\s+)?(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})\b(?:\s+(\d{4})\b)?/i;
 const TIME =
@@ -126,7 +114,7 @@ export function parseEuroText(text, year, expected = EURO_HISTORY_MATCHES) {
     if (dated) {
       if (dated[3] && Number(dated[3]) !== year)
         throw new Error("Unexpected Euro date");
-      day = `${year}-${String(MONTHS[dated[1].slice(0, 3).toLowerCase()]).padStart(2, "0")}-${dated[2].padStart(2, "0")}`;
+      day = `${year}-${String(monthOf(dated[1])).padStart(2, "0")}-${dated[2].padStart(2, "0")}`;
       line = line.slice(dated[0].length);
     }
     line = line.replace(TIME, " ").trim();

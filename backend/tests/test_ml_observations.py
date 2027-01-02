@@ -17,14 +17,13 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from prerequisites import required  # noqa: E402
-from template_base import plan_nodes  # noqa: E402
+from template_base import plan_nodes, require_local_database  # noqa: E402
 from vega import ml_observations  # noqa: E402
 from vega.normalize import EntityRef, NormalizedFamily  # noqa: E402
 
@@ -79,9 +78,7 @@ class ObservationPureLogicTest(unittest.TestCase):
 class MlObservationsPgTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_agg_test":
-            raise RuntimeError("dedicated local agg DB required")
+        require_local_database(DSN, "/vega_v2_agg_test", "dedicated local agg DB required")
         from template_base import fresh
 
         cls.db = fresh(DSN)
@@ -244,7 +241,6 @@ class MlObservationsPgTest(unittest.TestCase):
                ORDER BY team_id, source_revision""",
             (sid, mid),
         ).fetchall()
-        self.assertEqual(len(obs_rows), 4)
         self.assertEqual([r[1] for r in obs_rows], [1, 2, 1, 2])
         self.assertEqual([r[2] for r in obs_rows], ["unconfirmed", "confirmed", "unconfirmed", "confirmed"])
         self.assertTrue(all(r[3] == 11 and r[4] == 1 for r in obs_rows))

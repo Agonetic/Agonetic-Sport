@@ -154,16 +154,20 @@ class KeyTest(unittest.TestCase):
                         run_setup()
 
 
+def clone_admin():
+    target = urlparse(DSN)
+    if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_clone_test":
+        raise RuntimeError("dedicated local vega_v2_clone_test required")
+    import psycopg
+
+    return psycopg.connect(target._replace(path="/postgres").geturl(), autocommit=True)
+
+
 @unittest.skipUnless(DSN, "requires dedicated local vega_v2_clone_test DB")
 class CloneTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_clone_test":
-            raise RuntimeError("dedicated local vega_v2_clone_test required")
-        import psycopg
-
-        cls.admin = psycopg.connect(target._replace(path="/postgres").geturl(), autocommit=True)
+        cls.admin = clone_admin()
 
     @classmethod
     def tearDownClass(cls):
@@ -343,12 +347,7 @@ def fingerprint(db):
 class FreshTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_clone_test":
-            raise RuntimeError("dedicated local vega_v2_clone_test required")
-        import psycopg
-
-        cls.admin = psycopg.connect(target._replace(path="/postgres").geturl(), autocommit=True)
+        cls.admin = clone_admin()
         cls.addClassCleanup(cls.admin.close)
         cls.addClassCleanup(
             cls.admin.execute, 'DROP DATABASE IF EXISTS "vega_v2_template_probe_0000000000000000" WITH (FORCE)')

@@ -271,8 +271,7 @@ class Preservation(unittest.TestCase):
         def after(sql):
             with self.db.transaction(force_rollback=True):
                 self.x(sql)
-                keys = dict(zip(guard._FIELDS, self.x(guard._KEYS).fetchone(), strict=True))
-                return keys, keys["opta_keys_lost"]
+                return self.lost()
 
         for name, sql in dict(
             wikidata="UPDATE core.provider_ids SET is_current=false WHERE provider_key='Q1'",
@@ -283,14 +282,14 @@ class Preservation(unittest.TestCase):
                      UPDATE core.provider_ids SET entity_id=71003 WHERE entity_id=71001""",
         ).items():
             with self.subTest(ordinary=name):
-                self.assertEqual(after(sql)[1], 0)
+                self.assertEqual(after(sql), 0)
         for name, sql in dict(
             deleted="DELETE FROM core.provider_ids WHERE provider_key='private_current'",
             moved="UPDATE core.provider_ids SET entity_id=71003 WHERE provider_key='private_current'",
             retired="UPDATE core.provider_ids SET is_current=false WHERE provider_key='private_current'",
         ).items():
             with self.subTest(loss=name):
-                self.assertEqual(after(sql)[1], 1)
+                self.assertEqual(after(sql), 1)
 
         # The same rule through the real entry point, on committed changes.
         self.x("UPDATE core.provider_ids SET is_current=false WHERE provider_key='Q1'")

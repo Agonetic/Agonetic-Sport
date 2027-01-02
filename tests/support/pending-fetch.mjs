@@ -14,3 +14,14 @@ export function pendingFetch(t, abortReason) {
   t.mock.method(globalThis, "fetch", fetcher);
   return started;
 }
+
+/** A retry starts a new promise. Expose only the latest request to the test. */
+export function pendingLoad() {
+  const request = { calls: 0 };
+  request.load = ({ signal }) => {
+    request.calls++;
+    Object.assign(request, Promise.withResolvers(), { signal });
+    return request.promise;
+  };
+  return request;
+}

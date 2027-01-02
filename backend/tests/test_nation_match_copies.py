@@ -14,14 +14,13 @@ from pathlib import Path
 import shutil
 import sys
 import unittest
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prerequisites import required  # noqa: E402
 from read_http import read_paths  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemas, fresh, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -102,22 +101,15 @@ def build(db):
 
 
 @required(DSN and psycopg and NODE_READY, "requires VEGA_V2_CLASSEMENTS_TEST_DSN, psycopg, node and backend/api/node_modules")
-class NationMatchCopies(unittest.TestCase):
+class NationMatchCopies(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_classements_test":
-            raise RuntimeError("dedicated local test DB required")
+        require_local_database(DSN, "/vega_v2_classements_test", "dedicated local test DB required")
         cls.db = fresh(DSN)
         build(cls.db)
         page, listing = read_paths(DSN, [f"/api/nations/{TEAMS[ARG][1]}?season={SEASON}", f"/api/nations?season={SEASON}"])
         assert page["status"] == 200 and page["conditional"] == 304, page
         cls.page, cls.listing = page["body"]["data"], listing["body"]["data"]
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def on(self, day, opponent):
         key = TEAMS[opponent][1]

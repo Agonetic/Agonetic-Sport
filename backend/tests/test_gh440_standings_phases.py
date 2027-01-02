@@ -51,7 +51,6 @@ import subprocess
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -61,7 +60,7 @@ from prerequisites import required
 from vega import sources
 from vega.sources import SourceError, sportscore
 
-from template_base import DropSchemas, fresh
+from template_base import DropSchemas, fresh, require_local_database, seed_seasons
 
 try:
     import psycopg
@@ -219,15 +218,9 @@ class GH440PhaseResolutionUnitTests(unittest.TestCase):
 class GH440StandingsPhasesDatabaseTests(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from vega.store import Store
-
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
-            raise RuntimeError("dedicated local sources DB required")
+        require_local_database(DSN, "/vega_v2_sources_test", "dedicated local sources DB required")
         cls.db = fresh(DSN)
-        with cls.db.transaction():
-            Store(cls.db).season("2025/2026")
-            Store(cls.db).season("2026/2027")
+        seed_seasons(cls.db, "2025/2026", "2026/2027")
 
     def _cleanup_comp(self, comp_id, cs_ids, team_ids):
         with self.db.transaction():

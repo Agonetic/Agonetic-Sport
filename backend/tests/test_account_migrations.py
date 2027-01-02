@@ -88,16 +88,12 @@ class AccountMigrationsTest(unittest.TestCase):
         # The login, with the second password, as the store connects.
         with psycopg.connect(DSN, user="vega_v2_account", password=SECOND, autocommit=True) as login:
             cls.login_reads = login.execute("SELECT count(*) FROM account.accounts").fetchone()[0]
-            try:
-                login.execute("SELECT 1 FROM core.matches LIMIT 1")
-                cls.login_football = "allowed"
-            except psycopg.errors.InsufficientPrivilege:
-                cls.login_football = "denied"
-            try:
-                login.execute("SELECT 1 FROM account_admin.applied LIMIT 1")
-                cls.login_record = "allowed"
-            except psycopg.errors.InsufficientPrivilege:
-                cls.login_record = "denied"
+            cls.denied = set()
+            for table in ("core.matches", "account_admin.applied"):
+                try:
+                    login.execute(f"SELECT 1 FROM {table} LIMIT 1")
+                except psycopg.errors.InsufficientPrivilege:
+                    cls.denied.add(table)
 
     @classmethod
     def tearDownClass(cls):
@@ -226,7 +222,7 @@ class AccountMigrationsTest(unittest.TestCase):
             with self.subTest(role=role):
                 self.assertFalse(x("SELECT has_schema_privilege(%s, 'account_admin', 'USAGE')", (role,)).fetchone()[0])
                 self.assertFalse(x("SELECT has_table_privilege(%s, 'account_admin.applied', 'SELECT')", (role,)).fetchone()[0])
-        self.assertEqual(self.login_record, "denied")
+        self.assertIn("account_admin.applied", self.denied)
 
     def test_m9_a_football_rebuild_keeps_the_account(self):
         x = self.db.execute
@@ -247,7 +243,7 @@ class AccountMigrationsTest(unittest.TestCase):
                WHERE r.rolname = 'vega_v2_account' GROUP BY 1, 2""").fetchone()
         self.assertEqual(row, (True, migrate.CONNECTION_LIMITS["account"], ["vega_account"]))
         self.assertEqual(self.login_reads, 2)  # the two founders' rows (003_granted_levels.sql)
-        self.assertEqual(self.login_football, "denied")
+        self.assertIn("core.matches", self.denied)
 
 
 class FootballSuitesTest(unittest.TestCase):

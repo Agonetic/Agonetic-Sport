@@ -6,6 +6,7 @@ import {
   compile,
   defaultI18nContext,
   renderToStaticMarkup,
+  serviceModules,
   src,
 } from "./support/render-component.mjs";
 import {
@@ -145,10 +146,7 @@ test("the tabs of a player's shot map are in the visitor's language", async () =
   const { default: SeasonShots } = await compile("components/SeasonShots.jsx", {
     "next/link": () => null,
     "../hooks/FootballContext.jsx": { useFootballData: () => ({ href: () => "#" }) },
-    "../services/format.js": await src("services/format.js"),
-    "../services/match-clock.js": await src("services/match-clock.js"),
-    "../services/match-shots.js": await src("services/match-shots.js"),
-    "../services/season-shots.js": await src("services/season-shots.js"),
+    ...(await serviceModules("format", "match-clock", "match-shots", "season-shots")),
     "./UI.jsx": { Segments: ({ items }) => items.map(([, label]) => label).join(" | ") },
     "./Icon.jsx": () => null,
     "../i18n/I18nProvider.jsx": { useI18n: () => ({ ...defaultI18nContext, lang: "de", locale: "de-DE", td: (key, vars) => translateDetailFrom(de, key, vars) }) },

@@ -30,9 +30,59 @@ import {
 
 export const EUROPE_SCOPE = "europe";
 
+function CompetitionSearch({ query, setQuery, t }) {
+  return (
+    <label className="home-settings-search">
+      <Icon name="search" />
+      <input
+        type="search"
+        aria-label={t("ui.searchCompetitionAria")}
+        placeholder={t("ui.searchCompetitionPlaceholder")}
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+    </label>
+  );
+}
+
 function choiceLabel(competitions, value, t) {
   if (value === EUROPE_SCOPE) return t("home.top7Europe");
   return competitions.find((competition) => competition.id === value)?.name;
+}
+
+export function CompetitionTile({
+  competition,
+  lang,
+  pressed,
+  onClick,
+  draft = false,
+}) {
+  const showDetail =
+    !draft ||
+    competition.detail ||
+    competition.country ||
+    competition.country_code ||
+    competition.countryCode ||
+    competition.id.startsWith("l_");
+  return (
+    <button
+      type="button"
+      className="home-settings-tile"
+      data-league={competition.id}
+      aria-pressed={pressed}
+      disabled={draft ? competition.disabled : undefined}
+      onClick={onClick}
+    >
+      {pressed && <Icon name="check" className="home-settings-check" />}
+      <Media name={competition.name} url={competition.imageUrl} />
+      <strong>{competition.name}</strong>
+      {showDetail && (
+        <small>
+          {competition.detail || localizeCompetitionCountry(competition, lang)}
+        </small>
+      )}
+    </button>
+  );
 }
 
 export function CompetitionsPane({
@@ -102,16 +152,7 @@ export function CompetitionsPane({
           </div>
         )}
         {searchable && (
-          <label className="home-settings-search">
-            <Icon name="search" />
-            <input
-              type="search"
-              aria-label={t("ui.searchCompetitionAria")}
-              placeholder={t("ui.searchCompetitionPlaceholder")}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </label>
+          <CompetitionSearch query={query} setQuery={setQuery} t={t} />
         )}
       </div>
       <div
@@ -120,35 +161,18 @@ export function CompetitionsPane({
         aria-label={t("nav.competitions")}
       >
         {visible.map((competition) => (
-          <button
+          <CompetitionTile
             key={competition.id}
-            type="button"
-            className="home-settings-tile"
-            data-league={competition.id}
-            aria-pressed={selected.has(competition.id)}
-            disabled={competition.disabled}
+            competition={competition}
+            lang={lang}
+            draft
+            pressed={selected.has(competition.id)}
             onClick={() =>
               single
                 ? setSelected(new Set([competition.id]))
                 : toggle(competition.id)
             }
-          >
-            {selected.has(competition.id) && (
-              <Icon name="check" className="home-settings-check" />
-            )}
-            <Media name={competition.name} url={competition.imageUrl} />
-            <strong>{competition.name}</strong>
-            {competition.detail ? (
-              <small>{competition.detail}</small>
-            ) : (
-              (competition.country ||
-                competition.country_code ||
-                competition.countryCode ||
-                competition.id.startsWith("l_")) && (
-                <small>{localizeCompetitionCountry(competition, lang)}</small>
-              )
-            )}
-          </button>
+          />
         ))}
         {!visible.length && (
           <p className="home-settings-empty">{t("ui.noCompetitionFound")}</p>
@@ -349,23 +373,13 @@ function SwitcherPane({ lists, current, onPick }) {
           .sort((a, b) => a.label.localeCompare(b.label, locale))
       : null;
   const tile = (competition) => (
-    <button
+    <CompetitionTile
       key={competition.id}
-      type="button"
-      className="home-settings-tile"
-      data-league={competition.id}
-      aria-pressed={competition.id === current?.id}
+      competition={competition}
+      lang={lang}
+      pressed={competition.id === current?.id}
       onClick={() => onPick(competition.id)}
-    >
-      {competition.id === current?.id && (
-        <Icon name="check" className="home-settings-check" />
-      )}
-      <Media name={competition.name} url={competition.imageUrl} />
-      <strong>{competition.name}</strong>
-      <small>
-        {competition.detail || localizeCompetitionCountry(competition, lang)}
-      </small>
-    </button>
+    />
   );
   return (
     <div className="competition-switcher">
@@ -391,16 +405,7 @@ function SwitcherPane({ lists, current, onPick }) {
             ))}
           </div>
         )}
-        <label className="home-settings-search">
-          <Icon name="search" />
-          <input
-            type="search"
-            aria-label={t("ui.searchCompetitionAria")}
-            placeholder={t("ui.searchCompetitionPlaceholder")}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </label>
+        <CompetitionSearch query={query} setQuery={setQuery} t={t} />
       </div>
       {groups ? (
         <div className="home-settings-tiles competition-switcher-groups">

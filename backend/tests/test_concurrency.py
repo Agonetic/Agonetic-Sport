@@ -6,13 +6,12 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 import unittest
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vega.normalize import normalize_family
 from vega.store import Store, connect_local
-from template_base import fresh
+from template_base import fresh, require_local_database
 
 DSN = os.environ.get("VEGA_V2_CONCURRENCY_TEST_DSN")
 
@@ -21,12 +20,7 @@ DSN = os.environ.get("VEGA_V2_CONCURRENCY_TEST_DSN")
 class ConcurrentPublicationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if (
-            target.hostname not in ("localhost", "127.0.0.1", "::1")
-            or target.path != "/vega_v2_concurrency_test"
-        ):
-            raise RuntimeError("dedicated local vega_v2_concurrency_test required")
+        require_local_database(DSN, "/vega_v2_concurrency_test", "dedicated local vega_v2_concurrency_test required")
         cls.admin = connect_local(DSN)
         if cls.admin.execute(
             "SELECT to_regnamespace('core') IS NOT NULL OR to_regnamespace('agg') IS NOT NULL OR to_regnamespace('ops') IS NOT NULL"

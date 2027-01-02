@@ -34,6 +34,8 @@ function source(config = {}) {
     paths,
     fetch: async (path) => {
       paths.push(path);
+      if (config.local && path.includes("/api/read/home-local"))
+        return config.local(path);
       return path.includes("/manifest")
         ? config.manifest || manifest
         : {
@@ -43,7 +45,7 @@ function source(config = {}) {
     },
   };
 }
-test("server bootstrap uses the same canonical home key as client preferences", async () => {
+test("server bootstrap uses the canonical home key without seeding the browser cache", async () => {
   const io = source();
   const bootstrap = await prepareHomeBootstrap(
     new URLSearchParams(),
@@ -59,11 +61,9 @@ test("server bootstrap uses the same canonical home key as client preferences", 
   });
   assert.equal(bootstrap.homeReady, true);
   assert.equal(bootstrap.homeKey, expected);
-  assert.deepEqual(
-    bootstrap.resources[`compact:home:${expected}:${Math.floor(now / 300000)}`]
-      .data,
-    { marker: "home" },
-  );
+  const key = `compact:home:${expected}:${Math.floor(now / 300000)}`;
+  assert.deepEqual(bootstrap.resources[key].data, { marker: "home" });
+  assert.equal(cachedResource(key), undefined);
 });
 test("URL season and league take precedence and empty selection resolves to all", async () => {
   const io = source();
@@ -113,17 +113,6 @@ test("invalid state, unsupported backend and generation mismatch never seed a ho
     );
   }
 });
-test("SSR preparation does not seed the browser resource cache", async () => {
-  const io = source();
-  const result = await prepareHomeBootstrap(
-    new URLSearchParams(),
-    saved,
-    io.fetch,
-    now,
-  );
-  const key = `compact:home:${result.homeKey}:${Math.floor(now / 300000)}`;
-  assert.equal(cachedResource(key), undefined);
-});
 
 // The visitor's country (VI-48): the server resolves it as the browser will, and reads its home-local with the home so
 // that the first paint picks the same matches for the cards (home-priority.js). Failure modes and expected outcomes:
@@ -135,20 +124,14 @@ test("SSR preparation does not seed the browser resource cache", async () => {
 //  S4 A failed home-local read breaks the home's bootstrap → the home stays ready, home-local is simply not seeded.
 //  S5 No country, or an archived season (the window is today's) → no read at all.
 function localSource(config = {}) {
-  const paths = [];
   const m = { ...manifest, capabilities: { ...manifest.capabilities, compactReads: { home: true, "home-local": config.announce !== false } } };
-  return {
-    paths,
-    fetch: async (path) => {
-      paths.push(path);
-      if (path.includes("/manifest")) return m;
-      if (path.includes("/api/read/home-local")) {
-        if (config.localFails) throw new Error("Initial data unavailable (500)");
-        return { data: { country: new URL(path, "https://api.test").searchParams.get("country"), matches: [] }, meta: { generation: "42" } };
-      }
-      return { data: { marker: "home" }, meta: { generation: "42" } };
+  return source({
+    manifest: m,
+    local(path) {
+      if (config.localFails) throw new Error("Initial data unavailable (500)");
+      return { data: { country: new URL(path, "https://api.test").searchParams.get("country"), matches: [] }, meta: { generation: "42" } };
     },
-  };
+  });
 }
 test("a local cache lookup outlasting the deadline cannot discard a ready home", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

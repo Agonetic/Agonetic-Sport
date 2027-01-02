@@ -1,5 +1,6 @@
 // A late layout file (docs/audits/2026-12-26/FAILURE_MODES_START_SPIN.md, SP-1 to SP-5) or router file (SP-6).
 // Exercise the real React server and hydration on a page of a few tags.
+import { installGlobals } from "./support/globals.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -115,8 +116,7 @@ for (const late of ["Consent", "ThemeRecovery", "Providers", "PlanPreview", "I18
     const Router = ({ children }) => h(Counted, null, React.useDeferredValue(children, children));
     const tree = async (own) => h(Router, null, await page("en", h(Page), { parts: own, plans: "preview" }));
     const { document, window } = dom(await html(await tree(drawn)));
-    const before = { window: globalThis.window, document: globalThis.document };
-    Object.assign(globalThis, { window, document });
+    const restore = installGlobals({ window, document });
     let drawing;
     try {
       const { hydrateRoot } = local("react-dom/client");
@@ -134,12 +134,13 @@ for (const late of ["Consent", "ThemeRecovery", "Providers", "PlanPreview", "I18
       assert.equal(live, 1, "the page is there once its last file has come");
       assert.deepEqual(errors, []);
     } finally {
-      files[late].come();
-      drawing?.unmount();
-      await pause(20);
-      Object.assign(globalThis, { window: before.window, document: before.document });
-      if (before.window === undefined) delete globalThis.window;
-      if (before.document === undefined) delete globalThis.document;
+      try {
+        files[late].come();
+        drawing?.unmount();
+        await pause(20);
+      } finally {
+        restore();
+      }
     }
   });
 
@@ -161,8 +162,7 @@ test("SP-6: a late router file above the layout does not keep restarting hydrati
     return h("html", null, h(next.Suspense, null, h("body", null, h("main", null, "page"))));
   };
   const { document, window } = dom(renderToString(h(Router, null, h(Layout))));
-  const before = { window: globalThis.window, document: globalThis.document };
-  Object.assign(globalThis, { document, window });
+  const restore = installGlobals({ window, document });
   let drawing;
   try {
     const { hydrateRoot } = local("next/dist/compiled/react-dom/client");
@@ -180,11 +180,12 @@ test("SP-6: a late router file above the layout does not keep restarting hydrati
     assert.equal(live, 1);
     assert.deepEqual(errors, []);
   } finally {
-    release({ default: Layout });
-    drawing?.unmount();
-    await pause(20);
-    Object.assign(globalThis, before);
-    if (before.window === undefined) delete globalThis.window;
-    if (before.document === undefined) delete globalThis.document;
+    try {
+      release({ default: Layout });
+      drawing?.unmount();
+      await pause(20);
+    } finally {
+      restore();
+    }
   }
 });

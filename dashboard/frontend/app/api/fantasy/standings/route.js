@@ -1,16 +1,7 @@
 import { fetchFantasyLeagueStandings } from "../../../../src/server/fantasy-sync.js";
+import { fantasyReply } from "../../../../src/server/fantasy-http.js";
 
 export const dynamic = "force-dynamic";
-
-const HEADERS = {
-  "content-type": "application/json; charset=utf-8",
-  "cache-control": "no-store",
-  "x-content-type-options": "nosniff",
-};
-
-function jsonReply(body, status = 200) {
-  return new Response(JSON.stringify(body), { status, headers: HEADERS });
-}
 
 export async function GET(request) {
   const url = new URL(request.url);
@@ -22,5 +13,5 @@ export async function GET(request) {
     leagueId,
     kind,
   });
-  return jsonReply(result, result.ok ? 200 : result.status || 400);
+  return fantasyReply(result);
 }

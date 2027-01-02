@@ -1,5 +1,4 @@
 """Strict TDD tests for #429 / VI-221 (Audit secondary refinements: §4.3, §4.12, §4.17, §4.18)."""
-from datetime import date, datetime, timedelta, timezone
 from math import sqrt
 import os
 from pathlib import Path
@@ -9,7 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from template_base import DropSchemas, fresh
+from template_base import DropSchemas, fresh, seed_seasons
 
 try:
     import psycopg
@@ -137,11 +136,8 @@ class RoundsRefinementsTest(unittest.TestCase):
 class SecondaryRefinementsDbTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from vega.store import Store
-
         cls.db = fresh(DSN)
-        with cls.db.transaction():
-            Store(cls.db).season("2025/2026")
+        seed_seasons(cls.db, "2025/2026")
         x = cls.db.execute
         x("INSERT INTO core.countries(code) VALUES ('FRA'),('INT') ON CONFLICT DO NOTHING")
         x("INSERT INTO core.competitions(id,name,kind,country_code) VALUES (1,'Ligue 1','league','FRA'),(2,'UEFA Euro','cup','INT')")

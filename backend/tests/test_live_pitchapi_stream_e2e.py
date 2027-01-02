@@ -37,7 +37,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from cli_signals import run_cli  # noqa: E402
 from live_samples import empty_replay  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemas, fresh  # noqa: E402
 
 DSN = os.environ.get("VEGA_V2_LIVE_TEST_DSN")
 STREAM_DSN = (
@@ -513,7 +513,7 @@ class SseWireContractTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN, "requires VEGA_V2_LIVE_TEST_DSN")
-class PitchApiLiveStreamE2ETest(unittest.TestCase):
+class PitchApiLiveStreamE2ETest(DropSchemas, unittest.TestCase):
     """Real PostgreSQL + local SSE/REST server + real PitchClient/adapter/ingestor (PL-31..PL-46)."""
 
     @classmethod
@@ -522,11 +522,6 @@ class PitchApiLiveStreamE2ETest(unittest.TestCase):
         if target.hostname not in ("localhost", "127.0.0.1", "::1"):
             raise RuntimeError("dedicated local live DB required")
         cls.db = fresh(STREAM_DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.assertEqual(_stream_threads(), [], "a previous test left stream threads running")

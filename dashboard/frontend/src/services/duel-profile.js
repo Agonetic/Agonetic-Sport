@@ -1,3 +1,4 @@
+import { seasonTotal } from "./duel-coverage.js";
 import { formatLocalizedNumber } from "../i18n/formatters.js";
 import { advancedMetric, median, roleAssessments } from "./scouting.js";
 import { percentile } from "./player-profile.js";
@@ -52,18 +53,10 @@ const DIMENSIONS = {
   ],
   G: ["goalsPrevented", "passAccuracy"],
 };
-function complete(p, key) {
-  const stat = p.stats[key];
-  return stat?.count === p.matches &&
-    stat.minutes === p.minutes &&
-    Number.isFinite(stat.sum)
-    ? stat.sum
-    : null;
-}
 
 function shotRate(p) {
-  const n = complete(p, "shots"),
-    k = complete(p, "shotsOnTarget");
+  const n = seasonTotal(p, "shots"),
+    k = seasonTotal(p, "shotsOnTarget");
   return n >= 10 && k != null && k >= 0 && k <= n ? (100 * k) / n : null;
 }
 function styleProfile(profile, cohorts) {
@@ -71,8 +64,8 @@ function styleProfile(profile, cohorts) {
   if (!best || best.value < 65) return null;
   const per90 = (key) => best.parts.find((p) => p.key === key)?.value;
   const per100 = (key, base = "touches") => {
-    const value = complete(profile, key),
-      total = complete(profile, base);
+    const value = seasonTotal(profile, key),
+      total = seasonTotal(profile, base);
     return value != null && total > 0 ? (value * 100) / total : null;
   };
   const pairs = {

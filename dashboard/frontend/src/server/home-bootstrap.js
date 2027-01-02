@@ -1,6 +1,7 @@
 import {
   compactGeneration,
   compactQuery,
+  compactReadPath,
   compactScope,
 } from "../services/compact-reads.js";
 import { slimBootstrapManifest } from "../services/bootstrap-manifest.js";
@@ -169,64 +170,54 @@ export async function prepareHomeBootstrap(
         currentSeason(new Date(now)),
         now,
       );
-      const optimisticFocus = ["all", "europe"].includes(search.get("focus"))
+      const focus = ["all", "europe"].includes(search.get("focus"))
         ? search.get("focus")
         : state.preferences.focus;
-      const optimisticLeague = search.get("league") || "all";
-      const optimisticScope =
-        optimisticLeague !== "all"
-          ? compactScope([optimisticLeague])
+      const league = search.get("league") || "all";
+      const requestedScope =
+        league !== "all"
+          ? compactScope([league])
           : state.preferences.favoriteLeagueIds.length
             ? compactScope(state.preferences.favoriteLeagueIds)
-            : optimisticFocus === "all" && state.preferences.onboardingComplete
+            : focus === "all" && state.preferences.onboardingComplete
               ? compactScope(null)
-              : lastDefaultEuropeScope;
+              : null;
+      const optimisticScope = requestedScope ?? lastDefaultEuropeScope;
 
-      const optimisticHomeQuery =
+      const optimisticHome =
         canSpeculate && optimisticSeason && optimisticScope
-          ? compactQuery({
+          ? compactReadPath("home", {
               season: optimisticSeason,
               leagues: optimisticScope,
               archive: optimisticArchive ? 1 : undefined,
             })
           : "";
-      const optimisticLocalQuery =
+      const optimisticLocal =
         canSpeculate && optimisticSeason && homeCountry && !optimisticArchive
-          ? compactQuery({
+          ? compactReadPath("home-local", {
               season: optimisticSeason,
               country: homeCountry,
             })
           : "";
 
       // 1-RTT parallel fetch: fire manifest alongside optimistic home & home-local reads.
-      const manifestPromise = readJson("/api/dashboard/manifest", {
-        revalidate: 60,
-        signal: budget,
-      });
-      const optimisticHomePromise = optimisticHomeQuery
-        ? quiet(
-            readJson(`/api/read/home?${optimisticHomeQuery}`, {
-              revalidate: 60,
-              signal: budget,
-            }),
-          )
+      const read = (path) => readJson(path, { revalidate: 60, signal: budget });
+      const manifestPromise = read("/api/dashboard/manifest");
+      const optimisticHomePromise = optimisticHome
+        ? quiet(read(optimisticHome))
         : null;
-      const optimisticLocalPromise = optimisticLocalQuery
-        ? quiet(
-            readJson(`/api/read/home-local?${optimisticLocalQuery}`, {
-              revalidate: 60,
-              signal: budget,
-            }),
-          )
+      const optimisticLocalPromise = optimisticLocal
+        ? quiet(read(optimisticLocal))
         : null;
 
       const manifest = await manifestPromise;
-      const resources = {
-        manifest: slimBootstrapManifest(manifest, {
-          activeSeason: state.season || manifest?.defaultSeason || "",
+      const initialSeason = state.season || manifest?.defaultSeason || "";
+      const catalogue = (activeSeason) =>
+        slimBootstrapManifest(manifest, {
+          activeSeason,
           preserveClubIds: state.personalTeams,
-        }),
-      };
+        });
+      const resources = { manifest: catalogue(initialSeason) };
       const result = {
         resources,
         state,
@@ -250,24 +241,10 @@ export async function prepareHomeBootstrap(
       ].find((value) => manifest.seasons?.some((entry) => entry.id === value));
       if (!season) return result;
       state.season = season;
-      const focus = ["all", "europe"].includes(search.get("focus"))
-        ? search.get("focus")
-        : state.preferences.focus;
-      const league = search.get("league") || "all";
-      const isDefaultEurope =
-        league === "all" &&
-        !state.preferences.favoriteLeagueIds.length &&
-        !(focus === "all" && state.preferences.onboardingComplete);
-      const ids =
-        league !== "all"
-          ? [league]
-          : state.preferences.favoriteLeagueIds.length
-            ? state.preferences.favoriteLeagueIds
-            : focus === "all" && state.preferences.onboardingComplete
-              ? null
-              : [...europeFocusIds(manifest)];
-      const scopeValue = compactScope(ids);
-      if (isDefaultEurope && scopeValue) lastDefaultEuropeScope = scopeValue;
+      const scopeValue =
+        requestedScope ?? compactScope([...europeFocusIds(manifest)]);
+      if (requestedScope === null && scopeValue)
+        lastDefaultEuropeScope = scopeValue;
       const generation = compactGeneration(manifest);
       const versionedHome =
         manifest.capabilities?.versionedReads?.home === true;
@@ -295,81 +272,47 @@ export async function prepareHomeBootstrap(
               ...(versionedLocal ? { versioned: 1 } : {}),
             }
           : null;
-      const httpQuery = (named, isVersioned) => {
-        const { versioned: _v, ...rest } = named;
-        return compactQuery({
-          ...rest,
-          ...(isVersioned ? { generation: undefined } : {}),
-        });
-      };
-      const exactHomeQuery = httpQuery(params, versionedHome);
-      const exactLocalQuery = localParams
-        ? httpQuery(localParams, versionedLocal)
-        : "";
+      const homePath = compactReadPath("home", params);
+      const localPath =
+        localParams && compactReadPath("home-local", localParams);
+      // Retry an empty speculative home read. The country read stays optional.
       const homePromise =
-        optimisticHomePromise && exactHomeQuery === optimisticHomeQuery
-          ? optimisticHomePromise.then(
-              (body) =>
-                body ||
-                readJson(`/api/read/home?${exactHomeQuery}`, {
-                  revalidate: 60,
-                  signal: budget,
-                }),
-            )
-          : readJson(`/api/read/home?${exactHomeQuery}`, {
-              revalidate: 60,
-              signal: budget,
-            });
-      const localPromise = !localParams
+        optimisticHomePromise && homePath === optimisticHome
+          ? optimisticHomePromise.then((body) => body || read(homePath))
+          : read(homePath);
+      const localPromise = !localPath
         ? null
-        : optimisticLocalPromise && exactLocalQuery === optimisticLocalQuery
+        : optimisticLocalPromise && localPath === optimisticLocal
           ? optimisticLocalPromise
-          : readJson(`/api/read/home-local?${exactLocalQuery}`, {
-              revalidate: 60,
-              signal: budget,
-            }).catch(() => null);
+          : quiet(read(localPath));
 
       // The cache lookup itself can outlast the abort signal. Keep the grace period for the home.
       const [summary, local] = await Promise.all([
         homePromise,
         localPromise && budget ? within(localPromise, leftMs()) : localPromise,
       ]);
-      const summaryValid = versionedHome
-        ? Boolean(summary?.data && summary.meta?.generation != null)
-        : Boolean(
-            summary?.data &&
-            String(summary.meta?.generation) === String(generation),
-          );
-      if (!summaryValid) return result;
-      if (versionedHome && generation && summary.meta)
-        summary.meta = { ...summary.meta, generation: String(generation) };
-      resources.manifest = slimBootstrapManifest(manifest, {
-        activeSeason: season,
-        preserveClubIds: state.personalTeams,
-      });
+      const seed = (kind, named, body) => {
+        if (!body?.data) return null;
+        if (named.versioned) {
+          if (body.meta?.generation == null) return null;
+          if (generation)
+            body.meta = { ...body.meta, generation: String(generation) };
+        } else if (String(body.meta?.generation) !== String(generation))
+          return null;
+        const clock = named.versioned
+          ? parisDay(now)
+          : Math.floor(now / 300_000);
+        const query = compactQuery(named);
+        resources[`compact:${kind}:${query}:${clock}`] = body;
+        return query;
+      };
+      const homeKey = seed("home", params, summary);
+      if (homeKey === null) return result;
+      if (season !== initialSeason) resources.manifest = catalogue(season);
       result.compactCatalogueSeed = { season, kind: "home", generation };
-      const homeClock = versionedHome
-        ? parisDay(now)
-        : Math.floor(now / 300_000);
-      const localClock = versionedLocal
-        ? parisDay(now)
-        : Math.floor(now / 300_000);
-      resources[`compact:home:${compactQuery(params)}:${homeClock}`] = summary;
-      const localValid = versionedLocal
-        ? Boolean(local?.data && local.meta?.generation != null)
-        : Boolean(
-            local?.data &&
-            String(local.meta?.generation) === String(generation),
-          );
-      if (localValid) {
-        if (versionedLocal && generation && local.meta)
-          local.meta = { ...local.meta, generation: String(generation) };
-        resources[
-          `compact:home-local:${compactQuery(localParams)}:${localClock}`
-        ] = local;
-      }
+      if (localParams) seed("home-local", localParams, local);
       result.homeReady = true;
-      result.homeKey = compactQuery(params);
+      result.homeKey = homeKey;
       // With `fetchJson`: an old table must not make the page old (pageReads).
       result.pointsTaken = {
         [season]: await takenByLeague(

@@ -4,19 +4,19 @@
 // Failure modes and expected outcomes:
 //  L1 Active in_play live feed (`minute`, `minuteAdded`, finite `score.{home,away}`) -> `data-live-tone="live"`,
 //     pulsing live dot (`.home-tick-dot`), clock (`67’`, `90+2’`), tabular scores (`<b>2</b>`, `<b>1</b>`),
-//     no `.is-lost`, pre-match forecast preserved in foot, and match link opens `matchHref` (results/live view).
+//     no `.is-lost`, match link opens `matchHref` (results/live view).
 //  L2 Half-time (`status: "half_time"`, finite score) -> `data-live-tone="pause"`, static gold dot,
 //     localized « Mi-temps », scores displayed, no `.is-lost`.
 //  L3 Penalties (`period: "penalties"`, finite score) -> `data-live-tone="live"`, live dot, localized « TAB » / « PEN »,
 //     scores displayed.
 //  L4 Missing / unavailable / scheduled / null-score feed (`null`, `status: "scheduled"`, `score: null`,
 //     `score: { home: null, away: null }`) -> `data-live-tone="live"`, pulsing dot, « En direct » (or clock),
-//     NEVER a fake `0–0` and NEVER stale `fixture.score_home` (`<b>` absent), no `.is-lost`.
+//     no invented 0–0. Hidden score slots can receive an early reading before hydration.
 //  L5 Provisional end (`status: "finished"` or `status: "abandoned"`, including when `families.score === "core"`
 //     before `/api/read/home` refreshes) -> `data-live-tone="over"`, NO dot, « Terminé » / « Arrêté », scores if finite,
-//     and `.is-lost` on the losing side for `finished` (never on draws or `abandoned`).
+//     and a losing side only after a finish or an awarded result.
 //  L6 Upcoming tick (`m.tick === "upcoming"`) -> calls `useLiveMatch(id, false)`, zero `data-live-tone`, zero dot,
-//     kick-off time, zero `<b>` score, keeps `fixtureHref`.
+//     kick-off time, no score on display, keeps `fixtureHref`.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { liveTickState } from "../dashboard/frontend/src/services/match-live.js";
@@ -27,11 +27,9 @@ import es from "../dashboard/frontend/src/i18n/messages/es.js";
 const makeT = (dict) => (key, params = {}) =>
   String(dict[key] || key).replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? ""));
 
-// Pure state-mapping tests (L1..L6 + i18n)
-test("L1-L6 liveTickState pure state mapping across all live, pause, fallback, over, and upcoming states", () => {
+// Pure state-mapping tests (L1..L7 + i18n)
+test("L1-L7 liveTickState pure state mapping across all live, pause, fallback, over, and upcoming states", () => {
   const tFr = makeT(fr);
-  const tEn = makeT(en);
-  const tEs = makeT(es);
 
   // L1: in_play with minute + added time + score
   const s1 = liveTickState(
@@ -41,21 +39,13 @@ test("L1-L6 liveTickState pure state mapping across all live, pause, fallback, o
   assert.deepEqual(s1, { tone: "live", showDot: true, clock: "90+2’", scores: [2, 1], isOver: false });
 
   // L2: half_time with score (FR + EN + ES)
-  const s2Fr = liveTickState(
-    { status: "half_time", minute: 45, score: { home: 1, away: 1 }, families: { score: "live" } },
-    { isLive: true, kickoffText: "21:00", t: tFr },
-  );
-  assert.deepEqual(s2Fr, { tone: "pause", showDot: true, clock: "Mi-temps", scores: [1, 1], isOver: false });
-  const s2En = liveTickState(
-    { status: "half_time", minute: 45, score: { home: 1, away: 1 }, families: { score: "live" } },
-    { isLive: true, kickoffText: "21:00", t: tEn },
-  );
-  assert.deepEqual(s2En, { tone: "pause", showDot: true, clock: "HT", scores: [1, 1], isOver: false });
-  const s2Es = liveTickState(
-    { status: "half_time", minute: 45, score: { home: 1, away: 1 }, families: { score: "live" } },
-    { isLive: true, kickoffText: "21:00", t: tEs },
-  );
-  assert.deepEqual(s2Es, { tone: "pause", showDot: true, clock: "Descanso", scores: [1, 1], isOver: false });
+  for (const [t, clock] of [[tFr, "Mi-temps"], [makeT(en), "HT"], [makeT(es), "Descanso"]]) {
+    const state = liveTickState(
+      { status: "half_time", minute: 45, score: { home: 1, away: 1 }, families: { score: "live" } },
+      { isLive: true, kickoffText: "21:00", t },
+    );
+    assert.deepEqual(state, { tone: "pause", showDot: true, clock, scores: [1, 1], isOver: false });
+  }
 
   // L3: penalties
   const s3 = liveTickState(

@@ -29,6 +29,7 @@
 //  F2 A match read older than that score (two copies at the edge) never takes the score back.
 //  F3 A match read that fails or never answers leaves the page with that score, not without one.
 //  F4 A scores answer that comes after the page is ready is taken when it comes.
+import { installGlobals } from "./support/globals.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createDomHost } from "./support/dom-host.mjs";
@@ -119,82 +120,62 @@ async function turn(doc, state) {
 
 async function mountClient(fetcher, fn) {
   const { sockets, Socket } = recordingSockets();
-  const { fetch, WebSocket } = globalThis;
-  globalThis.WebSocket = Socket;
-  globalThis.fetch = fetcher;
+  const restore = installGlobals({ WebSocket: Socket, fetch: fetcher });
   try {
     realLiveClient.forgetLiveConfig();
     await mountHook(realLiveClient, (hook) => fn({ ...hook, sockets }));
   } finally {
-    globalThis.fetch = fetch;
-    globalThis.WebSocket = WebSocket;
+    restore();
     realLiveClient.forgetLiveConfig();
   }
 }
 
 async function mountHook(liveClientStub, fn, file = "hooks/useLiveMatch.js") {
-  const prev = {
-    window: globalThis.window,
-    document: globalThis.document,
-    act: globalThis.IS_REACT_ACT_ENVIRONMENT,
-    setTimeout: globalThis.setTimeout,
-    clearTimeout: globalThis.clearTimeout,
-    setInterval: globalThis.setInterval,
-    clearInterval: globalThis.clearInterval,
-  };
   const { doc, view } = createDomHost();
   const container = doc.createElement("div");
   const clock = createFakeClock();
-  globalThis.window = view;
-  globalThis.document = doc;
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  globalThis.setTimeout = clock.setTimeout;
-  globalThis.clearTimeout = clock.clearTimeout;
-  globalThis.setInterval = clock.setInterval;
-  globalThis.clearInterval = clock.clearInterval;
-
-  const dependencies = {
-    react: React,
-    "../services/live-client.js": liveClientStub,
-  };
-  const { default: useLiveMatch } = await compile(file, {
-    ...dependencies,
-    "./useLiveSettings.js": await compile("hooks/useLiveSettings.js", dependencies),
+  const restore = installGlobals({
+    window: view, document: doc, IS_REACT_ACT_ENVIRONMENT: true,
+    setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
+    setInterval: clock.setInterval, clearInterval: clock.clearInterval,
   });
-
-  const rootInstance = createRoot(container);
-  let latest = null;
-  const states = [];
-  function Harness({ id, enabled, options }) {
-    latest = options === undefined ? useLiveMatch(id, enabled) : useLiveMatch(id, enabled, options);
-    states.push(latest);
-    return null;
-  }
-  const render = async (id, enabled = true, options = undefined) => {
-    await React.act(async () => {
-      rootInstance.render(h(Harness, { id, enabled, options }));
-    });
-  };
-  const unmount = async () => {
-    await React.act(async () => {
-      rootInstance.unmount();
-    });
-  };
-  liveClientStub?.clearLiveScoresCache?.();
   try {
-    await fn({ render, unmount, getState: () => latest, states, clock, doc, view });
-  } finally {
-    await React.act(async () => {
-      rootInstance.unmount();
+    const dependencies = {
+      react: React,
+      "../services/live-client.js": liveClientStub,
+    };
+    const { default: useLiveMatch } = await compile(file, {
+      ...dependencies,
+      "./useLiveSettings.js": await compile("hooks/useLiveSettings.js", dependencies),
     });
+
+    const rootInstance = createRoot(container);
+    let latest = null;
+    const states = [];
+    function Harness({ id, enabled, options }) {
+      latest = options === undefined ? useLiveMatch(id, enabled) : useLiveMatch(id, enabled, options);
+      states.push(latest);
+      return null;
+    }
+    const render = async (id, enabled = true, options = undefined) => {
+      await React.act(async () => {
+        rootInstance.render(h(Harness, { id, enabled, options }));
+      });
+    };
+    const unmount = async () => {
+      await React.act(async () => {
+        rootInstance.unmount();
+      });
+    };
     liveClientStub?.clearLiveScoresCache?.();
-    globalThis.window = prev.window;
-    globalThis.document = prev.document;
-    globalThis.IS_REACT_ACT_ENVIRONMENT = prev.act;
-    globalThis.setTimeout = prev.setTimeout;
-    globalThis.clearTimeout = prev.clearTimeout;
-    globalThis.setInterval = prev.setInterval;
-    globalThis.clearInterval = prev.clearInterval;
+    try {
+      await fn({ render, unmount, getState: () => latest, states, clock, doc, view });
+    } finally {
+      await unmount();
+      liveClientStub?.clearLiveScoresCache?.();
+    }
+  } finally {
+    restore();
   }
 }
 

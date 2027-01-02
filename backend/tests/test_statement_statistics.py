@@ -44,12 +44,10 @@ def local(dsn):
     return target.hostname in ("127.0.0.1", "localhost", "::1") and target.path == "/vega_v2_statements_test"
 
 
-def run_migrate(backend, dsn, passwords=None, check=True):
+def run_migrate(backend, dsn, passwords):
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONPATH": str(backend), "V2_MIGRATION_DATABASE_URL": dsn,
-           **(passwords or {})}
+           **passwords}
     done = subprocess.run([sys.executable, "-m", "vega.migrate"], cwd=backend, env=env, capture_output=True, text=True, timeout=600)
-    if not check:
-        return done
     assert done.returncode == 0, done.stdout + done.stderr
     return done.stdout.strip()
 

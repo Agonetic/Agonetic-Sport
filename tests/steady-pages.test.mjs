@@ -8,6 +8,7 @@
 //  P6 The coming match's channels were drawn as bare links, taken away, and drawn again (0.10 with the strip under them).
 //  P7 The waits of the line-ups and of a player's advanced figures were a few lines tall, with a card under them (0.34, 0.24).
 // What a test cannot see without a browser, the size of a place, was measured: the pull request gives the figures.
+import { installGlobals } from "./support/globals.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -165,8 +166,8 @@ test("P6 the channels' row has its place while its code or the live feed is on i
   assert.doesNotMatch(await matchHeader({ ...match, status: "finished", home: { ...match.home, score: 1 }, away: { ...match.away, score: 0 } }, NOW + 600 * MIN), place);
   // Where the server drew the row, its place has its height, two lines included.
   const { BroadcastPlace } = await compile("components/MatchReserved.jsx", {});
-  globalThis.document = { querySelector: (q) => (q === "[data-match-broadcast]" ? { offsetHeight: 74 } : null) };
-  try { assert.match(renderToStaticMarkup(h(BroadcastPlace)), /style="height:74px"/); } finally { delete globalThis.document; }
+  const restore = installGlobals({ document: { querySelector: (q) => (q === "[data-match-broadcast]" ? { offsetHeight: 74 } : null) } });
+  try { assert.match(renderToStaticMarkup(h(BroadcastPlace)), /style="height:74px"/); } finally { restore(); }
   assert.doesNotMatch(renderToStaticMarkup(h(BroadcastPlace)), /style/);
   // The server draws the row itself: its style comes with the page, not with the code of the row.
   assert.match(await read("components/MatchDetail.jsx"), /^import "\.\/MatchBroadcast\.module\.css";$/m);

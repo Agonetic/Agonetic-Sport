@@ -8,7 +8,6 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -19,7 +18,7 @@ from sportscore_cases import CASES, GROUPS, GROUPS_AND_SECOND, H, START, T0, rep
 import sportscore_replay as replay
 from prerequisites import require, required
 from read_http import read_http
-from template_base import fresh, other_connection
+from template_base import DropSchemas, fresh, other_connection, require_local_database
 
 try:
     import psycopg
@@ -29,22 +28,15 @@ DSN = os.environ.get("VEGA_V2_SOURCES_TEST_DSN")
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
-class SportScoreDatabase(unittest.TestCase):
+class SportScoreDatabase(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from vega.store import Store
 
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
-            raise RuntimeError("dedicated local sources DB required")
+        require_local_database(DSN, "/vega_v2_sources_test", "dedicated local sources DB required")
         cls.db = fresh(DSN)
         with cls.db.transaction():
             replay.build(cls.db, Store(cls.db))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
 
 class SportScoreStandingsTest(SportScoreDatabase):

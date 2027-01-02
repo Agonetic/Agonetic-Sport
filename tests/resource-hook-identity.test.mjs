@@ -1,16 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
-import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import { createResourceCache } from "../dashboard/frontend/src/services/resource-cache.js";
-import { compileSource } from "./support/compile.mjs";
+import { loadHook } from "./support/compile.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
-  requireLocal = createRequire(path.join(root, "dashboard/package.json")),
-  flush = () => new Promise((resolve) => setImmediate(resolve));
+const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 // Render and commit are separate so the tests can reproduce a route change
 // before a queued loader runs, including a render that never commits.
@@ -34,83 +27,68 @@ async function withResourceHook(run, bootstrap = null) {
     removeEventListener() {},
   };
   try {
-    const filename = path.join(
-        root,
-        "dashboard/frontend/src/services/resources.js",
-      ),
-      code = compileSource(await fs.readFile(filename, "utf8"), filename, { jsx: false }),
-      mod = { exports: {} },
-      stubs = {
-        react: {
-          useState(initial) {
-            const index = cursor++,
-              slot = (slots[index] ||= { value: initial });
-            return [slot.value, (value) => (slot.value = value)];
-          },
-          useRef(initial) {
-            const index = cursor++;
-            return (slots[index] ||= { current: initial });
-          },
-          useEffect(effect, deps) {
-            const index = cursor++;
-            if (!equal(slots[index]?.deps, deps))
-              pending.push({ index, effect, deps });
-          },
-          useCallback(callback, deps) {
-            const index = cursor++;
-            if (equal(slots[index]?.deps, deps)) return slots[index].callback;
-            pending.push({ index, callback, deps });
-            return callback;
-          },
-          useMemo(factory, deps) {
-            const index = cursor++;
-            if (equal(slots[index]?.deps, deps)) return slots[index].value;
-            const value = factory();
-            pending.push({ index, value, deps });
-            return value;
-          },
-          useSyncExternalStore(subscribe, getSnapshot) {
-            const index = cursor++;
-            if (!equal(slots[index]?.deps, [subscribe]))
-              pending.push({
-                index,
-                deps: [subscribe],
-                effect: () => subscribe(() => {}),
-              });
-            // Identity tests explicitly render and commit. Actual React store
-            // consistency checks/render counts live in the ReactDOM suite.
-            return getSnapshot();
-          },
+    const stubs = {
+      react: {
+        useState(initial) {
+          const index = cursor++,
+            slot = (slots[index] ||= { value: initial });
+          return [slot.value, (value) => (slot.value = value)];
         },
-        "../data-url.js": { apiUrl: (url) => url },
-        "./public-api-fetch.js":
-          await import("../dashboard/frontend/src/services/public-api-fetch.js"),
-        "./resource-bootstrap.js": { useResourceBootstrap: () => bootstrap },
-        "./resource-cache.js": {
-          createResourceCache: (options) =>
-            (cache = createResourceCache(options)),
+        useRef(initial) {
+          const index = cursor++;
+          return (slots[index] ||= { current: initial });
         },
-        "./bootstrap-manifest.js":
-          await import("../dashboard/frontend/src/services/bootstrap-manifest.js"),
-        "./publication-change.js":
-          await import("../dashboard/frontend/src/services/publication-change.js"),
-      };
-    vm.runInThisContext("(function(require,module,exports){" + code + "\n})", {
-      filename,
-    })(
-      (name) => {
-        if (!(name in stubs)) throw new Error("Unexpected import " + name);
-        return stubs[name];
+        useEffect(effect, deps) {
+          const index = cursor++;
+          if (!equal(slots[index]?.deps, deps))
+            pending.push({ index, effect, deps });
+        },
+        useCallback(callback, deps) {
+          const index = cursor++;
+          if (equal(slots[index]?.deps, deps)) return slots[index].callback;
+          pending.push({ index, callback, deps });
+          return callback;
+        },
+        useMemo(factory, deps) {
+          const index = cursor++;
+          if (equal(slots[index]?.deps, deps)) return slots[index].value;
+          const value = factory();
+          pending.push({ index, value, deps });
+          return value;
+        },
+        useSyncExternalStore(subscribe, getSnapshot) {
+          const index = cursor++;
+          if (!equal(slots[index]?.deps, [subscribe]))
+            pending.push({
+              index,
+              deps: [subscribe],
+              effect: () => subscribe(() => {}),
+            });
+          // Identity tests explicitly render and commit. Actual React store
+          // consistency checks/render counts live in the ReactDOM suite.
+          return getSnapshot();
+        },
       },
-      mod,
-      mod.exports,
-    );
+      "../data-url.js": { apiUrl: (url) => url },
+      "./public-api-fetch.js":
+        await import("../dashboard/frontend/src/services/public-api-fetch.js"),
+      "./resource-bootstrap.js": { useResourceBootstrap: () => bootstrap },
+      "./resource-cache.js": {
+        createResourceCache: (options) =>
+          (cache = createResourceCache(options)),
+      },
+      "./bootstrap-manifest.js":
+        await import("../dashboard/frontend/src/services/bootstrap-manifest.js"),
+      "./publication-change.js":
+        await import("../dashboard/frontend/src/services/publication-change.js"),
+    };
+    const hook = await loadHook("services/resources.js", stubs);
     await run({
       cache,
       render(key, loader) {
         cursor = 0;
         pending = [];
-        return mod.exports.useResource(key, loader);
+        return hook.useResource(key, loader);
       },
       commit() {
         for (const change of pending) slots[change.index]?.cleanup?.();

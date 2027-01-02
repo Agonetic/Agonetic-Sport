@@ -17,6 +17,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from audit_base import open_audit_database
+from template_base import seed_seasons
 from expected_points import law
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,8 +37,7 @@ if DSN and psycopg:
 
 def _connect(add_cleanup):
     db = open_audit_database(DSN, "agg", add_cleanup)
-    with db.transaction():
-        Store(db).season("2025/2026")
+    seed_seasons(db, "2025/2026")
     db.execute("INSERT INTO core.countries(code) VALUES ('FRA') ON CONFLICT DO NOTHING")
     db.execute("INSERT INTO core.competitions(id,name,kind,country_code) VALUES(1,'League','league','FRA')")
     db.execute("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(1,1,2025,'2025/2026')")
@@ -115,16 +115,10 @@ class ExpectedPointsLawTest(unittest.TestCase):
         got = self.db.execute("SELECT (agg.xpts_v2(100, 1)).*").fetchone()
         for name, value, want in zip(("win", "draw", "loss", "xpts"), got, law(100.0, 1.0)):
             self.assertAlmostEqual(value, want, delta=2e-6, msg=f"100 v 1 {name}")
-        wrong = []
         for a, b in ((100.5, 1.0), (750.0, 1.0), (1.0, 750.0), (1e300, 1.0), (1.0, 1.7976931348623157e308)):
-            try:
+            with self.subTest(home=a, away=b):
                 row = self.db.execute("SELECT (agg.xpts_v2(%s, %s)).*", (a, b)).fetchone()
-            except psycopg.Error as error:
-                wrong.append(f"{a} v {b}: {type(error).__name__}")
-                continue
-            if row != (None, None, None, None):
-                wrong.append(f"{a} v {b}: {row}")
-        self.assertEqual(wrong, [])
+                self.assertEqual(row, (None, None, None, None))
 
     def test_7_api_match_xpts_readable_under_vega_read_with_shots(self):
         # Migration 222: agg.match_xpts_v3 must be SECURITY DEFINER so api.match_xpts succeeds
@@ -1084,14 +1078,11 @@ class TeamSqlScopedPerformanceAndParityTest(unittest.TestCase):
 
     def test_3_team_sql_noop_preserves_xmin_and_updated_at(self):
         refresh_competition_season(self.db, 1)
-        before = self.db.execute(
-            "SELECT team_id, xmin::text, updated_at FROM agg.team_season_stats WHERE competition_season_id=1 ORDER BY team_id"
-        ).fetchall()
+        snapshot = "SELECT team_id, xmin::text, updated_at FROM agg.team_season_stats WHERE competition_season_id=1 ORDER BY team_id"
+        before = self.db.execute(snapshot).fetchall()
         self.assertGreaterEqual(len(before), 4)
         refresh_competition_season(self.db, 1)
-        after = self.db.execute(
-            "SELECT team_id, xmin::text, updated_at FROM agg.team_season_stats WHERE competition_season_id=1 ORDER BY team_id"
-        ).fetchall()
+        after = self.db.execute(snapshot).fetchall()
         self.assertEqual(before, after, "no-op TEAM_SQL refresh must preserve xmin and updated_at")
 
     def test_4_keeper_shot_totals_prunes_season_and_keeps_opta_fallback(self):
@@ -1111,15 +1102,12 @@ class TeamSqlScopedPerformanceAndParityTest(unittest.TestCase):
         # Seed team_attacking_zones from m1 actions (team 10 has x>=66.7 actions)
         with self.db.transaction():
             preview_insights.refresh_competition_season(self.db, 1, 2025)
-        before = self.db.execute(
-            "SELECT team_id, xmin::text, updated_at FROM agg.team_attacking_zones WHERE competition_season_id=1 ORDER BY team_id"
-        ).fetchall()
+        snapshot = "SELECT team_id, xmin::text, updated_at FROM agg.team_attacking_zones WHERE competition_season_id=1 ORDER BY team_id"
+        before = self.db.execute(snapshot).fetchall()
         self.assertTrue(any(r[0] == 10 for r in before))
         with self.db.transaction():
             preview_insights.refresh_competition_season(self.db, 1, 2025, teams={10})
-        after = self.db.execute(
-            "SELECT team_id, xmin::text, updated_at FROM agg.team_attacking_zones WHERE competition_season_id=1 ORDER BY team_id"
-        ).fetchall()
+        after = self.db.execute(snapshot).fetchall()
         self.assertEqual(before, after, "no-op preview_insights refresh must preserve xmin and updated_at")
         # Remove team 10's final-third actions while keeping finished match m1 -> incremental refresh must prune stale row!
         with self.db.transaction(force_rollback=True):
@@ -1239,7 +1227,7 @@ class Lot3PerfAndParityTest(unittest.TestCase):
                         (2025, 1002, 703, 7005, 0.25)""")
             x("ANALYZE core.matches, core.team_heatmaps, core.match_actions, core.lineups, core.lineup_players, core.opta_lineup_details, core.player_match_stats, core.player_match_advanced")
 
-            legacy_az = """
+            scoped_teams = """
                 WITH scoped_teams AS MATERIALIZED (
                   SELECT DISTINCT team_id FROM (
                     SELECT m.home_team_id AS team_id FROM core.matches m
@@ -1248,7 +1236,8 @@ class Lot3PerfAndParityTest(unittest.TestCase):
                     SELECT m.away_team_id AS team_id FROM core.matches m
                     WHERE m.season_id = %(sid)s AND m.competition_season_id = %(cs)s AND m.status = 'finished' AND m.away_team_id IS NOT NULL
                   ) t WHERE %(all)s OR t.team_id = ANY(%(teams)s)
-                ),
+                ),"""
+            legacy_az = scoped_teams + """
                 team_matches AS MATERIALIZED (
                   SELECT st.team_id, m.id AS match_id FROM scoped_teams st
                   JOIN core.matches m ON m.season_id = %(sid)s AND m.competition_season_id = %(cs)s AND m.status = 'finished'
@@ -1288,16 +1277,7 @@ class Lot3PerfAndParityTest(unittest.TestCase):
                   CASE WHEN count(DISTINCT src) > 1 THEN 'mixed' ELSE min(src) END AS source
                 FROM combined GROUP BY team_id HAVING sum(left_a + centre_a + right_a) > 0
             """
-            legacy_cbp = """
-                WITH scoped_teams AS MATERIALIZED (
-                  SELECT DISTINCT team_id FROM (
-                    SELECT m.home_team_id AS team_id FROM core.matches m
-                    WHERE m.season_id = %(sid)s AND m.competition_season_id = %(cs)s AND m.status = 'finished' AND m.home_team_id IS NOT NULL
-                    UNION
-                    SELECT m.away_team_id AS team_id FROM core.matches m
-                    WHERE m.season_id = %(sid)s AND m.competition_season_id = %(cs)s AND m.status = 'finished' AND m.away_team_id IS NOT NULL
-                  ) t WHERE %(all)s OR t.team_id = ANY(%(teams)s)
-                ),
+            legacy_cbp = scoped_teams + """
                 team_matches AS MATERIALIZED (
                   SELECT st.team_id, m.id AS match_id, m.source::text AS match_source,
                     CASE WHEN m.home_team_id = st.team_id THEN m.away_team_id ELSE m.home_team_id END AS opp_team_id
@@ -1389,18 +1369,15 @@ class Lot3PerfAndParityTest(unittest.TestCase):
             cb_701 = x("SELECT goals, matches FROM agg.team_conceded_by_position WHERE competition_season_id=1 AND team_id=701 AND slot='CB'").fetchone()
             self.assertEqual(cb_701, (1, 2))
 
-            # No-op second refresh preserves xmin and updated_at on BOTH tables.
-            az_before = x("SELECT team_id, xmin::text, updated_at FROM agg.team_attacking_zones WHERE competition_season_id=1 ORDER BY team_id").fetchall()
-            cbp_before = x("SELECT team_id, slot, xmin::text, updated_at FROM agg.team_conceded_by_position WHERE competition_season_id=1 ORDER BY team_id, slot").fetchall()
+            # Within one transaction even a rewrite can keep xmin and now(). Check the row locations too.
+            def snapshot():
+                zones = x("SELECT team_id, ctid, xmin::text, updated_at FROM agg.team_attacking_zones WHERE competition_season_id=1 ORDER BY team_id")
+                positions = x("SELECT team_id, slot, ctid, xmin::text, updated_at FROM agg.team_conceded_by_position WHERE competition_season_id=1 ORDER BY team_id, slot")
+                return zones.fetchall(), positions.fetchall()
+
+            before = snapshot()
             preview_insights.refresh_competition_season(self.db, 1, 2025)
-            self.assertEqual(
-                x("SELECT team_id, xmin::text, updated_at FROM agg.team_attacking_zones WHERE competition_season_id=1 ORDER BY team_id").fetchall(),
-                az_before,
-            )
-            self.assertEqual(
-                x("SELECT team_id, slot, xmin::text, updated_at FROM agg.team_conceded_by_position WHERE competition_season_id=1 ORDER BY team_id, slot").fetchall(),
-                cbp_before,
-            )
+            self.assertEqual(snapshot(), before)
 
             # PitchAPI-only edition cs=20 must scan ZERO rows from core.opta_lineup_details.
             plan = x(
@@ -1445,7 +1422,6 @@ class Lot3PerfAndParityTest(unittest.TestCase):
             self.assertEqual(az_701_clamped, (5, 1, 0))
 
     def test_3_save_matches_gates_dirty_scopes_without_dropping_versions_or_dirty_editions(self):
-        from datetime import datetime, timezone
         from vega.normalize import NormalizedFamily
         x = self.db.execute
         # Sync identity sequences past explicit seed IDs from _connect() before Store inserts.

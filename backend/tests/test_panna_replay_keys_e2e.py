@@ -37,6 +37,11 @@ class ReplayKeys(OptaFilesCase):
         with self.subTest(stage="applied"):
             self.assertEqual(result[f"replayed_{family}_mids"], set())
 
+    def rejected_both(self, family):
+        with self.subTest(path="joint"):
+            self.assertEqual(self.plan(family)["mode"], "unseparable")
+        self.rejected(family)
+
     def plan(self, *families):
         from vega.panna import ownership
         watch = {"om": {"h1", "h2"}}
@@ -445,9 +450,7 @@ class ReplayKeys(OptaFilesCase):
     def test_unkeyed_shot_file_is_not_proof_of_a_replacement(self):
         self.sync(shots=[self.attempt])
         shots_file(self.files / "opta_shot_events.parquet", [("om", None, 47, 3, H, "h1", SAVED)])
-        with self.subTest(path="joint"):
-            self.assertEqual(self.plan("shots")["mode"], "unseparable")
-        self.rejected("shots")
+        self.rejected_both("shots")
 
     def test_incoming_foreign_shot_key_does_not_make_the_match_unreplayable(self):
         import pyarrow as pa
@@ -458,9 +461,7 @@ class ReplayKeys(OptaFilesCase):
         shots_file(path, [self.attempt, ("om", 2, 48, 3, H, "h2", SAVED)])
         rows = pq.read_table(path)
         pq.write_table(rows.set_column(rows.schema.get_field_index("event_id"), "event_id", pa.array(["1", "s_2"])), path)
-        with self.subTest(path="joint"):
-            self.assertEqual(self.plan("shots")["mode"], "unseparable")
-        self.rejected("shots")
+        self.rejected_both("shots")
 
     def test_unkeyed_raw_actions_keep_separate_ordinals_on_a_whole_replay(self):
         self.sync(raw=[self.action, ("om", None, SAVED, 1, 48, 3, H, "h2"), ("om", None, MISS, 2, 62, 3, A, "a1")])
@@ -478,12 +479,9 @@ class ReplayKeys(OptaFilesCase):
 
     def test_joint_planning_rejects_a_duplicate_before_touching_other_families(self):
         self.sync(shots=[self.attempt, self.rebound], raw=[self.action])
-        plan = self.plan("shots", "actions")
         before = self.snapshot()
-        if plan["mode"] == "opta_parquet":
-            self.apply_pair(plan)
+        self.assertEqual(self.plan("shots", "actions")["mode"], "unseparable")
         self.assertEqual(self.snapshot(), before)
-        self.assertEqual(plan["mode"], "unseparable")
 
     def test_incomplete_event_plan_cannot_delete_a_card_or_rewrite_the_other_families(self):
         self.sync(shots=[self.attempt], raw=[self.action], events=[("om", "yellow_card", 22, 1, H, "h1", None)])
@@ -562,48 +560,39 @@ class ReplayKeys(OptaFilesCase):
     def test_stored_duplicate_is_not_an_authorization_to_delete_an_attempt(self):
         self.sync(shots=[self.attempt, self.rebound])
         shots_file(self.files / "opta_shot_events.parquet", [self.attempt])
-        with self.subTest(path="joint"):
-            self.assertEqual(self.plan("shots")["mode"], "unseparable")
-        self.rejected("shots")
+        self.rejected_both("shots")
 
     def test_partial_file_cannot_erase_a_distinct_stored_shot(self):
         self.sync(shots=[self.attempt, ("om", 2, 48, 3, H, "h2", SAVED)])
         shots_file(self.files / "opta_shot_events.parquet", [self.attempt])
-        with self.subTest(path="joint"):
-            self.assertEqual(self.plan("shots")["mode"], "unseparable")
-        self.rejected("shots")
+        self.rejected_both("shots")
 
     def test_partial_file_cannot_erase_a_distinct_stored_action(self):
         self.sync(raw=[self.action, ("om", 2, SAVED, 1, 48, 3, H, "h2")])
         raw_file(self.files / "events_Ligue_1.parquet", [self.action])
-        with self.subTest(path="joint"):
-            self.assertEqual(self.plan("actions")["mode"], "unseparable")
-        self.rejected("actions")
+        self.rejected_both("actions")
 
     def test_joint_action_without_a_player_is_not_a_replacement_for_a_players_action(self):
         self.sync(raw=[self.action, ("om", 2, SAVED, 1, 48, 3, H, "h2")])
         raw_file(self.files / "events_Ligue_1.parquet", [self.action, ("om", 2, SAVED, 1, 48, 3, H, None)])
         self.assertEqual(self.plan("actions")["mode"], "unseparable")
 
-    def test_joint_writer_preserves_a_duplicate_shot_that_arrived_after_collection(self):
-        self.sync(shots=[self.attempt])
-        plan = self.plan("shots")
+    def late_duplicate(self, family, slot, **incoming):
+        plan = self.plan(family)
         self.assertEqual(plan["mode"], "opta_parquet")
-        self.sync(shots=[self.attempt, self.rebound])
+        self.sync(**incoming)
         before = self.snapshot()
-        self.assertEqual(len(before[0][0]), 2)
+        self.assertEqual(len(before[0][slot]), 2)
         self.assertEqual(self.apply_pair(plan), ([], set()))
         self.assertEqual(self.snapshot(), before)
 
+    def test_joint_writer_preserves_a_duplicate_shot_that_arrived_after_collection(self):
+        self.sync(shots=[self.attempt])
+        self.late_duplicate("shots", 0, shots=[self.attempt, self.rebound])
+
     def test_joint_writer_preserves_a_duplicate_action_that_arrived_after_collection(self):
         self.sync(raw=[self.action])
-        plan = self.plan("actions")
-        self.assertEqual(plan["mode"], "opta_parquet")
-        self.sync(raw=[self.action, ("om", 1, SAVED, 1, 48, 3, H, "h2")])
-        before = self.snapshot()
-        self.assertEqual(len(before[0][1]), 2)
-        self.assertEqual(self.apply_pair(plan), ([], set()))
-        self.assertEqual(self.snapshot(), before)
+        self.late_duplicate("actions", 1, raw=[self.action, ("om", 1, SAVED, 1, 48, 3, H, "h2")])
 
     def test_a_replacement_cannot_take_a_third_players_key(self):
         self.sync(shots=[self.attempt, ("om", 2, 67, 1, A, "a1", MISS)])
@@ -613,17 +602,13 @@ class ReplayKeys(OptaFilesCase):
     def test_duplicate_raw_action_cannot_supply_a_replay_or_a_joint_owner(self):
         self.sync(raw=[self.action])
         raw_file(self.files / "events_Ligue_1.parquet", [("om", 1, SAVED, 2, 47, 3, A, "a1"), self.action])
-        with self.subTest(path="joint"):
-            self.assertEqual(self.plan("actions")["mode"], "unseparable")
-        self.rejected("actions")
+        self.rejected_both("actions")
 
     def test_stored_action_collision_is_preserved_in_preview_and_write(self):
         self.sync(raw=[self.action, ("om", 1, SAVED, 2, 47, 3, H, "h1")])
         self.assertEqual(len(self.snapshot()[0][1]), 2)
         raw_file(self.files / "events_Ligue_1.parquet", [self.action])
-        with self.subTest(path="joint"):
-            self.assertEqual(self.plan("actions")["mode"], "unseparable")
-        self.rejected("actions")
+        self.rejected_both("actions")
 
     def test_duplicate_in_one_match_does_not_block_another_match_with_that_key(self):
         other = self.match("other", score=(0, 0), days=5)

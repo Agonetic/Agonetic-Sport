@@ -9877,7 +9877,7 @@ def _execute_match_merges(
                            WHERE c.season_id = %s AND c.match_id = %s AND c.seq = m.c_seq""",
                         (sid, c_mid, sid, c_mid, sid, d_mid, sid, d_mid, sid, c_mid),
                     )
-                    cur.execute(
+                    moved_events = cur.execute(
                         """WITH base AS (
                              SELECT coalesce(max(seq), 0) AS max_seq
                              FROM core.match_events
@@ -9989,10 +9989,11 @@ def _execute_match_merges(
                            UPDATE core.match_events d
                            SET match_id = %s, seq = tm.new_seq
                            FROM to_move tm
-                           WHERE d.season_id = %s AND d.match_id = %s AND d.seq = tm.old_seq AND tm.new_seq IS NOT NULL""",
+                           WHERE d.season_id = %s AND d.match_id = %s AND d.seq = tm.old_seq AND tm.new_seq IS NOT NULL
+                           RETURNING d.seq""",
                         (sid, c_mid, sid, c_mid, sid, d_mid, c_mid, sid, d_mid),
-                    )
-                    seat_events(cur, sid, [c_mid])
+                    ).fetchall()
+                    seat_events(cur, sid, [c_mid], inserted={c_mid: {seq for seq, in moved_events}})
 
                 # 8c. core.shots: preserve distinct & conflicting provider_shot_key observations and strict 1-to-1
                 #     unkeyed counterparts (PN-56e / Astra R3 P0-8 / R4 P0-9 / R5 P0-6).

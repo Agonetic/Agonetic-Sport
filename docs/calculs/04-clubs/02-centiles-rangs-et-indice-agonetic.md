@@ -72,7 +72,3 @@ Exemple : attaque 80, défense 60, contrôle 70, duels 50, finition 40, CPA 55 �
 ## Force d'un adversaire (calendrier)
 
 `opponentStrength` : centile de la **différence de xG par match** (xG − xG concédés) de l'adversaire dans la cohorte du club. Sans centile, c'est-à-dire avec moins de 5 clubs dont la différence appariée est connue, il n'y a pas de force (17 novembre 2026, étape 7). Avant, ce cas donnait le niveau le plus faible. La liste des matchs à venir écrit alors « données insuffisantes ». Un adversaire hors du référentiel (en coupe) est situé depuis le 20 novembre 2026 par le centile de son Elo de club parmi ceux des clubs du championnat (`opponentEloStrength`), ou « sans Elo ».
-
-## Les lignes du profil, sur la page Clubs
-
-Une ligne par côté du jeu (`clubLines`, [club-lines.js](../../../dashboard/frontend/src/services/club-lines.js)) : attaque (xG par match), défense (xG concédés par match), contrôle (field tilt), coups de pied arrêtés (xG par match). Le rang est celui du club parmi les clubs de **son championnat** qui ont la mesure ; deux clubs au même chiffre partagent leur rang. Chaque trait est un club, placé entre le moins bon (à gauche) et le meilleur (à droite), à l'échelle de la mesure et non du rang : un écart se voit. Un club sans la mesure n'a pas la ligne. Le pressing n'y est pas : voir [01](01-indicateurs-club.md).

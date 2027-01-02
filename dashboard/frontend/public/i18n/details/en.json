@@ -3161,11 +3161,5 @@
   "match.story.reds": "Red card: {names}.",
   "match.story.turn": "{goal} turns the match: {team} go from {from}% to {to}%.",
   "match.story.main": "The goal that mattered most: {goal}. {team} go from {from}% to {to}%.",
-  "match.story.level": "{goal} equalises.",
-  "club.line.xg": "chances created",
-  "club.line.xga": "chances conceded",
-  "club.line.fieldTilt": "share of play in the opponent’s half",
-  "club.line.xgSet": "chances created",
-  "club.line.worse": "worse",
-  "club.line.better": "better"
+  "match.story.level": "{goal} equalises."
 }

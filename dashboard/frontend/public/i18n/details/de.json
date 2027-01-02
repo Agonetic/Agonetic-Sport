@@ -3161,11 +3161,5 @@
   "match.story.reds": "Rote Karte: {names}.",
   "match.story.turn": "{goal} dreht das Spiel: Die Siegchance von {team} steigt von {from} auf {to} %.",
   "match.story.main": "Das wichtigste Tor: {goal}. Die Siegchance von {team} steigt von {from} auf {to} %.",
-  "match.story.level": "{goal} gleicht aus.",
-  "club.line.xg": "herausgespielte Chancen",
-  "club.line.xga": "zugelassene Chancen",
-  "club.line.fieldTilt": "Spielanteil in der gegnerischen Hälfte",
-  "club.line.xgSet": "herausgespielte Chancen",
-  "club.line.worse": "schlechter",
-  "club.line.better": "besser"
+  "match.story.level": "{goal} gleicht aus."
 }

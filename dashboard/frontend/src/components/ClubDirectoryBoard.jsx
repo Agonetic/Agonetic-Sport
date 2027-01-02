@@ -4,14 +4,13 @@ import Link from "next/link";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { loadDetails } from "../i18n/details-registry.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { formatOrdinal, pluralKey } from "../i18n/engine.js";
+import { pluralKey } from "../i18n/engine.js";
 import { normalizeText } from "../services/format.js";
 import { clubLabel } from "../services/club-names.js";
 import { supportsCompactRead } from "../services/compact-reads.js";
 import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
 import ClubDirectoryForm from "./ClubDirectoryForm.jsx";
 import useCompactRead from "../hooks/useCompactRead.js";
-import useCrestColours from "../hooks/useCrestColours.js";
 import { useHydrated } from "../hooks/useStaticRender.js";
 import { clubMetric, clubSummary } from "../services/club-analysis.js";
 import {
@@ -25,7 +24,7 @@ import {
   useEuropePool,
   useLeagueCohort,
 } from "../services/club-scout.js";
-import { clubLines } from "../services/club-lines.js";
+import { toneVar } from "../services/percentile-tone.js";
 import { useClubRanking } from "../services/power-ranking.js";
 import { useResourceBootstrap } from "../services/resource-bootstrap.js";
 import {
@@ -44,72 +43,103 @@ import { Empty, Media, Skeleton } from "./UI.jsx";
 export const clubSearch = (name) =>
   normalizeText(`${name}\n${clubLabel(name)}`);
 
-/** What a club does well in its league: a line per side of the game, its rank, and every club's place on it. */
-function Lines({ club, league }) {
-  const { td, lang } = useI18n();
-  const colour = useCrestColours(club);
-  const [read, setRead] = useState(null);
-  const lines = clubLines(club, league);
-  if (!lines.length) return <p>{td("club.standings.noDetailedStats")}</p>;
+const metrics = [
+  "xg",
+  "shots",
+  "xgot",
+  "xgSet",
+  "possession",
+  "passAccuracy",
+  "fieldTilt",
+  "duels",
+  "shotsAgainst",
+  "xga",
+  "xgSetAgainst",
+];
+
+function Wheel({ club }) {
+  const { td } = useI18n();
+  const [chosen, setChosen] = useState("xg");
+  const metric =
+    club.centiles[chosen] != null
+      ? chosen
+      : metrics.find((key) => club.centiles[key] != null);
+  if (!metric) return <p>{td("club.standings.noDetailedStats")}</p>;
   return (
-    <div
-      className="club-lines"
-      style={colour}
-      onPointerLeave={() => setRead(null)}
-    >
-      {lines.map((line) => {
-        // The club under the pointer, else the page's own.
-        const shown =
-          (read?.key === line.key &&
-            line.clubs.find((c) => c.id === read.id)) ||
-          line.clubs.find((c) => c.id === club.id);
-        const nearest = (event) => {
-          const box = event.currentTarget.getBoundingClientRect();
-          const at = (event.clientX - box.left) / box.width;
-          const { id } = line.clubs.reduce((a, b) =>
-            Math.abs(b.at - at) < Math.abs(a.at - at) ? b : a,
+    <>
+      <div className="rb-tools">
+        <span>
+          {td("club.col.centile")} · {club.league.name}
+        </span>
+        <b>{club.centiles[metric]} / 100</b>
+      </div>
+      <svg viewBox="-205 -146 410 312" className="club-wheel">
+        {[25, 50, 75, 100].map((r) => (
+          <circle key={r} r={r + 19} fill="none" stroke="var(--line)" />
+        ))}
+        {metrics.map((key, i) => {
+          const centile = club.centiles[key];
+          if (centile == null) return null;
+          const angle = i * 30 + 15;
+          const pick = () => setChosen(key);
+          // One wedge spans 28° about the vertical axis, with 2° between neighbours.
+          const sector = (r) => {
+            const x = r * Math.sin((14 * Math.PI) / 180);
+            const y = -r * Math.cos((14 * Math.PI) / 180);
+            return `M0 0 L${-x} ${y} A${r} ${r} 0 0 1 ${x} ${y}Z`;
+          };
+          return (
+            <g
+              key={key}
+              tabIndex={0}
+              role="button"
+              transform={`rotate(${angle})`}
+              aria-label={td(`club.metric.${key}`) + " · " + centile}
+              aria-pressed={metric === key}
+              onMouseEnter={pick}
+              onFocus={pick}
+              onKeyDown={(e) => {
+                if ([" ", "Enter"].includes(e.key)) {
+                  e.preventDefault();
+                  pick();
+                }
+              }}
+              onClick={pick}
+            >
+              <path d={sector(119)} fill="var(--tint)" />
+              <path
+                d={sector(19 + centile)}
+                fill={`color-mix(in srgb, ${toneVar(centile)} 84%, var(--bg))`}
+              />
+              <text
+                transform={`translate(0,-133) rotate(${-angle})`}
+                y="4"
+                textAnchor="middle"
+                fill="var(--ink-strong)"
+                fontSize="11"
+              >
+                {centile}
+              </text>
+            </g>
           );
-          setRead({ key: line.key, id });
-        };
-        return (
-          <div key={line.key}>
-            <p>
-              <b>{td(`club.phase.${line.phase}`)}</b>
-              <small>
-                {shown.id === club.id
-                  ? td(`club.line.${line.key}`)
-                  : clubLabel(shown.name)}
-                ,{" "}
-                <span>
-                  {formatMetric(line.key, shown.value)}
-                  {line.key !== "fieldTilt" && " xG"}
-                </span>
-              </small>
-              <strong>
-                {td("shared.rankOfTotal", {
-                  rank: formatOrdinal(shown.rank, lang),
-                  total: line.total,
-                })}
-              </strong>
-            </p>
-            <div onPointerMove={nearest} onPointerDown={nearest}>
-              {line.clubs.map((c) => (
-                <i
-                  key={c.id}
-                  style={{ left: `${c.at * 100}%` }}
-                  data-own={c.id === club.id ? "" : undefined}
-                  data-read={c.id === shown.id ? "" : undefined}
-                />
-              ))}
-            </div>
-          </div>
-        );
-      })}
-      <footer>
-        <span>{td("club.line.worse")}</span>
-        <span>{td("club.line.better")}</span>
-      </footer>
-    </div>
+        })}
+        <circle r="19" fill="var(--bg)" />
+        {/* Each third of the wheel has its name beside it. */}
+        {[
+          ["attack", 128, -78, "start"],
+          ["control", 0, 160, "middle"],
+          ["defence", -128, -78, "end"],
+        ].map(([phase, x, y, anchor]) => (
+          <text key={phase} x={x} y={y} textAnchor={anchor} fontSize="12">
+            {td(`club.phase.${phase}`)}
+          </text>
+        ))}
+      </svg>
+      <div className="rb-tools" aria-live="polite">
+        <strong>{td(`club.metric.${metric}`)}</strong>
+        <span>{formatMetric(metric, club.values[metric])}</span>
+      </div>
+    </>
   );
 }
 
@@ -139,7 +169,7 @@ function directoryRow(club, catalog) {
   };
 }
 
-function ClubChart({ club, pool }) {
+function ClubChart({ club }) {
   const { manifest } = useFootballData();
   const { td, t } = useI18n();
   const cohort = useLeagueCohort(
@@ -149,15 +179,11 @@ function ClubChart({ club, pool }) {
       ? club.league
       : null,
   );
-  const league = club.centiles
-    ? pool.filter((c) => c.league.id === club.league.id)
-    : cohort.value?.clubs;
-  const peer = league?.find((c) => c.id === club.id);
+  const peer = club.centiles
+    ? club
+    : cohort.value?.clubs.find((c) => c.id === club.id);
   if (!club.record.matches) return null;
-  if (peer)
-    return (
-      <Lines club={{ ...peer, imageUrl: club.imageUrl }} league={league} />
-    );
+  if (peer) return <Wheel club={{ ...peer, league: club.league }} />;
   if (cohort.status === "loading")
     return (
       <Skeleton
@@ -577,7 +603,7 @@ export default function ClubDirectoryBoard({
                   [t("calendar.xgaRate"), fmt(r.values.xga, 2)],
                 ]}
               />
-              <ClubChart pool={pool.value?.clubs} club={r} />
+              <ClubChart club={r} />
               <ClubDirectoryForm
                 club={r}
                 competition={full ? competition : "all"}

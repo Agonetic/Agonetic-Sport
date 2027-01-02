@@ -169,6 +169,7 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
       .first()
       .getAttribute("d");
     const count = await shots.count();
+    const result = await page.locator(".ms-banner").innerText();
     await page.locator(".ms-story .ms-odds").click();
     const zoom = page.locator(".ms-zoom");
     await zoom
@@ -180,6 +181,8 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
       : null;
     if (title === "event-only") await capture("event-only-zoom");
     try {
+      if (!kicks)
+        assert.equal(result.includes("Après prolongation"), extra, result);
       if (goal) {
         assert.match(marker, extra ? /107′ 1–0/ : /90\+19′ 1–0/);
         assert.match(marker, /30\s*→\s*100/);

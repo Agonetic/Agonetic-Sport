@@ -4,7 +4,6 @@ import React, { useId, useState } from "react";
 import Link from "next/link";
 import ClubSkeleton from "./ClubSkeleton.jsx";
 import { Grade, Media, Skeleton } from "./UI.jsx";
-import { useCardFold } from "./PhoneFold.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useBoxWidth from "../hooks/useBoxWidth.js";
 import { nearestIndex, PercentileBar } from "./PlayerScoutCharts.jsx";
@@ -139,7 +138,6 @@ export const Crest = ({ club, ...props }) => (
   <Picture {...props} name={club?.name || ""} url={club?.imageUrl} />
 );
 
-/** `fold`: on a phone the card shows closed, its heading alone (PhoneFold). */
 export function Card({
   title,
   term,
@@ -148,28 +146,23 @@ export function Card({
   children,
   className = "",
   id,
-  fold = false,
 }) {
-  const f = useCardFold(fold, title);
   return (
-    <section className={`${s.card} ${className}`} id={id} {...f.section}>
+    <section className={`${s.card} ${className}`} id={id}>
       {(title || action) && (
-        <div className={s.cardHead} {...f.head}>
+        <div className={s.cardHead}>
           <div>
             {title && (
               <h3>
                 <Term label={term}>{title}</Term>
               </h3>
             )}
-            {text && <p className={f.part || undefined}>{text}</p>}
+            {text && <p>{text}</p>}
           </div>
-          {action && (
-            <div className={`${s.cardAction} ${f.part}`.trim()}>{action}</div>
-          )}
-          {f.button}
+          {action && <div className={s.cardAction}>{action}</div>}
         </div>
       )}
-      {f.wrap(children)}
+      {children}
     </section>
   );
 }
@@ -1296,10 +1289,8 @@ export function GoalPeriods({ times }) {
 export function GameState({ states }) {
   const { td, lang, locale } = useI18n();
   // No match of known chronology: the time in each state is unknown, not 0 %.
-  const minutes = states.minutes;
-  const total = minutes
-    ? minutes.lead + minutes.level + minutes.behind || 1
-    : null;
+  const { minutes, halves, halfMatches } = states;
+  const total = minutes ? minutes.lead + minutes.level + minutes.behind : null;
   const pct = (v) => (total ? (100 * v) / total : 0);
   const pctSep = lang === "fr" ? " %" : "%";
   const share = (v) =>
@@ -1311,7 +1302,6 @@ export function GameState({ states }) {
     bucket.matches
       ? `${bucket.w}${wL} ${bucket.d}${dL} ${bucket.l}${lL} · ${fmtNum(bucket.points / bucket.matches, 2, false, locale)} ${td("club.state.ptsPerMatchShort")}`
       : "—";
-  const halfMatches = states.halfMatches ?? states.matches;
   return (
     <div className={s.stack}>
       <div>
@@ -1334,28 +1324,21 @@ export function GameState({ states }) {
         </div>
       </div>
       <dl className={s.facts}>
-        <div>
-          <dt>{td("club.state.scoredFirst")}</dt>
-          <dd>
-            {states.scoredFirst.matches}{" "}
-            <small>
-              {td(pluralKey("club.subs.matchWord", states.scoredFirst.matches))}
-            </small>
-          </dd>
-          <small>{line(states.scoredFirst)}</small>
-        </div>
-        <div>
-          <dt>{td("club.state.concededFirst")}</dt>
-          <dd>
-            {states.concededFirst.matches}{" "}
-            <small>
-              {td(
-                pluralKey("club.subs.matchWord", states.concededFirst.matches),
-              )}
-            </small>
-          </dd>
-          <small>{line(states.concededFirst)}</small>
-        </div>
+        {[
+          [td("club.state.scoredFirst"), states.scoredFirst],
+          [td("club.state.concededFirst"), states.concededFirst],
+        ].map(([label, bucket]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>
+              {bucket.matches}{" "}
+              <small>
+                {td(pluralKey("club.subs.matchWord", bucket.matches))}
+              </small>
+            </dd>
+            <small>{line(bucket)}</small>
+          </div>
+        ))}
         <div>
           <dt>{td("club.state.pointsFromBehind")}</dt>
           <dd>{states.pointsFromBehind}</dd>
@@ -1370,43 +1353,39 @@ export function GameState({ states }) {
             {td("club.state.collapsesNote", { count: states.collapses.length })}
           </small>
         </div>
-        {states.halves && halfMatches > 0 && (
-          <>
-            {[
-              [td("club.state.firstHalf"), states.halves.first],
-              [td("club.state.secondHalf"), states.halves.second],
-            ].map(([label, half]) => (
-              <div key={label}>
-                <dt>{label}</dt>
-                <dd>
-                  {half.gf - half.ga > 0 ? "+" : ""}
-                  {half.gf - half.ga}{" "}
-                  <small>{td("club.state.goalDiffUnit")}</small>
-                </dd>
-                <small>
-                  {td("club.state.scoredConceded", {
-                    gf: half.gf,
-                    ga: half.ga,
-                  })}
-                </small>
-              </div>
-            ))}
-          </>
-        )}
+        {halfMatches > 0 &&
+          [
+            [td("club.state.firstHalf"), halves.first],
+            [td("club.state.secondHalf"), halves.second],
+          ].map(([label, half]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>
+                {half.gf - half.ga > 0 ? "+" : ""}
+                {half.gf - half.ga}{" "}
+                <small>{td("club.state.goalDiffUnit")}</small>
+              </dd>
+              <small>
+                {td("club.state.scoredConceded", {
+                  gf: half.gf,
+                  ga: half.ga,
+                })}
+              </small>
+            </div>
+          ))}
       </dl>
       <p className={s.note}>
         {td("club.state.chronoNote", { count: states.matches })}
-        {states.halves &&
-          halfMatches > 0 &&
+        {halfMatches > 0 &&
           (halfMatches < states.matches
             ? td("club.state.halftimeClausePart", {
                 part: halfMatches,
-                htPts: states.halves.halfTimePoints,
-                pts: states.halves.points,
+                htPts: halves.halfTimePoints,
+                pts: halves.points,
               })
             : td("club.state.halftimeClauseAll", {
-                htPts: states.halves.halfTimePoints,
-                pts: states.halves.points,
+                htPts: halves.halfTimePoints,
+                pts: halves.points,
               }))}
       </p>
     </div>

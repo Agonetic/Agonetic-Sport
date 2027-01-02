@@ -1,6 +1,6 @@
 import { isNumber } from "../model.js";
 import { positionOf } from "./player-profile.js";
-import { GRADE_SEASON_MINUTES, gradeOf } from "./grades.js";
+import { addSeasonGrade, seasonGradeValue } from "./grades.js";
 
 // A season percentile is useful only when both the player and the comparison
 // group have accumulated a meaningful amount of observed playing time.
@@ -75,7 +75,6 @@ const SECTION_ORDER = {
   G: ["keeper", "passing", "defence"],
   D: ["defence", "passing", "creation", "finishing"],
   M: ["passing", "creation", "defence", "finishing"],
-  O: ["finishing", "creation", "passing", "defence"],
   F: ["finishing", "creation", "passing", "defence"],
 };
 
@@ -154,11 +153,7 @@ function addAppearance(acc, row) {
     acc.positions.set(line.label, value);
   }
   // The season grade reads the matches of 20 minutes or more, weighted by their minutes (grades.js).
-  if (isNumber(row.gradeZ) && row.minutes >= GRADE_SEASON_MINUTES) {
-    acc.gradeZm += row.minutes * row.gradeZ;
-    acc.gradeMinutes += row.minutes;
-    acc.gradeCount++;
-  }
+  addSeasonGrade(acc, row);
   for (const key of COUNTS) {
     if (!isNumber(row[key])) continue;
     const value = (acc.stats[key] ||= { sum: 0, count: 0, minutes: 0 });
@@ -216,20 +211,26 @@ function finish(acc) {
       (!position || value.minutes > position.minutes)
     )
       position = value;
+  // Only accumulation needs the deduplication index.
+  delete acc.seen;
+  if (acc.keepRows)
+    acc.rows.sort((a, b) =>
+      String(b.date || "").localeCompare(String(a.date || "")),
+    );
+  const identity = acc.latest || acc.identity;
   return {
     ...acc,
-    name: acc.latest?.name || "Joueur",
-    imageUrl: acc.latest?.imageUrl,
-    role: position?.line || null,
+    name: identity?.name || "Joueur",
+    imageUrl: identity?.imageUrl,
+    role: position?.line || positionOf(acc.identity),
     unknownMinutes: acc.unknownMatches.size,
-    teams: [...acc.teams],
+    teams: acc.teams.size
+      ? [...acc.teams]
+      : [acc.identity?.team].filter(Boolean),
     leagueIds: [...acc.leagueIds],
     teamIds: [...acc.teamIds],
-    grade: acc.gradeMinutes ? gradeOf(acc.gradeZm / acc.gradeMinutes) : null,
-    gradeCount: acc.gradeCount,
-    rows: acc.rows.sort((a, b) =>
-      String(b.date || "").localeCompare(String(a.date || "")),
-    ),
+    grade: seasonGradeValue(acc),
+    ...(acc.leagues && { leagues: [...acc.leagues] }),
   };
 }
 
@@ -287,25 +288,12 @@ export function aggregateSeasonPlayers(rows) {
       acc.identity = row;
       acc.leagues = new Set();
       players.set(row.playerId, acc);
-    }
-    if (String(row.date || "") > String(acc.identity.date || ""))
+    } else if (String(row.date || "") > String(acc.identity.date || ""))
       acc.identity = row;
     if (row.league) acc.leagues.add(row.league);
     addAppearance(acc, row);
   }
-  return [...players.values()].map((acc) => {
-    const profile = finish(acc);
-    return {
-      ...profile,
-      name: (profile.latest || acc.identity).name || "Joueur",
-      imageUrl: (profile.latest || acc.identity).imageUrl,
-      teams: profile.teams.length
-        ? profile.teams
-        : [acc.identity.team].filter(Boolean),
-      role: profile.role || positionOf(acc.identity),
-      leagues: [...acc.leagues],
-    };
-  });
+  return [...players.values()].map(finish);
 }
 
 /**

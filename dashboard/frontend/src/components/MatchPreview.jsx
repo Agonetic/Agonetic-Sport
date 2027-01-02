@@ -38,7 +38,7 @@ import {
   useSeasonProjection,
 } from "../services/forecasts.js";
 import {
-  beforeMatch,
+  previousMeetings,
   clubMetric,
   clubSummary,
 } from "../services/club-analysis.js";
@@ -1333,23 +1333,6 @@ function StakesCard({ match, row, xpos }) {
       </div>
     </Card>
   );
-}
-
-function previousMeetings(match, fixtures) {
-  const ids = [match.home.id, match.away.id];
-  return fixtures
-    .filter(
-      (m) =>
-        m.status === "finished" &&
-        beforeMatch(m, match) &&
-        ids.includes(m.home.id) &&
-        ids.includes(m.away.id) &&
-        isNumber(m.home.score) &&
-        isNumber(m.away.score),
-    )
-    .sort((a, b) =>
-      String(b.timeUtc || b.date).localeCompare(String(a.timeUtc || a.date)),
-    );
 }
 
 function MeetingsCard({ match, meetings }) {

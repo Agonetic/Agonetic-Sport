@@ -12,6 +12,7 @@ import { SECTIONS } from "./navigation.js";
 import { NavIcon, translateNavSection } from "./SiteNavigation.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { usePhoneTab } from "../hooks/usePhoneTab.js";
+import { isPlainClick } from "../services/back-navigation.js";
 import { TAB_ROOTS, chooseTab, lastPage } from "../services/tab-memory.js";
 
 /* The tabs, in the bar's order. */
@@ -418,15 +419,7 @@ export default function TabBar({ href }) {
             // A finger or a mouse dragged across the bar moves the lens, never the link itself.
             draggable={false}
             onClick={(event) => {
-              if (
-                event.defaultPrevented ||
-                event.button !== 0 ||
-                event.metaKey ||
-                event.ctrlKey ||
-                event.shiftKey ||
-                event.altKey
-              )
-                return;
+              if (!isPlainClick(event)) return;
               selectTab(item.key, event);
             }}
           >

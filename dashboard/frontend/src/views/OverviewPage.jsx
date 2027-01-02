@@ -190,17 +190,10 @@ export default function OverviewPage() {
     entries = (research?.data.lists || []).flatMap(
       (list) => list.entries || [],
     ),
-    saved = (kind) =>
-      [
-        ...new Set(
-          entries
-            .filter((entry) => entry.kind === kind)
-            .map((entry) => entry.id),
-        ),
-      ]
-        .sort()
-        .slice(0, 100)
-        .join(","),
+    followed = useMemo(
+      () => favouriteSets(research?.data.lists),
+      [entries.map((entry) => entry.kind + entry.id).join()],
+    ),
     generation = compactGeneration(f.manifest),
     versionedHome =
       !isExplicitPublication(generation) &&
@@ -215,8 +208,8 @@ export default function OverviewPage() {
       archive: archived ? 1 : undefined,
     },
     favourites = {
-      personalTeams: saved("clubs"),
-      personalPlayers: saved("players"),
+      personalTeams: followed.order.clubs.join(","),
+      personalPlayers: followed.order.players.join(","),
     },
     country = useHomeCountry(f),
     // Doc "Accueil", two reads: the common read is the same for every visitor of a
@@ -293,8 +286,8 @@ export default function OverviewPage() {
     mirrorHomeState({
       preferences: f.preferences,
       season: f.season,
-      personalTeams: saved("clubs").split(",").filter(Boolean),
-      personalPlayers: saved("players").split(",").filter(Boolean),
+      personalTeams: followed.order.clubs,
+      personalPlayers: followed.order.players,
     });
     // The server's home stays masked until the visitor's own is read; a failed read lifts the mask too, so its
     // message and « Réessayer » show (Codex on #268).
@@ -318,11 +311,6 @@ export default function OverviewPage() {
         ? false
         : Boolean(summary.value?.data?.raceOpen);
   const compactRanking = useBallonDorRanking(f.season, compactRaceOpen);
-  // The visitor's favourites (every list; on the server, the home cookie's): effects 1, 2, 5.
-  const followed = useMemo(
-    () => favouriteSets(research?.data.lists),
-    [entries.map((entry) => entry.kind + entry.id).join()],
-  );
   // « Course au titre » can open on a followed club's country, which the page's first manifest may leave out.
   const lacksCountry =
     Boolean(summary.value?.data) &&

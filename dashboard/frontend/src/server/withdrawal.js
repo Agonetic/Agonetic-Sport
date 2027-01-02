@@ -16,6 +16,7 @@ import {
   mailPage,
   paragraph,
 } from "../../../shared/mail-page.js";
+import { BASE_HEADERS as HEADERS } from "./request-json.js";
 import { handleAccountRequest } from "./account-proxy.js";
 import {
   RATE_MAX_PER_IP,
@@ -44,11 +45,6 @@ const STATUS = {
   BODY_TOO_LARGE: 413,
   RATE_LIMITED: 429,
   NOT_SENT: 502,
-};
-const HEADERS = {
-  "content-type": "application/json; charset=utf-8",
-  "cache-control": "no-store",
-  "x-content-type-options": "nosniff",
 };
 const answer = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: HEADERS });

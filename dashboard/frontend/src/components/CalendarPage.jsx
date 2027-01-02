@@ -28,7 +28,6 @@ import { FixtureFantasyBadges } from "./FantasyBadge.jsx";
 import useLiveScores from "../hooks/useLiveScores.js";
 import { LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
 import { FINAL_SPAN_MS } from "../services/live-first.js";
-import { recordPreselectionChange } from "../hooks/usePreselect.js";
 import { isFeedStale, liveTickState } from "../services/match-live.js";
 import { ctmcReader } from "../../../shared/inplay.js";
 import { liveForecast, shareTriplet } from "../services/forecasts.js";
@@ -73,7 +72,11 @@ import CalendarCentre, {
 } from "./CalendarCentre.jsx";
 import SamePageLink from "./SamePageLink.jsx";
 import SeasonSelect from "./SeasonSelect.jsx";
-import { CompetitionPicker, EUROPE_SCOPE } from "./CompetitionPicker.jsx";
+import {
+  CompetitionPicker,
+  EUROPE_SCOPE,
+  selectCompetition,
+} from "./CompetitionPicker.jsx";
 import { ResearchLists } from "./ResearchUI.jsx";
 import { CalendarBodySkeleton } from "./CalendarSkeleton.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
@@ -255,20 +258,7 @@ function CalendarBar() {
             : f.filters.league
         }
         topEurope
-        onChange={(value) => {
-          const preset = value === "all" || value === EUROPE_SCOPE;
-          const focus = value === EUROPE_SCOPE ? "europe" : "all";
-          const league = preset ? "all" : value;
-          // A scope change can remount the view before its preselection effect observes the clear.
-          recordPreselectionChange("matches", league);
-          if (
-            preset
-              ? f.focus !== focus
-              : !f.competitions.some((competition) => competition.id === value)
-          )
-            f.changeFocus(focus);
-          f.setFilters((v) => ({ ...v, league, leagues: [], match: "all" }));
-        }}
+        onChange={(value) => selectCompetition(f, "matches", value)}
       />
     </div>
   );

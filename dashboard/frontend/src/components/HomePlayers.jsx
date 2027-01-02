@@ -27,6 +27,7 @@ import {
 import { matchGrade10 } from "../services/grades.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { languageMeta } from "../i18n/engine.js";
+import { dayMonthFormatter } from "../i18n/formatters.js";
 
 import { GradePill, countLabel, tally } from "./HomeGrade.jsx";
 
@@ -125,11 +126,7 @@ function RecentForm({ performance: p, recent, matchIndex, match }) {
   const form = appearances.map((r) =>
     r.match ? r : { ...r, match: known.get(r.matchId) || null },
   );
-  const formDate = new Intl.DateTimeFormat(languageMeta(lang).locale, {
-    day: "numeric",
-    month: "short",
-    timeZone: "UTC",
-  });
+  const formDate = dayMonthFormatter(languageMeta(lang).locale);
   const [formRef, nearby] = useImageIntent(true, true, "400px 480px");
   if (form.length < 2) return null;
   return (

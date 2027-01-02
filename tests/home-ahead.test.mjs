@@ -213,7 +213,7 @@ async function homeComponent(made, read) {
       useResourceBootstrap: () => ({ now: made, visitorCountry: "FR" }),
     },
     "../services/preference-effects.js": {
-      favouriteSets: () => ({ order: {} }), titleRaceOpening: () => null,
+      favouriteSets: () => ({ order: { clubs: [], players: [] } }), titleRaceOpening: () => null,
     },
     "../hooks/useCompactRead.js": {
       __esModule: true,

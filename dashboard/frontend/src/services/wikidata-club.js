@@ -1,6 +1,30 @@
 const SPARQL = "https://query.wikidata.org/sparql";
 const COMMONS = "https://commons.wikimedia.org/w/api.php";
 
+const WIKIDATA = "https://www.wikidata.org/w/api.php";
+
+export function wikimediaRequest(fetcher, params, timeout, api = WIKIDATA) {
+  const url = new URL(api);
+  for (const [key, value] of Object.entries(params))
+    url.searchParams.set(key, value);
+  return fetcher(url.href, {
+    headers: {
+      ...(api === SPARQL && { Accept: "application/sparql-results+json" }),
+      "User-Agent":
+        "StatArena/1.0 (https://github.com/OrionQuantPlatform/STATARENA)",
+    },
+    signal: AbortSignal.timeout(timeout),
+  });
+}
+
+export function wikidataClaims(fetcher, ids, timeout) {
+  return wikimediaRequest(
+    fetcher,
+    { action: "wbgetentities", ids, props: "claims", format: "json" },
+    timeout,
+  );
+}
+
 // An unlabelled identity still competes for the current post or stadium.
 function currentStatement(bindings, idKey, startKey) {
   const found = new Map();
@@ -47,23 +71,19 @@ export async function commonsPhoto(filePath, fetcher = fetch) {
   } catch {
     return null;
   }
-  const url = new URL(COMMONS);
-  for (const [key, value] of Object.entries({
-    action: "query",
-    format: "json",
-    prop: "imageinfo",
-    iiprop: "url|extmetadata",
-    iiurlwidth: "320",
-    titles: `File:${name}`,
-  }))
-    url.searchParams.set(key, value);
-  const response = await fetcher(url.href, {
-    signal: AbortSignal.timeout(8000),
-    headers: {
-      "User-Agent":
-        "StatArena/1.0 (https://github.com/OrionQuantPlatform/STATARENA)",
+  const response = await wikimediaRequest(
+    fetcher,
+    {
+      action: "query",
+      format: "json",
+      prop: "imageinfo",
+      iiprop: "url|extmetadata",
+      iiurlwidth: "320",
+      titles: `File:${name}`,
     },
-  });
+    8000,
+    COMMONS,
+  );
   if (!response.ok) return null;
   const page = Object.values((await response.json()).query?.pages || {})[0];
   return commonsPhotoFromInfo(page?.imageinfo?.[0]);
@@ -129,17 +149,12 @@ export async function fetchWikidataClub(
     OPTIONAL { ?club wdt:P571 ?founded. }
     SERVICE wikibase:label { bd:serviceParam wikibase:language "fr,en". }
   }`;
-  const url = new URL(SPARQL);
-  url.searchParams.set("query", query);
-  url.searchParams.set("format", "json");
-  const response = await fetcher(url.href, {
-    headers: {
-      Accept: "application/sparql-results+json",
-      "User-Agent":
-        "StatArena/1.0 (https://github.com/OrionQuantPlatform/STATARENA)",
-    },
-    signal: AbortSignal.timeout(12000),
-  });
+  const response = await wikimediaRequest(
+    fetcher,
+    { query, format: "json" },
+    12000,
+    SPARQL,
+  );
   if (!response.ok) throw new Error(`Wikidata HTTP ${response.status}`);
   const rows = (await response.json()).results?.bindings || [];
   const clubs = [

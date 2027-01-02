@@ -612,7 +612,7 @@ export default function PlayerSeasonProfile({
           />
         </div>
         <Suspense fallback={historyLoading}>
-          <CareerStats id={id} season={f.season} overview />
+          <CareerStats id={id} season={f.season} />
         </Suspense>
       </div>
       <PlayerScoutExtrasHonours />

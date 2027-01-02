@@ -22,9 +22,4 @@ export function shareImageUrl(kind, id, season, lang, now = new Date()) {
   return `/api/og?${params}`;
 }
 
-/** Whether a request's address is the one above. Its season's slash may be whole: a link written by hand, or a robot
- * that reads and writes the address again. */
-export function isShareImageUrl(url, address) {
-  const search = address.slice(address.indexOf("?"));
-  return url.search === search || url.search === search.replace("%2F", "/");
-}
+export { matchesSearch as isShareImageUrl } from "../services/report-urls.js";

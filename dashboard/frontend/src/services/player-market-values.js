@@ -1,3 +1,4 @@
+import { validDay } from "./fixtures.js";
 import { json } from "./resources.js";
 
 export const playerMarketValuesKey = (id) => `player-market-values:${id}`;
@@ -25,10 +26,7 @@ export async function loadPlayerMarketValues(id, { signal } = {}) {
   const history = data.history
     .filter(
       (row) =>
-        /^\d{4}-\d{2}-\d{2}$/.test(row?.date || "") &&
-        !Number.isNaN(Date.parse(`${row.date}T00:00:00Z`)) &&
-        new Date(`${row.date}T00:00:00Z`).toISOString().slice(0, 10) ===
-          row.date &&
+        validDay(row?.date) &&
         Number.isFinite(row.valueEur) &&
         row.valueEur >= 0,
     )

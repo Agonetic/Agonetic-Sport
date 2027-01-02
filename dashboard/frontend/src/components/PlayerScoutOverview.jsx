@@ -6,7 +6,6 @@ import Link from "next/link";
 import { upcomingFixtures, zonedDay } from "../services/fixtures.js";
 import { formatClock, useVisitorTimeZone } from "../i18n/formatters.js";
 import { useFootball } from "../hooks/FootballContext.jsx";
-import { useCardFold } from "./PhoneFold.jsx";
 import {
   advancedMetric,
   median,
@@ -174,30 +173,19 @@ const goalsAndAssists = (row) =>
 const shortDate = (value, locale = "fr-FR") =>
   value ? formatDayMonthIso(value, locale) || "—" : "—";
 
-/** `fold`: on a phone the card shows closed, its heading alone (PhoneFold). */
-function Card({
-  title,
-  term,
-  text,
-  actions,
-  children,
-  fold = false,
-  className = "",
-}) {
-  const f = useCardFold(fold, title);
+function Card({ title, term, text, actions, children, className = "" }) {
   return (
-    <section className={`${s.card} ${className}`.trim()} {...f.section}>
-      <div className={s.cardHead} {...f.head}>
+    <section className={`${s.card} ${className}`.trim()}>
+      <div className={s.cardHead}>
         <div>
           <h3>
             <Term label={term || title}>{title}</Term>
           </h3>
-          {text && <p className={f.part || undefined}>{text}</p>}
+          {text && <p>{text}</p>}
         </div>
         {actions}
-        {f.button}
       </div>
-      {f.wrap(children)}
+      {children}
     </section>
   );
 }

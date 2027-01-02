@@ -13,7 +13,7 @@
  *  - cartola_scouts   : Cartola FC (Brazil) — G (+8), A (+5), FD (+1.2), DS (+1.2), DE (+1), FS (+0.5), FC (-0.3)
  *
  */
-import { FANTASY_BY_ID } from "./fantasy-leagues.js";
+import { FANTASY_BY_ID, numOrNull } from "./fantasy-leagues.js";
 import { matchGrade10 } from "./grades.js";
 
 const POS_GOAL_FPL = { G: 10, D: 6, M: 5, F: 4 };
@@ -328,9 +328,6 @@ export function scoreFantasyPlayer(providerId, squadPlayer, directoryRow) {
     effectivePerMatch != null && effectiveExpected != null
       ? effectivePerMatch - effectiveExpected
       : null;
-
-  const numOrNull = (v) =>
-    v != null && v !== "" && Number.isFinite(Number(v)) ? Number(v) : null;
 
   return {
     providerId,

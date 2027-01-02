@@ -30,7 +30,6 @@ const OFF_KEYS = {
 
 export function MatchLink({
   match,
-  week,
   showKickoff = false,
   leagueLayout = false,
   externalHref,
@@ -98,27 +97,21 @@ export function MatchLink({
   const livePenSuffix = liveTick?.penalties
     ? ` (${number(liveTick.penalties[0])}–${number(liveTick.penalties[1])} ${t("common.penaltiesShort")})`
     : "";
-  const scoreDisplay = isLiveOver
-    ? liveTick.scores
-      ? `${number(liveTick.scores[0])} – ${number(liveTick.scores[1])}${livePenSuffix}`
-      : liveTick.clock
-    : isLiveAbandoned
+  const scoreDisplay = activeLive
+    ? isLiveAbandoned || !liveTick.scores
       ? liveTick.clock
-      : activeLive
-        ? liveTick.scores
-          ? `${number(liveTick.scores[0])} – ${number(liveTick.scores[1])}${livePenSuffix} · ${liveTick.clock}`
-          : liveTick.clock
-        : m.status === "suspended"
-          ? hasCoreScore
-            ? `${number(m.home?.score)} – ${number(m.away?.score)} · ${t("calendar.suspended")}`
-            : t("calendar.suspended")
-          : offLabel
-            ? offLabel
-            : m.status === "not_started"
-              ? showKickoff
-                ? kickoff
-                : t("calendar.upcoming")
-              : `${number(m.home?.score)} – ${number(m.away?.score)}`;
+      : `${number(liveTick.scores[0])} – ${number(liveTick.scores[1])}${livePenSuffix}${isLiveOver ? "" : ` · ${liveTick.clock}`}`
+    : m.status === "suspended"
+      ? hasCoreScore
+        ? `${number(m.home?.score)} – ${number(m.away?.score)} · ${t("calendar.suspended")}`
+        : t("calendar.suspended")
+      : offLabel
+        ? offLabel
+        : m.status === "not_started"
+          ? showKickoff
+            ? kickoff
+            : t("calendar.upcoming")
+          : `${number(m.home?.score)} – ${number(m.away?.score)}`;
   const showXg =
     leagueLayout &&
     m.status === "finished" &&
@@ -130,6 +123,8 @@ export function MatchLink({
     : activeLive && !isLiveOver && !isLiveAbandoned && liveOdds?.isLive
       ? liveOdds
       : null;
+  const home = teamName(m.home),
+    away = teamName(m.away);
   return (
     <Tag
       className="match-row"
@@ -145,7 +140,6 @@ export function MatchLink({
           ? f.href("/matchs/", {
               tab: showKickoff && isUpcomingRow ? "upcoming" : "results",
               ...(showKickoff && isUpcomingRow ? { from: "upcoming" } : {}),
-              ...(week ? { week } : {}),
               id: m.id,
               competition: match.league?.id || m.leagueId || "",
               sourceSeason: match.season || m.season || "",
@@ -164,13 +158,13 @@ export function MatchLink({
       </span>
       <span className="match-teams">
         <span className="team-name home-team">
-          <span>{teamName(m.home)}</span>
+          <span>{home}</span>
           {teamLogo(m.home)}
         </span>
         <strong className="score">{scoreDisplay}</strong>
         <span className="team-name">
           {teamLogo(m.away)}
-          <span>{teamName(m.away)}</span>
+          <span>{away}</span>
         </span>
         {showXg && (
           <span className="ls-game-xg">
@@ -180,11 +174,7 @@ export function MatchLink({
           </span>
         )}
         {rowForecast && (
-          <MatchForecastBar
-            home={teamName(m.home)}
-            away={teamName(m.away)}
-            forecast={rowForecast}
-          />
+          <MatchForecastBar home={home} away={away} forecast={rowForecast} />
         )}
       </span>
       <span className="match-league">

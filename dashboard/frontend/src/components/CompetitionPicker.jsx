@@ -1,6 +1,7 @@
 "use client";
 
 import Icon from "./Icon.jsx";
+import { recordPreselectionChange } from "../hooks/usePreselect.js";
 import { useMemo, useState } from "react";
 import {
   useFootballData,
@@ -29,6 +30,21 @@ import {
 } from "../i18n/countries.js";
 
 export const EUROPE_SCOPE = "europe";
+
+export function selectCompetition(f, key, value) {
+  const preset = value === "all" || value === EUROPE_SCOPE;
+  const focus = value === EUROPE_SCOPE ? "europe" : "all";
+  const league = preset ? "all" : value;
+  // A scope change can remount the view before its preselection effect observes the clear.
+  recordPreselectionChange(key, league);
+  if (
+    preset
+      ? f.focus !== focus
+      : !f.competitions.some((competition) => competition.id === value)
+  )
+    f.changeFocus(focus);
+  f.setFilters((v) => ({ ...v, league, leagues: [], match: "all" }));
+}
 
 function CompetitionSearch({ query, setQuery, t }) {
   return (

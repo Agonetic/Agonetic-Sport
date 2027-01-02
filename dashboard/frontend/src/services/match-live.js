@@ -803,6 +803,11 @@ export function liveEventsToLineupEvents(live) {
   const out = [];
   for (const e of live?.events || []) {
     if (!e || e.cancelled || e.period === "penalties") continue;
+    const time = {
+      minute: e.minute,
+      minuteAdded: e.minuteAdded,
+      period: e.period,
+    };
     const goal = GOALS.has(e.type);
     if (goal || e.type === "yellow_card" || e.type === "red_card") {
       if (!e.player) continue;
@@ -813,9 +818,7 @@ export function liveEventsToLineupEvents(live) {
             ? "yellowcard"
             : "redcard",
         ...(goal && { is_own_goal: e.type === "own_goal" }),
-        minute: e.minute,
-        minuteAdded: e.minuteAdded,
-        period: e.period,
+        ...time,
         player: { id: e.player, name: cleanLivePlayerName(e.playerName) },
       });
     } else if (e.type === "substitution") {
@@ -823,9 +826,7 @@ export function liveEventsToLineupEvents(live) {
       const inName = cleanLivePlayerName(e.playerName);
       out.push({
         event_type: "substitution",
-        minute: e.minute,
-        minuteAdded: e.minuteAdded,
-        period: e.period,
+        ...time,
         // Core /events puts outgoing player in `player` and incoming substitute in `sub_in_player`.
         player:
           e.relatedPlayer || outName

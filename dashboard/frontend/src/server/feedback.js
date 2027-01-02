@@ -10,6 +10,7 @@
  */
 
 import { resolveSiteUrl } from "../brand-config.js";
+import { BASE_HEADERS, jsonFailure, ownOrigin } from "./request-json.js";
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "../i18n/config.js";
 
 export const RESEND_ENDPOINT = "https://api.resend.com/emails";
@@ -74,12 +75,6 @@ const CODES = {
   ],
 };
 
-const BASE_HEADERS = {
-  "content-type": "application/json; charset=utf-8",
-  "cache-control": "no-store",
-  "x-content-type-options": "nosniff",
-};
-
 const ipWindows = new Map();
 let globalWindow = { start: 0, count: 0 };
 
@@ -88,36 +83,9 @@ export function __resetFeedbackRateLimitForTests() {
   globalWindow = { start: 0, count: 0 };
 }
 
-function failure(code, headers = {}, message) {
-  const [status, retry, fallback] = CODES[code];
-  return new Response(
-    JSON.stringify({
-      ok: false,
-      error: { code, message: message ?? fallback, retry },
-    }),
-    { status, headers: { ...BASE_HEADERS, ...headers } },
-  );
-}
-
-function ownOrigin(request, url) {
-  const host = (
-    request.headers.get("x-forwarded-host") ??
-    request.headers.get("host") ??
-    ""
-  )
-    .split(",")[0]
-    .trim();
-  if (!host) return url.origin;
-  const proto = (
-    request.headers.get("x-forwarded-proto") ?? url.protocol.replace(/:$/, "")
-  )
-    .split(",")[0]
-    .trim();
-  try {
-    return new URL(`${proto}://${host}`).origin;
-  } catch {
-    return url.origin;
-  }
+function failure(code, headers = {}) {
+  const [status, retry, message] = CODES[code];
+  return jsonFailure(status, headers, { code, message, retry });
 }
 
 export function parseRecipients(raw) {
@@ -157,11 +125,7 @@ export const feedbackConfigured = (env = process.env) => Boolean(delivery(env));
 
 function sanitizeSingleLine(value, maxLen) {
   if (typeof value !== "string") return "";
-  return value
-    .replace(/[\r\n\t]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, maxLen);
+  return value.replace(/\s+/g, " ").trim().slice(0, maxLen);
 }
 
 export function sanitizePagePath(value) {

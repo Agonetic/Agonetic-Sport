@@ -236,10 +236,7 @@ function Pairs({ rows, refName, candName }) {
               className={s.barRef}
               style={{ "--w": `${Math.min(100, (100 * (a ?? 0)) / max)}%` }}
             />
-            <i
-              className={s.barCand}
-              style={{ "--w": `${Math.min(100, (100 * (b ?? 0)) / max)}%` }}
-            />
+            <i style={{ "--w": `${Math.min(100, (100 * (b ?? 0)) / max)}%` }} />
           </span>
           <em>
             {text(a)} → <b>{text(b)}</b>

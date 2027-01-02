@@ -4,6 +4,7 @@
 import {
   DEFAULT_LANGUAGE,
   LANG_COOKIE,
+  interpolate,
   SUPPORTED_LANGUAGES,
   localeOf,
   localizeResultLetter,
@@ -1168,9 +1169,7 @@ export function cardResultLetter(raw, lang = DEFAULT_LANGUAGE) {
 }
 
 export function cardFormat(template, vars = {}) {
-  return String(template || "").replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key) =>
-    vars[key] == null ? match : String(vars[key]),
-  );
+  return interpolate(String(template || ""), vars);
 }
 
 export function cardNumber(value, digits = 0, lang = DEFAULT_LANGUAGE) {

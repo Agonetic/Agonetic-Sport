@@ -6,7 +6,11 @@ import {
 } from "./cup-archives.js";
 import cupLogos from "../../../shared/cup-logos.json" with { type: "json" };
 import { sprintOf } from "../../../shared/sprint-seasons.js";
-import { LEAGUE_COPIES, twinOf } from "../../../shared/league-twins.js";
+import {
+  CUP_COPIES,
+  LEAGUE_COPIES,
+  twinOf,
+} from "../../../shared/league-twins.js";
 import {
   familyArtworkUrl,
   WORLD_CUP_ARCHIVE_ID,
@@ -247,7 +251,8 @@ export const sisterOf = (id) => sprintOf(id) || twinOf(id);
 /** The entry a page asks for: by its own id, else by the canonical id it answers to (FAILURE_MODES_VI30.md V12). */
 export function findCompetition(catalog, id) {
   if (!id) return undefined;
-  const league = LEAGUE_COPIES[id.replace(/^open-matchday:/, "")];
+  const copied = id.replace(/^open-matchday:/, "");
+  const league = LEAGUE_COPIES[copied] || CUP_COPIES[copied];
   return (
     catalog.find((c) => c.id === id) ||
     catalog.find((c) => c.canonicalId === id) ||
@@ -313,9 +318,18 @@ function supplementalCatalog(index, describe) {
   });
 }
 
-export function supplementalCupCatalog(index) {
+export function supplementalCupCatalog(index, native = []) {
   return supplementalCatalog(index, (item) => {
     if (!/^[A-Z]{3}_CUP_[a-z0-9-]+$/i.test(item.folder || "")) return;
+    // A copy of a cup the main source lists, once that one has the season.
+    const copied = CUP_COPIES[item.folder];
+    if (
+      copied &&
+      native
+        ?.find((c) => c.id === copied)
+        ?.seasons?.some((s) => editionKey(s) === editionKey(item.season))
+    )
+      return;
     const labels = CUP_LABELS[item.folder] || [item.name || item.folder];
     return {
       name: labels[0],
@@ -454,6 +468,7 @@ export function mergeCupCatalog(
     return {
       ...competition,
       ...(competition.id === WORLD_CUP_ID ? { name: "Coupe du monde" } : {}),
+      country: competition.country || twinOf(competition.id)?.country,
       seasons,
     };
   });
@@ -483,7 +498,7 @@ export function mergeCupCatalog(
     return apiLogo ? { ...item, imageUrl: apiLogo } : item;
   });
   const extras = [
-    ...supplementalCupCatalog(supplementalIndex),
+    ...supplementalCupCatalog(supplementalIndex, nativeCompetitions),
     ...supplementalLeagueCatalog(supplementalIndex, nativeCompetitions),
   ];
   // An entry whose canonical id is a native competition's is that competition: listed once, as the native one.
@@ -553,8 +568,10 @@ export function competitionEditions(competition, catalog = []) {
       : catalog.find((item) => item.id === id);
   // Two sources write a season "2024/2025" and "2024-2025".
   const seen = new Set();
-  return sisters
-    .flatMap((id) => own(of(id)))
+  const whole = (edition) =>
+    edition.id === sister?.id && sister.whole === editionKey(edition.season);
+  const held = sisters.flatMap((id) => own(of(id)));
+  return [...held.filter(whole), ...held]
     .filter((edition) => {
       const key = editionKey(edition.season);
       return !seen.has(key) && seen.add(key);

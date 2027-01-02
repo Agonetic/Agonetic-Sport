@@ -1,3 +1,13 @@
+# Three blocks that say what they show, on the beta (2 January 2027, `claude/trois-blocs`)
+
+The owner chose them on before-and-after images, after the review of every chart, to be tried on the beta first. No Deploy.
+
+- **Title race (home).** It stopped at the last match played and named the leader. It now goes to the last matchday, dotted, with a sentence and a column for the end: in three leagues of seven the leader of the day is not the club we see first. Under two projected points apart, the two are said to be level.
+- **A match's summary.** One sentence above the curve: the lead lost, the players sent off, the goal that decided. The page opens on that goal instead of the best chance, and the red cards are named in the banner and on the curve.
+- **A club's profile (/clubs).** A wheel of eleven percentiles became four lines: rank in the league and every club's place, its name under the pointer.
+- Not done: the line for pressing of the first images. Balls won near the other goal exist for a match, not in the clubs' season: it needs the worker and a Deploy.
+- The projection is asked after the page: its place is held, and given back when there is none.
+
 # The MCP server can no longer be used to copy the data (1 January 2027, `claude/mcp-anti-copie`)
 
 - Question (owner): a blocker, so that nobody has fun scraping our data through the MCP server.
@@ -9,6 +19,20 @@
 - Trap: to a client of 2025 the request's log line is written before its tools end, so a reason put there by a tool is lost. The alarm reads a line of its own.
 - Not stopped: many accounts at once, and the site's own read API, without a limit per visitor since its firewall is off.
 - To put online: a Deploy (migration 017 of the accounts, the store, the MCP server, its alarm). The privacy page, on the beta, says it.
+
+# Wrong figures found by the review of every chart (2 January 2027, `claude/chiffres-faux`)
+
+The owner asked for the wrong figures first, on the public site. All of it is the site's code: no Deploy.
+
+- **Coupe de France.** 2026/2027 was there twice: the source's own cup, and a copy read from an archive whose pass could not link PSG, Nice, Brest and others to the clubs of the base. Unknown clubs got the chances of an average one (Concarneau 65 %, PSG 14 %, where the real cup says 1 and 95). `CUP_COPIES` and `CUP_TWINS` (`shared/league-twins.js`) leave one page per cup, the FA Cup's too. Seasons the source holds only in part (2024/2025) still come from the archive. The unlinked clubs remain in the base: an alias goes into PostgreSQL, not in this change.
+- **A cup has no table.** `hasNoTable` (`shared/competition-scope.js`): its page opens on its matches.
+- **Pressing.** The passes allowed per defensive action count every tackle wherever it is made, so PSG was last of 31 for pressing while first in Ligue 1 for balls won near the other goal. The figure stays as a figure and no longer judges: out of the index, the labels, the style axes, the wheel, the comparison and the style map (six measures). A real one needs `poss_won_att_3rd` in a club's season, so the API and a Deploy.
+- **Counter-attacks and direct free kicks.** The source marks 4 and 0 of 135,811 shots: « 0 – 0 » meant unknown. Hidden.
+- **Expected rank.** In the Champions League it counts 81 clubs beside a table of 36: shown only when it counts no more clubs than the table. The right rank needs the SQL view.
+- **Bookmakers.** The sentence speaks of the favourite (CK-8).
+- **One match, one figure.** « More xG with fewer shots » is not written when the two measures disagree; the entries into the box keep the statistics' count alone.
+- The page that shows nothing had 51 bytes left in its budget: 40 old texts, which nothing reads, left the eight languages.
+- « Player of the match » is now « Best rating », with the club; the national team's line says « matches tracked »; the Ballon d'Or banner no longer says that the ranking opens after the quarter-finals.
 
 # One art direction (1 January 2027, `claude/charte-graphique`)
 

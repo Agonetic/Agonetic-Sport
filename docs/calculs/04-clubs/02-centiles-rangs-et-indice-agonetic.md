@@ -37,11 +37,11 @@ Une phase = moyenne arrondie des centiles disponibles de ses indicateurs :
 | Attaque | xG / match, grosses occasions, ballons dans la surface, xG par tir |
 | Défense | xG concédés, grosses occasions concédées, ballons adverses dans la surface, tirs concédés |
 | Contrôle | territoire, part des ballons dans les surfaces, passes réussies |
-| Pressing et duels | PPDA, duels gagnés, duels aériens gagnés |
+| Duels (clé `pressing`) | duels gagnés, duels aériens gagnés |
 | Coups de pied arrêtés | xG sur CPA, xG concédés sur CPA, corners |
 | Finition et gardien | finition (buts − xG), buts évités par le gardien |
 
-Les indicateurs « moins = mieux » (xG concédés, PPDA…) entrent avec leur centile inversé.
+Les indicateurs « moins = mieux » (xG concédés…) entrent avec leur centile inversé.
 
 ## Indice Agonetic club
 
@@ -56,13 +56,13 @@ la somme portant sur les phases disponibles, avec :
 | Attaque | 30 % |
 | Défense | 30 % |
 | Contrôle | 15 % |
-| Pressing et duels | 10 % |
+| Duels | 10 % |
 | Finition et gardien | 10 % |
 | Coups de pied arrêtés | 5 % |
 
 Si une phase manque, les poids des autres sont renormalisés. L'indice va de 0 à 100 et **se lit relativement à la cohorte** : 70 signifie « au niveau du 70e centile moyen de ce référentiel », pas une note absolue. Le rang Agonetic (`vegaRank`) trie les clubs par indice décroissant.
 
-Exemple : attaque 80, défense 60, contrôle 70, pressing 50, finition 40, CPA 55 →
+Exemple : attaque 80, défense 60, contrôle 70, duels 50, finition 40, CPA 55 →
 `(0,30×80 + 0,30×60 + 0,15×70 + 0,10×50 + 0,10×40 + 0,05×55) / 1 = 64,25` → **64**.
 
 ## Forces et faiblesses
@@ -72,3 +72,7 @@ Exemple : attaque 80, défense 60, contrôle 70, pressing 50, finition 40, CPA 5
 ## Force d'un adversaire (calendrier)
 
 `opponentStrength` : centile de la **différence de xG par match** (xG − xG concédés) de l'adversaire dans la cohorte du club. Sans centile, c'est-à-dire avec moins de 5 clubs dont la différence appariée est connue, il n'y a pas de force (17 novembre 2026, étape 7). Avant, ce cas donnait le niveau le plus faible. La liste des matchs à venir écrit alors « données insuffisantes ». Un adversaire hors du référentiel (en coupe) est situé depuis le 20 novembre 2026 par le centile de son Elo de club parmi ceux des clubs du championnat (`opponentEloStrength`), ou « sans Elo ».
+
+## Les lignes du profil, sur la page Clubs
+
+Une ligne par côté du jeu (`clubLines`, [club-lines.js](../../../dashboard/frontend/src/services/club-lines.js)) : attaque (xG par match), défense (xG concédés par match), contrôle (field tilt), coups de pied arrêtés (xG par match). Le rang est celui du club parmi les clubs de **son championnat** qui ont la mesure ; deux clubs au même chiffre partagent leur rang. Chaque trait est un club, placé entre le moins bon (à gauche) et le meilleur (à droite), à l'échelle de la mesure et non du rang : un écart se voit. Un club sans la mesure n'a pas la ligne. Le pressing n'y est pas : voir [01](01-indicateurs-club.md).

@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from typing import NamedTuple
 
 from . import reviewed_own_goals, reviewed_results
-from .catalog import safe_str
+from .catalog import safe_smallint, safe_str
 from ..league_meetings import published_goal_keys
 
 
@@ -14,11 +14,71 @@ class Sheet(NamedTuple):
     signed_goals: bool
 
 
+class ClockSource:
+    """Check the incoming file before a missing player link or second becomes NULL or zero."""
+
+    def __init__(self):
+        from . import reviewed_clocks
+        self.reviewed = reviewed_clocks.sheets()
+        self.staff = {}
+        self.required = {}
+        self.expected = {}
+        for key, sheet in self.reviewed.items():
+            if not (sheet.get("staff_bookings") or sheet.get("ties")):
+                continue
+            clubs = sheet["clubs"]
+            if sheet.get("staff_bookings"):
+                self.staff[key] = {(clubs[side == "away"], m) for side, m, *_ in sheet["staff_bookings"]}
+            required = {(kind, clubs[side == "away"], actor, partner, m): sec
+                        for kind, side, actor, partner, m, sec, *_ in sheet["clocks"]}
+            for team, minute, sec, _ in sheet.get("staff_bookings", ()):
+                required["yellow_card", clubs[team == "away"], None, None, minute] = sec
+            # A goals-only history can still receive a goals-only file.
+            # A tie companion must match if present. The stored-event
+            # comparison below prevents a file from dropping it.
+            self.required[key] = set(required)
+            self.expected[key] = required | {
+                (kind, clubs[side == "away"], actor, partner, m): sec
+                for group in sheet.get("ties", ()) for kind, side, actor, partner, m, sec, _ in group}
+        self.keys = self.required.keys()
+        self.held = set()
+        self.seen = defaultdict(set)
+
+    def observe(self, key, kind, cols, i):
+        def field(name):
+            return safe_str(cols[name][i]) if name in cols else None
+        side = field("team_id")
+        try:
+            minute = safe_smallint(cols["minute"][i], strict_exact=True)
+            second = safe_smallint(cols["second"][i], strict_exact=True) if "second" in cols else None
+        except ValueError:
+            self.held.add(key)
+            return
+        if kind == "yellow_card" and (side, minute) in self.staff.get(key, ()):
+            if ("player_id" not in cols or any(field(n) for n in (
+                    "player_id", "player_name", "player_off_id", "player_on_id",
+                    "related_player_id", "assist_player_id", "player_off_name", "player_on_name"))):
+                self.held.add(key)
+        actor = field("player_off_id") if kind == "substitution" else field("player_id")
+        partner = field("player_on_id") if kind == "substitution" else None
+        signature = kind, side, actor, partner, minute
+        if signature in self.expected[key]:
+            if self.expected[key][signature] != second or signature in self.seen[key]:
+                self.held.add(key)
+            self.seen[key].add(signature)
+        elif any((k, t, m) == (kind, side, minute) for k, t, _, _, m in self.expected[key]):
+            self.held.add(key)
+
+    def permits(self, key):
+        return key not in self.required or (key not in self.held and self.required[key] <= self.seen[key])
+
+
 class Replays:
     """Keep the original player keys until the current match and its actors are checked."""
 
     def __init__(self):
         self.book = reviewed_results.reviewed_keys()
+        self.clocks = ClockSource()
         self.actors = defaultdict(set)
 
     def goal(self, key, cols, i, player):
@@ -31,6 +91,7 @@ class Replays:
         applied = reviewed_results.applied(conn, [m for m, (_, k) in picked.items() if k in self.book])
         signed = {m for m in picked if own_reviews.get(m)}
         documented = {m for m, (_, k) in picked.items() if k in reviewed_own_goals.reports()}
+        clocked = {m for m, (_, k) in picked.items() if k in self.clocks.reviewed}
         # A newly attached Opta key cannot reproduce the printed name, added time
         # or running score of a league report. Apply this to regular and repair reads.
         sources = conn.execute(
@@ -39,13 +100,17 @@ class Replays:
             (sorted(picked),)).fetchall()
         archives = {mid for mid, archive, _ in sources if archive}
         reports = published_goal_keys(conn, [mid for mid, _, own in sources if own])
-        mids = sorted(applied | signed | archives | documented)
+        mids = sorted(applied | signed | archives | documented | clocked)
         if not mids:
             return dict.fromkeys(reports)
         actors = {mid: self.actors.get(picked[mid][1], ()) for mid in mids}
         names = {("player", key) for items in actors.values() for key, _ in items}
+        protected = {m: {p for row in self.clocks.seen[k] for p in row[2:4] if p}
+                     for m, (_, k) in picked.items() if k in self.clocks.keys}
+        names.update(("player", p) for players in protected.values() for p in players)
         owners = reviewed_own_goals.confirmed_owners(conn, names)
         held = {mid for mid, items in actors.items() if any(owners.get(("player", k)) != p for k, p in items)}
+        held.update(m for m, players in protected.items() if any(("player", p) not in owners for p in players))
         conversions = {m: picked[m][1] for m in signed if own_reviews[m].scored_penalties}
         if conversions:
             from . import reviewed_clocks
@@ -54,7 +119,9 @@ class Replays:
         held.update(mid for mid, in conn.execute(
             """SELECT match_id FROM ops.family_provenance WHERE match_id=ANY(%s)
                AND family IN ('summary','events') AND provider<>'opta'
-               UNION ALL SELECT match_id FROM core.archive_match_attestations WHERE match_id=ANY(%s)""", (mids, mids)))
+               UNION ALL SELECT match_id FROM core.archive_match_attestations WHERE match_id=ANY(%s)
+               UNION ALL SELECT match_id FROM core.match_redirects WHERE match_id=ANY(%s)""",
+            (mids, mids, sorted(clocked))))
         sheets = {mid: None if mid in held else Sheet(Counter(), mid in applied, mid in signed) for mid in mids}
         by_season = defaultdict(list)
         for mid in mids:
@@ -68,7 +135,11 @@ class Replays:
                           coalesce(is_own_goal,false),coalesce(is_penalty,false)
                    FROM core.match_events WHERE season_id=%s AND match_id=ANY(%s)
                    ORDER BY match_id,seq""" + (" FOR NO KEY UPDATE" if lock else ""), (sid, ids)):
-                if enriched and (mid in archives or mid in documented):
+                if mid in clocked and mid not in applied:
+                    # The key alone cannot authorise replacing a stored list
+                    # after a fixture or one of its anchors changed.
+                    sheets[mid] = None
+                elif enriched and (mid in archives or mid in documented or mid in clocked):
                     # The consolidated file cannot reproduce printed details.
                     sheets[mid] = None
                 elif mid in documented and mid not in signed and event[1] == "goal" and any(event[-2:]):
@@ -77,7 +148,7 @@ class Replays:
                     sheets[mid] = None
                 elif sheets[mid] is not None and (mid not in signed or event[1] != "goal" or event[-1]):
                     sheets[mid].events[tuple(event)] += 1
-        for mid in (archives | documented) - applied - signed:
+        for mid in (archives | documented | clocked) - applied - signed:
             if sheets[mid] is not None:
                 del sheets[mid]
         return sheets | dict.fromkeys(reports)

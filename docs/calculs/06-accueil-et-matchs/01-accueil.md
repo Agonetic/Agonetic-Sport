@@ -89,6 +89,8 @@ Exemple (24 nov. 2026, 8 h à Paris, sans favori ; importances du double de test
 
 **« Course au titre »** s'ouvre sur le championnat du premier club favori qui y figure (effet 2, ci-dessous), sinon sur le championnat du pays quand il est parmi ses onglets (`initialTitleRace`), sinon sur la Ligue 1 comme avant, quelle que soit la priorité.
 
+Dans les sept championnats joués en aller-retour, le bloc va jusqu'à la dernière journée (`seasonDays` : 2 × (clubs − 1)). Les points de fin sont ceux de la [projection de la saison](03-pronostics-et-projections.md), lus tels quels (`/api/forecasts/season`), arrondis à l'unité et tracés en pointillés. La phrase compare le premier du jour et le premier prévu parmi **tous** les clubs du championnat ; sous 2 points d'écart prévu, elle les dit au coude à coude (`seasonEnd`). Une coupe d'Europe, un championnat sans projection et une saison finie gardent le bloc des matchs joués. Exemple (2 janv. 2027, Bundesliga) : Leverkusen, 31 points, est prévu à 71 ; le Bayern, 29 points, à 76.
+
 ## Les favoris du visiteur
 
 Règle commune ([preference-effects.js](../../../dashboard/frontend/src/services/preference-effects.js), [PREFERENCES_UTILISATEUR.md](../../PREFERENCES_UTILISATEUR.md)) : les favoris d'abord, puis le pays, puis l'importance du match ; un choix du visiteur sur la page (filtre, onglet) ou un paramètre d'adresse passe avant. Les favoris sont les clubs et joueurs de **toutes** les listes, triés par identifiant (`favouritesOf`) ; « le premier club favori » est le premier de cet ordre, celui que porte aussi le cookie de l'accueil : la page servie et la page hydratée choisissent le même (pas de saut). Aucun élément ajouté.

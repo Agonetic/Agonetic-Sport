@@ -117,7 +117,6 @@
     "indice agonetic club": "Clubscore op 100: gemiddeld percentiel over elke spelfase.",
     "attaque": "Kansen die het team creëert.",
     "contrôle": "Balbezit en terreinwinst.",
-    "pressing et duels": "Druk zetten en gewonnen duels.",
     "coups de pied arrêtés": "Kansen gecreëerd en weggegeven uit corners en vrije trappen.",
     "finition et gardien": "Afwerking tegenover kansen en reddingen van de doelman.",
     "valeur estimée": "Geschatte marktwaarde van de volledige selectie.",
@@ -169,7 +168,7 @@
     "part des ballons dans les surfaces": "Aandeel van de club in alle balcontacten in beide strafschopgebieden.",
     "jeu long (part des longs ballons)": "Aandeel lange passes in geslaagde passes: hoger betekent directer spel.",
     "centres réussis": "Voorzetten die een ploeggenoot bereikten.",
-    "passes adverses par action défensive": "Tegenstanderpasses op eigen helft per defensieve actie: lager is hoger druk.",
+    "passes adverses par action défensive": "Tegenstanderpasses op eigen helft per defensieve actie. Zegt niet of de ploeg druk zet.",
     "tacles + interceptions (ajusté poss.)": "Tackles en onderscheppingen gecorrigeerd voor tijd zonder bal.",
     "duels aériens gagnés": "Gewonnen kopduels.",
     "fautes": "Begane overtredingen.",
@@ -277,6 +276,7 @@
     "suivi du club": "Teamgemiddelde per wedstrijd met trackinggegevens.",
     "remises en touche": "Inworpen vanaf de zijlijn.",
     "tirs du match dans la surface": "Aantal schoten vanuit het strafschopgebied.",
-    "statut du joueur": "Status van de speler voor deze wedstrijd, bijvoorbeeld gespeeld of op de bank gebleven."
+    "statut du joueur": "Status van de speler voor deze wedstrijd, bijvoorbeeld gespeeld of op de bank gebleven.",
+    "duels et actions défensives": "Gewonnen duels, tackles en onderscheppingen."
   }
 }

@@ -240,11 +240,11 @@ async function story(props) {
   const review = reviewShots(props.match), windowed = shotWindow(review, props.period);
   const active = windowed.rows.find((row) => row.minute === props.minute);
   const html = renderToStaticMarkup(React.createElement(MatchStory, {
-    match: props.match, chart: props.chart, windowed, active, pick: () => {}, periods: review.periods, period: props.period, change: () => {}, mode: props.mode, setMode: () => {}, hasVega: false, hasRaw: true, goalChanges: new Map(),
+    match: props.match, review: { ...review, events: props.events }, chart: props.chart, windowed, active, pick: () => {}, periods: review.periods, period: props.period, change: () => {}, mode: props.mode, setMode: () => {}, hasVega: false, hasRaw: true, goalChanges: new Map(),
   }));
   const attr = (pattern) => html.match(pattern)?.[1];
   return {
-    label: attr(/<strong>(.*?)<\/strong>/), home: attr(/<b>(H\d+)<\/b>/), reds: html.split("#db5656").length - 1,
+    label: attr(/<strong>(.*?)<\/strong>/), home: attr(/<b>(H\d+)<\/b>/), reds: html.split('class="ms-sent-off"').length - 1,
     stem: +attr(new RegExp(`data-shot="${active.id}".*?<path d="M([\\d.]+) `)), chip: attr(/ 19L([\d.]+) /),
     curve: attr(/<g data-side="home"><path d="(.*?)"/)?.match(/[ML]/g).length, html,
   };

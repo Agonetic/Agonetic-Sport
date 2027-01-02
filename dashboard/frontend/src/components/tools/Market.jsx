@@ -4,7 +4,7 @@
 import React from "react";
 import { useI18n } from "../../i18n/I18nProvider.jsx";
 import { useTools } from "../../i18n/tools.js";
-import { comparableOdds, marketGap, readOn } from "../../services/market.js";
+import { marketReading, readOn } from "../../services/market.js";
 import { clubLabel } from "../HomeCommon.jsx";
 import ToolView, { Verdict } from "../ToolView.jsx";
 import { Block, fmt, percent } from "../analysis-kit.jsx";
@@ -78,29 +78,36 @@ function Prices({ odds }) {
 function MarketTool({ match, odds }) {
   const { t, locale } = useI18n();
   const { tl } = useTools();
-  const compared = comparableOdds(odds.vega, odds.market),
-    gap = marketGap(odds.vega, odds.market),
+  const reading = marketReading(odds.vega, odds.market),
     read = readOn(odds.bookmakers),
     name = (side) =>
       side === "draw" ? t("filters.result.draw") : clubLabel(match[side].name);
-  const [title, text] = !compared
+  const [title, text] = !reading
     ? [tl("market.only"), tl("market.onlyNote")]
-    : !gap
-      ? [tl("market.agree"), tl("market.agreeNote")]
-      : [
-          tl(`market.more.${gap.side === "draw" ? "draw" : "win"}`, {
-            team: name(gap.side),
-          }),
-          tl("market.gap", {
-            vega: percent(gap.vega),
-            market: percent(gap.market),
-          }),
-        ];
+    : [
+        tl(
+          reading.kind === "more"
+            ? "market.more.win"
+            : `market.${reading.kind}`,
+          {
+            team: name(reading.sides[0]),
+          },
+        ),
+        reading.sides
+          .map((side) =>
+            tl("market.gap", {
+              team: name(side),
+              vega: percent(odds.vega[side]),
+              market: percent(odds.market[side]),
+            }),
+          )
+          .join(" "),
+      ];
   return (
     <>
       <Verdict title={title}>{text}</Verdict>
       <div className="an-grid" data-even="true">
-        {compared && (
+        {reading && (
           <Block title={tl("market.chances")}>
             <Chances {...{ odds, name }} />
             <p className="an-note">{tl("market.chancesNote")}</p>

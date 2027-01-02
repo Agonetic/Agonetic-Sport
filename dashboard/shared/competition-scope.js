@@ -112,7 +112,7 @@ export const CODE_TO_ISO2 = Object.freeze({
 // Domestic knock-out and super cups (Coupe de France, DFB-Pokal, FA Cup,
 // EFL Cup, Supercopa, Trophée des champions…), matched on any of their names.
 const CUP_NAME =
-  /\b(cup|coupe|copa|coppa|pokal|beker|ta[cç]a|super ?cup|supercopa|supercoppa|supercoupe|superta[cç]a|community shield|troph[ée]e des champions|johan cruijff schaal)\b/i;
+  /\b(cup|cupa|coupe|copa|coppa|kupa|pokal|pokalen|beker|ta[cç]a|super ?cup|supercopa|supercoppa|supercoupe|superta[cç]a|community shield|troph[ée]e (?:des )?champions|johan cruijff schaal)\b/i;
 const SUPER_CUP_NAME = /\b(super ?cup|supercoupe|supercopa|supercoppa)\b/i;
 const competitionNames = (competition) =>
   [competition.name, competition.folder, ...(competition.aliases || [])]
@@ -167,3 +167,9 @@ l_3qUkB8 l_3UiOcj l_3v84VE l_3wr44B l_3xwVF2 l_3yVUAO l_3zsMpo l_45VZuL l_47077Y
 l_4d6Bwl l_4DWyTT l_4H43wr l_4MPd7x l_4MU9Yh l_4QexZg l_4V6jPs l_4WFCIZ l_MLS27S l_v0000260 l_v0000265
 l_v0000267 l_v0000270 l_v0000308 l_v0000312 l_v0000332 l_v0000344`.split(/\s/),
 );
+
+/** A cup by its name, which no source gives a table for: its page has no standings and no season race. */
+export const hasNoTable = (competition) =>
+  Boolean(competition) &&
+  !OFFICIAL_LEAGUES.has(competition.id) &&
+  CUP_NAME.test(competitionNames(competition));

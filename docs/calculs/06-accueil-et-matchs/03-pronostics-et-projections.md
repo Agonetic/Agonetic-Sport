@@ -618,6 +618,7 @@ Pour un match à venir, la fiche montre les cotes « résultat final » des book
 - **Chances du marché** : la moyenne de ces chances sur les bookmakers.
 - **Cote juste d'Agonetic** : $1 / p$, la cote sans marge que donnerait le pronostic Agonetic (§ ci-dessus). Elle se lit à côté des cotes des bookmakers ; le site ne recommande aucun pari.
 - **Ouverture** : la première cote lue de chaque bookmaker reste en mémoire, pour voir comment elle a bougé.
+- **La phrase du haut** parle du favori, le club au plus de chances de gagner : le même que les bookmakers, ou non, et nous y croyons plus ou moins qu'eux à partir de 3 points d'écart. Si aucun des deux ne voit un club 3 points devant l'autre, il n'y a pas de vrai favori (règle CK-8, 2 janvier 2027).
 - Le message de prévention exigé en France accompagne chaque affichage de cotes.
 
 ## L'essai privé des cotes passées (24 décembre 2026)

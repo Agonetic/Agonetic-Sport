@@ -156,6 +156,7 @@ function board(first) {
     ),
     "hooks/FootballContext.jsx": { useFootballData: () => football },
     "hooks/useCompactRead.js": module(() => ({})),
+    "hooks/useCrestColours.js": module(() => ({})),
     "i18n/I18nProvider.jsx": {
       useI18n: () => ({
         ...defaultI18nContext,

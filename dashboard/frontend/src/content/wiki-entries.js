@@ -197,13 +197,13 @@ export const WIKI_ENTRIES = Object.freeze([
       "club index",
       "tactical profile",
       "phases de jeu",
-      "attaque controle pressing",
+      "attaque controle duels",
     ],
     related: ["force-club", "centile", "field-tilt", "ppda"],
     fr: {
       title: "Indice Agonetic club & profil tactique",
       summary:
-        "L’indice sur 100 pondère la moyenne des centiles de chaque phase de jeu. L’attaque (30 %) et la défense (30 %) pèsent le plus, devant le contrôle (15 %), le pressing et les duels (10 %), les coups de pied arrêtés (5 %), puis la finition et le gardien (10 %). Si une phase manque, son poids est réparti entre les autres au prorata de leurs poids.",
+        "L’indice sur 100 pondère la moyenne des centiles de chaque phase de jeu. L’attaque (30 %) et la défense (30 %) pèsent le plus, devant le contrôle (15 %), les duels (10 %), les coups de pied arrêtés (5 %), puis la finition et le gardien (10 %). Si une phase manque, son poids est réparti entre les autres au prorata de leurs poids.",
       howToRead:
         "Toujours lu par rapport au référentiel choisi (son championnat ou le pool européen) : il décrit comment le club domine ses matchs, en complément de sa Force Club (Elo).",
       where: "Fiche club (Profil & Style)",
@@ -211,7 +211,7 @@ export const WIKI_ENTRIES = Object.freeze([
     en: {
       title: "Club Agonetic Index & Tactical Profile",
       summary:
-        "The club index scores each phase by averaging its percentiles. It combines attack (30%), defence (30%), control (15%), pressing and duels (10%), set pieces (5%), and finishing and goalkeeping (10%). Missing phases are excluded and the remaining weights are rescaled proportionally.",
+        "The club index scores each phase by averaging its percentiles. It combines attack (30%), defence (30%), control (15%), duels (10%), set pieces (5%), and finishing and goalkeeping (10%). Missing phases are excluded and the remaining weights are rescaled proportionally.",
       howToRead:
         "Always read relative to its benchmark (domestic league or European pool): it captures how the club plays, complementing its Elo-based Club Strength.",
       where: "Club profile (Profile & Style)",
@@ -1286,7 +1286,7 @@ export const WIKI_ENTRIES = Object.freeze([
         "Passes Allowed Per Defensive Action : nombre moyen de passes laissées à l’adversaire dans sa moitié (ou sa zone de relance) avant d’effectuer une action défensive (tacle, interception, faute).",
       howToRead:
         "Plus le PPDA est bas, plus le pressing est intense : autour de 7–9 traduit un pressing très agressif, au-dessus de 14 un bloc plus bas et attentiste.",
-      where: "Fiche club (Pressing & duels) · Fiche match (Analyses)",
+      where: "Fiche match (Analyses)",
     },
     en: {
       title: "PPDA · Passes Allowed per Defensive Action",
@@ -1294,7 +1294,7 @@ export const WIKI_ENTRIES = Object.freeze([
         "Average number of opposition passes allowed in their build-up half per defensive action attempted (tackles, interceptions, fouls).",
       howToRead:
         "Lower PPDA means fiercer pressing: roughly 7–9 reflects an aggressive high press, while values above 14 indicate a deeper, compact block.",
-      where: "Club profile (Pressing & duels) · Match page (Analysis)",
+      where: "Match page (Analysis)",
     },
   },
   {

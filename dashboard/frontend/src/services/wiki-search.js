@@ -6,6 +6,12 @@
 const COMBINING_MARKS = /[\u0300-\u036f]/g;
 const PUNCT_SEPARATORS = /[’'`´"«»“”()[\]{},;:!?·•—–\-\u2212\u2260_/\\|+]+/g;
 
+export function interpolate(template, vars = {}) {
+  return String(template || "").replace(/\{([a-zA-Z0-9_]+)\}/g, (_, key) =>
+    vars[key] == null ? "" : String(vars[key]),
+  );
+}
+
 function foldText(value) {
   return String(value ?? "")
     .normalize("NFD")

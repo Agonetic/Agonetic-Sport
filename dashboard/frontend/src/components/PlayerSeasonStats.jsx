@@ -38,7 +38,7 @@ import { AsyncState, Media, Skeleton } from "./UI.jsx";
 import NationalFlag from "./NationalFlag.jsx";
 import ObservedValue from "./PlayerObservedValue.jsx";
 import PlayerCompetitionMatches, {
-  CardHeading,
+  CardHeadings,
   DISCIPLINE_COLUMNS,
 } from "./PlayerCompetitionMatches.jsx";
 import { Term } from "./Hint.jsx";
@@ -177,15 +177,7 @@ function SeasonTable({
                   {label}
                 </th>
               ))}
-              {discipline &&
-                DISCIPLINE_COLUMNS.map(([key, color]) => (
-                  <th key={key} scope="col">
-                    <CardHeading
-                      color={color}
-                      text={td(`player.compMatches.${key}`)}
-                    />
-                  </th>
-                ))}
+              {discipline && <CardHeadings />}
             </tr>
           </thead>
           {groups.map(

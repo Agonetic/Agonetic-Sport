@@ -55,8 +55,3 @@
     translate: -48.5% -51%;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .account-art-plan {
-    animation: none;
-  }
-}

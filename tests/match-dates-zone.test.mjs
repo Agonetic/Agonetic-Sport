@@ -12,11 +12,13 @@ const [formatters, details, engine] = await Promise.all(["formatters", "details-
 const shared = await serviceModules("club-names", "fixtures", "format", "national-flags", "match-gaps", "match-nav", "live-client", "match-live", "cup-matches", "forecasts", "publication-change", "competition-matches", "competition-matchdays", "match-summary", "match-clock", "match-shots", "match-grades", "match-tabs");
 const { normalizedRemote } = (await src("services/football-client.js")).FootballDataClient.prototype;
 const text = (html) => html.replace(/<style.*?<\/style>/gs, "").replace(/<[^>]*>/g, "|").replace(/\|+/g, "|");
+const liveSettings = await src("hooks/useLiveSettings.js");
 /** `zone`: the visitor's, or null for what the server draws, before the browser gives its own. */
 const stubs = (zone) => {
   const visitor = zone ? { useVisitorTimeZone: () => zone } : {};
   return {
     ...shared,
+    "../hooks/useLiveSettings.js": liveSettings,
     "../i18n/formatters.js": { ...formatters, ...visitor }, "../i18n/details-client.js": { ...details, ...visitor }, "../i18n/engine.js": engine,
     "../services/resources.js": { useResource: () => ({ loading: false, value: null }), json: async () => ({}) },
     "../hooks/FootballContext.jsx": { useFootballData: () => ({ href: () => "/", statusKnown: true, client: { normalizedRemote }, manifest: { storage: "aws-relational" } }) },

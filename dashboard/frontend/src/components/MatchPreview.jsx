@@ -47,7 +47,6 @@ import {
   formMeans,
   gridReading,
   inForm,
-  place,
   profileCount,
   tableRow,
   tableSlices,
@@ -65,6 +64,7 @@ import {
   saveVerdictFeedback,
 } from "../services/match-alerts.js";
 import { isNumber, number } from "../services/format.js";
+import { winner } from "../services/head-to-head.js";
 import { matchGrade10 } from "../services/grades.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { formatOrdinal, pluralKey } from "../i18n/engine.js";
@@ -461,22 +461,20 @@ function ModelVerdictCard({ match, answer, reading, clubs, absents, onBench }) {
           )}
           <div className={s.feedback}>
             <span>{td("match.preview.usefulPrompt")}</span>
-            <button
-              type="button"
-              aria-pressed={vote === "up"}
-              aria-label={td("match.preview.usefulYes")}
-              onClick={() => handleVote("up")}
-            >
-              👍
-            </button>
-            <button
-              type="button"
-              aria-pressed={vote === "down"}
-              aria-label={td("match.preview.usefulNo")}
-              onClick={() => handleVote("down")}
-            >
-              👎
-            </button>
+            {[
+              ["up", td("match.preview.usefulYes"), "👍"],
+              ["down", td("match.preview.usefulNo"), "👎"],
+            ].map(([value, label, symbol]) => (
+              <button
+                type="button"
+                key={value}
+                aria-pressed={vote === value}
+                aria-label={label}
+                onClick={() => handleVote(value)}
+              >
+                {symbol}
+              </button>
+            ))}
             {vote && (
               <em className={s.thanks}>{td("match.preview.usefulThanks")}</em>
             )}
@@ -1114,7 +1112,7 @@ function StakesCard({ match, row, xpos }) {
     : new Map();
   const sideOf = (id) =>
     id === match.home.id ? "home" : id === match.away.id ? "away" : null;
-  const ord = (n) => formatOrdinal(n, lang) || place(n);
+  const ord = (n) => formatOrdinal(n, lang) || "—";
   const xposByTeam = xpos?.byTeam || {};
   const hasXposCol = Object.keys(xposByTeam).length > 0;
   const dumbbellSides = ["home", "away"]
@@ -1358,21 +1356,16 @@ function MeetingsCard({ match, meetings }) {
   const f = useFootballData();
   const { t, td, locale } = useI18n();
   const timeZone = useVisitorTimeZone();
-  const winner = (m) =>
-    m.home.score === m.away.score
-      ? null
-      : m.home.score > m.away.score
-        ? m.home.id
-        : m.away.id;
+  const sides = meetings.map((m) => {
+    const won = winner(m);
+    return won === match.home.id
+      ? "home"
+      : won === match.away.id
+        ? "away"
+        : null;
+  });
   const record = { home: 0, draw: 0, away: 0 };
-  for (const m of meetings)
-    record[
-      winner(m) === match.home.id
-        ? "home"
-        : winner(m) === match.away.id
-          ? "away"
-          : "draw"
-    ]++;
+  for (const side of sides) record[side || "draw"]++;
   const total = meetings.length;
   return (
     <Card title={td("match.prevMeetings")} data-preview="h2h">
@@ -1406,14 +1399,8 @@ function MeetingsCard({ match, meetings }) {
           </div>
         </div>
         <ul className={s.tiles}>
-          {meetings.slice(0, 6).map((m) => {
-            const won = winner(m);
-            const side =
-              won === match.home.id
-                ? "home"
-                : won === match.away.id
-                  ? "away"
-                  : null;
+          {meetings.slice(0, 6).map((m, i) => {
+            const side = sides[i];
             return (
               <li
                 key={m.id}
@@ -1451,14 +1438,9 @@ function MeetingsCard({ match, meetings }) {
 
 /** Two cards on a row, of the same height; one alone takes the row. */
 function Pair({ children }) {
-  const cards = React.Children.toArray(children).filter(Boolean);
-  if (!cards.length) return null;
   return (
-    <div
-      className={`${s.pair}${cards.length === 2 ? ` ${s.two}` : ""}`}
-      data-preview-pair=""
-    >
-      {cards}
+    <div className={`${s.pair} ${s.two}`} data-preview-pair="">
+      {children}
     </div>
   );
 }

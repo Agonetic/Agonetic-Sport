@@ -26,7 +26,6 @@ import { actorReadParams } from "../services/actor-reads.js";
 import { compactGeneration, readCompact } from "../services/compact-reads.js";
 import {
   aggregateSeason,
-  aggregateSeasonPlayers,
   MIN_SEASON_MINUTES,
 } from "../services/season-player.js";
 import { buildCohorts } from "../services/scouting.js";
@@ -107,7 +106,6 @@ import PlanGate, { LockMark, PlanCount } from "./PlanGate.jsx";
 import { useTools } from "../i18n/tools.js";
 import { useAccess } from "../hooks/useAccess.js";
 
-/** The code of the tabs that are not drawn with the page. */
 const TAB_CODE = {
   analysis: codeOf(() => import("./PlayerAnalysis.jsx")),
   scouting: codeOf(() => import("./PlayerScouting.jsx")),
@@ -263,9 +261,8 @@ export default function PlayerSeasonProfile({
   id,
   backHref,
   rows,
-  summaryProfile,
-  scopeRows,
-  profiles: allProfiles,
+  summaryProfile: profile,
+  profiles,
   comparisonsReady: cohortReady = true,
   first,
   onNeedComparisons,
@@ -307,8 +304,6 @@ export default function PlayerSeasonProfile({
       ),
     [f.data?.appearances, id],
   );
-  // The season's figures: the caller's finished-only summary (PlayersPage), else these rows.
-  const profile = summaryProfile ?? logProfile;
   // Scouting reads a player's shots, chances and passes: a goalkeeper has none.
   const isKeeper = profile?.role?.group === "G";
   const tabs = useMemo(
@@ -375,10 +370,6 @@ export default function PlayerSeasonProfile({
         f.season,
       ),
     [profile.rows, logProfile.rows, f.data?.teams, f.season],
-  );
-  const profiles = useMemo(
-    () => allProfiles || aggregateSeasonPlayers(scopeRows),
-    [allProfiles, scopeRows],
   );
   const [statsPane, setStatsPane] = useState("metrics");
   const [mode, setMode] = useState("per90"),
@@ -724,6 +715,13 @@ export default function PlayerSeasonProfile({
     name: identity.name || profile.name,
     imageUrl: identity.imageUrl || profile.imageUrl,
   };
+  const bookmark = {
+    kind: "players",
+    id,
+    name: actionProfile.name,
+    imageUrl: actionProfile.imageUrl,
+    season: f.season,
+  };
   // The Matchs tab: the season's competitions finished-only, its log every observation.
   const games = (
     <PlayerGames
@@ -737,13 +735,7 @@ export default function PlayerSeasonProfile({
   );
   const playerActions = (
     <div className="research-toolbar player-actions">
-      <BookmarkButton
-        kind="players"
-        id={id}
-        name={actionProfile.name}
-        imageUrl={actionProfile.imageUrl}
-        season={f.season}
-      />
+      <BookmarkButton {...bookmark} />
       <ComparePlayerButton profile={actionProfile} season={f.season} />
       <Link
         prefetch={false}
@@ -859,13 +851,7 @@ export default function PlayerSeasonProfile({
       >
         <MessiGoats id={id} />
         <TopBarDetailActions
-          bookmark={{
-            kind: "players",
-            id,
-            name: actionProfile.name,
-            imageUrl: actionProfile.imageUrl,
-            season: f.season,
-          }}
+          bookmark={bookmark}
           compare={{ profile: actionProfile, season: f.season }}
           report={{
             href: f.href("/rapport/", { id }),

@@ -17,6 +17,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useLiveScores from "../hooks/useLiveScores.js";
+import { tickLiveClock, wakeForKickoff } from "../hooks/useLiveSettings.js";
 import { useStaticQuery, useStaticTime } from "../hooks/useStaticRender.js";
 import { clubLabel } from "../services/club-names.js";
 import { useResource } from "../services/resources.js";
@@ -882,27 +883,14 @@ export default function MatchHead({
     [allMatches, now],
   );
   useEffect(() => {
-    if (liveTileIds.length) {
-      const id = window.setInterval(() => setNow(Date.now()), 30_000);
-      return () => window.clearInterval(id);
-    }
-    const curNow = Math.max(now, Date.now());
-    if (allMatches.some((m) => needsLiveScore(m, curNow))) {
-      setNow(curNow);
-      return undefined;
-    }
-    let nextWake = Infinity;
-    for (const m of allMatches) {
-      if (finished(m)) continue;
-      const ko = Date.parse(m.timeUtc || "");
-      if (!Number.isFinite(ko)) continue;
-      const openAt = ko - 30 * 60 * 1000;
-      if (openAt > curNow && openAt < nextWake) nextWake = openAt;
-    }
-    if (!Number.isFinite(nextWake)) return undefined;
-    const delay = Math.min(3_600_000, Math.max(1_000, nextWake - curNow));
-    const timer = window.setTimeout(() => setNow(Date.now()), delay);
-    return () => window.clearTimeout(timer);
+    if (liveTileIds.length) return tickLiveClock(setNow);
+    return wakeForKickoff(
+      allMatches,
+      now,
+      setNow,
+      needsLiveScore,
+      (m) => !finished(m) && m.timeUtc,
+    );
   }, [liveTileIds.length, allMatches, now]);
   const liveScores = useLiveScores(liveTileIds, liveTileIds.length > 0);
   // LP-10: merge MatchDetail's authoritative live state for the current match over batch liveScores

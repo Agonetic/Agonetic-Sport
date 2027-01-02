@@ -7,6 +7,7 @@ import { clubLabel } from "./HomeCommon.jsx";
 import { MatchLink } from "./MatchLink.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useLiveScores from "../hooks/useLiveScores.js";
+import { tickLiveClock, wakeForKickoff } from "../hooks/useLiveSettings.js";
 import { json, useResource } from "../services/resources.js";
 import {
   isLiveWindow,
@@ -215,28 +216,14 @@ export default function MatchdaySchedule({
     [visibleMatches, now],
   );
   useEffect(() => {
-    if (liveCandidateIds.length) {
-      const id = window.setInterval(() => setNow(Date.now()), 30_000);
-      return () => window.clearInterval(id);
-    }
-    const curNow = Math.max(now, Date.now());
-    // Under way in the list just opened, or since the computer slept: no wake-up is ahead.
-    if (visibleMatches.some((m) => liveAt(m, curNow))) {
-      setNow(curNow);
-      return undefined;
-    }
-    let nextWake = Infinity;
-    for (const m of visibleMatches) {
-      if (m.status !== "not_started") continue;
-      const ko = Date.parse(m.time_utc || m.timeUtc || "");
-      if (!Number.isFinite(ko)) continue;
-      const openAt = ko - 30 * 60_000;
-      if (openAt > curNow && openAt < nextWake) nextWake = openAt;
-    }
-    if (!Number.isFinite(nextWake)) return undefined;
-    const delay = Math.min(3_600_000, Math.max(1_000, nextWake - curNow));
-    const timer = window.setTimeout(() => setNow(Date.now()), delay);
-    return () => window.clearTimeout(timer);
+    if (liveCandidateIds.length) return tickLiveClock(setNow);
+    return wakeForKickoff(
+      visibleMatches,
+      now,
+      setNow,
+      liveAt,
+      (m) => m.status === "not_started" && liveFixture(m).timeUtc,
+    );
   }, [liveCandidateIds.length, visibleMatches, now]);
   const liveScores = useLiveScores(
     liveCandidateIds,

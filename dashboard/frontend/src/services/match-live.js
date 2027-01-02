@@ -22,13 +22,16 @@ export const LIVE_PERIODS = {
   penalties: "Tirs au but",
 };
 const GOALS = new Set(["goal", "own_goal", "penalty_goal"]);
-const EVENT_LABELS = {
+export const SCORE_EVENTS = {
   goal: "But",
   own_goal: "But contre son camp",
   penalty_goal: "But sur penalty",
   missed_penalty: "Penalty manqué",
   yellow_card: "Carton jaune",
   red_card: "Carton rouge",
+};
+const EVENT_LABELS = {
+  ...SCORE_EVENTS,
   substitution: "Remplacement",
   var: "Décision vidéo",
 };

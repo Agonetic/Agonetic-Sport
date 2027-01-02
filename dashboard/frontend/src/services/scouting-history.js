@@ -1,3 +1,4 @@
+import { mergeSeasonPages } from "./season-version.js";
 import { apiUrl } from "../data-url.js";
 import { publicApiFetch } from "./public-api-fetch.js";
 import { loadSeason, readPages } from "../season_data.js";
@@ -290,34 +291,7 @@ export async function loadClubSeasonDetail(
 
 /** Several season documents as one: each match, fixture, appearance and team once. */
 export function mergeSeasonData(parts) {
-  const names = [
-    "matches",
-    "fixtures",
-    "appearances",
-    "teams",
-    "competitions",
-    "metrics",
-  ];
-  const playerScores = Object.assign(
-    {},
-    ...parts.map((part) => part?.playerScores || {}),
-  );
-  return {
-    ...parts[0],
-    ...(Object.keys(playerScores).length ? { playerScores } : {}),
-    ...Object.fromEntries(
-      names.map((name) => [
-        name,
-        [
-          ...new Map(
-            parts
-              .flatMap((part) => part?.[name] || [])
-              .map((row) => [row.id || row.key, row]),
-          ).values(),
-        ],
-      ]),
-    ),
-  };
+  return { ...parts[0], ...mergeSeasonPages(parts.filter(Boolean)) };
 }
 
 /**

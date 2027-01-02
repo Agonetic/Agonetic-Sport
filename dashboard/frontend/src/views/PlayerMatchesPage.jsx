@@ -30,10 +30,6 @@ import {
   historyRead,
   playerHistoryKey,
 } from "../services/scouting-history.js";
-import {
-  aggregateSeason,
-  finishedAppearances,
-} from "../services/season-player.js";
 import { addUefaNationsSnapshot } from "../services/uefa-nations-snapshot.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
@@ -193,8 +189,7 @@ function useSentSeason(id, season) {
     const data = addUefaNationsSnapshot(read, id, season);
     return {
       season,
-      data,
-      profile: aggregateSeason(finishedAppearances(data), id),
+      data: data.appearances ? data : { ...data, appearances: [] },
     };
   }, [read, id, season]);
   return old ? null : entry;

@@ -562,7 +562,6 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
                 backHref={f.href("/joueurs/", { id: "", q: "" })}
                 rows={playerRows}
                 summaryProfile={subject}
-                scopeRows={summaryRows}
                 profiles={profiles}
                 comparisonsReady={
                   (overview && !radarEligible) ||

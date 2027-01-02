@@ -236,9 +236,3 @@
     font-size: 14px;
   }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  :root .match-detail * {
-    transition: none !important;
-  }
-}

@@ -19,6 +19,7 @@ import {
   readCompactPages,
   supportsCompactRead,
 } from "./compact-reads.js";
+import { mergeSeasonPages } from "./season-version.js";
 import { apiUrl } from "../data-url.js";
 import {
   CLUB_STATS,
@@ -73,25 +74,7 @@ function phaseRows(rows, leagueId) {
 
 const cache = new Map();
 function merge(pages) {
-  const out = {};
-  for (const name of [
-    "matches",
-    "fixtures",
-    "appearances",
-    "teams",
-    "competitions",
-  ])
-    out[name] = [
-      ...new Map(
-        pages.flatMap((page) => page[name] || []).map((row) => [row.id, row]),
-      ).values(),
-    ];
-  const playerScores = Object.assign(
-    {},
-    ...pages.map((page) => page?.playerScores || {}),
-  );
-  if (Object.keys(playerScores).length) out.playerScores = playerScores;
-  return out;
+  return mergeSeasonPages(pages, { club: true });
 }
 async function readActor(params) {
   const result = await readCompactPages("club", params, {
@@ -1674,8 +1657,8 @@ const PAIRED_KEYS = Object.keys(pairedFields([]));
  * its full records (`fullRows`, the dossier's allRows) of the matches the member's rows name: a
  * summary row without a full counterpart stays unsupported, and another competition's matches are
  * never read. A copy: the member, its values and its coverage are left as they are (cached).
- * In its league the summary already measures it alike; in a pool whose reads lack an input (the
- * Europe pool's xGOT and non-penalty xG) its full records still measure it (§14.1, §17).
+ * A pool match can lack xGOT or non-penalty xG. The selected club uses its own full records
+ * where available. Shot-based ranks still require five measured clubs (§14.1, §17).
  */
 function measuredSelf(member, fullRows) {
   const ids = new Set(
@@ -1721,9 +1704,7 @@ function buildCohort({ league, cohortClubs, summaries }) {
     .map((club) => {
       const read = summaries.get(club.id);
       const rows = read ? teamRows(matchesFor(read), club.id, league?.id) : [];
-      const xpts = rows
-        .filter((x) => finite(x.xpts))
-        .reduce((t, x) => t + x.xpts, 0);
+      const paired = pairedFields(rows);
       return {
         id: club.id,
         name: club.name,
@@ -1732,8 +1713,8 @@ function buildCohort({ league, cohortClubs, summaries }) {
         league: club.league || league,
         rows,
         record: record(rows),
-        xptsTotal: xpts,
-        ...pairedFields(rows),
+        xptsTotal: paired.pairedExpectedPoints ?? 0,
+        ...paired,
         values: clubValues(rows),
         coverage: clubCoverage(rows),
       };

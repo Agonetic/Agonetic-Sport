@@ -30,9 +30,7 @@ export function PlayerLevelGroup({ level, onLevel, state, outside }) {
   const locked = useAccess("playerStats") !== "open";
   const loading = Boolean(level && state?.status === "loading");
   const comparable = level && !outside && state?.status !== "error";
-  const choice = comparable
-    ? td("player.rank.comparableLevel")
-    : td("player.rank.allClubs");
+  const choice = choices[comparable ? 0 : 1][1];
   const text = loading
     ? td("club.ref.loadingEurope")
     : td("player.rank.compareToText", { choice });
@@ -96,13 +94,7 @@ export function PlayerLevelGroup({ level, onLevel, state, outside }) {
 export function PlayerLevelStatus({ level, state, peers, team }) {
   const { td, t } = useI18n();
   const outside = level && state.status === "ready" && !peers;
-  if (
-    !level ||
-    state.status === "idle" ||
-    state.status === "loading" ||
-    (state.status === "ready" && !outside)
-  )
-    return null;
+  if (!level || (state.status !== "error" && !outside)) return null;
   return (
     <p className={s.summary} role="status">
       {state.status === "error" ? (

@@ -217,7 +217,7 @@ export default function FantasyHistoryPane({
           </span>
           <div className="fc-pills">
             {summary.chipStates.map((chip) => {
-              const Icon = CHIP_ICONS[chip.id] || Zap;
+              const Icon = CHIP_ICONS[chip.id];
               return (
                 <span
                   key={chip.id}

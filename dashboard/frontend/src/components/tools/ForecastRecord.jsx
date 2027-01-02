@@ -31,6 +31,7 @@ import {
   Block,
   Chart,
   Findings,
+  GapBar,
   fmt,
   percent,
   scale,
@@ -460,16 +461,7 @@ function RecordTool() {
                 href={f.href("/clubs/", { id: c.id, clubView: "analysis" })}
               >
                 <strong className="an-cut">{clubLabel(c.name)}</strong>
-                <span className="an-axis" aria-hidden="true">
-                  <u style={{ left: "50%" }} />
-                  <i
-                    data-down={c.gap < 0}
-                    style={{
-                      left: `${Math.min(50, x(c.gap))}%`,
-                      width: `${Math.abs(x(c.gap) - 50)}%`,
-                    }}
-                  />
-                </span>
+                <GapBar gap={c.gap} position={x(c.gap)} />
                 <output className={toneOf(c.gap)}>{signed(c.gap, 1)}</output>
               </Link>
             ))}

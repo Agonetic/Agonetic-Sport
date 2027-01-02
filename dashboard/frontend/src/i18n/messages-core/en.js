@@ -132,6 +132,14 @@ export default {
   "home.cumXg": "Cumulative xG",
   "home.cumXgAria": "Cumulative xG: {home} {homeXg}, {away} {awayXg}",
   "home.perDay": "Points by matchday",
+  "home.race.stay":
+    "{leader} are top and should stay there: {leaderPoints} points projected, {clubPoints} for {club}.",
+  "home.race.change":
+    "{leader} are top, but we see {club} finishing ahead: {clubPoints} points to {leaderPoints}.",
+  "home.race.level":
+    "{leader} and {club} should finish neck and neck: {leaderPoints} and {clubPoints} points projected.",
+  "home.raceEnd": "End",
+  "home.raceEndTitle": "Projected points at the end of the season",
   "home.club": "Club",
   "home.points": "Pts",
   "home.leaders": "Season leaders",

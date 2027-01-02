@@ -3155,5 +3155,17 @@
   "match.coverage.partialGoals": "Incomplete list of goalscorers.",
   "club.style.qDirectNoBall": "Direct, without the ball",
   "club.style.qDirectBall": "Direct, with the ball",
-  "club.style.qShortNoBall": "Short passing, without the ball"
+  "club.style.qShortNoBall": "Short passing, without the ball",
+  "match.story.led": "{team} led {score} and were {share}% likely to win ({minute}).",
+  "match.story.start": "{team} started the match {share}% likely to win.",
+  "match.story.reds": "Red card: {names}.",
+  "match.story.turn": "{goal} turns the match: {team} go from {from}% to {to}%.",
+  "match.story.main": "The goal that mattered most: {goal}. {team} go from {from}% to {to}%.",
+  "match.story.level": "{goal} equalises.",
+  "club.line.xg": "chances created",
+  "club.line.xga": "chances conceded",
+  "club.line.fieldTilt": "share of play in the opponent’s half",
+  "club.line.xgSet": "chances created",
+  "club.line.worse": "worse",
+  "club.line.better": "better"
 }

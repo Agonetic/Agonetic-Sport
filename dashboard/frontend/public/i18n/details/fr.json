@@ -3155,5 +3155,17 @@
   "match.coverage.partialGoals": "Liste des buteurs incomplète.",
   "club.style.qDirectNoBall": "Direct, sans le ballon",
   "club.style.qDirectBall": "Direct, avec le ballon",
-  "club.style.qShortNoBall": "Jeu court, sans le ballon"
+  "club.style.qShortNoBall": "Jeu court, sans le ballon",
+  "match.story.led": "{team} menait {score} et avait {share} % de chances de gagner ({minute}).",
+  "match.story.start": "{team} partait avec {share} % de chances de gagner.",
+  "match.story.reds": "Carton rouge : {names}.",
+  "match.story.turn": "{goal} fait basculer le match : {team} passe de {from} à {to} %.",
+  "match.story.main": "Le but le plus important : {goal}. {team} passe de {from} à {to} %.",
+  "match.story.level": "{goal} égalise.",
+  "club.line.xg": "occasions créées",
+  "club.line.xga": "occasions concédées",
+  "club.line.fieldTilt": "part du jeu dans le camp adverse",
+  "club.line.xgSet": "occasions créées",
+  "club.line.worse": "moins bon",
+  "club.line.better": "meilleur"
 }

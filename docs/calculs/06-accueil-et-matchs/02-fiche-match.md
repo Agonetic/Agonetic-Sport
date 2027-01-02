@@ -22,6 +22,17 @@ La source ne les envoie que pour **certaines compétitions et pour les matchs lu
 - pour un match terminé, chaque courbe se prolonge à plat jusqu'au bout de l'axe ;
 - **contrôle de cohérence** : si la somme des xG des tirs d'une équipe s'écarte de plus de **0,02** de sa statistique d'équipe `expected_goals`, la page le signale. Sur le résumé, « xG équipe » s'affiche alors à côté des totaux de la courbe, pour le match entier seulement (`teamXgBeside`, [match-summary.js](../../../dashboard/frontend/src/services/match-summary.js)). La source publie les deux mesures et elles s'accordent rarement : sur 340 matchs lus le 23 décembre 2026 (Premier League, Liga, Liga Portugal), l'écart dépasse 0,02 pour 592 équipes sur 680 (médiane 0,105), alors que tous leurs tirs ont un xG.
 
+## La phrase du résumé
+
+Au-dessus de la courbe d'un match fini (`matchStory`, [match-summary.js](../../../dashboard/frontend/src/services/match-summary.js)) ; elle ne calcule rien, elle lit la courbe des chances.
+
+- D'abord l'avance perdue : le moment où le battu (ou l'un des deux, sur un nul) menait au score avec le plus de chances de gagner, s'il en avait au moins 60 %. Sinon, les chances du vainqueur au coup d'envoi.
+- Puis les joueurs expulsés, avec leur minute.
+- Puis le but du vainqueur qui a le plus augmenté ses chances. Il « fait basculer le match » s'il les fait passer de moins de 50 % à 50 % ou plus ; sinon c'est « le but le plus important ». Sur un nul, c'est le dernier but.
+- Une part s'écrit entre 1 et 99 %. Sans courbe ou sans but, pas de phrase. Ce but est aussi le tir montré à l'ouverture de la page.
+
+Exemple (Aston Villa – Liverpool, 2–5, 30 déc. 2026) : Villa menait 2–0 avec 86 % à la 38e ; Chiesa, à la 70e, fait passer Liverpool de 40 à 86 %.
+
 ## Carte des tirs
 
 `shotMapPoints` ([home-insights.js](../../../dashboard/frontend/src/services/home-insights.js#L524)) place les deux équipes sur un même terrain 105 × 68 :

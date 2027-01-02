@@ -132,6 +132,14 @@ export default {
   "home.cumXg": "Kumulierte xG",
   "home.cumXgAria": "Kumulierte xG: {home} {homeXg}, {away} {awayXg}",
   "home.perDay": "Punkte je Spieltag",
+  "home.race.stay":
+    "{leader} ist Erster und dürfte es bleiben: {leaderPoints} Punkte erwartet, {clubPoints} für {club}.",
+  "home.race.change":
+    "{leader} ist Erster, aber wir sehen {club} am Ende vorn: {clubPoints} Punkte gegen {leaderPoints}.",
+  "home.race.level":
+    "{leader} und {club} dürften Kopf an Kopf enden: {leaderPoints} und {clubPoints} Punkte erwartet.",
+  "home.raceEnd": "Ende",
+  "home.raceEndTitle": "Erwartete Punkte am Saisonende",
   "home.club": "Verein",
   "home.points": "Pkt.",
   "home.leaders": "Saisonbeste",

@@ -42,6 +42,9 @@ const stubs = {
   "../hooks/useBoxWidth.js": (await src("hooks/useBoxWidth.js")).default,
   "../hooks/useCrestColours.js": { __esModule: true, default: () => ({}) },
   "../services/home-race.js": await src("services/home-race.js"),
+  // No projection unless a test brings one: the race is then the one of the matches played.
+  "../services/forecasts.js": { seasonProjectionResource: (league) => [league, () => null] },
+  "../services/resources.js": { useResource: () => ({ value: null, loading: false }) },
   "./HomeCommon.jsx": { ChartGrid, ChartTip: () => null, Kicker: ({ children }) => children, FormDots: () => null, clubLabel: (name) => name, ordinal: (n) => `${n}e`, relativeDay: () => "Demain", fixtureHref: () => "#" },
   "./HomeGrade.jsx": { countLabel: String },
   // Absent before the fix: the blocks then write what the API sends.

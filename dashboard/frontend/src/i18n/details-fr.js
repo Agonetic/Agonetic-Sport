@@ -326,6 +326,15 @@ const detailsFr = {
   "match.dateTbd": "Date à venir",
   "match.matchesPlayed_one": "{count} match joué",
   "match.matchesPlayed_other": "{count} matchs joués",
+  "match.story.led":
+    "{team} menait {score} et avait {share} % de chances de gagner ({minute}).",
+  "match.story.start": "{team} partait avec {share} % de chances de gagner.",
+  "match.story.reds": "Carton rouge : {names}.",
+  "match.story.turn":
+    "{goal} fait basculer le match : {team} passe de {from} à {to} %.",
+  "match.story.main":
+    "Le but le plus important : {goal}. {team} passe de {from} à {to} %.",
+  "match.story.level": "{goal} égalise.",
   "match.playedOf_one": "{played} joué sur {total}",
   "match.playedOf_other": "{played} joués sur {total}",
   "match.matchesUpcoming_one": "{count} match à venir",
@@ -1021,6 +1030,12 @@ const detailsFr = {
     "Points attendus : chaque tir compte pour sa probabilité d’être un but. On en tire les chances de victoire, de nul et de défaite, puis les points qu’elles valent en moyenne.",
   "club.metric.goalsFor": "Buts marqués / match",
   "club.metric.goalsAgainst": "Buts encaissés / match",
+  "club.line.xg": "occasions créées",
+  "club.line.xga": "occasions concédées",
+  "club.line.fieldTilt": "part du jeu dans le camp adverse",
+  "club.line.xgSet": "occasions créées",
+  "club.line.worse": "moins bon",
+  "club.line.better": "meilleur",
   "club.metric.xg": "xG / match",
   "club.metric.npxg": "xG hors penalty / match",
   "club.metric.xgOpen": "xG en jeu ouvert / match",

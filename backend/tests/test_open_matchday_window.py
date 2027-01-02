@@ -251,8 +251,7 @@ class LeftEdgeTest(WindowBase):
 
 
 class AttestedTest(WindowBase):
-    """41g (English), 41k, 41l, 41q, 41r with both attestation files."""
-    attested = ATTESTED
+    """41g (English), 41k, 41l, 41q, 41r with all three attestation files."""
 
     def test_41g_english_a_score_corrected_inside_the_window_while_results_leave_is_written(self):
         self.assertEqual(self.read({NORTH: version(NORTH, "226252ce7c")})[0], "ok")
@@ -327,7 +326,7 @@ class AttestedTest(WindowBase):
         import importlib
         from vega.sources import open_matchday_history
 
-        self.assertEqual(dict(open_matchday_history.RESULTS), ATTESTED)  # red: the ledger alone
+        self.assertEqual(dict(open_matchday_history.RESULTS), ATTESTED)
         for name in ("open_matchday_history.json", "open_matchday_published.json", "open_matchday_reviewed.json"):
             with self.subTest(name=name):
                 original = (DATA / name).read_bytes()

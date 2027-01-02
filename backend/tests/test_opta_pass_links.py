@@ -22,6 +22,10 @@ MATCHES = range(1, 31)
 EDGES = "SELECT * FROM {}.team_pass_edges ORDER BY 1,2,3,4,5"
 PARTNERS = "SELECT * FROM {}.player_pass_partners ORDER BY 1,2,3"
 SHARES = "SELECT p.id,s.* FROM core.players p CROSS JOIN LATERAL {}.player_pass_share(2025::smallint,p.id) s ORDER BY 1,3"
+ACTION_READS = r"""SELECT coalesce(sum(coalesce(idx_tup_fetch,0)+coalesce(seq_tup_read,0)),0)::int FROM pg_stat_xact_user_tables
+                   WHERE relname LIKE 'match\_actions\_%'"""
+READY_COUNTS = "SELECT * FROM agg.match_action_sums_ready ORDER BY 1,2,3"
+LIVE_COUNTS = "SELECT * FROM agg.match_action_sums_live ORDER BY 1,2,3"
 
 
 def former(name, file, start, end):
@@ -215,17 +219,15 @@ class OptaPassLinks(unittest.TestCase):
         self.same()
 
     def test_k7_a_filled_league_reads_no_action(self):
-        read = """SELECT coalesce(sum(coalesce(idx_tup_fetch,0)+coalesce(seq_tup_read,0)),0)::int FROM pg_stat_xact_user_tables
-                  WHERE relname LIKE 'match\\_actions\\_%'"""
         for filled in (False, True):
             if filled:
                 self.fill()
             with self.db.transaction():
-                before = self.db.execute(read).fetchone()[0]
+                before = self.db.execute(ACTION_READS).fetchone()[0]
                 for statement in ("SELECT * FROM api.player_pass_share(2025::smallint,5)", "SELECT * FROM api.team_pass_edges WHERE season_id=2025 AND team_key=2",
                                   "SELECT * FROM api.player_pass_partners WHERE season_id=2025 AND player_key=5"):
                     self.assertTrue(self.db.execute(statement).fetchall())
-                read_now = self.db.execute(read).fetchone()[0] - before
+                read_now = self.db.execute(ACTION_READS).fetchone()[0] - before
             (self.assertEqual if filled else self.assertGreater)(read_now, 0)
 
     def test_k8_the_kept_counts_are_those_of_the_actions(self):
@@ -235,28 +237,26 @@ class OptaPassLinks(unittest.TestCase):
         x = self.db.execute
         x("UPDATE core.match_actions SET x=(ordinal*37+match_id*11)%101, y=CASE WHEN ordinal%23=0 THEN NULL ELSE (ordinal*53+match_id*7)%101 END, type_code=CASE WHEN ordinal%5=0 THEN 7 ELSE type_code END")
         args = {"cs": LEAGUE, "sid": 2025, "all": True, "teams": []}
-        counts = "SELECT * FROM agg.match_action_sums_{} ORDER BY 1,2,3"
-        actions = "SELECT coalesce(sum(coalesce(idx_tup_fetch,0)+coalesce(seq_tup_read,0)),0)::int FROM pg_stat_xact_user_tables WHERE relname LIKE 'match\\_actions\\_%'"
 
         def published():
             with self.db.transaction(force_rollback=True):
                 x("SET LOCAL enable_seqscan=off")  # so few rows, once analysed, are read whole whatever is asked
-                before = x(actions).fetchone()[0]
+                before = x(ACTION_READS).fetchone()[0]
                 x(calculator.TEAM_SQL, args)
                 x(preview_insights.ATTACKING_ZONES_SQL, args)
-                read = x(actions).fetchone()[0] - before
+                read = x(ACTION_READS).fetchone()[0] - before
                 rows = [x(f"SELECT to_jsonb(t)-'updated_at' FROM agg.{t} t ORDER BY competition_season_id,team_id").fetchall()
                         for t in ("team_season_stats", "team_attacking_zones")]
             self.assertTrue(all(rows))
             return rows, read
 
-        self.assertEqual(x(counts.format("ready")).fetchall(), [])
+        self.assertEqual(x(READY_COUNTS).fetchall(), [])
         expected, read = published()
         self.assertGreater(read, 0)
         self.assertEqual(self.fill(7), 7)
         self.assertEqual(published()[0], expected)
         self.fill()
-        self.assertEqual(x(counts.format("ready")).fetchall(), x(counts.format("live")).fetchall())
+        self.assertEqual(x(READY_COUNTS).fetchall(), x(LIVE_COUNTS).fetchall())
         self.assertEqual(published(), (expected, 0))
         for change in ("UPDATE core.match_actions SET x=90,y=90 WHERE season_id=2025 AND match_id IN(1,2) AND ordinal%3=0",
                        "DELETE FROM core.match_actions WHERE season_id=2025 AND match_id=3"):
@@ -267,7 +267,7 @@ class OptaPassLinks(unittest.TestCase):
                 now = published()[0]
                 self.assertNotEqual(now, expected)
                 self.fill()
-                self.assertEqual(x(counts.format("ready")).fetchall(), x(counts.format("live")).fetchall())
+                self.assertEqual(x(READY_COUNTS).fetchall(), x(LIVE_COUNTS).fetchall())
                 self.assertEqual(published(), (now, 0))
                 expected = now
 
@@ -283,7 +283,7 @@ class OptaPassLinks(unittest.TestCase):
         links = x("SELECT to_jsonb(k), xmin::text FROM agg.opta_pass_links k ORDER BY match_id").fetchall()
         x("SELECT ops.fold_data_changes()")
         self.assertEqual((self.fill(7), self.fill(), self.fill()), (7, len(MATCHES) - 8, 0))
-        self.assertEqual(x("SELECT * FROM agg.match_action_sums_ready ORDER BY 1,2,3").fetchall(), x("SELECT * FROM agg.match_action_sums_live ORDER BY 1,2,3").fetchall())
+        self.assertEqual(x(READY_COUNTS).fetchall(), x(LIVE_COUNTS).fetchall())
         self.assertEqual(x("SELECT relation FROM ops.data_changes").fetchall(), [])
         self.assertEqual(x("SELECT to_jsonb(k), xmin::text FROM agg.opta_pass_links k ORDER BY match_id").fetchall(), links)
 
@@ -292,14 +292,13 @@ class OptaPassLinks(unittest.TestCase):
         import psycopg
 
         extra = [(2025, 6, 900 + i, 1, 1 + i % 2, 1, 1, 1) for i in range(20)]
-        ready, live = ("SELECT * FROM agg.match_action_sums_" + name + " ORDER BY 1,2,3" for name in ("ready", "live"))
         served = "SELECT 1 FROM agg.match_action_sums_ready WHERE match_id=6"
 
         def counted_after_all():
             self.assertEqual(self.stale(), [6])
             self.assertEqual(self.db.execute(served).fetchall(), [])
             self.assertEqual(self.fill(), 1)
-            self.assertEqual(self.db.execute(ready).fetchall(), self.db.execute(live).fetchall())
+            self.assertEqual(self.db.execute(READY_COUNTS).fetchall(), self.db.execute(LIVE_COUNTS).fetchall())
             self.assertEqual(self.db.execute("SELECT count(*) FROM agg.match_action_sums_due").fetchone()[0], 0)
             self.same()
 

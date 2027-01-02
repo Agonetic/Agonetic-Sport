@@ -815,23 +815,27 @@ class NativeSync(unittest.TestCase):
         # A match marked PitchAPI without a current key must wait.
         self._late_opponent("match")
 
-    def _next_night(self, disputed):
-        """A season read once, with m_recent still to come; then a doubt on PSG's identity, and the next night's file: m_recent
-        ended 2-1 and a new match of the club is announced."""
+    def _fixture_replay(self):
         import pyarrow as pa
         import pyarrow.parquet as pq
 
         name = "opta_fixtures.parquet"
         table = pq.read_table(self.assets[name]["path"])
-        rows = table.to_pylist()
-        scores = ("home_score", "away_score", "home_score_ht", "away_score_ht")
-        coming = [dict(r, match_status="Fixture", **dict.fromkeys(scores)) if r["match_id"] == "m_recent" else r for r in rows]
 
-        def publish(content, stamp):
+        def publish(content, stamp=None):
             path = self.root / name
             pq.write_table(pa.Table.from_pylist(content, schema=table.schema), path)
+            stamp = stamp if stamp is not None else f"2025-11-{len(content):02d}T00:00:00Z"
             self.assets[name] = _asset_entry("opta-latest", path, stamp)
 
+        return name, table.to_pylist(), publish
+
+    def _next_night(self, disputed):
+        """A season read once, with m_recent still to come; then a doubt on PSG's identity, and the next night's file: m_recent
+        ended 2-1 and a new match of the club is announced."""
+        _, rows, publish = self._fixture_replay()
+        scores = ("home_score", "away_score", "home_score_ht", "away_score_ht")
+        coming = [dict(r, match_status="Fixture", **dict.fromkeys(scores)) if r["match_id"] == "m_recent" else r for r in rows]
         publish(coming, "2025-11-28T00:00:00Z")
         self.load_facts()
         sql = self.db.execute
@@ -900,23 +904,15 @@ class NativeSync(unittest.TestCase):
     def test_a_cup_tie_whose_club_played_another_that_day_goes_and_does_not_come_back(self):
         # Reproduce the Slovenian draw with a competition still in scope: the draw was put right, and the source kept the two ties of the first one, still to come
         # and cancelled, beside those that were played.
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-
-        name, day = "opta_fixtures.parquet", date.today() - timedelta(days=30)
-        table = pq.read_table(self.assets[name]["path"])
-        blank = dict(table.to_pylist()[0], venue_neutral=False)
+        day = date.today() - timedelta(days=30)
+        name, rows, publish = self._fixture_replay()
+        blank = dict(rows[0], venue_neutral=False)
 
         def fixture(key, home, away, status="Fixture", score=(None, None), cup="Croatian_Cup", on=day):
             year = on.year if on.month >= 7 else on.year - 1
             return dict(blank, match_id=key, home_team=home, away_team=away, home_team_id=f"o_{home}", away_team_id=f"o_{away}", match_status=status,
                         home_score=score[0], away_score=score[1], home_score_ht=None, away_score_ht=None, competition=cup, match_date=on.isoformat(),
                         season=f"{year}-{year + 1}")
-
-        def publish(rows):
-            path = self.root / name
-            pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
-            self.assets[name] = _asset_entry("opta-latest", path, f"2025-11-{len(rows):02d}T00:00:00Z")
 
         early, late = day - timedelta(days=20), date.today() - timedelta(days=1)
         clubs = ("Zarica", "Trzic", "Gorica", "Tolmin", "Sava", "Rence", "Izola", "Brda")

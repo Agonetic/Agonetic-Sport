@@ -605,4 +605,4 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - No grey track behind a bar any more: percentiles, players' list, squad, rankings, Ballon d'Or, comparison, chances of a result.
 - Nations: the Elo line in ink, the record as plain figures, a title as the filled tile. Gold, silver and bronze are gone; « 2 titres, 2 fois finaliste » says it in words.
 - Absent players in ink and greys: orange is the scale's low level, and being injured is not one.
-- `percentile-tone.js` is named in `shared-modules.js`: as a file of its own it moved the cuts between chunks and cost 6 KB of JavaScript.
+- `percentile-tone.js` stays out of `shared-modules.js`: named there, it puts 90 bytes on the page that shows nothing, which has 50 left.

@@ -8,7 +8,6 @@ import frExtra from "./messages-extra/fr.js";
 import {
   getCachedExtra,
   loadExtraMessages,
-  markExtraConsumer,
   registerFallbackExtra,
   seedExtraMessages,
 } from "./extra-registry.js";
@@ -18,7 +17,6 @@ registerFallbackExtra(frExtra, { silent: true });
 
 export function useI18nExtra() {
   const { lang } = useI18n();
-  markExtraConsumer();
   useEffect(() => {
     const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
     if (code !== DEFAULT_LANGUAGE && !getCachedExtra(code)) {

@@ -6,6 +6,7 @@ import { normalizeLevelBody } from "./award-rows.js";
 import { again } from "./again.js";
 import { useMemo } from "react";
 import { cachedResource, useResource, json } from "./resources.js";
+import { nullOn404Message } from "./resource-cache.js";
 import { useResourceBootstrap } from "./resource-bootstrap.js";
 import { resolveBootstrapResource } from "./bootstrap-manifest.js";
 import { clubPowerKey } from "./club-resources.js";
@@ -61,9 +62,6 @@ export const PROVISIONAL_SHORT = {
   keeper_data: "Données gardien partielles",
 };
 
-const missing = (error) =>
-  /\bHTTP 404\b/.test(error?.message || "") ? null : Promise.reject(error);
-
 export function readRankingPage(
   season,
   { page, role, universe = "men" },
@@ -80,7 +78,7 @@ export function readRankingPage(
     json("/api/rankings/level?" + new URLSearchParams(query), { signal }),
   )
     .then(normalizeLevelBody)
-    .catch(missing);
+    .catch(nullOn404Message);
 }
 
 /** { total, rows: [{ rank, roleRank, playerId, name, team, position, score, provisionalReason… }] }, null without a ranking. */
@@ -109,7 +107,7 @@ export function useClubRanking(season) {
         ),
       )
         .then((body) => body.rows || null)
-        .catch(missing),
+        .catch(nullOn404Message),
     Boolean(season),
   );
 }

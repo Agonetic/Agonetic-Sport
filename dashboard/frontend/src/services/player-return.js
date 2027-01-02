@@ -4,6 +4,7 @@
  * minutes does not fall.
  */
 import { useResource, json } from "./resources.js";
+import { nullOn404 } from "./resource-cache.js";
 
 /** A player's return in progress: null without one, undefined while it loads. */
 export function usePlayerReturn(id) {
@@ -13,11 +14,7 @@ export function usePlayerReturn(id) {
     ({ signal } = {}) =>
       json(`/api/players/${encodeURIComponent(id)}/return`, { signal })
         .then((body) => body.data || null)
-        .catch((error) =>
-          error?.status === 404 || /\bHTTP 404\b/.test(error?.message || "")
-            ? null
-            : Promise.reject(error),
-        ),
+        .catch(nullOn404),
     enabled,
   );
   if (!enabled || resource.error) return null;

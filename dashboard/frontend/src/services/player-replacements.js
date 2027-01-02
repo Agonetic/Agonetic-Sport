@@ -4,6 +4,7 @@
  * (the whole season's cohort, filtered before the limit; backend/api/src/routes/profiles.mjs).
  */
 import { json, useResource } from "./resources.js";
+import { nullOn404Message } from "./resource-cache.js";
 
 export const REPLACEMENT_LIMIT = 40;
 export const AGE_FILTERS = [
@@ -85,11 +86,7 @@ export function usePlayerReplacements(id, season, filters) {
     ({ signal } = {}) =>
       json(url, { signal })
         .then((body) => body.data || null)
-        .catch((error) =>
-          /\bHTTP 404\b/.test(error?.message || "")
-            ? null
-            : Promise.reject(error),
-        ),
+        .catch(nullOn404Message),
     enabled,
   );
   return { ...resource, enabled };

@@ -6,6 +6,7 @@
  */
 import { again } from "./again.js";
 import { useResource, json } from "./resources.js";
+import { nullOn404Message } from "./resource-cache.js";
 
 /** The API's answers for the page's player and each compared one, with what became of the read. */
 export function usePlayerSwapRead(season, out, others) {
@@ -27,11 +28,7 @@ export function usePlayerSwapRead(season, out, others) {
                 new URLSearchParams({ season, out, in: id }),
               { signal },
             ),
-          ).catch((error) =>
-            /\bHTTP 404\b/.test(error?.message || "")
-              ? null
-              : Promise.reject(error),
-          ),
+          ).catch(nullOn404Message),
         ),
       ),
     enabled,

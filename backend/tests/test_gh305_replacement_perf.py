@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemasSeparately, fresh  # noqa: E402
 
 try:
     import psycopg
@@ -22,7 +22,7 @@ DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN") or os.environ.get("VEGA_V2_TEST_DSN
 
 
 @required(DSN and psycopg, "requires a local test DB (VEGA_V2_AGG_TEST_DSN / VEGA_V2_TEST_DSN) and psycopg")
-class ReplacementPerformanceMigrationTest(unittest.TestCase):
+class ReplacementPerformanceMigrationTest(DropSchemasSeparately, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from vega.store import Store
@@ -78,12 +78,6 @@ class ReplacementPerformanceMigrationTest(unittest.TestCase):
                    FROM generate_series(1, 5000) g, generate_series(0, 2) k"""
             )
         cls.db.execute("VACUUM ANALYZE")
-
-    @classmethod
-    def tearDownClass(cls):
-        for schema in ("api", "ops", "agg", "core"):
-            cls.db.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
-        cls.db.close()
 
     def test_dispute_on_previous_owner_follows_only_the_current_key(self):
         x = self.db.execute

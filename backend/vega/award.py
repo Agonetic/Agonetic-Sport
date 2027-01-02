@@ -1040,8 +1040,7 @@ SELECT l.family, l.season_id, l.run_id, h.player_id, h.share::float8
 FROM latest l
 JOIN agg.player_award_honours h
   ON h.run_id = l.run_id AND h.season_id = l.season_id
- AND h.family = l.family AND h.kind = 'international' AND h.reached = 'winner'
-ORDER BY l.family, h.player_id"""
+ AND h.family = l.family AND h.kind = 'international' AND h.reached = 'winner'"""
 
 
 def _read_prev_won(conn, season):
@@ -1442,10 +1441,10 @@ def read_inputs(conn, season):
     if unfinished_leagues:
         excluded_unfinished_leagues = {
             ed for (ed,) in conn.execute(
-                """SELECT DISTINCT competition_season_id FROM core.rounds
+                """SELECT competition_season_id FROM core.rounds
                    WHERE competition_season_id = ANY(%s) AND stage IN ('playoff', 'knockout')
                    UNION
-                   SELECT DISTINCT competition_season_id FROM agg.standings
+                   SELECT competition_season_id FROM agg.standings
                    WHERE competition_season_id = ANY(%s) AND (group_name IS NOT NULL OR stage IS NOT NULL)""",
                 (unfinished_leagues, unfinished_leagues),
             ).fetchall()
@@ -1594,8 +1593,7 @@ def with_shootouts(conn, editions, competitions, rows):
     lent = {}
     if finals:
         for mid, hp, ap in lookup(EVENT_SHOOTOUTS, {"ids": [f[0] for f in finals]}):
-            if hp is not None and ap is not None and hp != ap:
-                lent[mid] = (int(hp), int(ap))
+            lent[mid] = (int(hp), int(ap))
         need_copy = [f for f in finals if f[0] not in lent]
         if need_copy:
             copies = lookup(COPIES, {"ids": [f[0] for f in need_copy], "editions": [f[1] for f in need_copy],
@@ -1834,8 +1832,12 @@ def reference_spreads(conn, season, reference_season):
     return {k: ref_spreads[k] for k in ("individual", "fair_play") if k in ref_spreads}
 
 
-def _store(conn, season, started, level_run, reference_season, people, rows, honours, spreads):
+def write(conn, season, started, people, computed, level_run, reference_season):
+    """Store the race computed for the ranking's run, inside its write transaction (started: the
+    run's start; people: people_of(); computed: compute()'s result)."""
     from psycopg.types.json import Jsonb
+
+    rows, honours, spreads = computed
 
     run = conn.execute(
         """INSERT INTO agg.award_runs(season_id, version, started_at, level_run_id, reference_season, players, settings, spreads)
@@ -1892,13 +1894,6 @@ def compute(people, inputs, spreads):
     return rows, honours, used
 
 
-def write(conn, season, started, people, computed, level_run, reference_season):
-    """Store the race computed for the ranking's run, inside its write transaction (started: the
-    run's start; people: people_of(); computed: compute()'s result)."""
-    rows, honours, spreads = computed
-    return _store(conn, season, started, level_run, reference_season, people, rows, honours, spreads)
-
-
 def _stored(conn, season):
     """The published race's run (level run, reference year, version, settings) and its people as stored."""
     run = conn.execute("""SELECT level_run_id, reference_season, version, settings
@@ -1930,10 +1925,10 @@ def reread(conn, season):
     started = conn.execute("SELECT clock_timestamp()").fetchone()[0]
     inputs = read_inputs(conn, season)
     spreads = reference_spreads(conn, season, reference_season)
-    rows, honours, used = compute(people, inputs, spreads)
+    computed = compute(people, inputs, spreads)
     with conn.transaction():
-        _store(conn, season, started, level_run, reference_season, people, rows, honours, used)
-    return len(rows)
+        write(conn, season, started, people, computed, level_run, reference_season)
+    return len(computed[0])
 
 
 # Match reference_spreads before scheduling another run solely for a missing
@@ -2013,8 +2008,7 @@ def due(conn):
                   OR EXISTS (SELECT 1 FROM core.match_events e
                              JOIN core.matches m ON m.season_id = e.season_id AND m.id = e.match_id
                                AND m.match_date >= y.start AND m.match_date < y.stop
-                             WHERE e.season_id IN (r.season_id, r.season_id + 1) AND e.updated_at > r.started_at))
-           ORDER BY 1""", (AWARD_VERSION,)).fetchall()}
+                             WHERE e.season_id IN (r.season_id, r.season_id + 1) AND e.updated_at > r.started_at))""", (AWARD_VERSION,)).fetchall()}
     return sorted(match_due | set(prev_won_stale_seasons(conn)))
 
 

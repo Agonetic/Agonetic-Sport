@@ -268,8 +268,8 @@ export default function MatchSummary({
   const changes = useMemo(() => goalChanges(goals, chart), [goals, chart]);
   const players = useMatchPlayerStats(match);
   const windowed = useMemo(
-    () => shotWindow(review, period, review.xgModel),
-    [review, period],
+    () => shotWindow(review, period, review.xgModel, probabilities),
+    [review, period, probabilities],
   );
   const { rows } = windowed;
   const active =

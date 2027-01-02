@@ -5,7 +5,7 @@ import {
   xgTimeline,
 } from "./home-insights.js";
 import { byClock, clockOf, halfOf } from "./match-clock.js";
-import { scoreTimeline } from "./match-gaps.js";
+import { scoreTimeline, wentToExtraTime } from "./match-gaps.js";
 import {
   shotOnTarget,
   shotPeriod,
@@ -163,7 +163,7 @@ export function withGoalDetails(review, timeline, missingScore, t, td) {
   };
 }
 
-export function shotWindow(review, period, model = "xg") {
+export function shotWindow(review, period, model = "xg", past) {
   const rows = review.rows.filter(
     (row) => period === "all" || row.period === period,
   );
@@ -179,10 +179,7 @@ export function shotWindow(review, period, model = "xg") {
     ExtraTime: [90, 120],
     ExtraFirstHalf: [90, 105],
     ExtraSecondHalf: [105, 120],
-  }[period] || [
-    0,
-    rows.some((row) => row.period?.startsWith("Extra")) ? 120 : 90,
-  ];
+  }[period] || [0, wentToExtraTime(review, null, past) ? 120 : 90];
   const end = Math.max(finish, ...rows.map((row) => row.minute ?? 0));
   return { rows, timeline, start, end, finish, vega };
 }

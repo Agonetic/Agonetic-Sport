@@ -22,6 +22,29 @@ const cases = [
   { title: "forecast-only", extra: true, noResult: true },
   { title: "direct-kicks", extra: false, kicks: true },
   { title: "stoppage", extra: false, goal: true },
+  {
+    title: "late-card",
+    extra: true,
+    noFlag: true,
+    noResult: true,
+    shot: true,
+    card: "ExtraTime",
+  },
+  {
+    title: "unknown-card",
+    extra: false,
+    noFlag: true,
+    noResult: true,
+    shot: true,
+    card: null,
+  },
+  {
+    title: "shootout-card",
+    extra: false,
+    kicks: true,
+    shot: true,
+    card: "Penalties",
+  },
 ];
 const failures = [];
 await onScreens(root, out, async ({ page, open, name, capture }) => {
@@ -70,6 +93,14 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
           },
         ]
       : [];
+    if ("card" in scenario) {
+      events.push({
+        ...actor,
+        event_type: "yellow_card",
+        minute: 107,
+        period: scenario.card,
+      });
+    }
     const periods = shot
       ? [
           {
@@ -84,6 +115,9 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
       shots: { match_id: id, periods },
     };
     const path = "/api/matches/" + id + "/";
+    const readEvents = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === path + "events",
+    );
     await page.route("**" + path + "**", (r) => {
       const data =
         source[new URL(r.request().url()).pathname.slice(path.length)];
@@ -118,6 +152,7 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
     await open("/matchs/", { id });
     const plot = page.locator(".ms-story [data-plot=probability]");
     await plot.waitFor({ timeout: 10000 });
+    await readEvents;
     if (goal)
       await page
         .locator(".ms-banner")
@@ -134,18 +169,48 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
       .first()
       .getAttribute("d");
     const count = await shots.count();
+    await page.locator(".ms-story .ms-odds").click();
+    const zoom = page.locator(".ms-zoom");
+    await zoom
+      .locator("[data-span]")
+      .first()
+      .waitFor({ state: "attached", timeout: 5000 });
+    const marker = goal
+      ? await zoom.locator("[data-goal-list]").innerText()
+      : null;
+    if (title === "event-only") await capture("event-only-zoom");
     try {
+      if (goal) {
+        assert.match(marker, extra ? /107′ 1–0/ : /90\+19′ 1–0/);
+        assert.match(marker, /30\s*→\s*100/);
+      }
+      assert.equal(
+        (await zoom.locator("[data-extra-time]").count()) > 0,
+        extra,
+      );
       assert.equal(labels.includes("105′"), extra);
       assert.equal(labels.includes("120′"), extra);
       assert.ok(labels.includes("90′"));
       // Exactly one segment per minute plus the step at any goal or switch to extra time.
       assert.equal(
         d.split("L").length,
-        points.length + Number(!!goal) + Number(extra && !scenario.noFlag),
+        points.length + Number(!!goal) + Number(extra),
       );
       assert.equal(count, Number(!!shot));
     } catch (error) {
       failures.push([name, title, labels, count, error.message]);
+    }
+    if (title === "event-only" || title === "winner") {
+      await open("/matchs/", { id, view: "board" });
+      await page
+        .getByRole("slider", { name: "Minute" })
+        .waitFor({ timeout: 6000 });
+      await page
+        .getByText("Fin du match", { exact: true })
+        .waitFor({ timeout: 6000 });
+      const impact = await page.locator("dd").allTextContents();
+      if (!impact.some((v) => /30\s*→\s*100/.test(v)))
+        failures.push([name, title, "board", impact]);
     }
   }
 });

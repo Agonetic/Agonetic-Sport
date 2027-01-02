@@ -9,11 +9,15 @@ in the alarm. The image includes only SQL from backend/panna. An offline AWS stu
 import json
 import os
 from pathlib import Path
-import re
 import stat
 import subprocess
 import tempfile
 import unittest
+
+if __package__:
+    from .template_blocks import worker_block as block
+else:
+    from template_blocks import worker_block as block
 
 ROOT = Path(__file__).resolve().parents[2]
 AWS = ROOT / "infra/aws"
@@ -47,12 +51,6 @@ if args[:2] == ["cloudformation", "describe-stacks"]:
     sys.exit(0)
 sys.exit(1)
 """
-
-
-def block(text, name):
-    found = re.search(rf"\n  {name}:\n((?:    [^\n]*\n|\n)+)", text)
-    assert found, name
-    return found.group(1)
 
 
 class PannaDeployWiringTest(unittest.TestCase):

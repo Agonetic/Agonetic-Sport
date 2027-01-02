@@ -40,9 +40,11 @@ test("XG-1 and XG-4 a match's total is the team figure, or the shots' without on
   assert.equal(summary.matchXg(read(match([], { home: { id: "a", score: 0 }, away: { id: "b", score: 0 } })), null), null);
 });
 
-test("XG-6 the headline compares the totals on show", () => {
-  const replay = { total: { home: 0.9, away: 1.2 }, counts: { home: 5, away: 9 } };
-  assert.equal(summary.creationComparison(replay), null);
+test("XG-6 the headline compares the totals on show, and only where the shots' own sum agrees", () => {
+  const replay = { total: { home: 1.3, away: 1.2 }, counts: { home: 5, away: 9 } };
+  const against = { ...replay, total: { home: 0.9, away: 1.2 } };
+  assert.equal(summary.creationComparison(against), null);
+  assert.equal(summary.creationComparison(against, { home: 1.5, away: 1.2 }), null);
   const said = summary.creationComparison(replay, { home: 1.5, away: 1.2 });
   assert.deepEqual([said.side, said.gap.toFixed(2), said.fewer], ["home", "0.30", 4]);
 });

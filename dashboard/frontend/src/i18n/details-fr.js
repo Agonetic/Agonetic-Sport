@@ -262,7 +262,6 @@ const detailsFr = {
   "match.review.fraction": "{share} % des xG de l’équipe",
   "match.review.fromShots": "À tirs identiques",
   "match.review.outcomes": "Probabilités de résultat",
-  "match.review.box": "Entrées dans la surface",
   "match.review.efficiency":
     "{team} a créé {gap} xG de plus avec {fewer} de moins",
   "match.review.without": "Sans les tirs à {time}",
@@ -1066,7 +1065,7 @@ const detailsFr = {
   "club.metric.crosses": "Centres réussis / match",
   "club.metric.ppda": "Passes adverses par action défensive",
   "club.metricInfo.ppda":
-    "Passes adverses dans leur propre moitié par action défensive (tacle, interception, faute). Bas = pressing plus agressif. Approximation : la zone des actions défensives n’est pas publiée.",
+    "Passes adverses dans leur propre moitié par action défensive (tacle, interception, faute), sur tout le terrain. Une équipe qui garde le ballon défend peu : ce chiffre ne dit pas si elle presse.",
   "club.metric.defActions": "Tacles + interceptions (ajusté poss.)",
   "club.metricInfo.defActions":
     "Volume défensif ramené à une possession adverse de 50 %.",
@@ -1085,13 +1084,13 @@ const detailsFr = {
   "club.family.finishing": "Finition et gardien",
   "club.family.defence": "Défense",
   "club.family.control": "Contrôle et territoire",
-  "club.family.pressing": "Pressing et duels",
+  "club.family.pressing": "Duels et actions défensives",
   "club.family.setpieces": "Coups de pied arrêtés",
   "club.family.discipline": "Discipline",
   "club.phase.attack": "Attaque",
   "club.phase.defence": "Défense",
   "club.phase.control": "Contrôle",
-  "club.phase.pressing": "Pressing et duels",
+  "club.phase.pressing": "Duels",
   "club.phase.setpieces": "Coups de pied arrêtés",
   "club.phase.finishing": "Finition et gardien",
   "club.axis.possession.low": "Laisse le ballon",
@@ -1100,8 +1099,6 @@ const detailsFr = {
   "club.axis.fieldTilt.high": "Installé chez l’adversaire",
   "club.axis.directness.low": "Jeu court",
   "club.axis.directness.high": "Jeu long et direct",
-  "club.axis.ppda.low": "Pressing haut et agressif",
-  "club.axis.ppda.high": "Bloc qui attend",
   "club.axis.crosses.low": "Peu de centres",
   "club.axis.crosses.high": "Beaucoup de centres",
   "club.axis.setShare.low": "Peu dépendant des CPA",
@@ -1111,8 +1108,6 @@ const detailsFr = {
   "club.tag.dominantPossession": "Possession dominante",
   "club.tag.withoutBall": "Accepte de ne pas avoir le ballon",
   "club.tag.oppHalf": "Installé dans le camp adverse",
-  "club.tag.highPress": "Pressing haut et agressif",
-  "club.tag.lowBlock": "Bloc qui attend l’adversaire",
   "club.tag.directPlay": "Jeu direct, longs ballons",
   "club.tag.shortBuildup": "Relance courte",
   "club.tag.manyCrosses": "Beaucoup de centres",
@@ -1346,12 +1341,10 @@ const detailsFr = {
   "club.style.noSystem": "Système non renseigné.",
   "club.style.mapTitle": "Carte des styles",
   "club.style.mapText":
-    "Possession et intensité du pressing de chaque club du référentiel.",
-  "club.style.ppdaAxis":
-    "Passes adverses par action défensive (bas = pressing intense)",
-  "club.style.qPressNoBall": "Presse sans le ballon",
-  "club.style.qDomPress": "Domine et presse",
-  "club.style.qLowBlock": "Bloc bas",
+    "Possession et part de jeu long de chaque club du référentiel.",
+  "club.style.qDirectNoBall": "Direct, sans le ballon",
+  "club.style.qDirectBall": "Direct, avec le ballon",
+  "club.style.qShortNoBall": "Jeu court, sans le ballon",
   "club.style.qPatientPoss": "Possession patiente",
   "club.style.chancesTitle": "Comment le club se procure ses occasions",
   "club.style.chancesText":
@@ -1435,7 +1428,7 @@ const detailsFr = {
   "club.adv.text.ballon":
     "Ce que le club produit (gauche) face à ce que ses adversaires produisent contre lui (droite).",
   "club.adv.text.sansBallon":
-    "Hauteur et intensité du pressing, duels, et ce que le bloc laisse passer.",
+    "Duels, actions défensives, et ce que le bloc laisse passer.",
   "club.adv.text.cpa":
     "Les phases courtes qui décident beaucoup de matchs serrés.",
   "club.adv.text.finition":
@@ -1485,7 +1478,7 @@ const detailsFr = {
   "club.adv.qUnderPressure": "Subit ses matchs",
   "club.adv.qSpectacular": "Spectaculaire",
   "club.adv.gaugeNote":
-    "Moyenne pondérée des phases : attaque 30 %, défense 30 %, contrôle 15 %, finition 10 %, pressing 10 %, CPA 5 %.",
+    "Moyenne pondérée des phases : attaque 30 %, défense 30 %, contrôle 15 %, finition 10 %, duels 10 %, CPA 5 %.",
   "club.adv.offProdTitle": "Production offensive, pour et contre",
   "club.adv.mirror.xgOpen": "xG en jeu ouvert",
   "club.adv.mirror.bigChances": "Grosses occasions",
@@ -1497,12 +1490,7 @@ const detailsFr = {
   "club.adv.withBallStyleText":
     "Axes de style : aucune position n’est bonne ou mauvaise en soi.",
   "club.adv.possQualityTitle": "Qualité de la possession",
-  "club.adv.defStyleTitle": "Carte des styles défensifs",
-  "club.adv.defStyleText":
-    "Possession et pressing de chaque club : en haut, les équipes qui pressent le plus.",
   "club.adv.withoutBallTitle": "Indicateurs sans ballon",
-  "club.adv.fastBreakShots": "Contre-attaques : tirs",
-  "club.adv.fastBreakGoals": "Contre-attaques : buts",
   "club.adv.setPieceGoalsNoPen": "Buts sur CPA (hors penalty)",
   "club.adv.setPieceTypes": "corners, coups francs, touches",
   "club.adv.penalties": "Penalties",
@@ -1511,7 +1499,7 @@ const detailsFr = {
   "club.adv.shotSitText":
     "Origine des tirs et des buts des deux équipes, toutes compétitions confondues.",
   "club.adv.setShareNote":
-    "{competition} · Les coups de pied arrêtés génèrent {share} % des xG du club (médiane {median} %). Toutes compétitions confondues, contres et CPA totalisent {forXg} xG créés et {againstXg} concédés.",
+    "{competition} · Les coups de pied arrêtés génèrent {share} % des xG du club (médiane {median} %). Toutes compétitions confondues, ils totalisent {forXg} xG créés et {againstXg} concédés.",
   "club.adv.setPiecesForAgainstTitle": "Coups de pied arrêtés, pour et contre",
   "club.adv.inLeaguePerMatch": "{competition} · par match",
   "club.adv.goalsMinusXg": "Buts − xG",
@@ -1931,8 +1919,8 @@ const detailsFr = {
   "player.bio.position": "Poste",
   "player.bio.agent": "Agent",
   "player.bio.selection": "Sélection",
-  "player.bio.caps_one": "{count} sél.",
-  "player.bio.caps_other": "{count} sél.",
+  "player.bio.caps_one": "{count} match suivi",
+  "player.bio.caps_other": "{count} matchs suivis",
   "player.bio.playingTime": "Temps de jeu",
   "player.bio.unavailable": "Indisponible",
   "player.bio.finishedMatches_one": "{team} · {count} match terminé",
@@ -2999,7 +2987,7 @@ const detailsFr = {
   "report.slide.match.2": "Probabilité de victoire",
   "report.slide.match.3": "Les meilleures notes",
   "report.slide.match.4": "Avant le match",
-  "report.slide.match.5": "Le joueur du match",
+  "report.slide.match.5": "La meilleure note",
   "report.thread.inImages_one": "{subject} en une image.",
   "report.thread.inImages_other": "{subject} en {count} images.",
   "report.thread.playerPower":
@@ -3020,7 +3008,7 @@ const detailsFr = {
   "report.thread.losses_one": "{count} défaite",
   "report.thread.losses_other": "{count} défaites",
   "report.thread.likeliestPlace": "Place la plus probable : {place}.",
-  "report.thread.potm": "Joueur du match : {name}, {grade}/10.",
+  "report.thread.potm": "Meilleure note : {name} ({team}), {grade}/10.",
   "match.highlights.title": "Résumé vidéo",
   "match.highlights.playAria":
     "Lire le résumé vidéo sur YouTube ({broadcaster})",

@@ -38,7 +38,8 @@ test("one appearance gets the singular on the profile, career and complete match
     [1, "cap", "match"],
     [2, "caps", "matches"],
   ]) {
-    assert.equal(td("player.bio.caps", n), `${n} ${cap}`);
+    // The matches the site holds, not the caps of his career.
+    assert.equal(td("player.bio.caps", n), `${n} ${match} tracked`);
     assert.equal(
       td("player.bio.finishedMatches", n, { team: "West" }),
       `West · ${n} finished ${match}`,

@@ -451,14 +451,12 @@ export function StylePlot({ dossier }) {
     <LeaguePlot
       dossier={dossier}
       x="possession"
-      y="ppda"
-      invertY
+      y="directness"
       fill
-      yLabel={td("club.style.ppdaAxis")}
       quadrants={[
-        [td("club.style.qPressNoBall"), "top-left"],
-        [td("club.style.qDomPress"), "top-right"],
-        [td("club.style.qLowBlock"), "bottom-left"],
+        [td("club.style.qDirectNoBall"), "top-left"],
+        [td("club.style.qDirectBall"), "top-right"],
+        [td("club.style.qShortNoBall"), "bottom-left"],
         [td("club.style.qPatientPoss"), "bottom-right"],
       ]}
     />
@@ -840,7 +838,6 @@ export function styleTags(club, td) {
   };
   tag(c.possession, "club.tag.dominantPossession", "club.tag.withoutBall");
   tag(c.fieldTilt, "club.tag.oppHalf");
-  tag(c.ppda, "club.tag.highPress", "club.tag.lowBlock");
   tag(c.directness, "club.tag.directPlay", "club.tag.shortBuildup");
   tag(c.crosses, "club.tag.manyCrosses");
   tag(c.setShare, "club.tag.setPieceThreat");
@@ -1795,7 +1792,13 @@ export function SituationTable({ profile }) {
   const { td, locale } = useI18n();
   if (profile.matches === 0)
     return <p className={s.muted}>{td("match.shotsUnavailable")}</p>;
-  const keys = Object.keys(SITUATION_LABELS);
+  // The source almost never tells a counter-attack or a direct free kick apart: none counted is unknown, not zero.
+  const keys = Object.keys(SITUATION_LABELS).filter(
+    (key) =>
+      !["fastBreak", "freeKick"].includes(key) ||
+      profile.for[key]?.shots ||
+      profile.against[key]?.shots,
+  );
   if (profile.unclassified.for.shots || profile.unclassified.against.shots)
     keys.push("unclassified");
   return (

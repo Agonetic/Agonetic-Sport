@@ -92,19 +92,21 @@ Tant que moins de 5 clubs de la référence sont mesurés, ces quatre indicateur
 | Jeu long | 100 × Σ longs ballons réussis / Σ passes réussies | style |
 | Centres réussis / match | moyenne de `accurate_crosses` | style |
 
-## Pressing et duels
+## Duels et actions défensives
 
 | Indicateur | Formule | Sens |
 | --- | --- | --- |
-| Passes adverses par action défensive (clé `ppda`) | Σ passes adverses dans leur propre moitié / Σ (tacles + interceptions + fautes du club) | − |
+| Passes adverses par action défensive (clé `ppda`) | Σ passes adverses dans leur propre moitié / Σ (tacles + interceptions + fautes du club) | style |
 | Tacles + interceptions (ajusté poss.) | moyenne par match de `(tacles + interceptions) × 50 / (100 − possession)` | style |
 | Duels gagnés | 100 × Σ duels gagnés du club / Σ (duels gagnés du club + de l'adversaire) | + |
 | Duels aériens gagnés | 100 × Σ aériens gagnés du club / Σ (aériens gagnés du club + de l'adversaire) | + |
 | Fautes / match | moyenne de `fouls` | style |
 
-Le **PPDA** (*passes allowed per defensive action*) mesure combien de passes l'adversaire peut jouer avant une action défensive. Bas = pressing agressif. C'est une **approximation** : le fournisseur ne donne pas la zone des actions défensives, donc toutes les actions défensives du match comptent, pas seulement celles dans la moitié adverse.
+Le **PPDA** (*passes allowed per defensive action*) mesure combien de passes l'adversaire peut jouer avant une action défensive. C'est une **approximation** : le fournisseur ne donne pas la zone des actions défensives, donc toutes les actions défensives du match comptent, pas seulement celles dans la moitié adverse.
 
 Depuis le 22 novembre 2026, les pages l'affichent sous le nom **« Passes adverses par action défensive »** et non plus « PPDA (approx.) » : comme toutes les actions défensives comptent, ses valeurs (≈ 4 à 8 en Europe) sont bien plus basses que le PPDA publié ailleurs (≈ 8 à 15), et le nom PPDA invitait à les comparer. La clé (`ppda`, `ppda_approx` en base) et le calcul ne changent pas. Le PPDA de la fiche match, fourni par la source, garde son nom.
+
+Depuis le 2 janvier 2027, ce chiffre ne juge plus un club : il reste dans le tableau « Statistiques » et dans « Évolution », sans bon ni mauvais sens, et n'entre plus dans l'indice, les tags, les axes de style, la roue, la comparaison ni la carte des styles. Comme il compte toutes les actions défensives et pas l'endroit où elles ont lieu, il récompense une équipe qui défend beaucoup dans sa surface : en Ligue 1 2026/2027, le PSG y était dernier des 31 clubs du référentiel alors qu'il est premier pour les ballons gagnés près du but adverse (126 matchs). Une vraie mesure du pressing demande les ballons gagnés dans le dernier tiers, que la fiche de la saison d'un club ne reçoit pas encore.
 
 L'**ajustement à la possession** ramène le volume défensif à une possession adverse de 50 % : avec 60 % de possession (40 % pour l'adversaire), 20 actions deviennent 20 × 50 / 40 = 25.
 

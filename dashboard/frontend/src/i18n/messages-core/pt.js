@@ -139,7 +139,7 @@ export default {
   "home.apps": "J",
   "home.awardTitle": "Bola de Ouro Agonetic",
   "home.awardHint":
-    "Classificação após as quartas de final da Liga dos Campeões",
+    "Para acompanhar a temporada toda. A classificação aparecerá aqui após as quartas de final da Liga dos Campeões.",
   "home.viewRace": "Ver a corrida",
   "home.streak": "Série de vitórias",
   "home.defence": "Melhor defesa",

@@ -51,7 +51,6 @@ const metrics = [
   "passAccuracy",
   "fieldTilt",
   "duels",
-  "ppda",
   "shotsAgainst",
   "xga",
   "xgSetAgainst",

@@ -457,10 +457,7 @@
   "bench.row.down": "{count} achter",
   "ask.market": "Agonetic naast de bookmakers",
   "market.more.win": "Agonetic gelooft meer in {team} dan de bookmakers",
-  "market.more.draw": "Agonetic gelooft meer in een gelijkspel dan de bookmakers",
-  "market.gap": "{vega} kans volgens ons, {market} volgens hun noteringen.",
-  "market.agree": "Geen uitkomst duidelijk hoger ingeschat",
-  "market.agreeNote": "Bij geen enkele uitkomst ligt Agonetic minstens 3 procentpunt boven de bookmakers. Andersom kan het verschil groter zijn.",
+  "market.gap": "{team}: {vega} kans volgens ons, {market} volgens hun noteringen.",
   "market.only": "De noteringen van de bookmakers",
   "market.onlyNote": "Agonetic heeft nog geen voorspelling voor deze wedstrijd.",
   "market.chances": "De kans op elke uitslag",
@@ -505,5 +502,9 @@
   "scout.passesUnknown": "Voor passkaarten is Pro nodig. We weten niet of de passes van deze speler zijn vastgelegd.",
   "record.intervals": "Oranje markeert de groepen waarin de voorspelling buiten het gemeten 95%-betrouwbaarheidsinterval valt.",
   "duel.wait_one": "Om te beslissen moet elk nog {count} volledige wedstrijd spelen.",
-  "duel.wait_other": "Om te beslissen moet elk nog {count} volledige wedstrijden spelen."
+  "duel.wait_other": "Om te beslissen moet elk nog {count} volledige wedstrijden spelen.",
+  "market.same": "Dezelfde favoriet als de bookmakers: {team}",
+  "market.less": "Agonetic gelooft minder in {team} dan de bookmakers",
+  "market.other": "Wij hebben een andere favoriet dan de bookmakers",
+  "market.even": "Geen echte favoriet, niet voor ons en niet voor de bookmakers"
 }

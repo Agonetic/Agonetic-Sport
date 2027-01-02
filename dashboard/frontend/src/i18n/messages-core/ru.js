@@ -148,7 +148,8 @@ export default {
   "home.leaders": "Лидеры сезона",
   "home.apps": "Матчи",
   "home.awardTitle": "Золотой мяч Agonetic",
-  "home.awardHint": "Рейтинг откроется после четвертьфинала Лиги чемпионов",
+  "home.awardHint":
+    "Следите весь сезон. Здесь рейтинг появится после четвертьфиналов Лиги чемпионов.",
   "home.viewRace": "Смотреть гонку",
   "home.streak": "Серия побед",
   "home.defence": "Лучшая защита",

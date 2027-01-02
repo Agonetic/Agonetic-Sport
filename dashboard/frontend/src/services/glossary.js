@@ -164,7 +164,8 @@ const TERMS = {
     "Note sur 100 du club : la moyenne de ses centiles dans chaque phase de jeu.",
   attaque: "Les occasions qu'il se crée.",
   contrôle: "Le ballon et le terrain qu'il tient.",
-  "pressing et duels": "Son pressing et les duels qu'il gagne.",
+  "duels et actions défensives":
+    "Les duels qu'il gagne, ses tacles et ses interceptions.",
   "coups de pied arrêtés":
     "Ce qu'il crée et concède sur corners et coups francs.",
   "finition et gardien":
@@ -229,7 +230,7 @@ const TERMS = {
     "Part des longs ballons parmi les passes réussies.",
   "centres réussis": "Centres arrivés à un coéquipier.",
   "passes adverses par action défensive":
-    "Passes adverses dans leur moitié par action défensive sur tout le terrain. Un ratio bas indique un pressing intense.",
+    "Passes adverses dans leur moitié par action défensive, sur tout le terrain. Ce chiffre ne dit pas si l'équipe presse.",
   "tacles + interceptions (ajusté poss.)":
     "Tacles et interceptions, corrigés du temps passé sans le ballon.",
   "duels aériens gagnés": "Duels de la tête gagnés.",

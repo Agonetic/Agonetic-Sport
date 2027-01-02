@@ -1392,7 +1392,7 @@ const display = {
     label: "Passes adverses par action défensive",
     family: "pressing",
     digits: 1,
-    info: "Passes adverses dans leur propre moitié par action défensive (tacle, interception, faute). Bas = pressing plus agressif. Approximation : la zone des actions défensives n’est pas publiée.",
+    info: "Passes adverses dans leur propre moitié par action défensive (tacle, interception, faute), sur tout le terrain. Une équipe qui garde le ballon défend peu : ce chiffre ne dit pas si elle presse.",
   },
   defActions: {
     label: "Tacles + interceptions (ajusté poss.)",
@@ -1497,7 +1497,7 @@ export const FAMILIES = {
   finishing: "Finition et gardien",
   defence: "Défense",
   control: "Contrôle et territoire",
-  pressing: "Pressing et duels",
+  pressing: "Duels et actions défensives",
   setpieces: "Coups de pied arrêtés",
   discipline: "Discipline",
   physical: "Physique",
@@ -1540,12 +1540,6 @@ export const STYLE_AXES = [
     high: "Installé chez l’adversaire",
   },
   { key: "directness", low: "Jeu court", high: "Jeu long et direct" },
-  {
-    key: "ppda",
-    low: "Pressing haut et agressif",
-    high: "Bloc qui attend",
-    invert: true,
-  },
   { key: "crosses", low: "Peu de centres", high: "Beaucoup de centres" },
   { key: "setShare", low: "Peu dépendant des CPA", high: "Dépendant des CPA" },
   {
@@ -1559,7 +1553,7 @@ const phaseLabels = {
   attack: "Attaque",
   defence: "Défense",
   control: "Contrôle",
-  pressing: "Pressing et duels",
+  pressing: "Duels",
   setpieces: "Coups de pied arrêtés",
   finishing: "Finition et gardien",
 };

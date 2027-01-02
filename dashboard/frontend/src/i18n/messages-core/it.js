@@ -140,7 +140,8 @@ export default {
   "home.leaders": "Leader stagionali",
   "home.apps": "Pres.",
   "home.awardTitle": "Pallone d’Oro Agonetic",
-  "home.awardHint": "Classifica dopo i quarti di finale di Champions League",
+  "home.awardHint":
+    "Da seguire tutta la stagione. La classifica apparirà qui dopo i quarti di finale di Champions League.",
   "home.viewRace": "Vedi la corsa",
   "home.streak": "Serie di vittorie",
   "home.defence": "Miglior difesa",

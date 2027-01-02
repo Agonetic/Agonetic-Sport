@@ -138,7 +138,8 @@ export default {
   "home.leaders": "Saisonbeste",
   "home.apps": "Sp.",
   "home.awardTitle": "Agonetic Ballon d’Or",
-  "home.awardHint": "Rangliste nach dem Viertelfinale der Champions League",
+  "home.awardHint":
+    "Die ganze Saison im Blick. Hier erscheint die Rangliste nach dem Viertelfinale der Champions League.",
   "home.viewRace": "Zum Rennen",
   "home.streak": "Siegesserie",
   "home.defence": "Beste Abwehr",

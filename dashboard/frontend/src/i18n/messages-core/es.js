@@ -140,7 +140,7 @@ export default {
   "home.apps": "PJ",
   "home.awardTitle": "Balón de Oro Agonetic",
   "home.awardHint":
-    "Clasificación tras los cuartos de final de la Champions League",
+    "Para seguir toda la temporada. La clasificación aparecerá aquí tras los cuartos de final de la Champions League.",
   "home.viewRace": "Ver la carrera",
   "home.streak": "Racha de victorias",
   "home.defence": "Mejor defensa",

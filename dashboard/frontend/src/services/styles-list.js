@@ -1,4 +1,4 @@
-// The clubs of « Styles de jeu »: seven measures and a level each, worked out once by the site for everyone
+// The clubs of « Styles de jeu »: six measures and a level each, worked out once by the site for everyone
 // (app/api/styles, docs/FAILURE_MODES_TOOLS.md SP-10).
 import { leagueLevels } from "./club-evolution.js";
 
@@ -6,7 +6,6 @@ export const STYLE_KEYS = [
   "possession",
   "fieldTilt",
   "directness",
-  "ppda",
   "crosses",
   "setShare",
   "defActions",
@@ -47,7 +46,9 @@ export function packStyles(cohorts, leagues) {
 }
 
 export function unpackStyles(body) {
-  if (!body?.clubs?.length) throw new Error("No clubs");
+  // A list kept from before a measure came or went would give its figures the wrong names.
+  if (body?.clubs?.[0]?.length !== 5 + STYLE_KEYS.length)
+    throw new Error("No clubs");
   return body.clubs.map(([id, name, imageUrl, league, level, ...values]) => ({
     club: {
       id,

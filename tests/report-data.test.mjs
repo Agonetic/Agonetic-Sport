@@ -357,7 +357,7 @@ test("a match: its statistics read from the « All » period, the best grades an
     live: { points: [{ minute: 0, home: 0.1, draw: 0.17, away: 0.73 }, { minute: 90, home: 0, draw: 0, away: 1 }], events: [{ minute: 28, kind: "goal", side: "away" }] } }, today);
   assert.deepEqual(r.stats.map((s) => [s.key, s.home, s.away]), [["expected_goals", 0.16, 2.2], ["accurate_passes", 223, 565]]);
   assert.deepEqual([r.best.away.map((p) => p.name), r.playerOfMatch.name, r.before], [["Güler", "Mbappé"], "Güler", { home: 10, draw: 17, away: 73 }]);
-  assert.equal(localizeReportThread(r, french), "Valencia 0–3 Real Madrid en 6 images. xG 0,16–2,20. Joueur du match : Güler, 7,4/10.\napp.agonetic.com");
+  assert.equal(localizeReportThread(r, french), "Valencia 0–3 Real Madrid en 6 images. xG 0,16–2,20. Meilleure note : Güler (Real Madrid), 7,4/10.\napp.agonetic.com");
   assert.equal(reportSlug(r), "vega-valencia-real-madrid");
   assert.equal(reportImageUrl(r.id, 3), "/api/rapport/image?id=m_aaaaa1&n=3");
 });
@@ -365,16 +365,16 @@ test("a match: its statistics read from the « All » period, the best grades an
 test("the match report's share text rounds the same exact grade as its image", () => {
   const match = {
     kind: "match",
-    match: { home: { name: "Orenburg", score: 0 }, away: { name: "CSKA", score: 1 } },
-    playerOfMatch: { name: "Krugovoy", grade: 78.5, gradeExact: 78.47 },
+    match: { home: { id: "t1", name: "Orenburg", score: 0 }, away: { id: "t2", name: "CSKA", score: 1 } },
+    playerOfMatch: { name: "Krugovoy", teamId: "t2", grade: 78.5, gradeExact: 78.47 },
   };
   const en = JSON.parse(readFileSync(new URL("../dashboard/frontend/public/i18n/details/en.json", import.meta.url), "utf8"));
   const english = (key, vars) => translateDetail(en, key, vars);
-  assert.match(localizeReportThread(match, french), /Krugovoy, 7,8\/10\./);
-  assert.match(localizeReportThread(match, english, "en", "en-US"), /Krugovoy, 7\.8\/10\./);
+  assert.match(localizeReportThread(match, french), /Krugovoy \(CSKA\), 7,8\/10\./);
+  assert.match(localizeReportThread(match, english, "en", "en-US"), /Krugovoy \(CSKA\), 7\.8\/10\./);
 
-  const old = { ...match, playerOfMatch: { name: "Krugovoy", grade: 78.5 } };
-  assert.match(localizeReportThread(old, french), /Krugovoy, 7,9\/10\./);
+  const old = { ...match, playerOfMatch: { name: "Krugovoy", teamId: "t2", grade: 78.5 } };
+  assert.match(localizeReportThread(old, french), /Krugovoy \(CSKA\), 7,9\/10\./);
 });
 
 // On main: « Championnat : Premier League », then « 23 matchs · 14 V, 7 N, 2 D · 49 pts », the points of three competitions
@@ -455,7 +455,9 @@ test("a match grade is out of 10 on the images of a report and in the text to co
     }
     const details = pack("details", lang);
     const text = localizeReportThread(match, (key, vars) => translateDetail(details, key, vars), lang, localeOf(lang));
-    assert.ok(text.includes(`Güler, ${potm}/10.`), text);
+    // The best grade, with his club: he is often in the beaten team, so nothing calls him the player of the match.
+    assert.ok(text.includes(`Güler (${match.match.away.name}), ${potm}/10.`), text);
+    assert.doesNotMatch(`${text} ${details["report.slide.match.5"]}`, /joueur du match|player of the match|jugador del partido|melhor em campo|spieler des spiels|speler van de wedstrijd|migliore in campo|игрок матча/i);
   }
 });
 

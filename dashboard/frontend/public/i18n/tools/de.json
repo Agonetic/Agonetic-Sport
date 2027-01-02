@@ -457,10 +457,7 @@
   "bench.row.down": "{count} zurück",
   "ask.market": "Agonetic und die Buchmacher",
   "market.more.win": "Agonetic traut {team} mehr zu als die Buchmacher",
-  "market.more.draw": "Agonetic hält ein Remis für wahrscheinlicher als die Buchmacher",
-  "market.gap": "{vega} Chance nach unseren Modellen, {market} nach ihren Quoten.",
-  "market.agree": "Kein Ergebnis deutlich höher eingeschätzt",
-  "market.agreeNote": "Agonetic liegt bei keinem Ergebnis mindestens 3 Prozentpunkte über den Buchmachern. In die andere Richtung kann der Abstand größer sein.",
+  "market.gap": "{team}: {vega} Chance nach unseren Modellen, {market} nach ihren Quoten.",
   "market.only": "Die Quoten der Buchmacher",
   "market.onlyNote": "Agonetic hat für dieses Spiel noch keine Prognose.",
   "market.chances": "Die Chance jedes Ergebnisses",
@@ -505,5 +502,9 @@
   "scout.passesUnknown": "Passkarten erfordern Pro. Es ist unklar, ob für diesen Spieler Pässe erfasst wurden.",
   "record.intervals": "Orange markiert Bereiche, in denen die Prognose außerhalb des beobachteten 95-%-Konfidenzintervalls liegt.",
   "duel.wait_one": "Für ein Urteil müsste jeder noch {count} volles Spiel machen.",
-  "duel.wait_other": "Für ein Urteil müsste jeder noch {count} volle Spiele machen."
+  "duel.wait_other": "Für ein Urteil müsste jeder noch {count} volle Spiele machen.",
+  "market.same": "Gleicher Favorit wie bei den Buchmachern: {team}",
+  "market.less": "Agonetic traut {team} weniger zu als die Buchmacher",
+  "market.other": "Wir haben einen anderen Favoriten als die Buchmacher",
+  "market.even": "Kein klarer Favorit, weder für uns noch für die Buchmacher"
 }

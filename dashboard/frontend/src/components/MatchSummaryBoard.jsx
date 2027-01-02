@@ -134,12 +134,6 @@ export function MatchReading({ review, chart, onNetwork, onStats, active }) {
       " %",
     ],
     [
-      "box",
-      td("match.review.box"),
-      (side) => data[side]?.territory?.box_entries,
-      0,
-    ],
-    [
       "xt",
       <Term label="xT">xT</Term>,
       (side) => data[side]?.possession_value?.xt_total,

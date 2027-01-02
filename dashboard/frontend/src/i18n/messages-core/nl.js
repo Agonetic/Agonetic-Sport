@@ -139,7 +139,8 @@ export default {
   "home.leaders": "Seizoensleiders",
   "home.apps": "Wed.",
   "home.awardTitle": "Agonetic Ballon d’Or",
-  "home.awardHint": "Ranglijst na de kwartfinales van de Champions League",
+  "home.awardHint":
+    "Het hele seizoen te volgen. De ranglijst verschijnt hier na de kwartfinales van de Champions League.",
   "home.viewRace": "Bekijk de race",
   "home.streak": "Zegereeks",
   "home.defence": "Beste verdediging",

@@ -37,11 +37,11 @@ Une phase = moyenne arrondie des centiles disponibles de ses indicateurs :
 | Attaque | xG / match, grosses occasions, ballons dans la surface, xG par tir |
 | Défense | xG concédés, grosses occasions concédées, ballons adverses dans la surface, tirs concédés |
 | Contrôle | territoire, part des ballons dans les surfaces, passes réussies |
-| Pressing et duels | PPDA, duels gagnés, duels aériens gagnés |
+| Duels (clé `pressing`) | duels gagnés, duels aériens gagnés |
 | Coups de pied arrêtés | xG sur CPA, xG concédés sur CPA, corners |
 | Finition et gardien | finition (buts − xG), buts évités par le gardien |
 
-Les indicateurs « moins = mieux » (xG concédés, PPDA…) entrent avec leur centile inversé.
+Les indicateurs « moins = mieux » (xG concédés…) entrent avec leur centile inversé.
 
 ## Indice Agonetic club
 
@@ -56,13 +56,13 @@ la somme portant sur les phases disponibles, avec :
 | Attaque | 30 % |
 | Défense | 30 % |
 | Contrôle | 15 % |
-| Pressing et duels | 10 % |
+| Duels | 10 % |
 | Finition et gardien | 10 % |
 | Coups de pied arrêtés | 5 % |
 
 Si une phase manque, les poids des autres sont renormalisés. L'indice va de 0 à 100 et **se lit relativement à la cohorte** : 70 signifie « au niveau du 70e centile moyen de ce référentiel », pas une note absolue. Le rang Agonetic (`vegaRank`) trie les clubs par indice décroissant.
 
-Exemple : attaque 80, défense 60, contrôle 70, pressing 50, finition 40, CPA 55 →
+Exemple : attaque 80, défense 60, contrôle 70, duels 50, finition 40, CPA 55 →
 `(0,30×80 + 0,30×60 + 0,15×70 + 0,10×50 + 0,10×40 + 0,05×55) / 1 = 64,25` → **64**.
 
 ## Forces et faiblesses

@@ -7,8 +7,22 @@ export const LEAGUE_TWINS = Object.freeze([
   { league: "l_1eJSA7", id: "l_v0000301" }, // Ireland
   { league: "l_0aEfof", id: "l_v0000337" }, // United Arab Emirates
 ]);
+/**
+ * One cup under two ids, on one page. `league` is the one listed: it knows its clubs, so their chances are right. `id`
+ * keeps only the seasons of `whole`, which it alone holds down to the final.
+ */
+export const CUP_TWINS = Object.freeze([
+  { league: "l_v0000180", id: "open-cup:france-cup", whole: ["2024/2025"] },
+  {
+    league: "l_v0000292",
+    id: "open-matchday:ENG_CUP_fa-cup",
+    whole: ["2024/2025"],
+  },
+]);
 export const twinOf = (id) =>
-  LEAGUE_TWINS.find((twin) => twin.league === id || twin.id === id);
+  [...LEAGUE_TWINS, ...CUP_TWINS].find(
+    (twin) => twin.league === id || twin.id === id,
+  );
 /**
  * The folders of open-matchday that copy a league the site has (backend/vega/sources/open_matchday.py: COPIES_OPTA, and
  * COVERED for the others), and the copy's own id where a page can still ask for it.
@@ -29,4 +43,12 @@ export const LEAGUE_COPIES = Object.freeze({
   "TUR_2_1-lig": "l_1BFfna",
   l_v0000251: "l_1BFfna",
   "UKR_1_premier-league": "l_v0000344",
+});
+/**
+ * The same for a cup. The copy of the Coupe de France names clubs the base does not recognise (« PSG », « Nice »): it
+ * gave PSG 14 % at Concarneau.
+ */
+export const CUP_COPIES = Object.freeze({
+  "FRA_CUP_coupe-de-france": "l_v0000180",
+  l_v0000349: "l_v0000180",
 });

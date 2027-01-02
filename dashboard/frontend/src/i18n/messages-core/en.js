@@ -138,7 +138,8 @@ export default {
   "home.leaders": "Season leaders",
   "home.apps": "Apps",
   "home.awardTitle": "Agonetic Ballon d’Or",
-  "home.awardHint": "Ranking opens after the Champions League quarter-finals",
+  "home.awardHint":
+    "Follow it all season. The ranking will show here after the Champions League quarter-finals.",
   "home.viewRace": "View the race",
   "home.streak": "Winning streak",
   "home.defence": "Best defence",

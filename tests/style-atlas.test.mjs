@@ -118,7 +118,7 @@ test("when the site has no map, the browser requires all five leagues and retrie
   const render = () => renderToStaticMarkup(React.createElement(Atlas));
   assert.match(render(), /atlas\.map/);
   assert.doesNotMatch(render(), /↑|↓/);
-  for (const club of leagueRows[4].clubs) club.values.ppda = null;
+  for (const club of leagueRows[4].clubs) club.values.crosses = null;
   assert.equal(render(), "ui.noData");
   leagueRows[4].clubs = [];
   assert.throws(() => packStyles(leagueRows, five), { absent: true });

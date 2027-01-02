@@ -2004,6 +2004,9 @@ export function localizeReportThread(
       parts.push(
         td("report.thread.potm", {
           name: best.name,
+          team:
+            [m.home, m.away].find((club) => club.id === best.teamId)?.name ||
+            best.team,
           grade: fmt(matchGrade10(matchGradeForDisplay(best)), 1),
         }),
       );

@@ -41,7 +41,7 @@ test("LD-1 the round of a match is there before the season's list, in the same w
   assert.equal(text(head(MATCH)), "|League One|");
 });
 
-test("LD-2 the summary's three figures come with the page, whatever the visitor's plan", () => {
+test("LD-2 the summary's two figures come with the page, whatever the visitor's plan", () => {
   const teams = (tilt) => [
     { team: { id: "t_h" }, territory: { field_tilt: tilt, box_entries: 14 }, possession_value: { xt_total: 1.04 } },
     { team: { id: "t_a" }, territory: { field_tilt: 100 - tilt, box_entries: 7 }, possession_value: { xt_total: 0.67 } },
@@ -57,7 +57,8 @@ test("LD-2 the summary's three figures come with the page, whatever the visitor'
     });
     return text(renderToStaticMarkup(React.createElement(load("components/MatchSummaryBoard.jsx").MatchReading, { review: { match: MATCH, rows: [], goals: [] } })));
   };
-  const shown = /\|63 %\|14\|1,04\|[\s\S]*\|37 %\|7\|0,67\|/;
+  // The entries into the box stay with the statistics, whose count is another: 32 there for 11 here.
+  const shown = /\|63 %\|1,04\|[\s\S]*\|37 %\|0,67\|/;
   assert.match(drawn("pending"), shown);
   assert.ok(!asked.includes("territory") && !asked.includes("advanced"), "nothing is asked for them");
   assert.match(drawn("open"), shown);

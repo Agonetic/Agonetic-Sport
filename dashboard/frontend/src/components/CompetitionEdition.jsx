@@ -37,6 +37,7 @@ import { useLeagueRounds } from "../services/league-rounds.js";
 import NativeKnockoutBracket from "./NativeKnockoutBracket.jsx";
 import {
   EUROPE_FOCUS_IDS,
+  hasNoTable,
   inEuropeFocus,
 } from "../../../shared/competition-scope.js";
 import CompetitionStandings from "./CompetitionStandings.jsx";
@@ -116,7 +117,10 @@ export default function CompetitionEdition({
     !archived &&
     !hasKnockout &&
     SIMPLE_LEAGUES.has(competition?.id);
-  const canRace = !hasKnockout && !pastSeason;
+  // A national cup has neither a table nor a season race: it opens on its matches.
+  const cup = !hasKnockout && hasNoTable(competition);
+  const canRace = !hasKnockout && !pastSeason && !cup;
+  const firstView = worldCup ? "bracket" : cup ? "matches" : "standings";
   const asked = initialView === "groups" ? "standings" : initialView;
   // The tabs answer the click at once; the view, long to draw, follows (RD-1). All below is of the view drawn.
   const {
@@ -125,16 +129,14 @@ export default function CompetitionEdition({
     choose,
     place,
   } = useDrawnView(
-    asked === "standings" ||
+    (asked === "standings" && !cup) ||
       asked === "matches" ||
       (asked === "bracket" && !archived) ||
       (asked === "players" && (archived || canRace)) ||
       // A league table includes its projection: no separate view.
       (asked === "projection" && !leaguePage)
       ? asked
-      : worldCup
-        ? "bracket"
-        : "standings",
+      : firstView,
   );
   const setView = (next) => {
     choose(next);
@@ -290,8 +292,7 @@ export default function CompetitionEdition({
   const noProjection =
     view === "projection" && projectionState.settled && !projection;
   useEffect(() => {
-    if (noProjection && chosen === view)
-      place(worldCup ? "bracket" : "standings");
+    if (noProjection && chosen === view) place(firstView);
   }, [noProjection]);
   // A league with a closed round has the whole Player of the Season race (VI-44); a cup or archived season has no rounds.
   const leagueRounds = useLeagueRounds(
@@ -305,7 +306,7 @@ export default function CompetitionEdition({
   const showRace = canRace && (hasRace || leagueRounds.loading);
   const noRace = !archived && view === "players" && !showRace;
   useEffect(() => {
-    if (noRace && chosen === view) place("standings");
+    if (noRace && chosen === view) place(firstView);
   }, [noRace]);
   const [standingsSnapshot, setStandingsSnapshot] = useState(null);
   const standingsScope = fixtureScope + ":" + publication;
@@ -385,8 +386,8 @@ export default function CompetitionEdition({
         Boolean(overviewFixtures)));
   useEffect(() => {
     if (!noBracket || chosen !== view) return;
-    place("standings");
-    onView?.("standings");
+    place(firstView);
+    onView?.(firstView);
   }, [noBracket]);
   const views = archived
     ? [
@@ -401,7 +402,7 @@ export default function CompetitionEdition({
           ["matches", t("ranking.matches")],
         ]
       : [
-          ["standings", t("competitions.standingsTab")],
+          ...(cup ? [] : [["standings", t("competitions.standingsTab")]]),
           ["matches", t("ranking.matches")],
           ...(hasBracket ? [["bracket", t("competitions.bracketTab")]] : []),
           ...(projection && !leaguePage

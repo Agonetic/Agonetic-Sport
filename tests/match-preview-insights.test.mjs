@@ -3,12 +3,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   computeMatchupModel,
+  expectedRanks,
   keyPlayerRows,
   lastSixSummary,
   topAbsentStars,
   verdictSummary,
 } from "../dashboard/frontend/src/services/match-preview-insights.js";
 import { buildMatchIcs, downloadMatchIcs, hasConfirmedKickoff } from "../dashboard/frontend/src/services/match-alerts.js";
+
+test("an expected rank counted among other clubs than the table's is not shown", () => {
+  const side = (leagueSize) => ({ tablePos: 20, xpos: 44, leagueSize, delta: -24 });
+  const league = { home: side(18), away: side(18), byTeam: { a: 3, b: 7 } };
+  assert.equal(expectedRanks(league, 18), league);
+  assert.equal(expectedRanks({ home: side(81), away: side(81), byTeam: { a: 44 } }, 36), null);
+  assert.equal(expectedRanks({ home: null, away: null, byTeam: Object.fromEntries([1, 2, 3, 4, 5].map((n) => [n, n])) }, 4), null);
+  for (const none of [null, undefined, { home: null, away: null, byTeam: {} }]) assert.equal(expectedRanks(none, 18), null);
+});
 
 test("computeMatchupModel ranks lanes with 50/30/20 weights and flags underused openings", () => {
   const matchup = {

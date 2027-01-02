@@ -457,10 +457,7 @@
   "bench.row.down": "Down {count}",
   "ask.market": "Agonetic against the bookmakers",
   "market.more.win": "Agonetic believes in {team} more than the bookmakers do",
-  "market.more.draw": "Agonetic believes in a draw more than the bookmakers do",
-  "market.gap": "A {vega} chance by our models, {market} by their odds.",
-  "market.agree": "No clear lead for an outcome",
-  "market.agreeNote": "Agonetic puts no outcome at least 3 percentage points above the bookmakers. Gaps in the other direction can be larger.",
+  "market.gap": "{team}: a {vega} chance by our models, {market} by their odds.",
   "market.only": "The bookmakers’ odds",
   "market.onlyNote": "Agonetic has no forecast for this match yet.",
   "market.chances": "The chance of each result",
@@ -505,5 +502,9 @@
   "scout.passesUnknown": "Pass maps require Pro. We don’t know whether passes were recorded for this player.",
   "record.intervals": "Orange marks bands where the forecast falls outside the observed 95% confidence interval.",
   "duel.wait_one": "Each would have to play {count} more full match to settle it.",
-  "duel.wait_other": "Each would have to play {count} more full matches to settle it."
+  "duel.wait_other": "Each would have to play {count} more full matches to settle it.",
+  "market.same": "Same favourite as the bookmakers: {team}",
+  "market.less": "Agonetic believes in {team} less than the bookmakers do",
+  "market.other": "We do not have the same favourite as the bookmakers",
+  "market.even": "No real favourite, for us or for the bookmakers"
 }

@@ -140,7 +140,7 @@ export default {
   "home.apps": "MJ",
   "home.awardTitle": "Ballon d’Or Agonetic",
   "home.awardHint":
-    "Classement après les quarts de finale de la Ligue des champions",
+    "À suivre toute la saison. Le classement s’affichera ici après les quarts de finale de la Ligue des champions.",
   "home.viewRace": "Voir la course",
   "home.streak": "Série de victoires",
   "home.defence": "Meilleure défense",

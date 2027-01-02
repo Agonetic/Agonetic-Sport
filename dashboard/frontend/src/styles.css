@@ -1312,7 +1312,6 @@ input[type="date"] {
 @media (max-width: 640px) {
   .lang-trigger-footer {
     min-height: 44px;
-    font-size: var(--text-md);
   }
   .lang-popover-up {
     left: 0;
@@ -1475,8 +1474,6 @@ input[type="date"] {
     border-block: 2px solid transparent;
     background-clip: padding-box;
   }
-}
-@media (min-width: 641px) and (pointer: coarse) {
   .topbar
     .global-search:not(.is-engaged, :focus-within)
     .global-search-field
@@ -1778,9 +1775,6 @@ input[type="date"] {
 .standings-table th:first-child {
   width: 3.5rem;
 }
-.standings-table th:nth-child(2) {
-  width: 30%;
-}
 .standings-table thead th:nth-child(3) {
   width: 4.5rem;
 }
@@ -1789,6 +1783,7 @@ input[type="date"] {
   left: 0;
   z-index: 1;
   background: var(--bg);
+  width: 30%;
 }
 .standings-table thead th:nth-child(2) {
   z-index: 2;
@@ -1980,28 +1975,18 @@ input[type="date"] {
 .match-forecast-shares {
   /* One grid for the bar and the shares: a small part keeps room for its label. */
   --forecast-min: 64px;
-}
-.match-forecast-bar {
   display: grid;
   gap: 2px;
+}
+.match-forecast-bar {
   height: 10px;
   overflow: hidden;
   border-radius: 0;
 }
 .match-forecast-bar span {
   min-width: 0;
-  background: var(--muted);
-}
-.match-forecast-bar span[data-side="home"] {
-  background: var(--accent);
-}
-.match-forecast-bar span[data-side="draw"] {
-  opacity: 0.45;
 }
 .match-forecast-shares {
-  display: grid;
-  gap: 2px;
-  margin: 12px 0 0;
   padding: 0;
   list-style: none;
   text-align: center;
@@ -2071,7 +2056,6 @@ input[type="date"] {
 }
 .match-forecast-compare {
   width: 100%;
-  margin-top: 16px;
   border-collapse: collapse;
   font-size: var(--text-md);
   font-variant-numeric: tabular-nums;

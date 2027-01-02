@@ -80,7 +80,6 @@
   justify-content: center;
   border-radius: 99px;
   height: var(--pill-segment-h);
-  padding: 0 10px;
   white-space: nowrap;
   text-decoration: none;
   color: var(--pill-quiet-ink);
@@ -145,7 +144,6 @@
   padding: 0;
   width: 32px;
 }
-.calendar-live,
 .calendar-live-filter:not(.is-filled) {
   color: var(--cal-live);
 }

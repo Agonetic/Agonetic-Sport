@@ -72,8 +72,7 @@
   height: var(--media-20);
   margin-bottom: 3px;
 }
-.crest :global(.crest),
-.tip strong :global(.crest) {
+.crest :global(.crest) {
   width: var(--media-20);
   height: var(--media-20);
 }

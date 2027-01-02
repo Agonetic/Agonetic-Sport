@@ -111,11 +111,10 @@ function PlayerBanner({ sample, index, differentSeason }) {
 
 function Finishing({ samples, basis }) {
   const { t, td, locale } = useI18n();
-  const values = samples.map((item) =>
-    pairedFinishing(item.profile, basis === "centiles" ? "total" : basis),
-  );
+  const mode = basis === "centiles" ? "total" : basis;
+  const values = samples.map((item) => pairedFinishing(item.profile, mode));
   if (!values.some(Boolean)) return null;
-  const digits = basis === "per90" || basis === "perMatch" ? 2 : 0;
+  const digits = mode === "per90" || mode === "perMatch" ? 2 : 0;
   return (
     <section className="pc-finish">
       <header>
@@ -129,7 +128,7 @@ function Finishing({ samples, basis }) {
                 .join(" · ") +
               " " +
               td("player.tab.games")
-            : td(`player.cmp.basis.${basis === "centiles" ? "total" : basis}`)}
+            : td(`player.cmp.basis.${mode}`)}
         </small>
       </header>
       {[
@@ -280,14 +279,14 @@ function MetricDetail({ metric, samples, cohorts, legend, withMedian, label }) {
       {row(unit ? td("player.chart.value") : td("player.mode.per90"), (d) =>
         format(d.measured.value),
       )}
-      {ranked &&
-        withMedian &&
-        row(td("player.cmp.posMedianBtn"), (d) => format(d.ranked?.dist[2]))}
-      {ranked &&
-        withMedian &&
-        row("P25 – P75", ({ ranked: r }) =>
-          r ? format(r.dist[1]) + " – " + format(r.dist[3]) : "—",
-        )}
+      {ranked && withMedian && (
+        <>
+          {row(td("player.cmp.posMedianBtn"), (d) => format(d.ranked?.dist[2]))}
+          {row("P25 – P75", ({ ranked: r }) =>
+            r ? format(r.dist[1]) + " – " + format(r.dist[3]) : "—",
+          )}
+        </>
+      )}
     </div>
   );
 }

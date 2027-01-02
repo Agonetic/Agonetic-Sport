@@ -32,7 +32,7 @@ export async function loadPlayerCompetitionFixtures(
         teamId: row.teamId,
       });
     }
-  const candidates = new Map();
+  const rows = [];
   for (const { season, teamId } of scopes.values()) {
     signal?.throwIfAborted();
     const data = mergeActorPages(
@@ -68,8 +68,7 @@ export async function loadPlayerCompetitionFixtures(
     for (const match of matches.values()) {
       const league = match.leagueId || match.league?.id;
       if (league && league !== competitionId) continue;
-      const key = JSON.stringify([season, teamId, match.id]);
-      candidates.set(key, {
+      rows.push({
         match,
         season,
         teamId,
@@ -78,7 +77,6 @@ export async function loadPlayerCompetitionFixtures(
       });
     }
   }
-  const rows = [...candidates.values()];
   if (!client) return rows;
   const missing = rows.filter(
     (row) => !row.appearance && row.match.status === "finished",
@@ -113,7 +111,6 @@ export async function loadPlayerCompetitionFixtures(
             Array.isArray(side.starters) &&
             Array.isArray(side.subs) &&
             starters.length === 11 &&
-            new Set(starters).size === 11 &&
             starters.length === side.starters.length &&
             subs.length === side.subs.length &&
             new Set([...starters, ...subs]).size ===

@@ -39,16 +39,16 @@
   display: grid;
   min-width: 0;
 }
-.identity strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink-strong);
-}
+.identity strong,
 .identity small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.identity strong {
+  color: var(--ink-strong);
+}
+.identity small {
   color: var(--muted);
   font-size: var(--text-xs);
 }

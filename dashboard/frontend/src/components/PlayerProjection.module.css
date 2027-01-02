@@ -30,9 +30,6 @@
   padding: 12px 0;
   border-top: 1px solid var(--border);
 }
-.tier:first-of-type {
-  border-top: 0;
-}
 .tier[data-tier="above"] {
   --tier: var(--mq-pos-2);
 }

@@ -184,22 +184,18 @@ html[data-theme="dark"]
 :root .competitions-page .competition-highlights {
   gap: 12px;
 }
-:root
-  .competitions-page
-  .competition-detail-layout--overview
-  .competition-highlights-results.card {
-  /* The trimmed column ends within a result row of the table: its last card takes the rest, both feet meet. */
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-}
 /* hugo, 27 Nov 2026, 17 h 04 « remplis, la y'en a 2 mais y'a un gap »: the rest goes to the results' rows, shared
    evenly, each one centred in its share, so no empty strip stays under the last one. */
 :root
   .competitions-page
   .competition-detail-layout--overview
+  .competition-highlights-results.card,
+:root
+  .competitions-page
+  .competition-detail-layout--overview
   .competition-highlights-results.card
   > .card-body {
+  /* The trimmed column ends within a result row of the table: its last card takes the rest, both feet meet. */
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -219,7 +215,11 @@ html[data-theme="dark"]
   border-radius: 22px;
   background: var(--veil);
 }
-:root .competitions-page .competition-highlights-card .card-header {
+:root .competitions-page .competition-highlights-card .card-header,
+:root
+  :is(.competitions-page, .match-table-view)
+  .league-round-cards
+  .card-header {
   min-height: 44px;
   padding: 10px 0 2px;
   border-bottom: 0;
@@ -339,7 +339,7 @@ html[data-theme="dark"]
 }
 :root
   :is(.competitions-page, .match-table-view)
-  :is(.matchday-title, .matchday-next-title) {
+  :is(.matchday-title, .matchday-next-title, .league-race-title) {
   display: grid;
   gap: 2px;
   min-width: 0;
@@ -507,11 +507,6 @@ html[data-theme="dark"]
 :root :is(.competitions-page, .match-table-view) .league-race-view-head {
   padding: 8px 0 4px 6px;
 }
-:root :is(.competitions-page, .match-table-view) .league-race-title {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
 :root :is(.competitions-page, .match-table-view) .league-race-heading {
   margin: 0;
   color: var(--ink-strong);
@@ -579,14 +574,6 @@ html[data-theme="dark"]
 :root
   :is(.competitions-page, .match-table-view)
   .league-round-cards
-  .card-header {
-  min-height: 44px;
-  padding: 10px 0 2px;
-  border-bottom: 0;
-}
-:root
-  :is(.competitions-page, .match-table-view)
-  .league-round-cards
   .card-body {
   padding: 0;
 }
@@ -618,19 +605,13 @@ html[data-theme="dark"]
   :root .competitions-page .edition-head--page .edition-name {
     font-size: 24px;
   }
-  :root .competitions-page .edition-head--page .segmented-control {
-    display: flex;
-    width: 100%;
-  }
-  :root .competitions-page .edition-head--page .segmented-control button {
-    flex: 1 1 auto;
-    padding: 0 8px;
-  }
   /* A match's « Classement »: its four views on the card's width, as on the competition page (§ 85). */
+  :root .competitions-page .edition-head--page .segmented-control,
   :root .match-table-view .edition-head .edition-tools .segmented-control {
     display: flex;
     width: 100%;
   }
+  :root .competitions-page .edition-head--page .segmented-control button,
   :root
     .match-table-view
     .edition-head

@@ -39,21 +39,11 @@
     flex: none;
   }
 
-  /* Clubs directory: the same two rows; a select's label is read, not shown. */
-  .club-directory-toolbar {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-  }
-  .filter-rail .club-directory-select {
-    display: block;
-  }
-
   /* Home: the season and the scope sit under the title, as two pills. */
   .home-toolbar-filters {
     flex-wrap: wrap;
     gap: 8px;
     max-width: 100%;
-    margin-left: 0;
   }
 
   /* A fold: closed, its parts are out of the page; its button is a row to

@@ -42,7 +42,7 @@ from .catalog import (
 )
 from . import reviewed_own_goals, reviewed_replays, reviewed_results, shot_boundaries
 from .extra_time import settle_extra_time
-from .halves import ACTIONS, KeptHalves, RawHalves, Row, _without_raw, credit_own_goals, facts_of, order_halves
+from .halves import ACTIONS, KeptHalves, RawHalves, Row, _by_season, _without_raw, credit_own_goals, facts_of, order_halves
 from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome as _map_shot_outcome, taker_label
 from .reconcile import (
     FixtureCoverage,
@@ -341,10 +341,9 @@ def _opta_match_map_with_status(conn) -> tuple[dict[str, tuple[int, int]], set[s
            WHERE p.entity_type='match' AND p.provider='opta'
            ORDER BY p.is_current DESC, p.updated_at DESC"""
     ):
-        if pkey not in out:
-            out[pkey] = (mid, sid)
-            if not is_cur:
-                retired.add(pkey)
+        out[pkey] = (mid, sid)
+        if not is_cur:
+            retired.add(pkey)
     return out, retired
 
 
@@ -449,6 +448,14 @@ def _opta_player_map(conn, *, held=None) -> dict[str, int]:
     return out
 
 
+def _games_by_season(match_season_pairs):
+    """Group (match, season) pairs in season encounter order, with sorted unique match IDs."""
+    seasons = defaultdict(set)
+    for mid, sid in match_season_pairs:
+        seasons[sid].add(mid)
+    return {sid: sorted(ids) for sid, ids in seasons.items()}
+
+
 def _mark_family_opta(conn, match_season_pairs: set[tuple[int, int]], families: tuple[str, ...], *, observations=None) -> set[tuple[int, int]]:
     """The families of these (match, season) come from Opta. Returns the (season, match) this was news for: their coverage
     or their provider moved, which the site shows and counts (agg.editions) even where every row was already the same."""
@@ -457,9 +464,7 @@ def _mark_family_opta(conn, match_season_pairs: set[tuple[int, int]], families: 
         return changed
     season_of = dict(match_season_pairs)
     mids = sorted({m for m, _ in match_season_pairs})
-    by_sid: dict[int, list[int]] = defaultdict(list)
-    for mid, sid in sorted(match_season_pairs):
-        by_sid[sid].append(mid)
+    by_sid = _games_by_season(sorted(match_season_pairs))
     for fam in families:
         for sid, season_mids in by_sid.items():
             changed.update(conn.execute(
@@ -1979,10 +1984,7 @@ def _publish_matches_tx(conn, changed: set[tuple[int, int]], *, event_players: s
     if not changed:
         return
     players = set(event_players or ())
-    by_sid: dict[int, list[int]] = defaultdict(list)
-    for sid, mid in sorted(changed):
-        by_sid[sid].append(mid)
-    for sid, mids in by_sid.items():
+    for sid, mids in _by_season(changed).items():
         players.update(p for p, in conn.execute(
             """SELECT player_id FROM core.player_match_stats WHERE season_id = %(sid)s AND match_id = ANY(%(mids)s)
                UNION SELECT player_id FROM core.lineup_players WHERE season_id = %(sid)s AND match_id = ANY(%(mids)s)""",
@@ -2850,12 +2852,8 @@ def _protect_pending_minutes(conn, match_map, pmap):
     """) if key not in pmap for pid in ids}
     if not waiting:
         return match_map
-    seasons = defaultdict(set)
-    for mid, sid in match_map.values():
-        seasons[sid].add(mid)
     protected = set()
-    for sid, ids in seasons.items():
-        games = sorted(ids)
+    for sid, games in _games_by_season(match_map.values()).items():
         for pos in range(0, len(games), 512):
             protected.update(mid for mid, _, pid, _ in conn.execute(
                 INDEPENDENT_MINUTES_SQL, (sid, games[pos:pos+512])) if pid in waiting)
@@ -4069,41 +4067,26 @@ def load_match_actions(
                 eff_rows = []
                 for r in rows:
                     m = r[1]
-                    sid_r = r[9]
-                    if m in remap:
-                        nm = remap[m]
-                        key_t = (sid_r, nm)
-                        if r[0] is not None:
-                            if r[0] in append_evids[key_t]:
-                                continue
-                            append_evids[key_t].add(r[0])
-                        else:
-                            sig = _null_action_sig(r[3], r[4], r[10], r[11], r[12], r[13], r[14], r[5], r[6])
-                            if sig in append_null_sigs[key_t]:
-                                continue
-                            append_null_sigs[key_t].add(sig)
-                        ord_no = append_ord[key_t]
-                        append_ord[key_t] = ord_no + 1
-                        ordinals[nm] = append_ord[key_t]
-                        eff_rows.append((r[0], nm, ord_no, *r[3:]))
-                    elif m in live_mids:
-                        key_t = (sid_r, m)
-                        if key_t in append_targets:
-                            if r[0] is not None:
-                                if r[0] in append_evids[key_t]:
-                                    continue
-                                append_evids[key_t].add(r[0])
-                            else:
-                                sig = _null_action_sig(r[3], r[4], r[10], r[11], r[12], r[13], r[14], r[5], r[6])
-                                if sig in append_null_sigs[key_t]:
-                                    continue
-                                append_null_sigs[key_t].add(sig)
-                            ord_no = append_ord[key_t]
-                            append_ord[key_t] = ord_no + 1
-                            ordinals[m] = append_ord[key_t]
-                            eff_rows.append((r[0], m, ord_no, *r[3:]))
-                        else:
-                            eff_rows.append(r)
+                    if m not in remap and m not in live_mids:
+                        continue
+                    nm = remap.get(m, m)
+                    key_t = (r[9], nm)
+                    if key_t not in append_targets:
+                        eff_rows.append(r)
+                        continue
+                    if r[0] is not None:
+                        if r[0] in append_evids[key_t]:
+                            continue
+                        append_evids[key_t].add(r[0])
+                    else:
+                        sig = _null_action_sig(r[3], r[4], r[10], r[11], r[12], r[13], r[14], r[5], r[6])
+                        if sig in append_null_sigs[key_t]:
+                            continue
+                        append_null_sigs[key_t].add(sig)
+                    ord_no = append_ord[key_t]
+                    append_ord[key_t] = ord_no + 1
+                    ordinals[nm] = append_ord[key_t]
+                    eff_rows.append((r[0], nm, ord_no, *r[3:]))
                 rows = eff_rows
                 to_clear = eff_clear
                 appended_matches |= append_targets
@@ -4132,10 +4115,7 @@ def load_match_actions(
                     halves[(r[9], r[1])].add(r[10], r[0], r[3], r[4], r[12], r[11], r[13], r[5], r[6],
                                              source_player=r[17], source_team=r[16])
 
-    by_sid: dict[int, list[int]] = defaultdict(list)
-    for sid, mid in sorted(kept_matches):
-        by_sid[sid].append(mid)
-    for sid, mids in by_sid.items():
+    for sid, mids in _by_season(kept_matches).items():
         def _drop_tails(sid=sid, mids=mids):
             conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (mids,))
             _publish_matches_tx(conn, {(sid, mid) for mid, in conn.execute(

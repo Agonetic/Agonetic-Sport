@@ -18,7 +18,7 @@ class Replays:
     """Keep the original player keys until the current match and its actors are checked."""
 
     def __init__(self):
-        self.book = reviewed_results.reports()
+        self.book = reviewed_results.reviewed_keys()
         self.actors = defaultdict(set)
 
     def goal(self, key, cols, i, player):

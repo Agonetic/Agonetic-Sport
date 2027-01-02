@@ -1562,7 +1562,8 @@ def _ev_sort_key(x: tuple) -> tuple:
 def _with_kept_halves(evs: list[tuple], kept: KeptHalves, vmid: int) -> list[tuple] | None:
     """The event rows of a match in the order of play, with the half stored for them, else the one that is certain (PN-126,
     PN-134), and their proven own goals credited (PN-144)."""
-    told = kept.events(vmid, [Row(r[3], r[4], r[1], r[2], r[6], own=r[8]) for r in evs])
+    told = kept.events(vmid, [Row(r[3], r[4], r[1], r[2], r[6], own=r[8]) for r in evs],
+                       partners=[r[7] for r in evs] if vmid in kept.clocks else None)
     if told is None or (vmid in kept.own_reviews and len(evs) > 32767):
         return None  # never replace a verified list with an incomplete or conflicting replay
     # In the file's order: a side credited must not move two goals of one second.
@@ -2201,7 +2202,7 @@ def load_shot_events(
             kept = KeptHalves(conn, [(s, m) for (s, m, o), _sh in chunk_ if (o, m) in live_cur_pairs], "shots",
                               incoming_shots=incoming,
                               incoming_sources={m: clock_sources.get((m, o)) for (_, m, o), _ in chunk_ if (o, m) in live_cur_pairs})
-            book = reviewed_results.reports()
+            book = reviewed_results.reviewed_keys()
             kept.fixed_duration = reviewed_results.applied(conn, [m for o, m in live_cur_pairs if o in book])
             for (sid, vmid, omid), shots in chunk_:
                 if (omid, vmid) not in live_cur_pairs:
@@ -2429,7 +2430,7 @@ def _keep_repair_details(conn, active, targets, *, coords, lock):
         return
     incoming = {mid: [(key, shot) for key, shot, *_ in shots] for (_, mid, _), shots in active.items()}
     kept = KeptHalves(conn, pairs, "shots", incoming_shots=incoming)
-    book = reviewed_results.reports()
+    book = reviewed_results.reviewed_keys()
     kept.fixed_duration = reviewed_results.applied(conn, [m for _, m, o in active if o in book])
     rows = []
     missing = []

@@ -17,8 +17,8 @@ import { CONVERSATION_COMMANDS, conversationCommands, conversationsExportOf } fr
 import { ALERT_COMMANDS, alertCommands, alertsExportOf } from "./alert-store.mjs";
 import { DOSSIER_COMMANDS, dossierCommands } from "./dossier-store.mjs";
 import { MATCH_ID } from "./pass.mjs";
+import { ACCOUNT_ID } from "./json-segment.mjs";
 
-const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const CUSTOMER_ID = /^cus_[A-Za-z0-9]{1,64}$/;
 const isEdition = ({ edition }) => typeof edition === "string" && /^[a-f0-9]{64}$/.test(edition);
 const DATE_OID = 1082;

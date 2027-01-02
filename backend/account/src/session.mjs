@@ -8,6 +8,7 @@
  * Times are whole seconds since the epoch; `clock` is injected.
  */
 import { compactVerify, jwtVerify, importJWK, errors } from "jose";
+import { SEGMENT, ACCOUNT_ID, decode } from "./json-segment.mjs";
 
 /** The key set is fetched again once it is this old (a key Neon removed stops verifying). */
 export const JWKS_MAX_AGE = 600;
@@ -19,20 +20,8 @@ export const CLOCK_SKEW = 60;
 export const MAX_TOKEN_LENGTH = 8192;
 /** A webhook call older than this is refused: a captured one cannot be sent again later. */
 export const WEBHOOK_TOLERANCE = 300;
-const SEGMENT = /^[A-Za-z0-9_-]+$/;
-const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const EMAIL = /^[^\s@<>]{1,64}@[^\s@<>]{1,190}$/;
 const now = () => Math.floor(Date.now() / 1000);
-
-/** The JSON object of a base64url segment, or null. */
-function decode(segment) {
-  try {
-    const value = JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
-    return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * The default way to fetch Neon's key set: a GET with a timeout, no redirect, a 200 JSON answer

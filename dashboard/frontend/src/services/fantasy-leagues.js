@@ -16,6 +16,12 @@
  *    Agonetic player search & bulk roster paste-import (/api/fantasy/resolve).
  */
 
+export function numOrNull(value) {
+  if (value == null || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
 /** Canonicalizes ISO-3 / legacy codes to Agonetic's 3-letter football country codes. */
 const COUNTRY_ALIASES = Object.freeze({
   DEU: "GER",

@@ -6,7 +6,7 @@
  * Pure helpers (tested without DOM) + lightweight localStorage readers/writers.
  */
 import { SITE_URL } from "../brand-config.js";
-import { FANTASY_BY_ID } from "./fantasy-leagues.js";
+import { FANTASY_BY_ID, numOrNull } from "./fantasy-leagues.js";
 import {
   cleanEntry,
   cleanResearch,
@@ -68,10 +68,6 @@ export function cleanSquadPlayer(raw) {
     typeof raw.position === "string"
       ? raw.position.trim().toUpperCase().slice(0, 1)
       : "";
-  const numOrNull = (v) =>
-    v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v))
-      ? Number(v)
-      : null;
   return {
     externalId: shortText(String(raw.externalId ?? ""), 48),
     name,
@@ -98,6 +94,11 @@ export function cleanSquadPlayer(raw) {
   };
 }
 
+function intOrNull(value) {
+  const number = numOrNull(value);
+  return number === null ? null : Math.trunc(number);
+}
+
 /** Normalises one synced fantasy squad object, or null if invalid. */
 export function cleanFantasySquad(providerId, raw) {
   const provider = FANTASY_BY_ID[providerId];
@@ -117,14 +118,6 @@ export function cleanFantasySquad(providerId, raw) {
     players.push(clean);
     if (players.length >= MAX_SQUAD_PLAYERS) break;
   }
-  const intOrNull = (v) =>
-    v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v))
-      ? Math.trunc(Number(v))
-      : null;
-  const numOrNull = (v) =>
-    v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v))
-      ? Number(v)
-      : null;
   const leagues = (Array.isArray(raw.leagues) ? raw.leagues : [])
     .slice(0, 25)
     .map((l) => {

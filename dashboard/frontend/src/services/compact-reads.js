@@ -453,8 +453,6 @@ async function readSelectionPages(
     onPage?.({ page, pages: expectedPages, total: expectedTotal });
     if (page === expectedPages && seen.size !== expectedTotal)
       throw new Error("La cohorte reçue est incomplète.");
-    if (page > expectedPages)
-      throw new Error("La pagination des données est invalide.");
     return { pages, meta: result.meta, pagination };
   }
   async function readAll() {

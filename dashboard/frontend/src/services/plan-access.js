@@ -9,6 +9,7 @@
  *
  * The site hides; the gate at the edge (infra/aws/api.yaml, EdgeGate) and src/server/reserved-analyses.js protect.
  */
+import { subscribeTo } from "./browser-state.js";
 import { FEATURES, LEVELS, levelOfRead } from "../../../shared/plan-access.js";
 
 export const PLANS_PATH = "/offres";
@@ -26,10 +27,7 @@ export const planOf = (feature) =>
 const PLAYED = "vega-plan-preview";
 let played;
 const listeners = new Set();
-export function subscribePlayed(listener) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
+export const subscribePlayed = subscribeTo(listeners);
 export function playedPlan() {
   if (played === undefined && typeof window !== "undefined") {
     const asked = new URLSearchParams(window.location.search).get("plan");

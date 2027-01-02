@@ -21,10 +21,8 @@ import {
   onFavoriteLimit,
   RESEARCH_KEY,
 } from "../services/research-storage.js";
-import {
-  createBrowserStateStore,
-  useBrowserState,
-} from "../services/browser-state.js";
+import { createBrowserStateStore } from "../services/browser-state.js";
+import { useBrowserState } from "./useStaticRender.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import PlansLink from "../components/PlansLink.jsx";
 import { signInHref } from "../services/account-links.js";

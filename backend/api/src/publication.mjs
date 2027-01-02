@@ -30,6 +30,11 @@ export function generationParam(params) {
   return generation;
 }
 
+export const seasonTtl = (season, now) => {
+  const endYear = Number(String(season || "").slice(-4));
+  return Number.isFinite(endYear) && endYear > 0 && endYear < new Date(now).getUTCFullYear() ? 3600 : 120;
+};
+
 export function parseReadScope(params) {
   const season = params.get("season");
   if (!/^\d{4}(?:\/\d{4})?$/.test(season || "")) reject(400, "Saison invalide.");

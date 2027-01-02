@@ -11,7 +11,7 @@
  * SportScore's spelling), and `season` is always given. Validators are content hashes.
  */
 import { createHash } from "node:crypto";
-import { LEAGUE_ID as LEAGUE, matchesEtag, NATIVE_SEASON as YEAR, reject, send, validateParams } from "../http.mjs";
+import { LEAGUE_ID as LEAGUE, matchesEtag, NATIVE_SEASON as YEAR, reject, send, validate } from "../http.mjs";
 import { KEPT_PLAN } from "../publication.mjs";
 import { playedInGroups, groupTables, ongoingCalendar, checksRoster } from "../group-tables.mjs";
 import { SPLIT_LEAGUES, clubsOf, settled, splitTables } from "../split-tables.mjs";
@@ -21,12 +21,6 @@ const SHARE_TTL = 60;
 // Provider names as the legacy bodies spell them.
 const SOURCE_NAMES = { sportscore: "SportScore", vega: "Vega", uefa: "UEFA" };
 
-function validate(p, spec, required = false) {
-  validateParams(p, Object.keys(spec));
-  for (const [k, v] of p) if (!spec[k].test(v)) reject(400, "Paramètre invalide.");
-  if (required && Object.keys(spec).some((k) => !p.has(k))) reject(400, "Paramètre manquant.");
-  return Object.fromEntries(p);
-}
 const missing = () => reject(404, "Donnée indisponible.");
 
 export function referenceResponse(req, body, family) {

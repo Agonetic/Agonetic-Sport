@@ -92,6 +92,9 @@ const STATS_BODY_SQL = `SELECT
   coalesce((SELECT json_agg(row_to_json(s)) FROM api.match_team_stat_rows s WHERE s.season_id=$1 AND s.match_id=$2), '[]'::json) AS stats,
   coalesce((SELECT json_agg(row_to_json(p)) FROM api.match_team_pressing_rows p WHERE p.season_id=$1 AND p.match_id=$2), '[]'::json) AS pressing`;
 
+const PLAYER_LINEUP_SQL = `coalesce((SELECT json_agg(json_build_object('player_id', l.player_id, 'is_starter', l.is_starter, 'lineup_order', l.lineup_order, 'position_id', l.position_id))
+    FROM api.match_lineup_player_rows l WHERE l.season_id=$1 AND l.match_id=$2), '[]'::json) AS lineup`;
+
 const PLAYERS_BODY_SQL = `SELECT
   coalesce((SELECT json_agg(row_to_json(r)) FROM (
     SELECT r.*, CASE WHEN g.grade_visible THEN g.grade END AS grade
@@ -99,18 +102,9 @@ const PLAYERS_BODY_SQL = `SELECT
       ON g.edition_season=r.season_id AND g.match_key=r.match_id AND g.player_id=r.player_public_id
     WHERE r.season_id=$1 AND r.match_id=$2
   ) r), '[]'::json) AS rows,
-  coalesce((SELECT json_agg(json_build_object('player_id', l.player_id, 'is_starter', l.is_starter, 'lineup_order', l.lineup_order, 'position_id', l.position_id))
-    FROM api.match_lineup_player_rows l WHERE l.season_id=$1 AND l.match_id=$2), '[]'::json) AS lineup`;
+  ${PLAYER_LINEUP_SQL}`;
 
-const PLAYERS_DISPLAY_FINISHED_SQL = `SELECT
-  coalesce((SELECT json_agg(row_to_json(r)) FROM (
-    SELECT r.*, CASE WHEN g.grade_visible THEN g.grade END AS grade
-    FROM api.match_player_stat_rows r LEFT JOIN api.match_grades g
-      ON g.edition_season=r.season_id AND g.match_key=r.match_id AND g.player_id=r.player_public_id
-    WHERE r.season_id=$1 AND r.match_id=$2
-  ) r), '[]'::json) AS rows,
-  coalesce((SELECT json_agg(json_build_object('player_id', l.player_id, 'is_starter', l.is_starter, 'lineup_order', l.lineup_order, 'position_id', l.position_id))
-    FROM api.match_lineup_player_rows l WHERE l.season_id=$1 AND l.match_id=$2), '[]'::json) AS lineup,
+const PLAYERS_DISPLAY_FINISHED_SQL = `${PLAYERS_BODY_SQL},
   coalesce((SELECT json_agg(row_to_json(a)) FROM (
     SELECT a.player_id,${displayColumns} FROM api.player_appearances a
     WHERE a.season_id=$1 AND a.match_id=$2 AND a.minutes>0
@@ -120,8 +114,7 @@ const PLAYERS_DISPLAY_FINISHED_SQL = `SELECT
 
 const HALVES_BODY_SQL = `SELECT
   coalesce((SELECT json_agg(row_to_json(r)) FROM api.match_player_half_rows r WHERE r.season_id=$1 AND r.match_id=$2), '[]'::json) AS rows,
-  coalesce((SELECT json_agg(json_build_object('player_id', l.player_id, 'is_starter', l.is_starter, 'lineup_order', l.lineup_order, 'position_id', l.position_id))
-    FROM api.match_lineup_player_rows l WHERE l.season_id=$1 AND l.match_id=$2), '[]'::json) AS lineup`;
+  ${PLAYER_LINEUP_SQL}`;
 
 const H2H_BODY_SQL = `SELECT h.*,
   coalesce((SELECT json_agg(row_to_json(m) ORDER BY m.seq) FROM api.match_h2h_meeting_rows m WHERE m.season_id=$1 AND m.match_id=$2), '[]'::json) AS meetings

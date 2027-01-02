@@ -75,7 +75,6 @@ const find = async (query, id = ID) => {
   assert.equal(response.status, 200, query);
   return body.data.players.find((p) => p.id === id) || null;
 };
-const close = (actual, expected, label) => assert.ok(Math.abs(actual - expected) < 1e-9, `${label}: ${actual} != ${expected}`);
 
 // FM-B1.8, on both reads of a season: the calculator's rows (rollup) and the appearances
 // worked out for a filtered request (from=: every match of the season is after it).
@@ -93,13 +92,16 @@ for (const [label, query] of [["rollup", "&q=finisseur"], ["appearances", "&q=fi
   });
 
 // FM-B2.1: the gap is read on the matches where both goals and xG are known (m1: 1 − 1.0).
-for (const [label, query] of [["rollup", "&q=finisseur"], ["appearances", "&q=finisseur&from=2025-08-01"]])
+for (const [label, query] of [["rollup", ""], ["appearances", "&from=2025-08-01"]])
   test(`the finishing gap is paired, on every basis (${label})`, { skip }, async () => {
-    for (const basis of ["total", "perMatch", "per90"]) {
-      const p = await find(`${query}&basis=${basis}`);
-      close(p.finishingDelta, 0, `${label} ${basis}`);
+    for (const [basis, expected] of [["total", 0.7], ["perMatch", 0.35], ["per90", 0.7 * 90 / 160]]) {
+      const p = await find(`&q=finisseur${query}&basis=${basis}`);
+      assert.equal(p.finishingDelta, 0, `${label} ${basis}`);
+      // Cristiano Test scores three goals for 2.3 xG in 70 and 90 minutes.
+      const other = await find(`&q=cr7${query}&basis=${basis}`, "p_aaaab4");
+      assert.ok(Number.isFinite(other.finishingDelta) && Math.abs(other.finishingDelta - expected) < 1e-6, `${label} ${basis}`);
     }
-    const p = await find(query);
+    const p = await find("&q=finisseur" + query);
     assert.deepEqual(p.profile.stats.finishing, { sum: 0, count: 1, minutes: 90, goals: 1, xg: 1 });
   });
 

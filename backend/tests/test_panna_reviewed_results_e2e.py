@@ -129,6 +129,82 @@ raise SystemExit(__main__.main(sys.argv[2:]))
     def apply(self, preview, *args, **kw):
         return self.command("--at-most", str(preview["matches"]), "--plan-sha256", preview["plan"], *args, **kw)
 
+    def test_consumed_report_only_replays_its_reviewed_restart_and_never_touches_the_score(self):
+        # The equaliser at 90+6 precedes a substitution entered at 90:00.
+        key = "ahs6dvl1le6o08waszaqoc5ck"
+        score = (1, 2, 1, 1, 1, 2, None, None)
+        mid, ed, home, away = self.game((key, "embqktr41hfzczc8uav1scmcn", "2yab38jdfl0gk2tei1mq40o06",
+                                        2023, "2024-02-08", score))
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  SELECT 'competition','opta','Turkish_Cup',competition_id FROM core.competition_seasons WHERE id=%s""", (ed,))
+        self.x("UPDATE core.matches SET home_score_ht=1,away_score_ht=0 WHERE id=%s", (mid,))
+        players = []
+        for actor in ("3fatiz92fyc3cn91ca11i0iqd", "5brwa0y63724t6s3y6gtz28yx"):
+            pid, = self.x("INSERT INTO core.players(name) VALUES(%s) RETURNING id", (actor,)).fetchone()
+            self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                      VALUES('player','opta',%s,%s)""", (actor, pid))
+            players.append(pid)
+        self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,type_code,period_code,minute,team_id)
+                  VALUES(2023,%s,1,1,3,92,%s)""", (mid, home))
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,event_type,team_id,minute,period,player_id,related_player_id)
+                  VALUES (2023,%s,1,'goal',%s,13,'first_half',NULL,NULL),
+                         (2023,%s,2,'substitution',%s,90,'second_half',%s,%s),
+                         (2023,%s,3,'goal',%s,95,'second_half',NULL,NULL),
+                         (2023,%s,4,'goal',%s,104,'extra_time',NULL,NULL)""",
+               (mid, home, mid, away, *players, mid, away, mid, away))
+        self.x("""INSERT INTO ops.provider_games(game_key,competition_code,season_year,played_on,home_club,away_club,
+                                                  home_score,away_score,minutes,shoot_out,match_id)
+                  VALUES('4271577','TRP',2023,'2024-02-08','820','449',1,2,120,false,%s)""", (mid,))
+        self.x("""INSERT INTO ops.match_reports(match_id,season_id,game_key,home_score,away_score,minutes,shoot_out,applied_at)
+                  VALUES(%s,2023,'4271577',1,2,120,false,now())""", (mid,))
+        self.x("""INSERT INTO ops.match_report_actions(match_id,season_id,n,kind,home,minute,added,player_key)
+                  VALUES(%s,2023,1,'goal',true,14,0,NULL),(%s,2023,2,'goal',false,90,6,NULL),
+                        (%s,2023,3,'substitution',false,91,0,'221321'),(%s,2023,4,'goal',false,105,0,NULL)""",
+               (mid, mid, mid, mid))
+        mode = "repair-reported-periods"
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        before = self.snapshot()
+        plan = self.command("--dry-run", mode=mode)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual((plan["matches"], plan["events"], sum(plan["phases"].values())), (1, 2, 0), plan)
+
+        for table, field, bad, good in (
+            ("ops.provider_games", "away_club", "450", "449"),
+            ("ops.match_report_actions", "player_key", "112", "221321"),
+            ("core.match_events", "related_player_id", players[0], players[1]),
+        ):
+            with self.subTest(field=field):
+                where = f" WHERE match_id=%s AND {field}=%s"
+                self.x(f"UPDATE {table} SET {field}=%s" + where, (bad, mid, good))
+                changed = self.snapshot()
+                self.assertEqual(self.command("--dry-run", mode=mode)["matches"], 0)
+                self.apply(plan, mode=mode, status="changed")
+                self.assertEqual(self.snapshot(), changed)
+                self.x(f"UPDATE {table} SET {field}=%s" + where, (good, mid, bad))
+        self.x("UPDATE core.players SET merged_into=%s WHERE id=%s", tuple(players))
+        with self.subTest("retired actor with a surviving key"):
+            self.assertEqual(self.command("--dry-run", mode=mode)["matches"], 0)
+        self.x("UPDATE core.players SET merged_into=NULL WHERE id=%s", (players[1],))
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,event_type,team_id,minute,period)
+                  VALUES(2023,%s,5,'yellow_card',%s,10,'first_half')""", (mid, home))
+        with self.subTest("sorting a different part of the match is outside this review"):
+            self.assertEqual(self.command("--dry-run", mode=mode)["matches"], 0)
+        self.x("DELETE FROM core.match_events WHERE season_id=2023 AND match_id=%s AND seq=5", (mid,))
+        self.x("""CREATE FUNCTION core.keep_cup_result() RETURNS trigger LANGUAGE plpgsql
+                  AS $$ BEGIN RAISE EXCEPTION 'unexpected score rewrite'; END $$""")
+        self.x("""CREATE TRIGGER keep_scores BEFORE UPDATE OF home_score,away_score,home_score_et,away_score_et
+                  ON core.matches FOR EACH ROW EXECUTE FUNCTION core.keep_cup_result()""")
+        self.assertEqual(self.apply(plan, mode=mode)["updated"], 1)
+        self.assertEqual(self.read(mid), score)
+        self.assertEqual(self.x("""SELECT resource_id FROM ops.resource_versions WHERE resource_kind='player'
+                                  ORDER BY resource_id""").fetchall(), [(p,) for p in players])
+        self.assertEqual(self.x("""SELECT minute,period::text FROM core.match_events
+                                 WHERE season_id=2023 AND match_id=%s ORDER BY seq""", (mid,)).fetchall(),
+                         [(13, "first_half"), (95, "second_half"), (90, "extra_time"), (104, "extra_time")])
+        after = self.snapshot()
+        self.assertEqual(self.command("--dry-run", mode=mode)["matches"], 0)
+        self.assertEqual(self.snapshot(), after)
+
     def test_a_period_marker_cannot_freeze_a_goal_after_all_regulation_goals_are_known(self):
         key = "5uu2o6cbbrtuy93xlqz85p0yc"
         result = (3, 4, 3, 3, 3, 4, None, None)
@@ -155,8 +231,12 @@ raise SystemExit(__main__.main(sys.argv[2:]))
         plan = self.command("--dry-run")
         self.assertEqual(self.snapshot(), before)
         self.assertEqual((plan["matches"], plan["events"]), (1, 1))
+        # A calculation can finish after preview. Its provenance belongs to the score.
+        self.x("UPDATE core.matches SET computed_extra_time=ARRAY[3,3,3,4]::smallint[] WHERE id=%s", (mid,))
         self.assertEqual(self.apply(plan)["updated"], 1)
         self.assertEqual(self.read(mid), result)
+        self.assertEqual(self.x("SELECT computed_extra_time FROM core.matches WHERE id=%s", (mid,)).fetchone(),
+                         ([3, 3, 3, 4],))
         self.assertEqual(self.x("""SELECT minute,period::text FROM core.match_events
                                  WHERE season_id=2023 AND match_id=%s ORDER BY seq""", (mid,)).fetchall(),
                          [(m, "second_half") for m in (51, 52, 53, 54, 55, 85)] + [(96, "extra_time")])

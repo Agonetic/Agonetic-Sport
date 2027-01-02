@@ -134,6 +134,32 @@ class MatchReportsTest(OptaFilesCase):
             self.key("team", club, self.team[team], "transfermarkt")
         self.enterContext(mock.patch.object(tm, "REPORTS_PER_HOUR", 1000))
 
+    def test_repairs_yield_to_sync_and_unlock_even_when_interrupted_at_startup(self):
+        import psycopg
+        from vega.panna import extra_time, goal_figures, halves, own_goals, shoot_outs
+
+        with psycopg.connect(DSN, autocommit=True) as peer:
+            lock = "hashtextextended('vega_v2_panna_sync', 0)"
+            self.assertTrue(peer.execute(f"SELECT pg_try_advisory_lock({lock})").fetchone()[0])
+            for repair, args in (
+                (mr.settle_match_reports, {}),
+                (extra_time.repair_opta_extra_time, {}),
+                (own_goals.repair_opta_own_goals, {}),
+                (shoot_outs.repair_shoot_outs, {}),
+                (goal_figures.refresh_goal_figures, {"path": self.dir / "unused"}),
+                (halves.repair_opta_halves, {"paths": [self.dir / "unused"]}),
+            ):
+                with self.subTest(repair=repair.__name__):
+                    self.assertEqual(repair(self.db, dry_run=True, **args), {"status": "skipped_locked", "dry_run": True})
+            self.assertTrue(peer.execute(f"SELECT pg_advisory_unlock({lock})").fetchone()[0])
+
+            for module, repair in ((extra_time, extra_time.repair_opta_extra_time), (own_goals, own_goals.repair_opta_own_goals)):
+                with self.subTest(repair=repair.__name__), psycopg.connect(DSN, autocommit=True) as db:
+                    with mock.patch.object(module, "Counter", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                        repair(db)
+                    self.assertTrue(peer.execute(f"SELECT pg_try_advisory_lock({lock})").fetchone()[0])
+                    self.assertTrue(peer.execute(f"SELECT pg_advisory_unlock({lock})").fetchone()[0])
+
     def read(self, provider, *, clock=None):
         """The reader's own loop: plan, then a unit at a time. Its other pages (players, clubs) are not found here."""
         self.db.execute("UPDATE ops.transfermarkt_state SET planned_at = NULL")

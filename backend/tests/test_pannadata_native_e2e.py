@@ -8,6 +8,7 @@ Run against a disposable local PostgreSQL 18 database:
     PYTHONPATH=backend:backend/tests python3 -m unittest -v test_pannadata_native_e2e
 """
 
+from contextlib import contextmanager
 from datetime import date, timedelta
 import os
 from pathlib import Path
@@ -592,6 +593,15 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
     return assets
 
 
+@contextmanager
+def _collector(conn):
+    conn.execute("SET ROLE vega_collect")
+    try:
+        yield
+    finally:
+        conn.execute("RESET ROLE")
+
+
 class PannaFixture:
     """Check the target once. Clone only on a case's first seed or a repeated subtest."""
     schemas = ("api", "ops", "agg", "core")
@@ -766,8 +776,7 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
         self.assertEqual(bad_cols, [], f"Forbidden JSON/JSONB columns found: {bad_cols}")
 
         # PN-04: new partitioned tables automatically get partitions via core.ensure_season_partitions
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             with self.db.transaction():
                 self.db.execute("SELECT core.ensure_season_partitions(2028)")
             parts = {
@@ -789,8 +798,6 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
                 "understat_shots_s2028",
             ):
                 self.assertIn(expected, parts)
-        finally:
-            self.db.execute("RESET ROLE")
 
         # PN-05: role isolation
         self.db.execute("SET ROLE vega_calc")
@@ -825,11 +832,8 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
             catalog = _build_fixture_catalog(root)
 
             # Run full sync as vega_collect (the exact production role!)
-            self.db.execute("SET ROLE vega_collect")
-            try:
+            with _collector(self.db):
                 summary = run_sync(self.db, assets=catalog, scratch_dir=root / "scratch")
-            finally:
-                self.db.execute("RESET ROLE")
 
             self.assertEqual(summary["errors"], 0, summary)
 
@@ -868,8 +872,7 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
             self.assertIsNotNone(new_mid)
 
             # --- PN-10: PitchAPI later discovers FC Annecy -> attaches to the SAME Agonetic team_id (no duplicate!) ---
-            self.db.execute("SET ROLE vega_collect")
-            try:
+            with _collector(self.db):
                 store = Store(self.db)
                 with self.db.transaction():
                     pitch_annecy = store.entity("team", "t_ann001", {"name": "Annecy", "country_code": "FRA", "is_national": False})
@@ -879,8 +882,6 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
                     self.db.execute("SELECT name FROM core.teams WHERE id=%s", (annecy_id[0],)).fetchone()[0],
                     "FC Annecy",
                 )
-            finally:
-                self.db.execute("RESET ROLE")
 
             # --- PN-14: Ambiguous Rangers quarantined, ZERO duplicate created ---
             self.assertIsNone(
@@ -1040,8 +1041,7 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
             )
 
             # --- PN-06..09: PitchAPI Priority Guards (Opta > PitchAPI) ---
-            self.db.execute("SET ROLE vega_collect")
-            try:
+            with _collector(self.db):
                 store = Store(self.db)
                 # PN-06: PitchAPI attempts to overwrite PSG-Roma scores & HT scores -> Opta wins!
                 pitch_summary = NormalizedFamily(
@@ -1103,8 +1103,6 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
                     self.db.execute("SELECT count(*) FROM core.match_momentum WHERE season_id=2025 AND match_id=%s", (seed["m_psg_roma"],)).fetchone()[0],
                     1,
                 )
-            finally:
-                self.db.execute("RESET ROLE")
 
             # --- PN-14 resolution: Resolve Rangers ambiguity -> next run applies link automatically ---
             self.db.execute(
@@ -1112,11 +1110,8 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
                    WHERE entity_type='team' AND provider='opta' AND provider_key='opta_t_rangers_ambig'""",
                 (seed["t_rangers_sco"],),
             )
-            self.db.execute("SET ROLE vega_collect")
-            try:
+            with _collector(self.db):
                 res_summary = run_sync(self.db, assets=catalog, scratch_dir=root / "scratch", force=True)
-            finally:
-                self.db.execute("RESET ROLE")
             self.assertEqual(res_summary["errors"], 0, res_summary)
             self.assertEqual(
                 self.db.execute(
@@ -1132,11 +1127,8 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
 
             # --- PN-24: Idempotent replay on unchanged assets skips everything (0 rows written, 0 revision bumps) ---
             rev_before = self.db.execute("SELECT revision FROM core.matches WHERE id=%s", (seed["m_psg_roma"],)).fetchone()[0]
-            self.db.execute("SET ROLE vega_collect")
-            try:
+            with _collector(self.db):
                 replay = run_sync(self.db, assets=catalog, scratch_dir=root / "scratch")
-            finally:
-                self.db.execute("RESET ROLE")
             self.assertEqual(replay["rows_written"], 0)
             self.assertEqual(replay["assets_processed"], 0)
             self.assertGreater(replay["assets_skipped"], 0)
@@ -1147,11 +1139,8 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
 
             # --- PN-25: Simulated interruption & resume via ops.panna_sync_state ---
             self.db.execute("UPDATE ops.panna_sync_state SET status='running', checkpoint='partial' WHERE asset_name='events_EPL.parquet'")
-            self.db.execute("SET ROLE vega_collect")
-            try:
+            with _collector(self.db):
                 resumed = run_sync(self.db, assets=catalog, scratch_dir=root / "scratch")
-            finally:
-                self.db.execute("RESET ROLE")
             self.assertEqual(resumed["assets_processed"], 1)
             self.assertEqual(
                 self.db.execute("SELECT status FROM ops.panna_sync_state WHERE asset_name='events_EPL.parquet'").fetchone()[0],
@@ -1167,11 +1156,8 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
             bad_file = root / "opta-latest" / "events_Corrupt.parquet"
             bad_file.write_bytes(b"NOT_A_VALID_PARQUET_FILE")
             bad_catalog = list(catalog) + [_asset_entry("opta-latest", bad_file, updated_at="2026-11-29T01:00:00Z")]
-            self.db.execute("SET ROLE vega_collect")
-            try:
+            with _collector(self.db):
                 bad_run = run_sync(self.db, assets=bad_catalog, scratch_dir=root / "scratch")
-            finally:
-                self.db.execute("RESET ROLE")
             self.assertEqual(bad_run["errors"], 1)
             err_row = self.db.execute(
                 "SELECT status, error_code FROM ops.panna_sync_state WHERE asset_name='events_Corrupt.parquet'"
@@ -1981,8 +1967,7 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
             ).fetchone()[0]
             self.assertEqual(before_comp_cnt, 2)
 
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             with self.db.transaction():
                 comp_map = reconcile_competitions(self.db, {"EPL", "UCL"}, {"ENG", "FRA", "ITA"})
             self.assertEqual(comp_map["EPL"], epl_cid)
@@ -1991,8 +1976,6 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
                 self.db.execute("SELECT count(*) FROM core.competitions WHERE name='Premier League'").fetchone()[0],
                 2,
             )
-        finally:
-            self.db.execute("RESET ROLE")
 
         # --- PN-42: Amateur cup-only club sorting FIRST ("000_afc_liv" / "AFC Liverpool") NEVER hijacks real Liverpool FC ---
         with self.db.transaction():
@@ -2051,8 +2034,7 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
                 "attendance": 52000, "venue_neutral": False,
             },
         ]
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             with self.db.transaction():
                 team_map, tstats = reconcile_teams(self.db, fixtures_pn42, {"ENG"})
             # Real Liverpool FC wins t_liv, NOT AFC Liverpool!
@@ -2069,8 +2051,6 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
                 ).fetchone(),
                 ("ignored",),
             )
-        finally:
-            self.db.execute("RESET ROLE")
 
         # --- PN-43: reconcile_matches links upcoming match shifted by 2..14 days (Elche vs Sevilla pattern) ---
         with self.db.transaction():
@@ -2091,15 +2071,12 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
             "home_score": None, "away_score": None, "home_score_ht": None, "away_score_ht": None,
             "attendance": None, "venue_neutral": False,
         }]
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             with self.db.transaction():
                 m_map, m_stats = reconcile_matches(self.db, fx_shifted, comp_map, team_map, {2025})
             self.assertEqual(m_map["op_shift_2d"][0], m_shifted)
             self.assertEqual(m_stats["matched_existing"], 1)
             self.assertEqual(m_stats["created"], 0)
-        finally:
-            self.db.execute("RESET ROLE")
 
         # --- PN-44: Bidirectional Store.save_matches (Opta creates upcoming fixture FIRST, PitchAPI arrives later shifted by 2d!) ---
         fx_opta_first = [{
@@ -2110,8 +2087,7 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
             "home_score": None, "away_score": None, "home_score_ht": None, "away_score_ht": None,
             "attendance": None, "venue_neutral": False,
         }]
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             with self.db.transaction():
                 m_map2, _ = reconcile_matches(self.db, fx_opta_first, comp_map, team_map, {2025})
             opta_first_mid = m_map2["op_upcoming_first"][0]
@@ -2145,8 +2121,6 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
                 ).fetchone()[0],
                 1,
             )
-        finally:
-            self.db.execute("RESET ROLE")
 
         # --- PN-45: Full repair_duplicate_entities (--dry-run + real) with vega_collect + vega_calc ---
         # Seed exact production bugs:
@@ -2437,8 +2411,7 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
                 "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('match','opta','op_fin_18d',%s,true)",
                 (m_fin_18d,),
             )
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             store = Store(self.db)
             future_18d = NormalizedFamily(
                 rows={"core.matches": [{
@@ -2455,8 +2428,6 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
             )
             new_mids = store.save_matches(future_18d, seed["ed_epl"], family="summary")
             self.assertNotEqual(new_mids[0], m_fin_18d)
-        finally:
-            self.db.execute("RESET ROLE")
         # 4) Neutral-venue reversed orientation preserves canonical (B-A 1-2) score instead of flipping to (2-1)!
         with self.db.transaction():
             ed_ucl = seed["ed_ucl"]
@@ -2477,8 +2448,7 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
             "home_score": 2, "away_score": 1, "home_score_ht": 1, "away_score_ht": 0,
             "attendance": 70000, "venue_neutral": True,
         }]
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             with self.db.transaction():
                 nm, _ = reconcile_matches(self.db, fx_neut, comp_map, team_map, {2025})
             self.assertEqual(nm["op_neut_rev"][0], m_neut)
@@ -2494,8 +2464,6 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
                 self.db.execute("SELECT home_score, away_score, home_score_ht, away_score_ht FROM core.matches WHERE id=%s", (m_neut,)).fetchone(),
                 (1, 2, 0, 1),
             )
-        finally:
-            self.db.execute("RESET ROLE")
         # 5) Saudi_League + Saudi_Pro_League both map to ONE canonical KSA competition (0 duplicate created!)
         with self.db.transaction():
             self.db.execute("INSERT INTO core.countries(code, name_fr) VALUES ('KSA', 'Arabie saoudite') ON CONFLICT DO NOTHING")
@@ -2506,8 +2474,7 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
                 "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('competition','pitchapi','l_ksa_pa',%s,true)",
                 (c_ksa,),
             )
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             with self.db.transaction():
                 ksa_map = reconcile_competitions(self.db, {"Saudi_Pro_League", "Saudi_League"}, {"KSA"})
             self.assertEqual(ksa_map["Saudi_Pro_League"], c_ksa)
@@ -2516,8 +2483,6 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
                 self.db.execute("SELECT count(*) FROM core.competitions WHERE country_code='KSA'").fetchone()[0],
                 1,
             )
-        finally:
-            self.db.execute("RESET ROLE")
 
     # ------------------------------------------------------------------
     # PN-46: Player matcher hardening (Unicode, token-subset, non-greedy, bio guard, alias resolution)
@@ -2631,8 +2596,7 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
             "aaa_salah_mohsen": {"player_name": "Salah Mohsen", "dob": date(1998, 9, 1), "country_code": "EGY", "height_cm": 184},
             "zzz_mo_salah": {"player_name": "Mohamed Salah", "dob": date(1992, 6, 15), "country_code": "EGY", "height_cm": 175},
         }
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             with self.db.transaction():
                 linked = reconcile_players_for_appearances(self.db, apps, bio_map, {"ENG", "FRA", "EGY"})
             self.assertEqual(linked["zzz_mo_salah"], p_salah)
@@ -2655,8 +2619,6 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
                 self.db.execute("SELECT count(*) FROM ops.identity_review WHERE entity_type='player' AND reason='PLAYER_BIO_CONFLICT'").fetchone()[0],
                 1,
             )
-        finally:
-            self.db.execute("RESET ROLE")
 
     # ------------------------------------------------------------------
     # PN-47: Player un-hijack with hijacker isolation + slot equivalence + brother veto
@@ -2890,8 +2852,7 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
 
         # 1) Store.save_matches: same-batch duplicate PitchAPI keys collapse to ONE row; alias never overwrites!
         store = Store(self.db)
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             b1 = NormalizedFamily(rows={
                 "core.matches": [
                     {"id": "m_dup_b", "match_date": date(2026, 5, 23), "status": "not_started", "home_team_id": "t_psg001", "away_team_id": "t_ars001"},
@@ -2931,8 +2892,6 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
             })
             ids3 = store.save_matches(b3, seed["ed_epl"])
             self.assertNotEqual(ids3[0], canon_m)
-        finally:
-            self.db.execute("RESET ROLE")
 
         # 2) Stage 3a in repair_duplicate_entities: PitchAPI-vs-PitchAPI + blocked Opta + keyless archive + redirects!
         with self.db.transaction():
@@ -3090,8 +3049,7 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
         comp_map = {"Eredivisie": c_ned, "Split_League": c_split}
         team_map = {f"op_ned_{i}": teams[i] for i in range(6)}
 
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             for home, away in (("home_score_90", "away_score_90"), ("home_score_et", "away_score_et"),
                                ("home_penalty_score", "away_penalty_score")):
                 with self.subTest(phase=home), self.db.transaction(force_rollback=True):
@@ -3110,8 +3068,6 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
             # Non-regular split edition MUST NOT link across 56 days (2 separate matches)!
             self.assertNotEqual(linked_ned["op_spl_m_0_1"][0], m_spl_pa)
             self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches WHERE competition_season_id=%s", (ed_split,)).fetchone()[0], 2)
-        finally:
-            self.db.execute("RESET ROLE")
 
         # Also verify repair_duplicate_entities Stage 3b Tier 5 merges an already-existing 56-day duplicate in a regular edition!
         with self.db.transaction():
@@ -3411,12 +3367,9 @@ class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
 
         with psycopg.connect(DSN, autocommit=True) as calc:
             calc.execute("SET ROLE vega_calc")
-            self.db.execute("SET ROLE vega_collect")
-            try:
+            with _collector(self.db):
                 result = repair_player_ownership(self.db, opta_players_path=players, opta_lineups_path=lineups,
                                                  calc_conn=calc, **files)
-            finally:
-                self.db.execute("RESET ROLE")
         self.assertEqual(result["pairs_skipped_on_error"], 0, result)
         return self.db.execute("""SELECT entity_id FROM core.provider_ids WHERE provider='opta'
                                 AND entity_type='player' AND provider_key=%s AND is_current""", (opta_key,)).fetchone()[0]

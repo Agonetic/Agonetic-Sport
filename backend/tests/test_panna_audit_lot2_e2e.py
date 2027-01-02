@@ -29,7 +29,6 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = ROOT.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
@@ -63,7 +62,7 @@ def _write_parquet(path: Path, columns: dict) -> Path:
 
 
 class Lot2StaticContractTest(unittest.TestCase):
-    """Non-DB contract checks for PN-94 (_map_event_type), PN-96 (lazy calc_conn), PN-97 (deploy/ci), PN-98 (OP-04)."""
+    """Check event mapping (PN-94), lazy calculation connections (PN-96), and match transitions (PN-98)."""
 
     def test_pn94_map_event_type_second_yellow(self):
         from vega.panna.ingest import _map_event_type
@@ -354,6 +353,8 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                    FROM core.match_events WHERE season_id=2025 AND match_id=%s ORDER BY seq""",
                 (mid,),
             ).fetchall()
+            # PN-127 orders an event without a minute first. The mapping below loses order and duplicates.
+            self.assertEqual([row[0] for row in rows], ["yellow_card", "goal", "substitution", "second_yellow"])
             by_type = {r[0]: r for r in rows}
             # 1) Goal: related_player_id MUST be NULL (assist_player_id never leaks as sub_in_player!)
             self.assertEqual(by_type["goal"], ("goal", 30, "first_half", starters[1], None))

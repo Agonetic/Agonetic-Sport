@@ -1,17 +1,9 @@
-"""End-to-end PostgreSQL 18.3 & contract tests for PN-104..PN-107 (GH #393 / VI-206).
+"""PostgreSQL regressions for identity reviews, names and repairs (GH #393 / VI-206).
 
-Written FIRST (RED before implementation) per AGENTS.md testing discipline:
-  - PN-104: Enriched `ops.identity_review` listing/filtering (`--mode review`) and atomic manual
-    adjudication (`--mode resolve-item`: link/create/ignore, merged_into root resolution,
-    historical name recording, retire-old-key + Reep supersession, dry-run zero-write guard).
-  - PN-105: Club/player historical names, renames, retired old_ids, verified anchor replacement
-    (`--mode entity-alias`), quarantine mirroring (`ops.provider_links -> ops.reep_links`),
-    and `reconcile_teams()` recognizing non-quarantined retired Opta `old_id`s.
-  - PN-106: Removal of hardcoded `CURATED_LINK_TEAM_KEYS` / `CURATED_CREATE_TEAM_KEYS` from
-    `reconcile.py` in favor of deterministic competition-tier / continental / gender rules.
-  - PN-107: Grand ménage consolidating legacy hardcoded club & nation alias dicts into
-    `backend/vega/sources/data/team_aliases_seed.json`, DB-first historical/alias resolution,
-    and AST contract guard against inline hardcoded club dicts in Python modules.
+  - PN-104 and PN-105 cover review decisions, retired keys, aliases and quarantine.
+  - PN-106 introduced rule-based resolution of pending team reviews.
+  - Mixed name kinds and quarantine counts are checked alongside the repair of
+    incorrect team merges (PN-108).
 
 Run against disposable PG 18.3:
   VEGA_V2_PANNADATA_E2E_DSN=postgresql://postgres:postgres@127.0.0.1:55483/vega_v2_idcli_test \\
@@ -45,13 +37,14 @@ except ImportError:
     pq = None
 
 from template_base import fresh, is_disposable_local_dsn  # noqa: E402
+from test_pannadata_native_e2e import _collector  # noqa: E402
 
 DSN = os.environ.get("VEGA_V2_PANNADATA_E2E_DSN") or os.environ.get("VEGA_V2_PANNA_TEST_DSN")
 
 
 @unittest.skipUnless(psycopg is not None and DSN and is_disposable_local_dsn(DSN), "Requires disposable local PG 18.3 DSN")
 class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
-    """Full PostgreSQL 18.3 E2E tests for PN-104..PN-107."""
+    """Run identity operations on a disposable database, including collector-only sessions."""
 
     @classmethod
     def setUpClass(cls):
@@ -137,8 +130,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         ).fetchone()[0]
 
         # Run ALL operator functions directly under production role `vega_collect`!
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             # Review listing works under vega_collect
             rev = list_identity_reviews(self.db, entity_type="player")
             self.assertEqual(rev["returned"], 3)
@@ -179,8 +171,6 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             manage_entity_alias(
                 self.db, entity_type="player", target_id=p_native2, set_provider_ids=("pitchapi:p_prom02",)
             )
-        finally:
-            self.db.execute("RESET ROLE")
 
         # Verify p_v* handles STILL resolve via api.internal_id after PitchAPI promotion!
         self.assertEqual(self.db.execute("SELECT api.internal_id('player', %s)", (native_handle,)).fetchone()[0], p_root)
@@ -348,8 +338,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             (t_a, "d" * 64),
         )
 
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             # P0-1a: Cross-entity quarantine hijack MUST fail closed!
             with self.assertRaises(ValueError):
                 manage_entity_alias(
@@ -436,8 +425,6 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             self.assertNotIn("opta_a_quar_old", lmap)
             self.assertEqual(lmap["opta_a_old_only"], t_a)
             self.assertEqual(lmap["opta_a_brand_new"], t_a)
-        finally:
-            self.db.execute("RESET ROLE")
 
         # Verify P1-5 valid_from & valid_to BOTH persisted, and Q221940 ops.reep_links superseded!
         self.assertEqual(
@@ -752,8 +739,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         self.assertEqual(rc_h, 0, err_h)
 
         from vega.panna.reconcile import reconcile_teams
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             lmap, tstats = reconcile_teams(
                 self.db,
                 [
@@ -779,8 +765,6 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
                              [("ancienclubhistorique",)])
 
             self.assertEqual(tstats["auto_created"], 0)
-        finally:
-            self.db.execute("RESET ROLE")
 
         # 5) Quarantine link mirrors ops.provider_links -> ops.reep_links and validates snake_case reason
         rc_bad_q, _, _ = self._run_cli([
@@ -1114,16 +1098,13 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         self.assertEqual(rc_orphan_k, 1)
 
         # R2-P2-2: Combining --replace-wrong-key + --quarantine-link on the SAME key MUST NOT double-count reep_links_superseded!
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             res_q = manage_entity_alias(
                 self.db, entity_type="team", target_id=t_van,
                 replace_wrong_keys=["wikidata:Q6080023"],
                 quarantine_links=["wikidata:Q6080023"],
                 quarantine_reason="defunct_club_qid",
             )
-        finally:
-            self.db.execute("RESET ROLE")
         self.assertEqual(res_q["reep_links_superseded"], 0)
         self.assertEqual(res_q["reep_links_quarantined"], 1)
         rl_row = self.db.execute(

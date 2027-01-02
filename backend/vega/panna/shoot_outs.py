@@ -3,6 +3,8 @@
 from collections import Counter
 from typing import NamedTuple
 
+from ._repair_lock import repair_lock
+
 AFTER_EXTRA_TIME, AT_ONCE = 115, 106  # the first kick: from this minute, extra time was played; before that one, it was not
 
 
@@ -431,11 +433,7 @@ def settle_shoot_outs(conn, *, recent_days: int | None = None, dry_run: bool = F
 
 def repair_shoot_outs(conn, *, dry_run: bool = False) -> dict:
     """The command `--mode repair-shoot-outs`, under the sync's lock (PN-198)."""
-    lock = "hashtextextended('vega_v2_panna_sync', 0)"
-    if not conn.execute(f"SELECT pg_try_advisory_lock({lock})").fetchone()[0]:
-        return {"status": "skipped_locked", "dry_run": dry_run}
-    try:
+    with repair_lock(conn) as acquired:
+        if not acquired:
+            return {"status": "skipped_locked", "dry_run": dry_run}
         return {"status": "ok", "dry_run": dry_run, **settle_shoot_outs(conn, dry_run=dry_run)}
-    finally:
-        if not conn.closed:
-            conn.execute(f"SELECT pg_advisory_unlock({lock})")

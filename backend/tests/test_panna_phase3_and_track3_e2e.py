@@ -30,7 +30,7 @@ Covers all 11 Track B items (`OP-02..OP-05`, `P1-11`, and Residuals #1..#6):
      across all 5 `agg.*` team tables with survivor standings rebuild; global orphan
      `agg.match_forecasts` + dead `agg.forecast_models` purge in `forecast.refresh` and cleanup.
 
-Run against disposable local PostgreSQL 18.3 (`vega_v2_tb_*`, dropped cleanly in finally):
+Run against disposable local PostgreSQL 18.3 (the fixture drops its schemas):
   VEGA_V2_PANNADATA_E2E_DSN=postgresql://postgres@127.0.0.1:55483/vega_v2_tb_e2e \\
     PYTHONPATH=backend:backend/tests python3 -m unittest -v test_panna_phase3_and_track3_e2e
 """
@@ -74,11 +74,9 @@ class PannaPhase3AndTrack3E2ETest(_native_mod.PannaFixture, unittest.TestCase):
         for code in ("GRE", "EGY", "POL", "HUN", "AZE", "ARG", "GEO", "SUI", "GER", "ESP"):
             self.db.execute("INSERT INTO core.countries(code) VALUES (%s) ON CONFLICT DO NOTHING", (code,))
         c_epl = self.db.execute("SELECT competition_id FROM core.competition_seasons WHERE id = %s", (seed["ed_epl"],)).fetchone()[0]
-        seed["cs_ligue1"] = seed["ed_epl"]
+        # Synthetic Opta keys Ligue_1 and ot_om refer to the seeded Premier League and Roma.
         seed["c_ligue1"] = c_epl
         seed["t_om"] = seed["t_roma"]
-        seed["p_greenwood"] = seed["p_dybala"]
-        seed["m_psg_om"] = seed["m_psg_roma"]
         return seed
 
     _seed_xg_model = _native_mod._seed_xg_model
@@ -105,8 +103,8 @@ class PannaPhase3AndTrack3E2ETest(_native_mod.PannaFixture, unittest.TestCase):
         self.assertEqual(catalog.normalize_opta_shot_coords(0.0, 0.0, 0.0, 0.0), (None, None, None, None))
 
         # Bind Opta keys to two matches (m_reg regular, m_et extra-time) + one PitchAPI-only match m_pa
-        cs_id = seed["cs_ligue1"]
-        t_h, t_a = seed["t_psg"], seed["t_om"]
+        cs_id = seed["ed_epl"]
+        t_h, t_a = seed["t_psg"], seed["t_roma"]
         p_h = seed["p_dembele"]
         self.db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('team','opta','ot_h',%s),('team','opta','ot_a',%s),('player','opta','op_h',%s)", (t_h, t_a, p_h))
 
@@ -118,7 +116,7 @@ class PannaPhase3AndTrack3E2ETest(_native_mod.PannaFixture, unittest.TestCase):
             "INSERT INTO core.matches(competition_season_id,season_id,match_date,status,home_team_id,away_team_id,home_score,away_score,home_score_et,away_score_et,source) VALUES (%s,2025,'2025-10-08','finished',%s,%s,2,1,2,1,'opta') RETURNING id",
             (cs_id, t_h, t_a),
         ).fetchone()[0]
-        m_pa = seed["m_psg_om"]
+        m_pa = seed["m_psg_roma"]
         for mid in (m_reg, m_et):
             self.db.execute("INSERT INTO core.match_coverage(season_id,match_id) VALUES (2025,%s) ON CONFLICT DO NOTHING", (mid,))
         self.db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','opta','om_reg',%s),('match','opta','om_et',%s)", (m_reg, m_et))
@@ -248,7 +246,7 @@ class PannaPhase3AndTrack3E2ETest(_native_mod.PannaFixture, unittest.TestCase):
         from vega import xg
         from vega.panna import ingest
 
-        m_id = seed["m_psg_om"]
+        m_id = seed["m_psg_roma"]
         t_h = seed["t_psg"]
         p_h = seed["p_dembele"]
         self.db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','opta','om_sh',%s),('team','opta','ot_sh',%s),('player','opta','op_sh',%s)", (m_id, t_h, p_h))
@@ -331,7 +329,7 @@ class PannaPhase3AndTrack3E2ETest(_native_mod.PannaFixture, unittest.TestCase):
         from vega.panna import ingest, reconcile
         from vega.store import Store
 
-        cs_id = seed["cs_ligue1"]
+        cs_id = seed["ed_epl"]
         t_h, t_a = seed["t_psg"], seed["t_om"]
         p_h = seed["p_dembele"]
         self.db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('competition','opta','Ligue_1',%s),('team','opta','ot_psg',%s),('team','opta','ot_om',%s),('player','opta','op_dem',%s)", (seed["c_ligue1"], t_h, t_a, p_h))
@@ -422,7 +420,7 @@ class PannaPhase3AndTrack3E2ETest(_native_mod.PannaFixture, unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT status::text FROM core.matches WHERE id=%s", (m_post,)).fetchone()[0], "postponed")
 
         # 3c. load_player_stats: empty advanced_players MUST NOT be stamped 'ok', PitchAPI formation MUST NOT be clobbered!
-        m_empty_adv = seed["m_psg_om"]
+        m_empty_adv = seed["m_psg_roma"]
         self.db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','opta','om_empty_adv',%s)", (m_empty_adv,))
         self.db.execute("INSERT INTO core.lineups(season_id,match_id,team_id,side,formation,confirmed) VALUES (2025,%s,%s,'home','4-3-3',true) ON CONFLICT (season_id,match_id,team_id) DO UPDATE SET formation='4-3-3'", (m_empty_adv, t_h))
         self.db.execute("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'lineups','pitchapi') ON CONFLICT (match_id,family) DO UPDATE SET provider='pitchapi'", (m_empty_adv,))
@@ -467,9 +465,9 @@ class PannaPhase3AndTrack3E2ETest(_native_mod.PannaFixture, unittest.TestCase):
         seed = self._seed_pitchapi_world()
         from vega.panna import ingest, reconcile
 
-        cs_id = seed["cs_ligue1"]
-        t_h, t_a = seed["t_psg"], seed["t_om"]
-        p_h, p_a = seed["p_dembele"], seed["p_greenwood"]
+        cs_id = seed["ed_epl"]
+        t_h, t_a = seed["t_psg"], seed["t_roma"]
+        p_h, p_a = seed["p_dembele"], seed["p_dybala"]
         self.db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('team','opta','ot_h',%s),('team','opta','ot_a',%s),('player','opta','op_h',%s),('player','opta','op_a',%s)", (t_h, t_a, p_h, p_a))
 
         # Match A: Opta-only (players have xg/npxg, xgot=None; away team all NULL!)
@@ -481,7 +479,7 @@ class PannaPhase3AndTrack3E2ETest(_native_mod.PannaFixture, unittest.TestCase):
         self.db.execute("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'team_stats','opta')", (m_opta,))
 
         # Match B: Dual-covered PitchAPI match with calibrated team_match_stats
-        m_dual = seed["m_psg_om"]
+        m_dual = seed["m_psg_roma"]
         self.db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','opta','om_dual',%s)", (m_dual,))
         self.db.execute(
             """INSERT INTO core.team_match_stats(season_id,match_id,team_id,period,xg,npxg,xgot)
@@ -573,7 +571,7 @@ class PannaPhase3AndTrack3E2ETest(_native_mod.PannaFixture, unittest.TestCase):
             self.assertTrue(out[0].is_file())
 
         # 5b. PitchAPI rollback fingerprint trap
-        m_rb = seed["m_psg_om"]
+        m_rb = seed["m_psg_roma"]
         h_key = self.db.execute("SELECT provider_key FROM core.provider_ids WHERE entity_type='team' AND provider='pitchapi' AND entity_id=%s", (seed["t_psg"],)).fetchone()[0]
         p_key = self.db.execute("SELECT provider_key FROM core.provider_ids WHERE entity_type='player' AND provider='pitchapi' AND entity_id=%s", (seed["p_dembele"],)).fetchone()[0]
         store = Store(self.db)
@@ -642,13 +640,13 @@ class PannaPhase3AndTrack3E2ETest(_native_mod.PannaFixture, unittest.TestCase):
         # 5e. _drain_fixture_agg_pending survives DeadlockDetected retry on agg_target
         m_dup = self.db.execute(
             "INSERT INTO core.matches(competition_season_id,season_id,match_date,status,home_team_id,away_team_id,home_score,away_score,source) VALUES (%s,2025,'2025-10-12','finished',%s,%s,1,0,'opta') RETURNING id",
-            (seed["cs_ligue1"], seed["t_psg"], seed["t_om"]),
+            (seed["ed_epl"], seed["t_psg"], seed["t_roma"]),
         ).fetchone()[0]
-        m_keep = seed["m_psg_om"]
+        m_keep = seed["m_psg_roma"]
         model_id = self._seed_xg_model()
         self.db.execute("INSERT INTO agg.shot_xg(season_id,match_id,shot_no,xg,model_id) VALUES (2025,%s,1,0.2,%s)", (m_dup, model_id))
         with self.db.transaction():
-            reconcile._record_fixture_agg_pending_tx(self.db, "deadlock_sim", pairs=[(m_dup, m_keep, 2025)], canon_recent=[], eds=[seed["cs_ligue1"]])
+            reconcile._record_fixture_agg_pending_tx(self.db, "deadlock_sim", pairs=[(m_dup, m_keep, 2025)], canon_recent=[], eds=[seed["ed_epl"]])
 
         fail_once = [True]
 

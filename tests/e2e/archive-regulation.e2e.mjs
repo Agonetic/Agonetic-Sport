@@ -114,17 +114,23 @@ await onScreens(root, out, async ({ page, open, $, name, act, capture }) => {
       .map((e) => e.innerText),
   );
   expect(!clipped.length, `clipped ${[...new Set(clipped)].join(", ")}`);
-  const kickLines = await row("level")
-    .locator(".historical-score-note")
-    .evaluate((note) => {
-      const text = note.firstChild;
-      const kick = /10\s*–\s*9/.exec(text.textContent);
-      const range = document.createRange();
-      range.setStart(text, kick.index);
-      range.setEnd(text, kick.index + kick[0].length);
-      return new Set([...range.getClientRects()].map((rect) => rect.top)).size;
-    });
-  expect(kickLines === 1, "shoot-out score split across lines");
+  for (const [selector, pattern] of [
+    [".historical-score-note", "10\\s*–\\s*9"],
+    [".archive-line-away", "Gainsborough"],
+  ]) {
+    const lines = await row("level")
+      .locator(selector)
+      .evaluate((element, source) => {
+        const text = element.firstChild;
+        const part = new RegExp(source).exec(text.textContent);
+        const range = document.createRange();
+        range.setStart(text, part.index);
+        range.setEnd(text, part.index + part[0].length);
+        return new Set([...range.getClientRects()].map((rect) => rect.top))
+          .size;
+      }, pattern);
+    expect(lines === 1, `${pattern} split across lines`);
+  }
   await act(row("winner").locator("a"));
   await $(".archive-match-notes").waitFor();
   await capture("match");

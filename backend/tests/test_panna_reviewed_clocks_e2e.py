@@ -15,6 +15,10 @@ TROON = ("4958tsq5xwguxun05kc5tkhec", "4xlzr0un68hwv7loe3p2uehhw", "144dcmf9lh8e
          2026, "2026-10-24", (4, 3, 3, 3, 4, 3, None, None))
 HRSTIC = "epnkff9nsysx1eyh90muhmvl6"
 OSWALD = "1tupfmmjenvfp42z2by3d520a"
+GUGGANIG = "7949n798ht6wt5lhr1syc7tg5"
+MILOJEVIC = "69lu5sbyjmj3efxcabkgx83ro"
+SLOVAN = ("r74y7wpm1bpoo6fo66abzx90", "cmj1019uptq8i042n5y16itbd", "9ghx7vbghs3628n5chm9r8ig3",
+          2022, "2022-08-11", (2, 2, 1, 1, 2, 2, 3, 4))
 MODE = "repair-reviewed-event-periods"
 
 
@@ -27,7 +31,7 @@ class ReviewedClocks(unittest.TestCase):
     command = fixture.ReviewedResults.command
     apply = fixture.ReviewedResults.apply
 
-    def stage(self, sample, competition, events, *, half=(0, 0)):
+    def stage(self, sample, competition, events, *, half=(0, 0), is_penalty=None):
         mid, ed, home, away = self.game(sample)
         if competition:
             self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
@@ -37,16 +41,16 @@ class ReviewedClocks(unittest.TestCase):
         people = {}
         for n, (side, kind, minute, period, actor, *other) in enumerate(events, 1):
             for key in (actor, *other):
-                if key not in people:
+                if key is not None and key not in people:
                     pid, = self.x("INSERT INTO core.players(name) VALUES(%s) RETURNING id", (key,)).fetchone()
                     self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
                               VALUES('player','opta',%s,%s)""", (key, pid))
                     people[key] = pid
             self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period,
-                                                     player_id,related_player_id,is_own_goal)
-                      VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,false)""",
+                                                     player_id,related_player_id,is_own_goal,is_penalty)
+                      VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,false,%s)""",
                    (sample[3], mid, n, home if side == "H" else away, kind, minute, period,
-                    people[actor], people[other[0]] if other else None))
+                    people[actor] if actor is not None else None, people[other[0]] if other else None, is_penalty))
         return mid, home, away, people
 
     def austria(self):
@@ -91,6 +95,355 @@ class ReviewedClocks(unittest.TestCase):
         self.assertEqual(self.x("""SELECT player_id,period::text FROM core.match_events
                                    WHERE season_id=2025 AND match_id=%s AND minute=91 ORDER BY seq""", (mid,)).fetchall(),
                          [(p[OSWALD], "second_half"), (p[HRSTIC], "extra_time")])
+
+    def austria_with_stoppages(self):
+        # 91:19, 91:24, then play resumes at 91:16. At the next break
+        # 105:49 comes before the substitution recorded as 105:00.
+        return [
+            ("H", "goal", 79, "second_half", "agw53wr2bkgz3exewmmpw9hqs"),
+            ("A", "yellow_card", 91, "second_half", GUGGANIG),
+            ("A", "goal", 91, None, HRSTIC),
+            ("A", "goal", 91, None, OSWALD),
+            ("A", "substitution", 105, "extra_time", OSWALD, MILOJEVIC),
+            ("A", "goal", 105, "extra_time", HRSTIC),
+        ]
+
+    def test_reviewed_ties_follow_play_across_both_restarts_and_complete_imports(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna.halves import seat_events
+        from vega.panna.ingest import load_events
+
+        rows = self.austria_with_stoppages()
+        mid, _, _, people = self.stage(ALTACH, "Austrian_Cup", rows, is_penalty=False)
+        self.verified_change(ALTACH, mid)
+        expected = [(people[OSWALD], "second_half"), (people[GUGGANIG], "second_half"),
+                    (people[HRSTIC], "extra_time"), (people[HRSTIC], "extra_time"),
+                    (people[OSWALD], "extra_time")]
+        self.assertEqual(self.x("""SELECT player_id, period::text FROM core.match_events
+                    WHERE season_id=2025 AND match_id=%s AND minute>=90 ORDER BY seq""", (mid,)).fetchall(), expected)
+        original = self.snapshot()
+        entries = [dict(match_id=ALTACH[0], competition="Austrian_Cup", season="2025-2026",
+                        team_id=ALTACH[1 if side == "H" else 2], event_type=kind, minute=m, second=sec,
+                        player_id="" if other else who, player_off_id=who if other else "",
+                        player_on_id=other[0] if other else "")
+                   for (side, kind, m, _, who, *other), sec in zip(rows, (12, 24, 16, 19, 0, 49), strict=True)]
+        with TemporaryDirectory() as work:
+            path = Path(work) / "opta_events.parquet"
+            earlier_card = [entries[0], dict(entries[1], second=17), *entries[2:]]
+            for batch in (entries, entries[::-1], entries[1:], earlier_card):
+                pq.write_table(pa.Table.from_pylist(batch), path)
+                self.assertEqual(load_events(self.db, path)[1], 0)
+                for appended in (True, False):
+                    seat_events(self.db, 2025, [mid], appended=appended)
+                self.assertEqual(self.snapshot()[:4], original[:4])
+
+    def test_same_minute_order_never_overrides_an_opposing_clock(self):
+        mid, _, away, people = self.stage(ALTACH, "Austrian_Cup", self.austria_with_stoppages())
+        for action, phase, minute, who in [(17, 3, 91, GUGGANIG), (19, 2, 105, MILOJEVIC)]:
+            with self.subTest(who=who):
+                self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,type_code,period_code,minute,team_id,player_id)
+                          VALUES(2025,%s,1,%s,%s,%s,%s,%s)""", (mid, action, phase, minute, away, people[who]))
+                self.assertEqual(self.preview()["matches"], 0)
+            self.x("DELETE FROM core.match_actions WHERE season_id=2025 AND match_id=%s", (mid,))
+        self.x("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,minute,second,period,player_id,outcome)
+                  VALUES(2025,%s,%s,1,105,49,'second_half',%s,'goal')""", (mid, away, people[HRSTIC]))
+        self.assertEqual(self.preview()["matches"], 0)
+        self.x("UPDATE core.shots SET period='extra_time' WHERE season_id=2025 AND match_id=%s", (mid,))
+        self.assertEqual(self.preview()["matches"], 1)
+
+    def test_partial_raw_restart_cannot_reverse_a_published_interval_goal(self):
+        from vega.panna.halves import RawHalves, settle_opta_halves
+
+        mid, _, away, people = self.stage(ALTACH, "Austrian_Cup", self.austria_with_stoppages())
+        self.verified_change(ALTACH, mid)
+        original = self.snapshot()
+        for minute in (105, 104):
+            with self.subTest(minute=minute), self.db.transaction(force_rollback=True):
+                raw = RawHalves(whole=False)
+                raw.add(16, 105, away, people[HRSTIC], minute, 4, 49)
+                result = settle_opta_halves(self.db, {(2025, mid): raw})
+                self.assertEqual((result["matches"], result["events"]), (0, 0))
+                self.assertEqual(self.snapshot(), original)
+
+    def test_confirming_raw_actions_do_not_block_a_reviewed_tie(self):
+        mid, _, away, people = self.stage(ALTACH, "Austrian_Cup", self.austria_with_stoppages())
+        for action, who, m, sec, period in ((16, HRSTIC, 91, 16, 3), (16, OSWALD, 91, 19, 2),
+                                            (17, GUGGANIG, 91, 24, 2), (16, HRSTIC, 104, 49, 3)):
+            with self.subTest(player=who, action=action, minute=m):
+                self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,type_code,period_code,minute,second,team_id,player_id)
+                          VALUES(2025,%s,1,%s,%s,%s,%s,%s,%s)""", (mid, action, period, m, sec, away, people[who]))
+                self.assertEqual(self.preview()["matches"], 1)
+            self.x("DELETE FROM core.match_actions WHERE season_id=2025 AND match_id=%s", (mid,))
+
+    def test_a_raw_booking_that_precedes_the_goal_blocks_the_reviewed_tie(self):
+        mid, _, away, people = self.stage(ALTACH, "Austrian_Cup", self.austria_with_stoppages())
+        self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,type_code,period_code,minute,second,team_id,player_id)
+                  VALUES(2025,%s,1,17,2,91,17,%s,%s)""", (mid, away, people[GUGGANIG]))
+        self.assertEqual(self.preview()["matches"], 0)
+        self.x("UPDATE core.match_actions SET minute=90 WHERE season_id=2025 AND match_id=%s", (mid,))
+        self.assertEqual(self.preview()["matches"], 0)
+
+    def test_a_different_participant_cannot_inherit_a_reviewed_place(self):
+        rows = self.austria_with_stoppages()
+        rows[1] = (*rows[1][:4], "other-player")
+        rows[4] = (*rows[4][:5], "other-substitute")
+        mid, _, _, people = self.stage(ALTACH, "Austrian_Cup", rows)
+        self.verified_change(ALTACH, mid)
+        self.assertEqual(self.x("""SELECT player_id FROM core.match_events
+                    WHERE season_id=2025 AND match_id=%s AND minute>=90 ORDER BY seq""", (mid,)).fetchall(),
+                         [(people[k],) for k in ("other-player", OSWALD, HRSTIC, OSWALD, HRSTIC)])
+
+    def slovan(self):
+        return [
+            ("A", "goal", 54, "second_half", "d6r3vkalhudms84f6fs415wid"),
+            ("A", "substitution", 91, None, "15ni7spv3mcasa31bietl6ndh", "ed0umfmx88ne7bmz3e71qvyzt"),
+            ("H", "yellow_card", 92, None, "earki4hdejtjz2fmlmt2z60ut"),
+            ("H", "goal", 94, None, "5ued3tuo8kbnrgn8nidw2qfv9"),
+            ("H", "second_yellow", 97, None, "2oelg4qzc5due7w9ue0af26l1"),
+            ("A", "yellow_card", 97, None, "15ni7spv3mcasa31bietl6ndh"),
+            ("H", "yellow_card", 97, None, None),
+            ("A", "goal", 101, None, "1lyrbno1lr5gz5bvh97p8jfqi"),
+            ("H", "goal", 108, "extra_time", "a6aaqfuxb2j4ipa7hs3g0y2g9"),
+        ]
+
+    def slovan_file(self):
+        return [dict(match_id=SLOVAN[0], team_id=SLOVAN[1 if side == "H" else 2], competition="UEL",
+                     season="2022-2023", event_type=kind, player_id="" if other else who or "",
+                     player_name="", assist_player_id="",
+                     player_on_id=other[0] if other else "", player_off_id=who if other else "", minute=m, second=0)
+                for side, kind, m, _, who, *other in self.slovan()]
+
+    def test_staff_identity_is_protected_before_review_and_after_a_stale_player_link(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna.ingest import load_events
+
+        rows = self.slovan()
+        mid, *_ = self.stage(SLOVAN, "UEL", rows, is_penalty=False)
+        with TemporaryDirectory() as work:
+            path = Path(work) / "opta_events.parquet"
+            for state in ("initial", "published", "lost_link"):
+                if state == "published":
+                    self.verified_change(SLOVAN, mid)
+                if state == "lost_link":
+                    self.x("UPDATE core.provider_ids SET is_current=false WHERE provider_key=%s", (rows[4][4],))
+                before = self.snapshot()
+                for change in ({"player_id": rows[2][4]}, {"player_name": "Pending player"}, {"second": None}):
+                    with self.subTest(state=state, change=change):
+                        incoming = self.slovan_file()
+                        incoming[6].update(change)
+                        pq.write_table(pa.Table.from_pylist(incoming), path)
+                        self.assertEqual(load_events(self.db, path)[1], 0)
+                        self.assertEqual(self.snapshot()[:4], before[:4])
+
+    def test_staff_booking_before_extra_time_has_no_player_even_after_reload(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna.ingest import load_events
+
+        rows = self.slovan()
+        # A previous import sorted by internal team ID. The staff card
+        # belongs after the two players' cards even when it arrived first.
+        original = rows[:4] + [rows[6], rows[5], rows[4]] + rows[7:]
+        mid, home, away, p = self.stage(SLOVAN, "UEL", original, is_penalty=False)
+        self.verified_change(SLOVAN, mid)
+        self.assertEqual(self.x("""SELECT team_id,event_type::text,minute,period::text,player_id FROM core.match_events
+                   WHERE season_id=2022 AND match_id=%s AND minute IN (97,91) ORDER BY seq""", (mid,)).fetchall(),
+                         [(home, "second_yellow", 97, "second_half", p[rows[4][4]]),
+                          (away, "yellow_card", 97, "second_half", p[rows[5][4]]),
+                          (home, "yellow_card", 97, "second_half", None),
+                          (away, "substitution", 91, "extra_time", p[rows[1][4]])])
+        before = self.snapshot()
+        entries = self.slovan_file()
+        with TemporaryDirectory() as work:
+            path = Path(work) / "opta_events.parquet"
+            for change in ({}, {"player_id": rows[2][4]}, {"player_id": "still-unlinked"},
+                           {"second": 1}, {"team_id": SLOVAN[2]}):
+                incoming = entries[:6] + [dict(entries[6], **change)] + entries[7:]
+                pq.write_table(pa.Table.from_pylist(incoming[::-1]), path)
+                self.assertEqual(load_events(self.db, path)[1], 0)
+                self.assertEqual(self.snapshot()[:4], before[:4])
+
+    def test_named_card_without_a_player_link_is_not_a_staff_booking(self):
+        mid, *_ = self.stage(SLOVAN, "UEL", self.slovan())
+        self.x("""UPDATE core.match_events SET player_name='Name still under review'
+                  WHERE season_id=2022 AND match_id=%s AND seq=7""", (mid,))
+        before = self.snapshot()
+        self.assertEqual(self.preview(SLOVAN)["matches"], 0)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_named_card_elsewhere_does_not_invalidate_the_reviewed_goal(self):
+        mid, *_ = self.stage(ALTACH, "Austrian_Cup", [
+            *self.austria_with_stoppages(), ("H", "yellow_card", 112, "extra_time", None)])
+        self.x("""UPDATE core.match_events SET player_name='Name awaiting a link'
+                  WHERE season_id=2025 AND match_id=%s AND minute=112""", (mid,))
+        self.verified_change(ALTACH, mid)
+        self.assertEqual(self.x("""SELECT player_name FROM core.match_events
+                     WHERE season_id=2025 AND match_id=%s AND minute=112""", (mid,)).fetchone(),
+                         ("Name awaiting a link",))
+
+    def test_an_expanded_file_cannot_overwrite_a_staff_review_or_insert_into_a_tie(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        mid, *_ = self.stage(SLOVAN, "UEL", self.slovan(), is_penalty=False)
+        self.verified_change(SLOVAN, mid)
+        entries = self.slovan_file()
+        with TemporaryDirectory() as work:
+            path = Path(work) / "opta_events.parquet"
+            for kind in ("competing_event", "staff_partner", "stored_name"):
+                with self.subTest(kind=kind):
+                    incoming = [dict(e) for e in entries]
+                    incoming.append(dict(incoming[2], event_type="red_card", minute=97 if kind == "competing_event" else 115))
+                    if kind == "staff_partner":
+                        incoming[6]["assist_player_id"] = "unlinked-player"
+                    if kind == "stored_name":
+                        self.x("""UPDATE core.match_events SET player_name='Pending confirmation'
+                                  WHERE season_id=2022 AND match_id=%s AND minute=97 AND player_id IS NULL""", (mid,))
+                    before = self.snapshot()
+                    pq.write_table(pa.Table.from_pylist(incoming), path)
+                    self.assertEqual(repair_opta_events(self.db, path, dry_run=True)["matches_needing_repair"], 0)
+                    self.assertEqual(load_events(self.db, path)[1], 0)
+                    self.assertEqual(self.snapshot()[:4], before[:4])
+
+    def test_a_new_card_far_from_a_reviewed_tie_can_still_arrive(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna.ingest import load_events
+
+        mid, *_ = self.stage(SLOVAN, "UEL", self.slovan(), is_penalty=False)
+        self.verified_change(SLOVAN, mid)
+        incoming = self.slovan_file()
+        incoming.append(dict(incoming[2], event_type="red_card", minute=115))
+        with TemporaryDirectory() as work:
+            path = Path(work) / "opta_events.parquet"
+            pq.write_table(pa.Table.from_pylist(incoming), path)
+            self.assertGreater(load_events(self.db, path)[1], 0)
+            self.assertEqual(self.x("""SELECT minute, event_type::text FROM core.match_events
+                         WHERE season_id=2022 AND match_id=%s ORDER BY seq DESC LIMIT 1""", (mid,)).fetchone(),
+                             (115, "red_card"))
+
+    def test_one_fractional_tick_does_not_abort_the_whole_provider_batch(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        mid, *_ = self.stage(SLOVAN, "UEL", self.slovan(), is_penalty=False)
+        self.verified_change(SLOVAN, mid)
+        before = self.snapshot()
+        with TemporaryDirectory() as work:
+            path = Path(work) / "opta_events.parquet"
+            for field, value in (("minute", 97.1), ("second", 0.1)):
+                with self.subTest(field=field):
+                    incoming = self.slovan_file()
+                    incoming[6][field] = value
+                    incoming.append(dict(incoming[2], event_type="red_card", minute=115))
+                    pq.write_table(pa.Table.from_pylist(incoming), path)
+                    self.assertEqual(repair_opta_events(self.db, path, dry_run=True)["matches_needing_repair"], 0)
+                    self.assertEqual(load_events(self.db, path)[1], 0)
+                    self.assertEqual(self.snapshot()[:4], before[:4])
+
+    def test_retired_player_keys_cannot_restore_an_old_order_or_supply_a_missing_tick(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        rows = self.slovan()
+        mid, home, _, people = self.stage(SLOVAN, "UEL", rows, is_penalty=False)
+        self.verified_change(SLOVAN, mid)
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                  VALUES('player','opta','retired-alias',%s,false)""", (people[rows[4][4]],))
+        with TemporaryDirectory() as work:
+            path = Path(work) / "opta_events.parquet"
+            for case in ("retired_alias", "stale_link"):
+                with self.subTest(case=case):
+                    incoming = self.slovan_file()
+                    if case == "retired_alias":
+                        incoming[4].update(player_id="retired-alias", second=None)
+                    else:
+                        self.x("""INSERT INTO core.match_actions(season_id, match_id, ordinal, type_code,
+                                  period_code, minute, team_id) VALUES(2022,%s,1,1,1,12,%s)""", (mid, home))
+                        self.x("UPDATE core.provider_ids SET is_current=false WHERE provider_key=%s", (rows[2][4],))
+                    incoming.append(dict(incoming[2], event_type="red_card", minute=115))
+                    before = self.snapshot()
+                    pq.write_table(pa.Table.from_pylist(incoming), path)
+                    self.assertEqual(repair_opta_events(self.db, path, dry_run=True)["matches_needing_repair"], 0)
+                    self.assertEqual(load_events(self.db, path)[1], 0)
+                    self.assertEqual(self.snapshot()[:4], before[:4])
+
+    def test_a_player_correction_cannot_strip_the_name_from_a_disputed_card(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna.ownership import _replay_opta_match_facts_from_parquets
+
+        mid, *_ = self.stage(SLOVAN, "UEL", self.slovan(), is_penalty=False)
+        self.verified_change(SLOVAN, mid)
+        self.x("""UPDATE core.match_events SET player_name='Name awaiting a link'
+                  WHERE season_id=2022 AND match_id=%s AND minute=97 AND player_id IS NULL""", (mid,))
+        before = self.snapshot()
+        with TemporaryDirectory() as work:
+            path = Path(work) / "opta_events.parquet"
+            incoming = self.slovan_file()
+            incoming.append(dict(incoming[2], event_type="red_card", minute=115))
+            pq.write_table(pa.Table.from_pylist(incoming), path)
+            for dry in (True, False):
+                with self.subTest(dry=dry), self.db.transaction(force_rollback=True):
+                    result = _replay_opta_match_facts_from_parquets(
+                        self.db, [(2022, mid, SLOVAN[0])], replay_actions=False, replay_events=True,
+                        opta_events_path=path, allow_remote=False, dry_run=dry)
+                    self.assertNotIn(mid, result["replayed_events_mids"])
+                    self.assertEqual(self.snapshot()[:4], before[:4])
+
+    def test_a_merged_fixture_cannot_be_rebuilt_from_a_single_clock_sheet(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        mid, *_ = self.stage(SLOVAN, "UEL", self.slovan(), is_penalty=False)
+        self.verified_change(SLOVAN, mid)
+        self.x("INSERT INTO core.match_redirects(old_match_id,match_id) VALUES(%s,%s)", (mid+1000, mid))
+        incoming = self.slovan_file()
+        incoming.append(dict(incoming[2], event_type="red_card", minute=115))
+        before = self.snapshot()
+        with TemporaryDirectory() as work:
+            path = Path(work) / "opta_events.parquet"
+            pq.write_table(pa.Table.from_pylist(incoming), path)
+            self.assertEqual(repair_opta_events(self.db, path, dry_run=True)["matches_needing_repair"], 0)
+            self.assertEqual(load_events(self.db, path)[1], 0)
+        self.assertEqual(self.snapshot()[:4], before[:4])
+
+    def test_an_unmatched_fixture_cannot_lose_unrelated_events_on_replay(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        mid, *_ = self.stage(SLOVAN, "UEL", self.slovan(), is_penalty=False)
+        self.verified_change(SLOVAN, mid)
+        self.x("UPDATE core.matches SET match_date=match_date+1 WHERE id=%s", (mid,))
+        original = self.snapshot()
+        with TemporaryDirectory() as work:
+            path = Path(work) / "opta_events.parquet"
+            for incoming in ([self.slovan_file()[6]], self.slovan_file()[1:]):
+                with self.subTest(count=len(incoming)):
+                    pq.write_table(pa.Table.from_pylist(incoming), path)
+                    self.assertEqual(repair_opta_events(self.db, path, dry_run=True)["matches_needing_repair"], 0)
+                    self.assertEqual(load_events(self.db, path)[1], 0)
+                    self.assertEqual(self.snapshot()[:4], original[:4])
+
+    def test_staff_report_never_licenses_a_player_or_a_duplicate_booking(self):
+        mid, home, _, p = self.stage(SLOVAN, "UEL", self.slovan())
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,player_id)
+                  VALUES(2022,%s,10,%s,'yellow_card',97,%s)""", (mid, home, p[self.slovan()[2][4]]))
+        for only_named in (False, True):
+            if only_named:
+                self.x("DELETE FROM core.match_events WHERE season_id=2022 AND match_id=%s AND seq=7", (mid,))
+            before = self.snapshot()
+            proposal = self.preview(SLOVAN)
+            self.assertEqual(proposal["matches"], 0)
+            self.assertIn(SLOVAN[0], proposal["held"])
+            self.assertEqual(self.snapshot(), before)
 
     def test_partial_raw_file_cannot_reopen_a_published_equaliser_or_move_its_shot(self):
         from vega.panna.halves import RawHalves, settle_opta_halves

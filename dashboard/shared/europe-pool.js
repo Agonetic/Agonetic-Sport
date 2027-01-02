@@ -247,8 +247,10 @@ export const POOL_METRICS = {
     ...ratioOf((x) => [x.own?.longBalls, x.own?.passesAccurate]),
   },
   crosses: { better: 0, ...meanOf(own("crosses")) },
+  // No judgement: a side that keeps the ball makes few tackles, so this is not how hard it presses (PSG came last of 31
+  // while it won the most balls near the other goal in Ligue 1).
   ppda: {
-    better: -1,
+    better: 0,
     ...ratioOf(
       (x) =>
         known(
@@ -317,7 +319,7 @@ export const POOL_PHASES = [
     keys: ["xga", "bigChancesAgainst", "touchesBoxAgainst", "shotsAgainst"],
   },
   { key: "control", keys: ["fieldTilt", "boxShare", "passAccuracy"] },
-  { key: "pressing", keys: ["ppda", "duels", "aerials"] },
+  { key: "pressing", keys: ["duels", "aerials"] },
   { key: "setpieces", keys: ["xgSet", "xgSetAgainst", "corners"] },
   { key: "finishing", keys: ["finishing", "keeper"] },
 ];

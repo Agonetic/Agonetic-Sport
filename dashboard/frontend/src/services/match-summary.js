@@ -682,7 +682,9 @@ export function creationComparison(replay, total = replay?.total) {
   const { counts } = replay;
   const gap = Math.round(total.home * 100) - Math.round(total.away * 100);
   const shots = counts.home - counts.away;
-  if (!(shots * gap < 0)) return null;
+  // The shots' own sum says the same, or the chances drawn beside the sentence would contradict it.
+  const summed = replay.total ? replay.total.home - replay.total.away : gap;
+  if (!(shots * gap < 0) || !(summed * gap > 0)) return null;
   return {
     side: gap > 0 ? "home" : "away",
     gap: Math.abs(gap) / 100,

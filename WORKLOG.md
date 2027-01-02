@@ -10,6 +10,20 @@
 - Not stopped: many accounts at once, and the site's own read API, without a limit per visitor since its firewall is off.
 - To put online: a Deploy (migration 017 of the accounts, the store, the MCP server, its alarm). The privacy page, on the beta, says it.
 
+# Wrong figures found by the review of every chart (2 January 2027, `claude/chiffres-faux`)
+
+The owner asked for the wrong figures first, on the public site. All of it is the site's code: no Deploy.
+
+- **Coupe de France.** 2026/2027 was there twice: the source's own cup, and a copy read from an archive whose pass could not link PSG, Nice, Brest and others to the clubs of the base. Unknown clubs got the chances of an average one (Concarneau 65 %, PSG 14 %, where the real cup says 1 and 95). `CUP_COPIES` and `CUP_TWINS` (`shared/league-twins.js`) leave one page per cup, the FA Cup's too. Seasons the source holds only in part (2024/2025) still come from the archive. The unlinked clubs remain in the base: an alias goes into PostgreSQL, not in this change.
+- **A cup has no table.** `hasNoTable` (`shared/competition-scope.js`): its page opens on its matches.
+- **Pressing.** The passes allowed per defensive action count every tackle wherever it is made, so PSG was last of 31 for pressing while first in Ligue 1 for balls won near the other goal. The figure stays as a figure and no longer judges: out of the index, the labels, the style axes, the wheel, the comparison and the style map (six measures). A real one needs `poss_won_att_3rd` in a club's season, so the API and a Deploy.
+- **Counter-attacks and direct free kicks.** The source marks 4 and 0 of 135,811 shots: « 0 – 0 » meant unknown. Hidden.
+- **Expected rank.** In the Champions League it counts 81 clubs beside a table of 36: shown only when it counts no more clubs than the table. The right rank needs the SQL view.
+- **Bookmakers.** The sentence speaks of the favourite (CK-8).
+- **One match, one figure.** « More xG with fewer shots » is not written when the two measures disagree; the entries into the box keep the statistics' count alone.
+- The page that shows nothing had 51 bytes left in its budget: 40 old texts, which nothing reads, left the eight languages.
+- « Player of the match » is now « Best rating », with the club; the national team's line says « matches tracked »; the Ballon d'Or banner no longer says that the ranking opens after the quarter-finals.
+
 # One art direction (1 January 2027, `claude/charte-graphique`)
 
 - Question (owner): one chart has a style, the site has ten others, the e-mails another: it does not look professional. Write somewhere that it has to stay the same everywhere.

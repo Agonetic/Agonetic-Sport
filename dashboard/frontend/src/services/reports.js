@@ -29,7 +29,7 @@ export const REPORT_TITLES = {
     "Probabilité de victoire",
     "Les meilleures notes",
     "Avant le match",
-    "Le joueur du match",
+    "La meilleure note",
   ],
 };
 

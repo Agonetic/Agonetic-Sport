@@ -11,6 +11,6 @@ The site keeps the source's: the team figure for a match's total, as in the cale
 - **XG-3. The wrong name.** « xG » is the source's. « xG Vega » is written only where Vega's stands in for it.
 - **XG-4. No team figure, or one flagged unreliable.** The total is then the sum of the shots.
 - **XG-5. A team figure for a part of the match.** It covers the whole match: a half, a window or a filter adds its own shots.
-- **XG-6. A headline that contradicts its table.** « Fewer shots, better chances » compares the totals the table shows.
+- **XG-6. A headline that contradicts its table.** « Fewer shots, better chances » compares the totals the table shows, and is not written when the sum of the shots puts the other team ahead: the chances replayed from the shots stand beside it, and would say the opposite (4 matches in 50, 2 January 2027).
 - **XG-7. An own goal.** It has no xG and does not make a match incomplete.
 - **XG-8. A view that waits for the wrong name.** Seen while this was written: « Occasions » asked for the match's statistics only where Vega's figures covered the shots, and would have gone from the page. It opens by its address, whichever measure reads the shots (`tests/e2e/match-xg.e2e.mjs`).

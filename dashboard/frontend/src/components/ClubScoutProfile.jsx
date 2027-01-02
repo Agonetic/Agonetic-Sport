@@ -927,7 +927,6 @@ const COMPARE_KEYS = [
   "xgPerShot",
   "possession",
   "fieldTilt",
-  "ppda",
   "passAccuracy",
   "duels",
   "xgSet",

@@ -57,6 +57,19 @@ export function useMatchPreviewInsights(matchId, enabled = true) {
   };
 }
 
+/**
+ * The expected ranks, or null when they count more clubs than the table on show: the Champions League's count those
+ * of its qualifying rounds (81 for a table of 36), and a conference's the whole league, so the two cannot be compared.
+ */
+export function expectedRanks(xpos, clubs) {
+  const size = Math.max(
+    xpos?.home?.leagueSize ?? 0,
+    xpos?.away?.leagueSize ?? 0,
+    Object.keys(xpos?.byTeam || {}).length,
+  );
+  return size && size <= clubs ? xpos : null;
+}
+
 /** Restrict both totals to matches with xG inside the latest six. */
 export function lastSixSummary(club) {
   const rows = formMatches(club, 6);

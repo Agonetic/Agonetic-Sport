@@ -142,7 +142,6 @@ const attacks = [
   ["match.stat.passesPerSeq", "tempo", "passes_per_sequence", 2],
   ["match.mx.duration", "tempo", "sequence_time", 1, " s"],
   ["match.stat.finalThirdEntries", "territory", "final_third_entries"],
-  ["match.review.box", "territory", "box_entries"],
 ];
 
 function PressChart({ match, plots, kind, pickKind }) {

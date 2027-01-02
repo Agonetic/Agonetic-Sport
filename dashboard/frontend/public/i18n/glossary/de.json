@@ -117,7 +117,6 @@
     "indice agonetic club": "Klubwert von 100: Schnitt der Perzentile über alle Spielphasen.",
     "attaque": "Vom Team herausgespielte Torchancen.",
     "contrôle": "Ballbesitz und Raumkontrolle.",
-    "pressing et duels": "Pressingintensität und gewonnene Zweikämpfe.",
     "coups de pied arrêtés": "Chancen nach Ecken und Freistößen, offensiv wie defensiv.",
     "finition et gardien": "Chancenverwertung und vom Torwart verhinderte Tore.",
     "valeur estimée": "Geschätzter Marktwert des gesamten Kaders.",
@@ -169,7 +168,7 @@
     "part des ballons dans les surfaces": "Eigener Anteil an allen Strafraumkontakten beider Teams.",
     "jeu long (part des longs ballons)": "Anteil langer Bälle an erfolgreichen Pässen: je höher, desto direkter.",
     "centres réussis": "Angekommene Flanken zu einem Mitspieler.",
-    "passes adverses par action défensive": "Gegnerische Pässe in deren Hälfte je Defensivaktion: je niedriger, desto mehr Pressing.",
+    "passes adverses par action défensive": "Gegnerische Pässe in deren Hälfte je Defensivaktion. Sagt nicht, ob das Team presst.",
     "tacles + interceptions (ajusté poss.)": "Tacklings und abgefangene Bälle bereinigt um die Zeit ohne Ball.",
     "duels aériens gagnés": "Gewonnene Kopfballduelle.",
     "fautes": "Begangene Fouls.",
@@ -277,6 +276,7 @@
     "suivi du club": "Teamdurchschnitt pro Spiel mit Trackingdaten.",
     "remises en touche": "Einwürfe von der Seitenlinie.",
     "tirs du match dans la surface": "Anzahl der Schüsse aus dem Strafraum.",
-    "statut du joueur": "Einsatzstatus des Spielers, etwa eingesetzt oder auf der Bank geblieben."
+    "statut du joueur": "Einsatzstatus des Spielers, etwa eingesetzt oder auf der Bank geblieben.",
+    "duels et actions défensives": "Gewonnene Zweikämpfe, Tacklings und Abfangaktionen."
   }
 }

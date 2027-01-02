@@ -157,7 +157,7 @@ They replace « Agonetic et le marché ». On 29 December 2026 none of the 244 m
 - **CK-5. Extra time judged as the ninety minutes.** The forecast speaks of the 90th minute: the result, the score and the goals stop there, and the row says so.
 - **CK-6. A verdict without a forecast.** No starting chances, or no score: one line says that there is no forecast.
 - **CK-7. A certain result.** A chance reads « 6 times in 10 » or « 1 in 7 », never 10 in 10 or none.
-- **CK-8. A gap that is noise.** Highlight the largest positive lead only when Agonetic gives an outcome at least three percentage points more than bookmakers do. The gap in the other direction may be larger.
+- **CK-8. A gap that is noise, or a sentence that denies the favourite.** The headline speaks of the favourite, the likelier winner of the two clubs: the same as the bookmakers', more or less than they do from three percentage points, or another one, and then each club's two figures follow. Until 2 January 2027 it named the largest positive lead, and a match with a favourite at 60 % on both sides read « no clear lead for an outcome ».
 - **CK-9. An old price taken for today's.** Odds are read every other night: the block gives the date of the oldest reading on show, and no date when one is unknown.
 - **CK-10. Our forecast missing.** The prices stay, and the sentence says that there is nothing to compare. The prevention message is always there.
 

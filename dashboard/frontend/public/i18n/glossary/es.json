@@ -117,7 +117,6 @@
     "indice agonetic club": "Puntuación del club sobre 100: media de percentiles por fase de juego.",
     "attaque": "Ocasiones de gol que genera el equipo.",
     "contrôle": "Control del balón y del territorio.",
-    "pressing et duels": "Intensidad de presión y duelos ganados.",
     "coups de pied arrêtés": "Ocasiones creadas y concedidas en córneres y faltas.",
     "finition et gardien": "Goles frente a ocasiones y goles evitados por el portero.",
     "valeur estimée": "Valor de mercado estimado de toda la plantilla.",
@@ -169,7 +168,7 @@
     "part des ballons dans les surfaces": "Cuota de toques en ambas áreas que corresponde al club.",
     "jeu long (part des longs ballons)": "Porcentaje de pases largos acertados: cuanto más alto, juego más directo.",
     "centres réussis": "Centros completados a un compañero.",
-    "passes adverses par action défensive": "Pases rivales en su campo por acción defensiva: cuanto más bajo, más presión.",
+    "passes adverses par action défensive": "Pases rivales en su campo por acción defensiva. No dice si el equipo presiona.",
     "tacles + interceptions (ajusté poss.)": "Entradas e intercepciones ajustadas al tiempo sin balón.",
     "duels aériens gagnés": "Duelos aéreos ganados.",
     "fautes": "Faltas cometidas.",
@@ -277,6 +276,7 @@
     "suivi du club": "Media del equipo por partido con datos de seguimiento.",
     "remises en touche": "Saques de banda realizados desde la línea lateral.",
     "tirs du match dans la surface": "Número de tiros desde dentro del área.",
-    "statut du joueur": "Situación del jugador en el partido, por ejemplo, si jugó o se quedó en el banquillo."
+    "statut du joueur": "Situación del jugador en el partido, por ejemplo, si jugó o se quedó en el banquillo.",
+    "duels et actions défensives": "Duelos ganados, entradas e intercepciones."
   }
 }

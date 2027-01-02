@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { forecastCheck, odds10 } from "../dashboard/frontend/src/services/forecast-check.js";
-import { marketGap, readOn } from "../dashboard/frontend/src/services/market.js";
+import { marketReading, readOn } from "../dashboard/frontend/src/services/market.js";
 
 /** A live answer whose chances move at each goal and go to the result at the 90th. */
 function answer({ start = [0.64, 0.21, 0.15], goals = [], extra = false, last = 90 }) {
@@ -89,11 +89,19 @@ test("CK-7 a chance is told as so many times in so many, never as certain or imp
   assert.deepEqual(odds10(0.9999), [19, 20]);
 });
 
-test("CK-8 the bookmakers' sentence names the outcome where the two differ most, and none when they agree", () => {
-  assert.deepEqual(marketGap({ home: 0.55, draw: 0.25, away: 0.2 }, { home: 0.45, draw: 0.27, away: 0.28 }), { side: "home", vega: 0.55, market: 0.45 });
-  assert.deepEqual(marketGap({ home: 0.4, draw: 0.3, away: 0.3 }, { home: 0.48, draw: 0.28, away: 0.24 }), { side: "away", vega: 0.3, market: 0.24 });
-  assert.equal(marketGap({ home: 0.5, draw: 0.25, away: 0.25 }, { home: 0.48, draw: 0.26, away: 0.26 }), null);
-  assert.equal(marketGap(null, { home: 0.5 }), null);
+test("CK-8 the bookmakers' sentence speaks of the favourite, and never says that there is none when both see one", () => {
+  const odds = (home, away) => ({ home, draw: 1 - home - away, away });
+  const read = (ours, theirs) => { const { kind, sides } = marketReading(odds(...ours), odds(...theirs)); return [kind, ...sides].join(" "); };
+  assert.equal(read([0.58, 0.18], [0.6, 0.17]), "same home");
+  assert.equal(read([0.55, 0.2], [0.45, 0.28]), "more home");
+  // The away side gains six points here; the headline still speaks of the favourite, eight points down.
+  assert.equal(read([0.4, 0.3], [0.48, 0.24]), "less home");
+  assert.equal(read([0.2, 0.55], [0.18, 0.56]), "same away");
+  assert.equal(read([0.42, 0.3], [0.33, 0.4]), "other home away");
+  assert.equal(read([0.36, 0.35], [0.35, 0.36]), "even home");
+  // A lead of ours that is noise does not make another favourite than theirs when it points the same way.
+  assert.equal(read([0.37, 0.36], [0.39, 0.34]), "same home");
+  assert.equal(marketReading(null, odds(0.5, 0.25)), null);
 });
 
 test("CK-9 the odds carry the date of the oldest reading on show, or none", () => {
@@ -185,21 +193,21 @@ const comparison = (vega) => render("Market", {
 });
 
 test("CK-8 the three-point boundary is inclusive in decimal odds", () => {
-  assert.match(comparison({ home: 0.48, draw: 0.23, away: 0.29 }), /market.more.win/);
-  assert.match(comparison({ home: 0.48, draw: 0.2301, away: 0.2899 }), /market.agree/);
+  assert.match(comparison({ home: 0.53, draw: 0.24, away: 0.23 }), /market.more.win/);
+  assert.match(comparison({ home: 0.5299, draw: 0.24, away: 0.2301 }), /market.same/);
 });
 
-test("CK-8 the three-point lead is directional even when the home forecast is five points lower", () => {
+test("CK-8 a favourite we believe in less is said so, and two favourites each get their figures", () => {
   const lower = comparison({ home: 0.45, draw: 0.265, away: 0.285 });
-  assert.match(lower, /market.agreeNote/);
+  assert.match(lower, /market.less/);
   assert.doesNotMatch(lower, /market.more/);
-  assert.match(comparison({ home: 0.55, draw: 0.215, away: 0.235 }), /market.more.win/);
+  assert.equal(comparison({ home: 0.3, draw: 0.25, away: 0.45 }).match(/market\.gap/g).length, 2);
 });
 
 test("CK-10 incomplete model chances leave the real prices and prevention text alone", () => {
   const html = comparison({ home: null, draw: 0.25, away: 0.75 });
   assert.match(html, /market.only/);
-  assert.doesNotMatch(html, /tool-market|market.agree/);
+  assert.doesNotMatch(html, /tool-market|market.gap/);
   assert.match(html, /One/);
   assert.match(html, /market.warning/);
 });

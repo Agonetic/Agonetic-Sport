@@ -830,6 +830,10 @@
       ["substitution","away","dv0suyzy1i57u7x1l1rm94bv8","2lvlyvfvdoz7kyqtib6jm9btg",92,58,"second_half"],
       ["substitution","away","186mdd3akww1wyxdc9ouw6kno","4qyfoq5fjiochtj89w426lm21",93,52,"extra_time"]
     ],
+    "ties": [[
+      ["yellow_card","away","2lvlyvfvdoz7kyqtib6jm9btg",null,92,27,"second_half"],
+      ["substitution","away","dv0suyzy1i57u7x1l1rm94bv8","2lvlyvfvdoz7kyqtib6jm9btg",92,58,"second_half"]
+    ]],
     "sources": ["https://kampene.dk/ligaer/dbu-pokalen/2026/horsholm-usserod-aarhus-fremad","https://www.futbol24.com/match/2026/09/16/national/denmark/dbus-landspokal/2026-2027/round-3/hui/vs/aarhus-fremad","https://www.dbusjaelland.dk/resultater/kamp/486250_508655/kampinfo","https://campo.dk/match/h%C3%B8rsholm-usser%C3%B8d-ik-aarhus-fremad-2026-09-16/"]
   },
   {
@@ -844,6 +848,10 @@
       ["yellow_card","away","c12zj3bk440btpusvn3ggzuok",null,92,5,"second_half"],
       ["yellow_card","home","4hluwl02zz4eoq67tafz2neac",null,94,18,"second_half"]
     ],
+    "ties": [[
+      ["yellow_card","away","c12zj3bk440btpusvn3ggzuok",null,92,5,"second_half"],
+      ["yellow_card","home","f0e4y2st9vc6xa9llg0zv8844",null,92,50,"second_half"]
+    ]],
     "sources": ["https://campaigns.supersport.com/football/match/e9a24a08-28df-4aaa-81ba-0aaa0d41cbf2","https://www.skysports.com/football/stevenage-vs-guiseley/teams/522938"]
   },
   {

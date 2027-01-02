@@ -59,6 +59,24 @@ export function beforeMatch(candidate, reference) {
         candidate.date && reference.date && candidate.date < reference.date,
       );
 }
+
+export function previousMeetings(match, fixtures) {
+  const ids = [match.home.id, match.away.id];
+  return fixtures
+    .filter(
+      (m) =>
+        m.status === "finished" &&
+        beforeMatch(m, match) &&
+        ids.includes(m.home.id) &&
+        ids.includes(m.away.id) &&
+        isNumber(m.home.score) &&
+        isNumber(m.away.score),
+    )
+    .sort((a, b) =>
+      String(b.timeUtc || b.date).localeCompare(String(a.timeUtc || a.date)),
+    );
+}
+
 const newRecord = () => ({
   matches: 0,
   wins: 0,

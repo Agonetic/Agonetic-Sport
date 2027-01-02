@@ -13,7 +13,7 @@ import * as insights from "../dashboard/frontend/src/services/match-preview-insi
 import { absenceView } from "../dashboard/frontend/src/services/team-absences.js";
 import { scoreGrid } from "../dashboard/shared/inplay.js";
 import {
-  beforeMatch,
+  previousMeetings,
   clubSquad,
 } from "../dashboard/frontend/src/services/club-analysis.js";
 import { readFileSync } from "node:fs";
@@ -97,7 +97,7 @@ const load = tree({
   "services/resources.js": { useResource: () => ({ value: state.track }) },
   "services/match-alerts.js": { loadVerdictFeedback: empty },
   "services/club-analysis.js": {
-    beforeMatch,
+    previousMeetings,
     clubSquad,
     clubSummary: (_, id) => team(id),
   },

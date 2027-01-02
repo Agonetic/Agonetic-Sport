@@ -97,7 +97,7 @@ test("before the match: its day and those of the clubs' last results", async () 
     const { default: MatchContext } = await compile("components/MatchContext.jsx", {
       ...stubs(zone), "../services/resources.js": { useResource: () => ({ value: { data: {}, season: "2026/2027", fixtures: [] } }) },
       "../services/match-resources.js": { matchResourceKey: () => "context" }, "../services/scouting-history.js": {}, "../season_data.js": {}, "../services/compact-reads.js": {}, "../services/head-to-head.js": await src("services/head-to-head.js"),
-      "../services/club-analysis.js": { clubSummary: (data, id) => ({ ...club, id, name: id }), clubSquad: () => ({ profiles: [] }), clubMetric: () => ({ value: null }), beforeMatch: () => true },
+      "../services/club-analysis.js": { clubSummary: (data, id) => ({ ...club, id, name: id }), clubSquad: () => ({ profiles: [] }), clubMetric: () => ({ value: null }), previousMeetings: (await src("services/club-analysis.js")).previousMeetings },
       "./UI.jsx": { AsyncState: ({ resource, children }) => children(resource.value), Card: ({ children }) => children, Empty: () => null, Media: () => null }, "./MatchLink.jsx": {}, "./StatRows.jsx": { StatRows: () => null },
     });
     const when = timed ? { date: "2026-08-22", timeUtc: "2026-08-22T23:00:00Z" } : { date: "2026-12-30" };

@@ -1,12 +1,11 @@
 /**
  * Lightweight broadcast country & match-eligibility helpers (OPT-5B).
  *
- * Extracted from `broadcasters.js` (~55 KiB) so hooks and finished-match pages
- * never bundle the 35-country TV rights registry unless an upcoming/live match
- * actually renders the lazy-loaded broadcaster UI.
+ * Hooks and finished-match pages can use these without loading the rights
+ * registry used by the broadcaster UI for upcoming and live matches.
  */
 
-/** Flag-icons codes for countries selectable in the broadcaster country menu. */
+/** Flags for menu countries and detected markets outside the menu, including Colombia and Finland. */
 export const BROADCAST_COUNTRY_FLAGS = Object.freeze({
   ALG: "dz",
   ARG: "ar",

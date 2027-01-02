@@ -1,4 +1,9 @@
 // What a club's page writes and draws, with the site's own services behind it.
+import { centile, median } from "../dashboard/shared/europe-pool.js";
+import { explain } from "../dashboard/frontend/src/services/glossary.js";
+import { groupedStats } from "../dashboard/frontend/src/services/match-data.js";
+import { liveStatRows } from "../dashboard/frontend/src/services/match-live.js";
+import { styleGroups } from "../dashboard/frontend/src/services/match-tabs.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -77,20 +82,29 @@ test("a club without detailed statistics has no index and no rank", () => {
   });
 });
 
-test("the « i » of a club's figures is announced in the language of the page", () => {
-  const texts = pack("details/en"),
-    glossary = pack("glossary/en");
-  const english = {
-    ...defaultI18nContext,
-    lang: "en",
-    locale: "en-GB",
-    td: (key, vars) => translateDetail(texts, key, vars),
-  };
-  const { MetricTable, PhaseBars, StyleSpectrum } = tree({
+function clubEnglish() {
+  const texts = pack("details/en");
+  const glossary = pack("glossary/en");
+  const load = tree({
     ...stubs,
-    "i18n/I18nProvider.jsx": { useI18n: () => english },
+    "i18n/I18nProvider.jsx": {
+      useI18n: () => ({
+        ...defaultI18nContext,
+        lang: "en",
+        locale: "en-GB",
+        td: (key, vars) => translateDetail(texts, key, vars),
+      }),
+    },
     "i18n/glossary-client.js": { useGlossary: () => glossary },
-  })("components/ClubScoutUI.jsx");
+  });
+  return { load, texts, glossary };
+}
+
+test("the « i » of a club's figures is announced in the language of the page", () => {
+  const { load, texts } = clubEnglish();
+  const { MetricTable, PhaseBars, StyleSpectrum } = load(
+    "components/ClubScoutUI.jsx",
+  );
   const said = (component, props) =>
     [
       ...renderToStaticMarkup(
@@ -116,6 +130,160 @@ test("the « i » of a club's figures is announced in the language of the page",
   starts(said(StyleSpectrum, { axes: [{ key: "ppda", low: "", high: "" }] }), [
     texts["club.metric.ppda"],
   ]);
+});
+
+test("club columns explain the median and half credit for ties with lower numbers preferred", () => {
+  const { load } = clubEnglish();
+  const { MetricTable } = load("components/ClubScoutUI.jsx");
+  const data = dossier();
+  data.clubs.push(
+    ...[3, 4].map((i) => ({
+      id: "club_" + i,
+      name: "Club " + i,
+      values: {},
+      centiles: {},
+      ranks: {},
+    })),
+  );
+  const values = [0, 0, 0, 0, 2];
+  data.self.values.ppda = 0;
+  data.stats.ppda.median = median(values);
+  data.self.centiles.ppda = centile(values, 0, -1);
+  data.self.ranks.ppda = 1;
+  const html = renderToStaticMarkup(
+    h(MetricTable, { dossier: data, keys: ["ppda"] }),
+  );
+  assert.match(html, />60</);
+  assert.match(html, /middle.*two/i);
+  assert.match(html, /clubs.*ties.*half/i);
+});
+
+test("defence for a club measures what it concedes, while a player makes tackles", () => {
+  const { load, glossary } = clubEnglish();
+  const { PhaseBars } = load("components/ClubScoutUI.jsx");
+  const defence = renderToStaticMarkup(
+    h(PhaseBars, {
+      dossier: dossier(),
+      phases: [{ key: "defence", label: "Défense" }],
+    }),
+  );
+  assert.match(defence, /xG.*big chances.*box.*shots.*conceded/i);
+  assert.match(explain("Défense", glossary), /tackles/);
+});
+
+test("a phase is an average of available indicator percentiles", () => {
+  const { texts, glossary } = clubEnglish();
+  assert.match(texts["club.perf.phasesHeading"], /average.*percentile/i);
+  assert.match(explain("Profil tactique", glossary), /mean.*available/i);
+});
+
+test("formation totals include goals for and against, including own goals", () => {
+  const { load } = clubEnglish();
+  const data = dossier();
+  data.detailed = false;
+  data.formations = [
+    {
+      formation: "4-3-3",
+      matches: 1,
+      wins: 1,
+      draws: 0,
+      losses: 0,
+      goalsFor: 2,
+      goalsAgainst: 1,
+    },
+  ];
+  const htmlStyle = renderToStaticMarkup(
+    h(load("components/ClubScoutTabs.jsx").Style, { dossier: data }),
+  );
+  assert.match(htmlStyle, /2–1/);
+  assert.match(htmlStyle, /goals (?:scored|for).*conceded.*own goals/i);
+});
+const teams = { home: { id: "h", name: "A" }, away: { id: "a", name: "B" } };
+function statMarkup(load, stat) {
+  const { StatRow } = load("components/StatRows.jsx");
+  return renderToStaticMarkup(h(StatRow, { match: teams, stat }));
+}
+
+test("throw-ins restart play while a player's touches count contacts", () => {
+  const { load, glossary } = clubEnglish();
+  const [group] = groupedStats([{ key: "player_throws", home: 13, away: 8 }]);
+  const html = statMarkup(load, group.rows[0]);
+  assert.match(html, />13</);
+  assert.match(html, /touchline/i);
+  assert.match(explain("Touches", glossary), /on the ball/i);
+});
+
+test("match box shots are counts in both feeds, the club metric remains a share", () => {
+  const { load, glossary } = clubEnglish();
+  const [group] = groupedStats([{ key: "shots_inside_box", home: 6, away: 3 }]);
+  const [live] = liveStatRows(
+    {
+      stats: [
+        { teamId: "h", shotsInsideBox: 6 },
+        { teamId: "a", shotsInsideBox: 3 },
+      ],
+    },
+    teams,
+  );
+  for (const stat of [group.rows[0], live]) {
+    const html = statMarkup(load, stat);
+    assert.match(html, />6</);
+    assert.match(html, /number of shots.*penalty area/i);
+  }
+  assert.match(explain("Tirs dans la surface", glossary), /share of shots/i);
+});
+
+test("match field tilt reports the supplied territory split without assuming the club formula", () => {
+  const { glossary, texts } = clubEnglish();
+  const [group] = styleGroups(
+    [
+      { team: teams.home, territory: { field_tilt: 63 } },
+      { team: teams.away, territory: { field_tilt: 37 } },
+    ],
+    teams,
+  );
+  const [row] = group.rows;
+  assert.deepEqual([row.home, row.away, row.unit], [63, 37, " %"]);
+  assert.match(explain(row.label), /territoriale/);
+  assert.match(explain(row.label, glossary), /territorial/i);
+  assert.doesNotMatch(explain(row.label, glossary), /half|third/i);
+  assert.match(texts["club.metricInfo.fieldTilt"], /half/i);
+});
+
+test("a cup club's Elo hint compares its result with expectations", () => {
+  const { glossary } = clubEnglish();
+  assert.match(explain("Elo", glossary), /better.*expected.*worse/i);
+  assert.match(explain("Elo"), /attendu/);
+});
+
+test("team tracking refers to the period or the tracked match, leaving player rates per 90", () => {
+  const { load, glossary } = clubEnglish();
+  const { StatRow } = load("components/StatRows.jsx");
+  const { MetricTable } = load("components/ClubScoutUI.jsx");
+  for (const [metric, key, label, value] of [
+    ["sprints", "number_of_sprints", "Sprints", 48],
+    ["distance", "distance_covered", "Distance parcourue", 57000],
+    ["running", "running", "Distance en course", 13000],
+    ["sprinting", "sprinting", "Distance en sprint", 500],
+  ]) {
+    const row = renderToStaticMarkup(
+      h(StatRow, {
+        match: { home: { name: "A" }, away: { name: "B" } },
+        stat: {
+          key: "physical_metrics_" + key,
+          label,
+          home: value,
+          away: value,
+        },
+      }),
+    );
+    assert.match(row, /total.*selected period/i);
+    const table = renderToStaticMarkup(
+      h(MetricTable, { dossier: dossier(), keys: [metric] }),
+    );
+    assert.match(table, /average.*tracked match/i);
+    assert.match(explain(label, glossary), /90/);
+  }
 });
 
 const match = (day, xpts) => ({
@@ -181,9 +349,18 @@ test("too few results to show a change: the club prepares no season replays", (t
 
 test("club style labels use measured centiles, including zero", () => {
   const { styleTags } = tree(stubs)("components/ClubScoutUI.jsx");
-  const tags = (value) => styleTags({
-    centiles: { possession: value, ppda: value, directness: value, finishing: value },
-  }, String);
+  const tags = (value) =>
+    styleTags(
+      {
+        centiles: {
+          possession: value,
+          ppda: value,
+          directness: value,
+          finishing: value,
+        },
+      },
+      String,
+    );
   for (const value of [null, undefined, NaN, -Infinity, Infinity])
     assert.deepEqual(tags(value), []);
   assert.deepEqual(tags(0), [
@@ -198,4 +375,39 @@ test("club style labels use measured centiles, including zero", () => {
     "club.tag.directPlay",
     "club.tag.overperformingXg",
   ]);
+});
+
+test("club coefficients refer to the club ranking", () => {
+  const glossary = pack("glossary/en");
+  const ClubRanking = tree({
+    ...stubs,
+    "services/resources.js": { useResource: () => ({}) },
+    "components/UI.jsx": {
+      Card: ({ children }) => children,
+      AsyncState: ({ children }) =>
+        children([
+          {
+            edition: { edition: "2025", period: "2021-25" },
+            row: { points: 67.1, position: 21 },
+          },
+        ]),
+    },
+    "i18n/glossary-client.js": { useGlossary: () => glossary },
+  })("components/ClubRanking.jsx").default;
+  const html = renderToStaticMarkup(h(ClubRanking, { clubId: "c" }));
+  assert.match(html, />21</);
+  assert.match(html, /club ranking/i);
+  assert.doesNotMatch(html, /qualifying places/i);
+});
+
+test("a player’s peak speed retains its own unit", () => {
+  const glossary = pack("glossary/en");
+  assert.doesNotMatch(
+    explain("Indicateurs physiques", glossary),
+    /same position/i,
+  );
+  assert.match(
+    explain("Indicateurs physiques", glossary),
+    /distance.*sprints.*90.*median.*speed/i,
+  );
 });

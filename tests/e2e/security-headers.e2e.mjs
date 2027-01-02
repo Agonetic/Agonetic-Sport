@@ -23,7 +23,7 @@
 // screenshot per page and viewport; exit code 1 when any check fails.
 import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
-import { existsSync, readdirSync } from "node:fs";
+import { playwright } from "./support/playwright.mjs";
 import os from "node:os";
 import path from "node:path";
 
@@ -31,22 +31,12 @@ const [base = "http://127.0.0.1:3000", out = path.join(os.tmpdir(), "security-he
   process.argv.slice(2);
 await mkdir(out, { recursive: true });
 
-function playwright() {
+function browserDriver() {
   const require = createRequire(import.meta.url);
   try {
     return require("playwright");
   } catch {}
-  const roots = [
-    process.env.PLAYWRIGHT_CORE,
-    ...(() => {
-      const npx = path.join(os.homedir(), ".npm/_npx");
-      return existsSync(npx)
-        ? readdirSync(npx).map((d) => path.join(npx, d, "node_modules/playwright-core"))
-        : [];
-    })(),
-  ].filter((p) => p && existsSync(path.join(p, "package.json")));
-  if (!roots.length) throw new Error("playwright not found: set PLAYWRIGHT_CORE");
-  return require(roots[0]);
+  return playwright(import.meta.url, "playwright");
 }
 
 const HEADERS = [
@@ -67,7 +57,7 @@ const check = (id, expected, actual, ok) => {
   results.push({ id, expected, actual, ok: Boolean(ok) });
   console.log(ok ? "PASS" : "FAIL", id, "—", typeof actual === "string" ? actual : JSON.stringify(actual));
 };
-const { chromium } = playwright();
+const { chromium } = browserDriver();
 const browser = await chromium.launch();
 const desktop = { width: 1365, height: 900 },
   phone = { width: 393, height: 852 };
@@ -196,10 +186,9 @@ try {
       await page.goto(base + url, { waitUntil: "domcontentloaded", timeout: 90000 });
       await settle(page);
       if (name === "search") {
-        let box = page.getByRole("combobox", { name: /Rechercher/ });
+        const box = page.getByRole("combobox", { name: /Rechercher/ });
         if (!(await box.isVisible().catch(() => false))) {
           await page.getByRole("button", { name: /Rechercher/ }).first().click().catch(() => {});
-          box = page.getByRole("combobox", { name: /Rechercher/ });
         }
         await box.fill("a", { timeout: 10000 }).catch((e) => errors.push("search: " + e.message));
         await page.waitForTimeout(1500);

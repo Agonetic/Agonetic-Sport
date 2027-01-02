@@ -31,13 +31,11 @@ test("B1 from January to June, a day is read in both seasons", () => {
 });
 
 test("B2 B3 the other requests do not change", () => {
-  const before = (o) => { const { seasons, ...rest } = o; return rest; };
   const europe = read({ focus: "europe" });
   assert.equal(europe.season, "2026/2027");
   assert.deepEqual(Object.keys(europe), ["season", "status", "from", "to", "limit", "leagues"]);
   assert.equal(read({ focus: "europe", league: "l_3FJFUl" }).season, "2026/2027");
   const autumn = read({ range: { start: "2026-11-23", end: "2026-11-29" } });
-  assert.deepEqual(before(autumn), autumn);
   assert.deepEqual(Object.keys(autumn), ["season", "status", "from", "to", "limit"]);
   assert.equal(read({ manifest: alone }).season, "2026/2027", "the next season is not in the base");
   assert.equal(read({ season: "2027/2028", range: MARCH }).season, "2027/2028", "the latest season has none after it");

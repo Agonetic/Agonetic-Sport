@@ -4,24 +4,18 @@
  * the site to re-read its manifest (FootballContext), so the next reads name the current
  * publication.
  */
+import { notifyListeners, subscribeTo } from "./browser-state.js";
+
 const listeners = new Set();
 
 /** What a read still refused after recovering says, never the API's refusal text. */
 export const PUBLICATION_UNAVAILABLE = "Données momentanément indisponibles.";
 
-export function onPublicationChanged(listener) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
+export const onPublicationChanged = subscribeTo(listeners);
 
 export function notifyPublicationChanged() {
-  for (const listener of listeners) {
-    try {
-      listener();
-    } catch {
-      // A listener's failure never fails the read that recovered.
-    }
-  }
+  // A listener's failure never fails the read that recovered.
+  notifyListeners(listeners);
 }
 
 /**
@@ -44,5 +38,4 @@ export function holdExplicitPublication(generation) {
   };
 }
 
-export const isExplicitPublication = (generation) =>
-  Boolean(generation) && explicit.has(generation);
+export const isExplicitPublication = (generation) => explicit.has(generation);

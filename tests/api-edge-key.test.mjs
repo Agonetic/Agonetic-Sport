@@ -13,7 +13,8 @@
 //   prefix, never compiled into a page) and only modules under src/server import it.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
+import { sources } from "./support/source-paths.mjs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,9 +44,9 @@ test("the header follows the key, and only a well-formed one", async () => {
 
 async function homeReads() {
   const original = globalThis.fetch;
-  const calls = [];
-  globalThis.fetch = async (url, options) => {
-    calls.push({ url: String(url), key: sent(options) });
+  const keys = [];
+  globalThis.fetch = async (_url, options) => {
+    keys.push(sent(options));
     return Response.json({ storage: "other", seasons: [] });
   };
   try {
@@ -54,24 +55,21 @@ async function homeReads() {
   } finally {
     globalThis.fetch = original;
   }
-  return calls;
+  return keys;
 }
 
-test("the home's initial reads send no key while none is set", async () => {
-  await withEnv({ VEGA_API_EDGE_KEY: undefined }, async () => {
-    const calls = await homeReads();
-    assert.ok(calls.length >= 1);
-    for (const c of calls) assert.equal(c.key, null);
+for (const [description, key, expected] of [
+  ["the home's initial reads send no key while none is set", undefined, null],
+  ["the home's initial reads send the key once it is set", KEY, KEY],
+]) {
+  test(description, async () => {
+    await withEnv({ VEGA_API_EDGE_KEY: key }, async () => {
+      const keys = await homeReads();
+      assert.ok(keys.length >= 1);
+      for (const value of keys) assert.equal(value, expected);
+    });
   });
-});
-
-test("the home's initial reads send the key once it is set", async () => {
-  await withEnv({ VEGA_API_EDGE_KEY: KEY }, async () => {
-    const calls = await homeReads();
-    assert.ok(calls.length >= 1);
-    for (const c of calls) assert.equal(c.key, KEY);
-  });
-});
+}
 
 test("the report's reads send the key once it is set, none before", async () => {
   const { apiGet } = await import("../dashboard/frontend/src/server/report-data.js");
@@ -107,16 +105,6 @@ test("the site's proxy never lends the key to a visitor's request", async () => 
   }
   assert.equal(sent(seen), null);
 });
-
-async function sources(dir) {
-  const out = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...(await sources(path)));
-    else if (/\.(m?js|jsx)$/.test(entry.name)) out.push(path);
-  }
-  return out;
-}
 
 test("the key stays on the server", async () => {
   const files = [...(await sources(join(site, "src"))), ...(await sources(join(site, "app")))];

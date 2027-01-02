@@ -1,14 +1,7 @@
 "use client";
 import React from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-
-const line = (width, height) => (
-  <span
-    className="skeleton-line"
-    aria-hidden="true"
-    style={{ width, height }}
-  />
-);
+import { line } from "./skeleton-line.jsx";
 
 /** The head's six figures, in grey. */
 export const TeamFiguresSkeleton = () => (

@@ -144,7 +144,8 @@ export default {
   "home.defence": "Beste Abwehr",
   "home.recentForm": "Aktuelle Form",
   "home.fullTime": "Endstand",
-  "home.formGrades": "Agonetic-Note · Letzte {count} Spiele",
+  "home.formGrades_one": "Agonetic-Note · {count} Spiel",
+  "home.formGrades_other": "Agonetic-Note · Letzte {count} Spiele",
   "home.teamXg": "Team-xG",
   "home.shotLog": "Schussprotokoll",
   "home.shotByMinute": "Minute und Spieler",
@@ -157,7 +158,7 @@ export default {
   "home.shotSaved": "Gehalten",
   "home.shotPost": "Pfosten",
   "home.shotMap": "Schusskarte",
-  "home.shotMapAria": "Karte der {count} Abschlüsse des Spiels",
+  "home.shotMapAria": "Abschlusskarte des Spiels ({count})",
   "home.shotBy": "{kind} von {player}",
   "home.shotHeight": "in {height} m Höhe",
   "home.shotCurveLeft": "Links angeschnitten",
@@ -215,7 +216,9 @@ export default {
   "home.yourPlayersTitle": "Deine Spieler diese Woche",
   "home.noMatchThisWeek": "Kein Spiel diese Woche",
   "home.titleRaceKicker": "Titelrennen",
-  "home.titleRaceAria":
+  "home.titleRaceAria_one":
+    "Kumulierte Punkte der Top {count} nach {played} Spieltag",
+  "home.titleRaceAria_other":
     "Kumulierte Punkte der Top {count} nach {played} Spieltagen",
   "home.fullStandings": "Komplette Tabelle",
   "home.leagueLabel": "Liga",
@@ -227,7 +230,8 @@ export default {
   "home.titleRaceUneven": "Nach absolvierten Spielen · {min} bis {max} Spiele",
   "home.nextBillboard": "Topspiele im Blick",
   "home.inLeague": "{rank} in der Liga",
-  "home.winsInARow": "Siege in Folge",
+  "home.winsInARow_one": "Sieg in Folge",
+  "home.winsInARow_other": "Siege in Folge",
   "home.streakLead": "{rank}{comp} · {points} Pkt. aus {played} Spielen",
   "home.nextTest": "Nächster Test",
   "home.defenceKicker": "Das Bollwerk",
@@ -285,8 +289,8 @@ export default {
   "ranking.clubsTitle": "Klub-Ranking",
   "ranking.topThreeNationsAria": "Die drei besten Nationalteams",
   "ranking.nationsTitle": "Nationalteam-Ranking",
-  "ranking.playersCount": "{count} Spieler{roleSuffix}",
-  "ranking.nationsCount": "{count} Teams",
+  "ranking.playersCount": "Spieler{roleSuffix}: {count}",
+  "ranking.nationsCount": "Teams: {count}",
   "ranking.atThisPosition": " auf dieser Position",
   "ranking.playersFallbackNote":
     "Bis zu 30 Spieler dieser Saison mit dem höchsten Agonetic-Score",
@@ -339,12 +343,14 @@ export default {
   "ballonDor.criteriaAria":
     "Aufschlüsselung der drei Ballon-d’Or-Kriterien für {name}",
   "ballonDor.gapToFirst": "Rückstand auf Platz 1",
+  "ballonDor.differentMethods":
+    "Für die beiden Termine gelten unterschiedliche Verfahren. Änderungen bei Punkten und Platzierungen werden daher nicht angezeigt.",
   "ballonDor.breakoutsTitle": "Entdeckungen",
   "ballonDor.breakoutsCol": "Vor",
   "ballonDor.breakoutsColTitle":
-    "Anteil der Stammspieler auf dieser Position, die pro 90 Minuten übertroffen werden",
+    "Anteil der Spieler in der Rangliste auf derselben Position mit niedrigerem individuellem Wert. Gleichstände zählen nicht.",
   "ballonDor.breakoutsNote":
-    "U23-Spieler mit noch zu wenig Spielzeit für das Hauptranking, zuvor nie eine volle Saison Stammspieler, deren Leistung pro 90 Minuten bereits die meisten Stammspieler ihrer Position übertrifft. „Vor“: Anteil dieser Stammspieler in %. Nur Spieler mit bekanntem Geburtsdatum sind enthalten.",
+    "Unter 23 am 1. August, Geburtsdatum bekannt, mindestens 270 Minuten und noch nie für die Rangliste qualifiziert. Der individuelle Wert erreicht mindestens das 80. Perzentil von mindestens 30 erfassten Spielern der Rangliste auf derselben Position im Männer- bzw. Frauenfußball.",
   "calendar.fixtures": "Spiele",
   "calendar.matchCentre": "Matchcenter",
   "calendar.leagueForm": "Ligaform",
@@ -458,7 +464,7 @@ export default {
     "Dieses Wettbewerbsformat erlaubt keine Tabellenberechnung allein aus Ergebnissen.",
   "competitions.noResultsForStandings":
     "Keine beendeten Ergebnisse für eine Tabelle verfügbar.",
-  "competitions.matchesCounted": "{count} gewertete Spiele",
+  "competitions.matchesCounted": "Gewertete Spiele: {count}",
   "competitions.lastMatchOn": " · letztes Spiel am {date}",
   "competitions.standingsRegionAria": "Wettbewerbstabelle",
   "competitions.standingsNamedAria": "Tabelle {name}",
@@ -476,8 +482,10 @@ export default {
   "competitions.colGD": "Diff",
   "competitions.derivedDisclaimer":
     "Tabelle aus verfügbaren Ergebnissen berechnet. Punktabzüge und spezielle Tie-Breaker sind nicht berücksichtigt.",
-  "competitions.excludedMatches":
-    " {count} beendete(s) Spiel(e) ohne verwertbares Ergebnis wurden ausgeschlossen.",
+  "competitions.excludedMatches_one":
+    " {count} beendetes Spiel ohne verwertbares Ergebnis wurde ausgeschlossen.",
+  "competitions.excludedMatches_other":
+    " {count} beendete Spiele ohne verwertbares Ergebnis wurden ausgeschlossen.",
   "competitions.loadingStandings": "Tabelle wird geladen…",
   "competitions.unnamedPhases": "Einige Phasen sind nicht benannt.",
   "competitions.phaseAria": "Tabellenphase",
@@ -533,12 +541,12 @@ export default {
   "directory.grade": "Note",
   "directory.sort": "Tabelle sortieren",
   "directory.per90": "Pro 90 Min.",
-  "directory.peers.D": "Verteidigern",
-  "directory.peers.F": "Feldspielern",
-  "directory.peers.G": "Torhütern",
-  "directory.peers.M": "Mittelfeldspielern",
-  "directory.peers.O": "Offensivspielern",
-  "directory.peers.default": "Spielern derselben Position",
+  "directory.peers.D": "Verteidiger",
+  "directory.peers.F": "Feldspieler",
+  "directory.peers.G": "Torhüter",
+  "directory.peers.M": "Mittelfeldspieler",
+  "directory.peers.O": "Offensivspieler",
+  "directory.peers.default": "Spieler derselben Position",
   "players.loadingComparisons": "Saisonvergleiche werden geladen…",
   "players.comparisonsUnavailable": "Vergleiche nicht verfügbar.",
   "players.loadingProfile": "Profil wird geladen…",
@@ -570,7 +578,8 @@ export default {
   "players.basisPerMatch": "Pro Spiel",
   "players.basisPer90": "Pro 90 Min.",
   "players.columns": "Spalten",
-  "players.matchesRecorded": "{observed} / {total} Spiele erfasst",
+  "players.matchesRecorded_one": "{observed} / {total} Spiel erfasst",
+  "players.matchesRecorded_other": "{observed} / {total} Spiele erfasst",
   "players.scoreTitle":
     "Agonetic-Saisonwert von 100: Gesamtsaison, Umfang, Spielqualität und Klubniveau",
   "players.emptyFiltered": "Kein Spieler für diese Filter.",
@@ -842,7 +851,7 @@ export default {
   "report.download": "Herunterladen",
   "report.printPdf": "Drucken oder als PDF speichern",
   "report.generatedFooter":
-    "Bericht erstellt am {date}. Noten und Werte: Methodik siehe „Daten & Methodik“.",
+    "Bericht erstellt am {date}. Das Wiki erklärt Noten und Bewertungen (/wiki/).",
   "report.foot.right": "rechts",
   "report.foot.left": "links",
   "report.foot.both": "beidfüßig",
@@ -876,8 +885,6 @@ export default {
   "report.assistsShort": "V",
   "report.onTargetCol": "Aufs Tor",
   "report.chancesShort": "Ch.",
-  "report.passesCol": "Pässe",
-  "report.duelsCol": "Zweikämpfe",
   "report.marketValue": "Marktwert",
   "report.valuesCaption": "Werte",
   "report.valueCol": "Wert",
@@ -947,7 +954,9 @@ export default {
     "Das Kundenportal ließ sich nicht öffnen. Versuche es gleich noch einmal.",
   "account.plan.upgrade": "Zu {plan} wechseln",
   "account.plan.month": "{price} / Monat",
-  "account.plan.only": "Nur im Tarif {plan}",
+  "account.plan.only": "Ab {plan}",
+  "account.plan.weekly":
+    "Ab {plan} oder mit Konto ein kostenloses Spiel pro Woche",
   "account.plan.failed": "Dein Tarif konnte nicht geladen werden.",
   "account.unsavedWarning":
     "Deine letzten Änderungen konnten nicht im Konto gespeichert werden.",

@@ -12,6 +12,7 @@
  *         on the contract just loaded, what an earlier visit or this page changed and never got through.
  * Errors carry the API's code and message only: never a token, an address or an account id.
  */
+import { browserStorage } from "./browser-state.js";
 import { CHANGES_TYPE, changesOf, sameSnapshot } from "./account-changes.js";
 import {
   mergeFirstSignIn,
@@ -374,13 +375,6 @@ function writeUnsent(storage, kept, id, expected) {
   return expected;
 }
 
-const browserStorage = () => {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
-};
 const readable = (value) => {
   try {
     validateContract(value);

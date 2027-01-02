@@ -16,7 +16,6 @@ import shutil
 import sys
 import tempfile
 import unittest
-from urllib.parse import urlparse
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from vega import archives  # noqa: E402
 from archive_fixtures import make_sources  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemas, fresh, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -135,20 +134,13 @@ class ReviewedCopyTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN and psycopg and NODE, "requires a disposable local archive repair DB (VEGA_V2_ARCHIVE_REPAIR_TEST_DSN), psycopg and node")
-class ReplayTest(unittest.TestCase):
+class ReplayTest(DropSchemas, unittest.TestCase):
     """20h, 20j, 20k, 20l, 20n, 20o: the loader on a real base."""
 
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_archive_repair_test":
-            raise RuntimeError("dedicated local archive repair DB required")
+        require_local_database(DSN, "/vega_v2_archive_repair_test", "dedicated local archive repair DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.x = self.db.execute

@@ -9,7 +9,7 @@ import React, {
   useState,
 } from "react";
 import Link from "next/link";
-import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
+import { FIVE } from "../../../shared/competition-scope.js";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useLeagueSeason from "../hooks/useLeagueSeason.js";
 import {
@@ -51,7 +51,6 @@ import {
 } from "./analysis-kit.jsx";
 import { evolutionStyles } from "./evolution-styles.js";
 
-const FIVE = EUROPE_FOCUS.slice(0, 5);
 const SHOWN = 8;
 const PLAY = Object.fromEntries(
   [

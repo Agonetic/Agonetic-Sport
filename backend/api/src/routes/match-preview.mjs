@@ -30,7 +30,7 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 /** Compute 0..100 cohort percentile rank for a raw numeric map { teamKey -> value }. */
 export function percentileMap(entries, { invert = false, minTeams = 6 } = {}) {
-  const valid = entries.filter(([, v]) => v != null && Number.isFinite(v));
+  const valid = entries.filter(([, v]) => Number.isFinite(v));
   if (valid.length < minTeams) return new Map();
   const sorted = valid.sort((a, b) => a[1] - b[1]);
   const n = sorted.length;
@@ -98,10 +98,8 @@ export function buildCongestion(raw) {
 }
 
 /** Round 3 non-negative volumes into integer percentages that sum cleanly to 100. */
-function shareTriple(l, c, r) {
-  const tot = l + c + r;
-  if (!(tot > 0)) return [0, 0, 0];
-  const raw = [(100 * l) / tot, (100 * c) / tot, (100 * r) / tot];
+function shareTriple(l, c, r, total) {
+  const raw = [(100 * l) / total, (100 * c) / total, (100 * r) / total];
   const floors = raw.map(Math.floor);
   let rem = 100 - floors.reduce((a, b) => a + b, 0);
   const order = raw.map((v, i) => [v - floors[i], i]).sort((a, b) => b[0] - a[0]);
@@ -122,7 +120,7 @@ export function buildMatchup(raw) {
     const right = Math.max(0, num(a.right) ?? 0);
     const total = left + centre + right;
     if (matches < 2 || !(total > 0)) return null;
-    const [ls, cs, rs] = shareTriple(left, centre, right);
+    const [ls, cs, rs] = shareTriple(left, centre, right, total);
     return {
       matches,
       total: Math.round(total),
@@ -283,23 +281,16 @@ function buildSimilarSides({ homeKey, awayKey, pctByTeam, byTeam, matches }) {
 
   // First-half scoring rate per team across edition_matches (for "fast_starting" trait)
   const fhStats = new Map();
+  function recordHalf(team, goals) {
+    if (team == null || goals == null) return;
+    const stats = fhStats.get(team) || { g: 0, n: 0 };
+    stats.g += goals;
+    stats.n += 1;
+    fhStats.set(team, stats);
+  }
   for (const g of matches) {
-    const h = num(g.home_team_id);
-    const a = num(g.away_team_id);
-    const hht = num(g.home_score_ht);
-    const aht = num(g.away_score_ht);
-    if (h != null && hht != null) {
-      const s = fhStats.get(h) || { g: 0, n: 0 };
-      s.g += hht;
-      s.n += 1;
-      fhStats.set(h, s);
-    }
-    if (a != null && aht != null) {
-      const s = fhStats.get(a) || { g: 0, n: 0 };
-      s.g += aht;
-      s.n += 1;
-      fhStats.set(a, s);
-    }
+    recordHalf(num(g.home_team_id), num(g.home_score_ht));
+    recordHalf(num(g.away_team_id), num(g.away_score_ht));
   }
   const fastStart = rankedMetrics(new Map(
     [...fhStats].filter(([, s]) => s.n >= 3).map(([tk, s]) => [tk, { score: s.g / s.n, covered: s.n }]),
@@ -433,7 +424,7 @@ export function buildPlayerInsights(raw) {
 
     const minsPct = teamMatches > 0 ? Math.round(clamp((minutes / (teamMatches * 90)) * 100, 0, 100)) : null;
 
-    // Expected minutes share in upcoming match (0..0.95)
+    // Expected minutes share in upcoming match
     let expMinShare = 0;
     if (!absent) {
       const avgMinPerStart = starts > 0 ? clamp(minutes / starts, 45, 90) : 72;
@@ -489,7 +480,6 @@ export function buildPlayerInsights(raw) {
     return {
       playerId: r.player_id,
       side,
-      absent,
       departed,
       probableRole: departed ? "departed" : probableRole,
       rotation,
@@ -506,7 +496,7 @@ export function buildPlayerInsights(raw) {
     const teamLambda = lambdaBySide[p.side];
     let toScorePct = null;
     let assistPct = null;
-    if (!p.absent && teamLambda != null && teamLambda > 0) {
+    if (teamLambda > 0) {
       if (p.wg != null && sideSumG[p.side] > 0) {
         const denomG = Math.max(sideSumG[p.side], teamLambda);
         const lpG = teamLambda * (p.wg / denomG);

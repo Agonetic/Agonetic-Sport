@@ -12,7 +12,7 @@ import {
 import { tree } from "./support/render-tree.mjs";
 import * as staticRender from "../dashboard/frontend/src/hooks/useStaticRender.js";
 import { summarizeEuropeMatches } from "../dashboard/shared/europe-pool.js";
-import { slimBootstrapManifest } from "../dashboard/frontend/src/services/bootstrap-manifest.js";
+import { slimBootstrapManifest, slimManifestLacks } from "../dashboard/frontend/src/services/bootstrap-manifest.js";
 
 const NOW = Date.parse("2027-10-06T12:00:00Z");
 const HOUR = 3600_000;
@@ -181,15 +181,6 @@ const answers = (over = {}) => async (url) => {
     };
   throw new Error(`Unexpected ${pathname}${search}`);
 };
-/** The same, its answers kept from an earlier page: all but those a test refuses or holds back. */
-const api = (over = {}) => {
-  const read = answers(over);
-  read.kept = async (url) => {
-    const [, answer] = Object.entries(over).find(([part]) => url.startsWith(part)) || [];
-    return answer === null || typeof answer === "function" ? undefined : read(url);
-  };
-  return read;
-};
 
 /** The site's sources with the club's page open on `bootstrap`; `time` replaces a part of useStaticRender.js. */
 function site(bootstrap, { time = {}, football = {} } = {}) {
@@ -219,12 +210,13 @@ function site(bootstrap, { time = {}, football = {} } = {}) {
 }
 const { clubFirstReader } = site(null)("server/club-first.js");
 const { prepareEntityBootstrap } = site(null)("server/entity-bootstrap.js");
-const made = (over, options = {}) =>
-  prepareEntityBootstrap("club", new URLSearchParams({ id: CLUB }), api(over), NOW, {
+const visit = (read, options = {}) =>
+  prepareEntityBootstrap("club", new URLSearchParams({ id: CLUB }), read, NOW, {
     timeoutMs: 1800,
     clubFirstReader,
     ...options,
   });
+const made = (over, options) => visit(answers(over), options);
 const FIRST = `club-first:${SEASON}:${CLUB}`;
 const draw = (load) =>
   renderToStaticMarkup(
@@ -233,6 +225,7 @@ const draw = (load) =>
 /** What the page's HTML says once its code runs: without what only waits for it (IfOld.jsx). */
 const settled = (bootstrap, options) =>
   site(bootstrap, { time: { useHydrated: () => true }, ...options });
+const plain = (text) => text.replace(/<\/?span>/g, "");
 const rank = (html) =>
   html.match(/<dt>Ligue 1<\/dt><dd>(.*?)<\/dd>/)?.[1].replace(/<div class="if-old.*?<\/div><\/div>|<[^>]*>/g, "");
 const later = (bootstrap, ms) => ({
@@ -245,7 +238,7 @@ const later = (bootstrap, ms) => ({
 /** The same page once every read has come: the dossier and Europe's clubs, in memory. */
 async function read(bootstrap, over, detail = false) {
   const load = settled(bootstrap);
-  const answer = api(over);
+  const answer = answers(over);
   const { fetch } = globalThis;
   globalThis.fetch = async (url) => Response.json(await answer(url));
   try {
@@ -279,7 +272,6 @@ test("CP-1, CP-2: the HTML holds the place, the tabs and the profile, as the pag
     assert.match(end, /Europe · niveau comparable|comparable/);
     assert.doesNotMatch(end, /skeleton-line/);
     // The place of a dated figure is a span of its own in the first drawing.
-    const plain = (text) => text.replace(/<\/?span>/g, "");
     assert.equal(plain(first), plain(end));
     assert.equal(rank(first), over["/api/standings"] ? "4e" : "1er");
   }
@@ -366,7 +358,6 @@ test("CP-8: a women's club opens on its own league", async () => {
   const bootstrap = later(await made(over), HOUR);
   assert.equal(bootstrap.resources[FIRST].apart, true);
   assert.equal(bootstrap.resources[FIRST].label, "Ligue 1");
-  const plain = (text) => text.replace(/<\/?span>/g, "");
   const bare = { ...bootstrap, resources: { ...bootstrap.resources, [FIRST]: undefined } };
   assert.equal(plain(draw(settled(bootstrap))), plain(draw(await read(bare, over))));
 });
@@ -383,7 +374,6 @@ test("CP-9: another season than the page's, and another club's read, bring nothi
 test("CP-10: the page is not sent the country of every club, and does not ask for it", async () => {
   const bootstrap = await made();
   assert.deepEqual(bootstrap.resources.manifest.clubCountries, {});
-  const { slimManifestLacks } = await import("../dashboard/frontend/src/services/bootstrap-manifest.js");
   const slim = slimBootstrapManifest(MANIFEST, { activeSeason: SEASON });
   assert.equal(slimManifestLacks(slim, { season: SEASON, clubs: true }), true);
   assert.equal(slimManifestLacks(slim, { season: SEASON, clubs: false }), false);
@@ -419,11 +409,6 @@ async function within(t, ms, work) {
   t.mock.timers.reset();
   return given;
 }
-const visit = (read) =>
-  prepareEntityBootstrap("club", new URLSearchParams({ id: CLUB }), read, NOW, {
-    timeoutMs: 1800,
-    clubFirstReader,
-  });
 
 test("a computed current table cannot restore docked points in the first view alone", async () => {
   const computed = { ...table(), source: "Vega" };
@@ -606,7 +591,7 @@ test("the first view compares only the games counted by a UEFA league table", as
   own.fixtures = own.matches.map((m) => fixture(m));
   own.competitions = [CUP];
   const over = { "/api/read/league": page("matches", own.matches) };
-  const first = await clubFirstReader(api(over), SEASON)({
+  const first = await clubFirstReader(answers(over), SEASON)({
     id: CLUB, season: SEASON, manifest: MANIFEST, data: own, now: NOW, again: true,
   });
   assert.equal(first?.value.self.record.matches, 1);

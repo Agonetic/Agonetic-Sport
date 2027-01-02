@@ -106,7 +106,7 @@ function selection(history, td, t, lang, locale) {
     termLabel: "Sélection",
     label: "Sélection",
     displayLabel: td("player.bio.selection"),
-    value: td("player.bio.caps", {
+    value: td(pluralKey("player.bio.caps", caps), {
       count: formatLocalizedNumber(caps, 0, locale),
     }),
     note: [
@@ -278,7 +278,7 @@ export function usePlayerScoutData({
     const minutes = `${formatLocalizedNumber(time.minutes, 0, locale)} / ${formatLocalizedNumber(time.totalMinutes, 0, locale)} ${lang === "ru" ? "мин" : "min"}`;
     timeFact.note =
       timeTeam.id === team?.id ? minutes : `${timeTeam.name} · ${minutes}`;
-    timeFact.title = td("player.bio.finishedMatches", {
+    timeFact.title = td(pluralKey("player.bio.finishedMatches", time.matches), {
       team: timeTeam.name,
       count: formatLocalizedNumber(time.matches, 0, locale),
     });
@@ -618,7 +618,7 @@ export function PlayerScoutTiles({ data, vega, season, profile, onTab }) {
         {onTab && (
           <button
             type="button"
-            className={s.railLink}
+            className={`${s.railLink} phone-hit`}
             onClick={() => onTab("evolution")}
           >
             {td("player.tile.injuryHistoryLink")}

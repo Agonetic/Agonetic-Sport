@@ -3,7 +3,7 @@
 // value limits exclude unknowns. The matched count precedes the result limit.
 import { before, test } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
+import { asOwner } from "./owner.mjs";
 import { get, skip } from "./context.mjs";
 
 // (id, key, name, e1, e2, birth date): 101 is the reference at (0, 0).
@@ -22,9 +22,7 @@ const PEOPLE = [
 
 before(async () => {
   if (skip) return;
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  try { await setup((sql, values) => db.query(sql, values)); } finally { await db.end(); }
+  await asOwner((db) => setup(db.query.bind(db)));
 });
 
 async function setup(x) {
@@ -132,9 +130,7 @@ test("malformed replacement parameters are refused", { skip }, async () => {
 });
 
 test("a dispute on a retired key rejects the linked age, preserving independent birth dates", { skip }, async () => {
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  try {
+  await asOwner(async (db) => {
     await db.query(`INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at,quarantine_reason)
                     VALUES ('player','transfermarkt','99998',107,'test',now(),'test')`);
     const age = async () => (await read("limit=40")).body.data.similar.find((p) => p.id === "p_aaaab7").age;
@@ -144,7 +140,5 @@ test("a dispute on a retired key rejects the linked age, preserving independent 
     await db.query("UPDATE core.players SET birth_date='2002-01-01' WHERE id=107");
     assert.equal(await visible(), true);
     assert.equal(await age(), 24);
-  } finally {
-    await db.end();
-  }
+  });
 });

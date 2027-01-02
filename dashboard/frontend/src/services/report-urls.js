@@ -10,3 +10,9 @@ export function reportUrl(id, season) {
 export function reportImageUrl(id, n, season, lang) {
   return `/api/rapport/image?${new URLSearchParams({ id, n: String(n), ...(season ? { season } : {}), ...(lang ? { lang } : {}) })}`;
 }
+
+/** Keep the exact query spelling except for a season slash written by hand. */
+export function matchesSearch(url, address) {
+  const search = address.slice(address.indexOf("?"));
+  return url.search === search || url.search === search.replace("%2F", "/");
+}

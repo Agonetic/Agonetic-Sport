@@ -1,3 +1,4 @@
+import { readFootballResponse } from "./football-response.js";
 import { publicApiFetch } from "./public-api-fetch.js";
 import { fixtureScope } from "./api-routes.js";
 import { apiUrl } from "../data-url.js";
@@ -25,7 +26,6 @@ export class FootballDataClient {
     this.catalog = data.competitions;
     this.configured = false;
     this.fixtures = new Map();
-    this.fixtureIndex = new Map();
     this.payloads = new Map();
     this.payloadKeys = new Map();
     this.actionKeys = new Set();
@@ -49,27 +49,7 @@ export class FootballDataClient {
       headers: { Accept: "application/json" },
       signal,
     });
-    let body;
-    try {
-      body = await response.json();
-    } catch (error) {
-      signal?.throwIfAborted();
-      if (error?.name === "AbortError") throw error;
-      const unavailable = new Error(
-        "La connexion aux données est momentanément indisponible.",
-      );
-      unavailable.status = response.status;
-      throw unavailable;
-    }
-    if (!response.ok || body.error) {
-      const error = new Error(
-        body.error?.message || "Les données ne sont pas disponibles.",
-      );
-      error.code = body.error?.code;
-      error.status = response.status;
-      throw error;
-    }
-    return body;
+    return readFootballResponse(response, signal);
   }
   localFixtures(leagueId, season) {
     if (Array.isArray(this.data.fixtures))
@@ -164,7 +144,6 @@ export class FootballDataClient {
     }
     if (competitionId === SAUDI_PRO_LEAGUE)
       result.matches = reconcileSaudiFixtures(result.matches);
-    for (const match of result.matches) this.fixtureIndex.set(match.id, match);
     this.fixtures.set(key, result);
     this.redraw();
   }

@@ -18,8 +18,7 @@ from pathlib import Path
 import sys
 import unittest
 from unittest import mock
-from urllib.parse import urlparse
-from template_base import fresh
+from grade_fixture import SQUAD, grade_database, open_grade_roles, squads
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -31,7 +30,6 @@ except ImportError:
 
 DSN = os.environ.get("VEGA_V2_GRADES_TEST_DSN")
 NOW = datetime(2026, 11, 25, 12, tzinfo=timezone.utc)
-SQUAD = (("G", 11), ("D", 32), ("D", 33), ("D", 34), ("D", 35), ("M", 62), ("M", 63), ("M", 64), ("M", 65), ("O", 92), ("O", 93))
 TEAMS = range(11, 19)
 SUB = 1120  # club 11's substitute: no slot in M, a winger in two earlier matches
 THIRD, NO_ROLE = 9999, 9998
@@ -114,22 +112,12 @@ def pairs():
 class GradesOnArrivalTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_grades_test":
-            raise RuntimeError("dedicated local grades DB required")
         from vega import arrival_grades, power
-        from vega.store import Store, connect_local
 
         cls.power, cls.step = power, arrival_grades
-        db = cls.db = fresh(DSN)
-        with db.transaction():
-            for label in ("2025/2026", "2026/2027"):
-                Store(db).season(label)
+        db = cls.db = grade_database(cls, DSN, ("2025/2026", "2026/2027"))
         x = db.execute
-        for t in TEAMS:
-            x("INSERT INTO core.teams(id,name) VALUES(%s,%s)", (t, f"Club {t}"))
-            for slot in range(len(SQUAD)):
-                x("INSERT INTO core.players(id,name) VALUES(%s,%s)", (t * 100 + slot, f"P{t * 100 + slot}"))
+        squads(x, TEAMS)
         x("INSERT INTO core.players(id,name) VALUES(%s,'Substitute')", (SUB,))
         x("INSERT INTO core.teams(id,name) VALUES(99,'Third club')")
         for pid in (THIRD, NO_ROLE):
@@ -155,8 +143,7 @@ class GradesOnArrivalTest(unittest.TestCase):
         for mid in earlier:
             x(STATS, player_row(2026, mid, 11, SUB, 62, 70, False))
             x("INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter,position_id) VALUES(2026,%s,11,%s,true,62)", (mid, SUB))
-        cls.sub_team = 11 if 11 in (mh, ma) else None
-        assert cls.sub_team, "club 11 plays M"
+        assert 11 in (mh, ma), "club 11 plays M"
         x(STATS, player_row(2026, cls.M, 11, SUB, None, 20, False, assists=False))
         x("INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter,position_id) VALUES(2026,%s,11,%s,false,2)", (cls.M, SUB))
         # A third club's row and a row without any role, in M.
@@ -168,10 +155,7 @@ class GradesOnArrivalTest(unittest.TestCase):
         match(x, 2, 2026, cls.PENDING, 13, 14, NOW - timedelta(hours=20), stats="pending")
         match(x, 3, 2026, cls.CUP, 15, 16, NOW - timedelta(hours=30))
         match(x, 2, 2026, cls.OLD, 17, 18, NOW - timedelta(days=4))
-        calc = cls.calc = connect_local(DSN)
-        calc.execute("SET ROLE vega_calc")
-        cls.read = connect_local(DSN)
-        cls.read.execute("SET ROLE vega_read")
+        calc = open_grade_roles(cls, DSN)
         power.refresh_elo(calc)
         power.refresh_players(calc, 2025)
         # The year's run, its references captured as it computes them (69l).
@@ -539,6 +523,8 @@ class GradesOnArrivalTest(unittest.TestCase):
             self.assertStatPlan(sql, params, 1600)
 
     def test_69d_the_matches_the_step_leaves_alone(self):
+        # race(OLD) removes grades outside M. Restore the whole edition, including its sums.
+        self.addCleanup(self.restore_year_run)
         for mid in (self.LIVE, self.PENDING, self.OLD):
             self.race(mid)
         with self.db.transaction():

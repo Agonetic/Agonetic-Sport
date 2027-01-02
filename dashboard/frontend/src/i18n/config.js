@@ -80,6 +80,13 @@ export function textOf(texts, key) {
   return texts?.[key] ?? texts?.[`${key}`.replace(/_(few|many)$/, "_other")];
 }
 
+/** Replace only supplied values, leaving missing placeholders as written. */
+export function interpolate(text, vars) {
+  return text.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, name) =>
+    vars[name] == null ? match : String(vars[name]),
+  );
+}
+
 /** Normalizes a language tag ("pt-BR", "FR", "ru_RU") to one of the 8 supported codes, or null. */
 export function normalizeLanguage(value) {
   if (typeof value !== "string") return null;
@@ -301,4 +308,20 @@ export function resolveLanguage({
 
 export function localeOf(lang) {
   return LANGUAGE_META[normalizeLanguage(lang) || DEFAULT_LANGUAGE].locale;
+}
+
+const RESULT_LETTER = Object.freeze({
+  fr: { V: "V", N: "N", D: "D" },
+  en: { V: "W", N: "D", D: "L" },
+  es: { V: "G", N: "E", D: "P" },
+  de: { V: "S", N: "U", D: "N" },
+  it: { V: "V", N: "N", D: "P" },
+  nl: { V: "W", N: "G", D: "V" },
+  pt: { V: "V", N: "E", D: "D" },
+  ru: { V: "В", N: "Н", D: "П" },
+});
+
+export function localizeResultLetter(code, lang = DEFAULT_LANGUAGE) {
+  const normalized = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
+  return RESULT_LETTER[normalized]?.[code] || code;
 }

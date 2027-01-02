@@ -3,14 +3,13 @@
  * A player stored as "F. Last" and searched by his full name, in every kind of directory request; then what the lookup reads.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
-import pg from "pg";
+import { DIRECTORY_SEASON as S, directoryPage, planNodes, seedWide } from "./directory-fixture.mjs";
+import { openOwner } from "./owner.mjs";
 import { context, skip } from "./context.mjs";
 import { createReader } from "../src/db.mjs";
 import { createHandler } from "../src/handler.mjs";
 
-const S = encodeURIComponent("2025/2026");
 // Synthetic people. `known`: [name, kind, source] of core.entity_names; `link`: Transfermarkt's name; `doubt`: the link is quarantined.
 const PEOPLE = {
   jude: { name: "J. Berrin", link: "Jude Berrin" },
@@ -37,10 +36,8 @@ let owner, reader;
 const id = {}, key = {};
 before(async () => {
   if (skip) return;
-  owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-  for (const statement of readFileSync(new URL("./read-10x.sql", import.meta.url), "utf8").split(/;\s*\n/).filter((s) => s.trim()))
-    await owner.query(statement);
+  owner = await openOwner();
+  await seedWide(owner);
   // Players who play at home and away, in the same season: the people take their places.
   const places = (await owner.query(`SELECT a.player_id id,k.public_id FROM api.player_appearances a JOIN api.player_keys k USING(player_id)
     WHERE a.season_id=2025 AND a.player_id BETWEEN 30002 AND 32900 AND a.minutes>0 AND a.status='finished'
@@ -70,14 +67,9 @@ before(async () => {
 });
 after(() => Promise.all([owner?.end(), reader?.end()]));
 
-async function ask(text, more = "minutes=0") {
-  const statements = [];
-  const read = (sql, values, options) => (statements.push({ sql, values }), reader.read(sql, values, options));
+function ask(text, more = "minutes=0") {
   const q = text === null ? "" : `&q=${encodeURIComponent(text)}`;
-  const response = await createHandler({ read, clock: () => context.now, versions: { strict: true } })(new Request(`https://api.test/api/read/players?depth=full&season=${S}&limit=100&${more}${q}`));
-  const body = await response.json();
-  assert.equal(response.status, 200, `${text} ${more} ${JSON.stringify(body).slice(0, 300)}`);
-  return { players: body.data.players, total: body.pagination.total, statements };
+  return directoryPage(reader, context, `limit=100&${more}${q}`, `${text} ${more}`);
 }
 const who = (players) => players.map((p) => Object.keys(key).find((k) => key[k] === p.id) ?? p.id).sort();
 const lookups = (answer) => answer.statements.filter((s) => s.sql.includes("vega:v2:players:named"));
@@ -231,7 +223,7 @@ test("C2, C3: the lookup reads the names from the index, the fuller names of tho
     await owner.query("BEGIN; SET LOCAL ROLE vega_read; SET LOCAL jit=off; SET LOCAL work_mem='512kB'");
     let root;
     try { root = (await owner.query("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, values)).rows[0]["QUERY PLAN"][0].Plan; } finally { await owner.query("ROLLBACK"); }
-    const walk = (n) => [n, ...(n.Plans || []).flatMap(walk)], nodes = walk(root).filter((n) => n["Actual Loops"]);
+    const nodes = planNodes(root).filter((n) => n["Actual Loops"]);
     // The seed has 3,000 players and few clubs: only the clubs may be read whole.
     for (const table of ["players", "entity_names", "provider_players", "provider_ids", "player_list_editions"]) {
       const rows = nodes.filter((n) => n["Relation Name"] === table).reduce((sum, n) => sum + (n["Actual Rows"] + (n["Rows Removed by Filter"] ?? 0)) * n["Actual Loops"], 0);

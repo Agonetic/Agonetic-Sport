@@ -265,6 +265,19 @@ test("the current full-time result replaces a cached shoot-out including a withd
   assert.doesNotMatch(links({ first, current: withdrawn }).a.row.label, /4–3/);
 });
 
+test("the strip prefers detail on ties and only compares generations known to both feeds", () => {
+  const currentLive = { ...live, match: a.id, generation: 2, revision: 5, score: { home: 3, away: 1 } };
+  const score = (generation, revision) => links({
+    currentLive,
+    scores: { a: { ...live, match: a.id, generation, revision } },
+  }).a.tile.label;
+  assert.match(score(2, 5), /3–1/);
+  assert.match(score(1, 8), /3–1/);
+  assert.match(score(3, 0), /0–1/);
+  assert.match(score(undefined, 6), /0–1/);
+  assert.match(score(NaN, 4), /3–1/);
+});
+
 test("a stale batch cannot supersede a provisional final after cutoff", () => {
   const first = fixture("a", { time_utc: "2030-10-12T10:00:00Z" });
   const final = {
@@ -299,6 +312,36 @@ test("when the detail has no kickoff, the current fixture sets the batch window"
   const current = { ...a, timeUtc: null };
   const scores = { a: { ...live, match: a.id } };
   assert.match(links({ current, scores }).a.tile.label, /0–1/);
+});
+
+const noShots = {
+  status: "finished",
+  score_home: 0,
+  score_away: 0,
+  xg_home: 0,
+  xg_away: 0,
+  outcome: [0, 1, 0],
+};
+
+test("the strip shows both measured zeroes in a season fixture without promoting placeholders", () => {
+  const readings = (change) =>
+    links({ second: fixture("b", { ...noShots, ...change }) }).b.tile.content.match(/[\d,.]+ xG/g) || [];
+  assert.deepEqual(readings({ outcome: undefined }), []);
+  assert.deepEqual(readings({ xg_away: null }), []);
+  assert.deepEqual(readings({ xg_home: 1.25 }), ["1,25 xG", "0,00 xG"]);
+  assert.deepEqual(readings({}), ["0,00 xG", "0,00 xG"]);
+});
+
+test("the active match uses the summary's own evidence for its xG correction", () => {
+  const first = fixture("a", { ...noShots, outcome: undefined, xg_home: 1.25 });
+  const measured = fixture("a", noShots);
+  const tile = (old, current) => links({ first: old, current }).a.tile.content;
+  assert.doesNotMatch(tile(measured, { ...measured, outcome: undefined }), /xG/);
+  assert.doesNotMatch(tile(first, { ...measured, away: { id: first.away.id } }), /xG/);
+  assert.match(tile(measured, { ...measured, home: {}, away: {}, outcome: undefined }), /0,00 xG/);
+  assert.match(tile(first, { ...first, home: { id: first.home.id } }), /1,25 xG/);
+  assert.doesNotMatch(tile(first, { ...measured, home: { ...measured.home, score: null } }), /xG/);
+  assert.deepEqual(tile(first, measured).match(/[\d,.]+ xG/g), ["0,00 xG", "0,00 xG"]);
 });
 
 test("the banner gets the verified shoot-out for the same final even without a goal timeline", () => {

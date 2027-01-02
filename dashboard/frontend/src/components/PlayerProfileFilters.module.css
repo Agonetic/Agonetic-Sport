@@ -104,9 +104,7 @@
   .bar {
     margin-inline: calc(var(--page-gutter) * -1);
     padding: 0;
-    border: 0;
     border-radius: 0;
-    background: transparent;
   }
   .filters {
     flex-wrap: nowrap;
@@ -159,9 +157,6 @@
   background: var(--pill-quiet);
 }
 @media (max-width: 640px) {
-  .onTitle {
-    margin-inline: 0;
-  }
   .period > span {
     display: none;
   }

@@ -20,7 +20,7 @@ import {
   useStaticQuery,
 } from "../hooks/useStaticRender.js";
 import { archiveSeasons, goalSide } from "../services/archive.js";
-import { date } from "../services/format.js";
+import { regulationNote } from "../services/cup-matches.js";
 import { useResource } from "../services/resources.js";
 import { orderedCompetitions } from "../services/competition-selector.js";
 import { publicPathname } from "../services/route-data.js";
@@ -35,6 +35,15 @@ function scoreText([home, away]) {
   return home === null || away === null || home === undefined
     ? "—"
     : `${home} – ${away}`;
+}
+
+function resultNotes(match) {
+  const normal = regulationNote(
+    match.score,
+    match.extra_time,
+    match.regulation,
+  );
+  return (normal ? [...match.notes, normal] : match.notes).join(" · ");
 }
 
 /** Match list: only matches with goal events link to their sub-page. */
@@ -59,14 +68,13 @@ export function ArchiveResults({
       <div className="archive-days archive-results">
         {days.map((day, index) => (
           <section key={`${day.date}:${index}`} className="archive-day">
-            <h2 className="archive-day-date">
-              {formatDate ? formatDate(day.date) : date(day.date)}
-            </h2>
+            <h2 className="archive-day-date">{formatDate(day.date)}</h2>
             <div className="archive-day-rows">
               {day.matches.map((match) => {
                 const open = Boolean(
                   match.hasGoals || match.goalCount > 0 || match.goals?.length,
                 );
+                const notes = resultNotes(match);
                 const score = (
                   <b className="archive-line-score-pill">
                     {scoreText(match.score)}
@@ -109,10 +117,8 @@ export function ArchiveResults({
                       ) : (
                         score
                       )}
-                      {match.notes.length > 0 && (
-                        <small className="historical-score-note">
-                          {match.notes.join(" · ")}
-                        </small>
+                      {notes && (
+                        <small className="historical-score-note">{notes}</small>
                       )}
                     </span>
                     <span className="archive-line-team archive-line-away">
@@ -151,6 +157,7 @@ export function ArchiveHeading({ children }) {
 
 /** Sub-page: the goals of one archived match. */
 export function ArchiveMatchDetail({ match, backHref }) {
+  const notes = resultNotes(match);
   const { t, formatDate } = useI18n();
   return (
     <Card
@@ -159,7 +166,7 @@ export function ArchiveMatchDetail({ match, backHref }) {
         <span className="archive-match-title">
           <span>{match.competition}</span>
           <small>
-            {formatDate ? formatDate(match.date) : date(match.date)}
+            {formatDate(match.date)}
             {match.round ? ` · ${match.round}` : ""}
           </small>
         </span>
@@ -185,9 +192,7 @@ export function ArchiveMatchDetail({ match, backHref }) {
           {match.team2}
         </strong>
       </div>
-      {match.notes.length > 0 && (
-        <p className="archive-match-notes">{match.notes.join(" · ")}</p>
-      )}
+      {notes && <p className="archive-match-notes">{notes}</p>}
       <ol className="archive-goals">
         {match.goals.map((goal, index) => {
           const side = goalSide(goal, match) || "unknown";

@@ -14,7 +14,7 @@ from unittest.mock import patch
 import test_source_snapshots as snapshots
 from vega import sources
 from vega.sources import cups
-from template_base import fresh
+from template_base import fresh, require_local_database
 
 DSN = os.environ.get("VEGA_V2_DFB_PERIODS_TEST_DSN")
 FIXTURES = snapshots.ROOT / "tests/fixtures/openligadb"
@@ -54,11 +54,8 @@ class DfbPeriodsReplay(snapshots.SnapshotDatabase):
 
     @classmethod
     def setUpClass(cls):
-        from urllib.parse import urlparse
 
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_dfb_periods_test":
-            raise RuntimeError("dedicated local DFB periods test database required")
+        require_local_database(DSN, "/vega_v2_dfb_periods_test", "dedicated local DFB periods test database required")
         cls.db = fresh(DSN)
 
     def setUp(self):
@@ -66,18 +63,17 @@ class DfbPeriodsReplay(snapshots.SnapshotDatabase):
         self.x("TRUNCATE ops.dfb_period_observations") if self.x("SELECT to_regclass('ops.dfb_period_observations')").fetchone()[0] else None
 
     @contextmanager
-    def serving_raw(self, year, rows, series="dfb"):
+    def serving_raw(self, year, rows):
         path = self.tmp / "openliga.json"
         path.write_text(json.dumps(rows, ensure_ascii=False))
         preload = snapshots.ROOT / "tests/fake_openligadb_fetch.mjs"
         with patch.dict(os.environ, {"NODE_OPTIONS": f"--import={preload.as_uri()}",
-                                    "VEGA_TEST_OPENLIGA_URL": f"{URL}{series}/{year}", "VEGA_TEST_OPENLIGA": str(path)}):
+                                    "VEGA_TEST_OPENLIGA_URL": f"{URL}dfb/{year}", "VEGA_TEST_OPENLIGA": str(path)}):
             yield
 
-    def refresh(self, year, rows, day=0, *, series="dfb"):
-        label = "germany-cup" if series == "dfb" else "nations-league"
-        scope = f"openligadb:{label}:{edition(year)}"
-        with self.serving_raw(year, rows, series), patch.object(cups, "scopes", lambda now: {scope: timedelta(seconds=1)}):
+    def refresh(self, year, rows, day=0):
+        scope = f"openligadb:germany-cup:{edition(year)}"
+        with self.serving_raw(year, rows), patch.object(cups, "scopes", lambda now: {scope: timedelta(seconds=1)}):
             self.x("SET ROLE vega_collect")
             try:
                 return sources.run_due(self.db, None, NOW + timedelta(days=day), names={"openligadb"})[("openligadb", scope)]

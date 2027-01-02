@@ -4,12 +4,13 @@
 // Written strictly BEFORE implementation per AGENTS.md testing discipline.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { inferRounds, navMatch, navPosition, navRounds } from "../dashboard/frontend/src/services/match-nav.js";
+import { inferRounds, navPosition, navRounds } from "../dashboard/frontend/src/services/match-nav.js";
 import { matchdayGroups } from "../dashboard/frontend/src/services/competition-matchdays.js";
 import * as matchLive from "../dashboard/frontend/src/services/match-live.js";
 import * as liveClient from "../dashboard/frontend/src/services/live-client.js";
 import { loadRemoteMatch } from "../dashboard/frontend/src/services/remote-match.js";
 import { createResourceCache } from "../dashboard/frontend/src/services/resource-cache.js";
+import { placed, roundRobin, toNav, truth } from "./support/round-robin.mjs";
 
 const TEAMS20 = Array.from({ length: 20 }, (_, i) => ({
   id: `t_${String(i + 1).padStart(6, "0")}`,
@@ -18,34 +19,9 @@ const TEAMS20 = Array.from({ length: 20 }, (_, i) => ({
 const DAY = 86_400_000;
 const START = Date.parse("2026-08-15T19:00:00Z");
 
-/** 20-club double round robin: 38 rounds x 10 matches, 1 week apart. */
-function laLigaSeason() {
-  const ids = TEAMS20.map((_, i) => i);
-  const firstHalf = [];
-  let ring = ids.slice(1);
-  for (let r = 0; r < 19; r++) {
-    const order = [0, ...ring];
-    const pairs = [];
-    for (let i = 0; i < 10; i++) {
-      pairs.push(r % 2 ? [order[19 - i], order[i]] : [order[i], order[19 - i]]);
-    }
-    firstHalf.push(pairs);
-    ring = [ring.at(-1), ...ring.slice(0, -1)];
-  }
-  const all = [...firstHalf, ...firstHalf.map((pairs) => pairs.map(([h, a]) => [a, h]))];
-  return all.flatMap((pairs, r) =>
-    pairs.map(([h, a], i) => ({
-      round: r + 1,
-      h,
-      a,
-      t: START + r * 7 * DAY + Math.floor(i / 4) * DAY + (i % 4) * 7_200_000,
-    })),
-  );
-}
-
 /** Build LaLiga-like payload: J1..J14 full, J15 partial (4 named + 6 unnamed), J23 advance (2 named played Dec 2, 8 unnamed Feb 7). */
 function laLigaWithAdvanceJ23({ disruptJ16 = false } = {}) {
-  const base = laLigaSeason();
+  const base = roundRobin(TEAMS20.length, START, 4);
   const dec2 = START + 14 * 7 * DAY - 2 * DAY; // midweek between J14 and J15
   let j15Named = 0;
   let j23Advance = 0;
@@ -74,13 +50,6 @@ function laLigaWithAdvanceJ23({ disruptJ16 = false } = {}) {
     };
   });
 }
-
-const toNav = (list) => ({
-  matches: list.map(navMatch),
-  rounds: Object.fromEntries(list.filter((r) => r.round_name).map((r) => [r.id, { name: r.round_name, playoff: false }])),
-});
-const placed = (groups) => Object.fromEntries(groups.flatMap((g) => g.matches.map((m) => [m.id, g.name])));
-const truth = (list) => Object.fromEntries(list.map((r) => [r.id, String(r._round)]));
 
 test("GH404-01: LaLiga with early-played J23 Supercopa matches reconstructs all 38 rounds (380/380) without J15->J23 jump or stolen J16 matches", () => {
   const list = laLigaWithAdvanceJ23();

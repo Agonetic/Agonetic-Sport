@@ -86,19 +86,17 @@ export default function LegalPage({ page: source, lang = DEFAULT_LANGUAGE }) {
       label: localized?.facts?.[index]?.[0] || text(fact.label),
       value: localized?.facts?.[index]?.[1] || text(fact.value),
     })),
-    sections: source.sections.map((section) => ({
+    sections: source.sections.map((section, index) => ({
       ...section,
+      number: index + 1,
       title: text(section.title),
       short: section.short && text(section.short),
       body: tree(section.body),
     })),
   };
-  const numbers = new Map(
-    page.sections.map((section, index) => [section.id, index + 1]),
-  );
   const items = page.sections.map((section) => ({
     id: section.id,
-    number: numbers.get(section.id),
+    number: section.number,
     // The Sommaire takes the short form of a long title.
     title: section.short || section.title,
   }));
@@ -192,7 +190,7 @@ export default function LegalPage({ page: source, lang = DEFAULT_LANGUAGE }) {
                 aria-labelledby={section.id}
               >
                 <h2 id={section.id} data-legal-section="">
-                  <span className="legal-num">{numbers.get(section.id)}</span>
+                  <span className="legal-num">{section.number}</span>
                   <span className="legal-heading">{section.title}</span>
                 </h2>
                 <div className="legal-prose">{section.body}</div>

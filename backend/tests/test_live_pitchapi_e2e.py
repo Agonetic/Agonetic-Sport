@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from cli_signals import run_cli  # noqa: E402
 from live_samples import empty_replay  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemas, fresh  # noqa: E402
 
 DSN = os.environ.get("VEGA_V2_LIVE_TEST_DSN")
 NODE = shutil.which("node")
@@ -1239,7 +1239,7 @@ class PitchApiLivePureContractTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN, "requires VEGA_V2_LIVE_TEST_DSN")
-class PitchApiLivePostgresE2ETest(unittest.TestCase):
+class PitchApiLivePostgresE2ETest(DropSchemas, unittest.TestCase):
     """Full PostgreSQL-backed E2E tests covering PL-01..PL-08, PL-14, PL-24..PL-27, PL-30, PL-33, PL-35."""
 
     @classmethod
@@ -1252,11 +1252,6 @@ class PitchApiLivePostgresE2ETest(unittest.TestCase):
         ):
             raise RuntimeError("dedicated local live DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         from vega.store import Store

@@ -83,16 +83,16 @@ class League(unittest.TestCase):
         cls.drain()
 
     @classmethod
-    def new_edition(cls, key, name, label="2026/2027"):
-        return cls.store.edition(cls.store.entity("competition", key, {"name": name, "country_code": "FRA", "kind": "league"}), label)
+    def new_edition(cls, key, name):
+        return cls.store.edition(cls.store.entity("competition", key, {"name": name, "country_code": "FRA", "kind": "league"}), "2026/2027")
 
     @staticmethod
     def score(r, home, away):
         return (r + home) % 4, (r * away) % 3, "finished"
 
     @staticmethod
-    def key(home, away, tag="m"):
-        return f"m_{tag}{home:02d}{away:02d}0"[:8]
+    def key(home, away):
+        return f"m_m{home:02d}{away:02d}0"[:8]
 
     @classmethod
     def save(cls, home, away, r, gf, ga, status, *, cs=None, key=None, **cells):
@@ -164,12 +164,12 @@ class League(unittest.TestCase):
             SELECT 'player_season',player_id,team_id,%s FROM core.lineup_players WHERE match_id=%s ON CONFLICT DO NOTHING""", (cls.cs, cls.mid(home, away)))
 
     @classmethod
-    def drain(cls, conn=None, most=5):
+    def drain(cls, conn=None):
         """The calculator until its queue is empty: [the kinds each call took]."""
         from vega import calculator
 
         took = []
-        for _ in range(most):
+        for _ in range(5):
             took.append(cls.queued())
             if not calculator.process_dirty(conn or cls.db):
                 return took[:-1]
@@ -226,9 +226,9 @@ class League(unittest.TestCase):
         r, home, away = self.games[7 * CLUBS // 2 + n]
         return home, away, r
 
-    def whistle(self, n=0, gf=2, ga=1, **cells):
+    def whistle(self, n=0, gf=2, ga=1):
         home, away, r = self.next_match(n)
-        return self.save(home, away, r, gf, ga, "finished", **cells)
+        return self.save(home, away, r, gf, ga, "finished")
 
 
 class WhistleTest(League):
@@ -699,7 +699,7 @@ class RestartAndRaceTest(League):
 
         return Spy()
 
-    def elsewhere(self, n, **cells):
+    def elsewhere(self, n):
         """Another process saves the final score of a match, and commits."""
         from vega.store import Store
 
@@ -707,7 +707,7 @@ class RestartAndRaceTest(League):
             with psycopg.connect(DSN, autocommit=True) as conn:
                 mine, type(self).store = self.store, Store(conn)
                 try:
-                    self.whistle(n, **cells)
+                    self.whistle(n)
                 finally:
                     type(self).store = mine
 

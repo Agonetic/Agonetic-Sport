@@ -26,13 +26,11 @@ test("GH305-c: normalizeHomeState accepts l_v/t_v/p_v native IDs and still drops
 
 test("GH305-c: loadPlayerHonours, loadDisciplineByMatch, loadPlayerSeason, and competition fixtures accept v\\d{7} IDs", async () => {
   let asked = [];
-  const okJson = (body) =>
-    new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 
   // loadPlayerHonours accepts p_v0009401
   const honours = await loadPlayerHonours("p_v0009401", async (url) => {
     asked.push(String(url));
-    return okJson({ available: true, honours: [] });
+    return Response.json({ available: true, honours: [] });
   });
   assert.equal(asked.length, 1);
   assert.match(asked[0], /id=p_v0009401/);
@@ -80,7 +78,7 @@ test("GH305-c: loadPlayerHonours, loadDisciplineByMatch, loadPlayerSeason, and c
     {
       fetcher: async (url) => {
         asked.push(String(url));
-        return okJson({
+        return Response.json({
           data: { matches: [], fixtures: [], appearances: [], teams: [], competitions: [], metrics: [] },
           meta: { generation: "7" },
           pagination: { page: 1, limit: 25, total: 0, pages: 1, generation: "7" },

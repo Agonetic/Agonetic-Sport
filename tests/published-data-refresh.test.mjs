@@ -1,16 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
-import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import * as fixtures from "../dashboard/frontend/src/services/fixtures.js";
-import { compileSource } from "./support/compile.mjs";
+import { loadHook } from "./support/compile.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
-  requireLocal = createRequire(path.join(root, "dashboard/package.json")),
-  maxAge = 4 * 60_000;
+const maxAge = 4 * 60_000;
 
 async function withRefreshHook({ start, refresh, enabled = true, madeAt }, run) {
   const previousWindow = globalThis.window,
@@ -54,37 +47,22 @@ async function withRefreshHook({ start, refresh, enabled = true, madeAt }, run) 
   };
   Date.now = () => now;
   try {
-    const filename = path.join(
-        root,
-        "dashboard/frontend/src/hooks/usePublishedDataRefresh.js",
-      ),
-      code = compileSource(await fs.readFile(filename, "utf8"), filename, { jsx: false }),
-      mod = { exports: {} },
-      stubs = {
-        react: {
-          useRef(initial) {
-            const index = refIndex++;
-            return (refs[index] ||= { current: initial });
-          },
-          useEffect: (effect) => effects.push(effect),
+    const stubs = {
+      react: {
+        useRef(initial) {
+          const index = refIndex++;
+          return (refs[index] ||= { current: initial });
         },
-        "../services/fixtures.js": fixtures,
-      };
-    vm.runInThisContext("(function(require,module,exports){" + code + "\n})", {
-      filename,
-    })(
-      (name) => {
-        if (!(name in stubs)) throw new Error("Unexpected import " + name);
-        return stubs[name];
+        useEffect: (effect) => effects.push(effect),
       },
-      mod,
-      mod.exports,
-    );
+      "../services/fixtures.js": fixtures,
+    };
+    const hook = await loadHook("hooks/usePublishedDataRefresh.js", stubs);
     const mount = async (active) => {
       cleanups.forEach((cleanup) => cleanup?.());
       refIndex = 0;
       effects = [];
-      mod.exports.default(refresh, active, madeAt);
+      hook.default(refresh, active, madeAt);
       cleanups = effects.map((effect) => effect());
       await Promise.resolve();
       await Promise.resolve();
@@ -210,14 +188,13 @@ test("a page made before midnight in Paris and opened after it is refreshed at o
 });
 
 test("published data refreshes during the day, on stale focus and after a failure", async () => {
-  let calls = 0,
-    resolvePending;
+  let calls = 0, gate;
   const refresh = () => {
     calls++;
-    if (calls === 3)
-      return new Promise((resolve) => {
-        resolvePending = resolve;
-      });
+    if (calls === 3) {
+      gate = Promise.withResolvers();
+      return gate.promise;
+    }
     if (calls === 5) return Promise.reject(new Error("Temporary outage"));
     return Promise.resolve();
   };
@@ -246,7 +223,7 @@ test("published data refreshes during the day, on stale focus and after a failur
       clock.elapse(maxAge);
       await clock.focus();
       assert.equal(calls, 3, "an in-flight refresh is not duplicated");
-      resolvePending();
+      gate.resolve();
       await pending;
       await clock.tick(0);
       assert.equal(
@@ -294,18 +271,14 @@ test("focus between ticks preserves the four-minute revalidation deadline", asyn
 });
 
 test("a remount shares an in-flight request and leaves only one live timer", async () => {
-  let calls = 0,
-    resolvePending;
+  let calls = 0, gate;
   await withRefreshHook(
     {
       start: "2026-11-06T12:00:00Z",
       refresh: () => {
-        calls++;
-        return calls === 1
-          ? new Promise((resolve) => {
-              resolvePending = resolve;
-            })
-          : Promise.resolve();
+        if (++calls !== 1) return Promise.resolve();
+        gate = Promise.withResolvers();
+        return gate.promise;
       },
     },
     async (clock) => {
@@ -316,7 +289,7 @@ test("a remount shares an in-flight request and leaves only one live timer", asy
       await clock.tick(2 * maxAge);
       assert.equal(calls, 1);
       assert.equal(clock.nextDelay(), 60_000);
-      resolvePending();
+      gate.resolve();
       await pending;
       assert.equal(
         clock.timerCount(),

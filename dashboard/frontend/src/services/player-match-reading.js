@@ -59,23 +59,26 @@ const alias = (n) => n[0] + "|" + n.split(" ").at(-1);
 // a full forename only if there is a single unambiguous name in this side.
 function playerEvents(actions, side, name) {
   if (!side || !name || !Array.isArray(actions)) return [];
-  const own = actions.filter((a) => a.side === side && a.name);
-  const candidates = [
-    ...new Set(
-      own
-        .map((a) => norm(a.name))
-        .filter((n) => alias(n) === alias(norm(name))),
-    ),
-  ];
-  if (candidates.length !== 1) return [];
-  const [n] = candidates;
+  const target = norm(name),
+    key = alias(target),
+    events = [];
+  let candidate = null;
+  for (const action of actions) {
+    if (action.side !== side || !action.name) continue;
+    const n = norm(action.name);
+    if (alias(n) !== key) continue;
+    if (candidate !== null && n !== candidate) return [];
+    candidate = n;
+    events.push(action);
+  }
   if (
-    n !== norm(name) &&
-    n.split(" ")[0].length !== 1 &&
-    norm(name).split(" ")[0].length !== 1
+    candidate !== null &&
+    candidate !== target &&
+    candidate.split(" ")[0].length !== 1 &&
+    target.split(" ")[0].length !== 1
   )
     return [];
-  return own.filter((a) => norm(a.name) === n);
+  return events;
 }
 
 export function passOrigins(actions, side, name) {

@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { root as ROOT } from "./support/compile.mjs";
+import { frontendSources } from "./support/frontend-sources.mjs";
 
 import {
   SUPPORTED_LANGUAGES,
@@ -50,9 +51,13 @@ import { SEASON_METRICS } from "../dashboard/frontend/src/services/season-player
 import { explain, glossaryTerms } from "../dashboard/frontend/src/services/glossary.js";
 import { localizeResultLetter } from "../dashboard/frontend/src/i18n/formatters.js";
 import { cardCopy, cardResultLetter } from "../dashboard/frontend/src/i18n/cards-server.js";
+import detailsFr from "../dashboard/frontend/src/i18n/details-fr.js";
+import { loadServerDetails } from "../dashboard/frontend/src/i18n/details-server.js";
 import { nationalTeamLabel } from "../dashboard/frontend/src/services/national-flags.js";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// Compare the application's translations with the files served to the browser.
+const pack = (name, lang) => JSON.parse(readFileSync(path.join(ROOT, `dashboard/frontend/public/i18n/${name}/${lang}.json`), "utf8"));
+const placeholders = (str) => [...str.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort();
 
 // Russian has two plural forms more than French, and its singular (1, 21, 31) names the number as the others do.
 const ownForm = (lang, key) => lang === "ru" && /_(few|many)$/.test(key);
@@ -66,10 +71,8 @@ test("I18N-1a: the language keeps its storage names; a language code is read in 
   assert.equal(normalizeLanguage("ja"), null);
 });
 
-test("I18N-1b: priority order Cookie -> IP country -> EN fallback (FR when no IP header)", () => {
-  // Priority 1: Cookie beats IP even when traveling to Russia
+test("I18N-1b: a saved choice wins and country supplies the fallback without a browser language", () => {
   assert.equal(resolveLanguage({ cookieLanguage: "fr", ipCountry: "RU", acceptLanguage: "ru-RU" }), "fr");
-  // Priority 2: First visit (no cookie) maps IP country -> language
   assert.equal(resolveLanguage({ ipCountry: "AR" }), "es");
   assert.equal(resolveLanguage({ ipCountry: "MX" }), "es");
   assert.equal(resolveLanguage({ ipCountry: "ES" }), "es");
@@ -146,7 +149,6 @@ test("I18N-2: all 8 locale message catalogs have 100% key and placeholder parity
   );
   const frKeys = Object.keys(catalogs.fr).sort();
   assert.ok(frKeys.length >= 60, `Expected at least 60 core message keys, got ${frKeys.length}`);
-  const placeholders = (str) => [...str.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort();
 
   for (const lang of SUPPORTED_LANGUAGES) {
     const dict = catalogs[lang];
@@ -400,14 +402,11 @@ test("I18N-10: all 7 static glossary JSON files have 100% key parity, clean pros
 const EUROPEAN_PORTUGUESE =
   /(?<!\p{L})(?:(?:auto)?golos?|épocas?|equipas?|jornadas?|remat(?:es?|ar|ador(?:es)?)|guarda-redes|balizas?|penált(?:is?|y)|fora de jogo|suplentes?|bola corrida|pontapé de saída|quartos de final|fiabilidade|registos?|contactos?|controlo|interceç(?:ão|ões)|receç(?:ão|ões)|perspetivas?|utilizador(?:es)?|ficheiros?|palavras?-passe|telemóve(?:l|is)|ecrãs?|percentage(?:m|ns)|secç(?:ão|ões)|adeptos?|hipóteses|grelhas?|partilh\p{L}+|demasiado|até ao|para lá do|face (?:aos?|a|às?))(?!\p{L})/iu;
 test("I18N-17: the Portuguese of the site is Brazilian, and a defender is not a centre-back", async () => {
-  const pack = (name) =>
-    JSON.parse(readFileSync(path.join(ROOT, `dashboard/frontend/public/i18n/${name}/pt.json`), "utf8"));
-  const { cardCopy } = await import("../dashboard/frontend/src/i18n/cards-server.js");
   const { plansCopy } = await import("../dashboard/frontend/src/i18n/plans-server.js");
   const { orderCopy, withdrawalCopy } = await import("../dashboard/frontend/src/i18n/subscription-server.js");
   const { wikiCopy } = await import("../dashboard/frontend/src/i18n/wiki-server.js");
   const texts = {
-    ...Object.fromEntries(["core", "extra", "details", "tools", "glossary"].map((name) => [name, pack(name)])),
+    ...Object.fromEntries(["core", "extra", "details", "tools", "glossary"].map((name) => [name, pack(name, "pt")])),
     cards: cardCopy("pt"),
     plans: plansCopy("pt"),
     order: orderCopy("pt"),
@@ -435,14 +434,11 @@ test("I18N-17: the Portuguese of the site is Brazilian, and a defender is not a 
 //  D3 Zero missing static t("...") or td("...") keys across dashboard/frontend/{src,app}.
 //  D4 details-server.js must never be imported by any "use client" module (0 client JS bytes).
 test("I18N-11: zero-bloat detail i18n JSON packs have 100% parity, zero missing static keys, and strict server-only boundary", async () => {
-  const detailsFr = (await import("../dashboard/frontend/src/i18n/details-fr.js")).default;
-  const { loadServerDetails } = await import("../dashboard/frontend/src/i18n/details-server.js");
   const { translateDetail } = await import("../dashboard/frontend/src/i18n/details-client.js");
   const frMessages = (await import("../dashboard/frontend/src/i18n/messages/fr.js")).default;
 
   const frKeys = Object.keys(detailsFr).sort();
   assert.ok(frKeys.length > 0, "details-fr.js must contain detail keys");
-  const placeholders = (str) => [...String(str).matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort();
 
   for (const lang of SUPPORTED_LANGUAGES) {
     const loaded = await loadServerDetails(lang);
@@ -459,8 +455,8 @@ test("I18N-11: zero-bloat detail i18n JSON packs have 100% parity, zero missing 
     for (const k of keys) {
       assert.ok(typeof parsed[k] === "string" && parsed[k].trim().length > 0, `${lang} details empty value for ${k}`);
       assert.deepEqual(
-        placeholders(parsed[k]),
-        placeholders(detailsFr[inFrench(lang, k)]),
+        placeholders(String(parsed[k])),
+        placeholders(String(detailsFr[inFrench(lang, k)])),
         `${lang} details placeholder mismatch for ${k}`,
       );
     }
@@ -472,22 +468,11 @@ test("I18N-11: zero-bloat detail i18n JSON packs have 100% parity, zero missing 
   assert.equal(translateDetail({}, "nonexistent.key"), "nonexistent.key");
 
   // Walk frontend sources for static t("...") / td("...") missing keys and server-only boundary
-  const walk = (dir) =>
-    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) return entry.name === "messages" ? [] : walk(full);
-      return /\.(js|jsx|mjs)$/.test(entry.name) ? [full] : [];
-    });
   const missingT = [];
   const missingTd = [];
   const badServerImports = [];
-  for (const file of [
-    ...walk(path.join(ROOT, "dashboard/frontend/src")),
-    ...walk(path.join(ROOT, "dashboard/frontend/app")),
-  ]) {
-    const src = readFileSync(file, "utf8");
-    const rel = path.relative(ROOT, file);
-    if (/^["']use client["']/.test(src.trimStart()) && /details-server/.test(src)) {
+  for (const { rel, src, client } of frontendSources({ skipMessages: true })) {
+    if (client && /details-server/.test(src)) {
       badServerImports.push(rel);
     }
     for (const m of src.matchAll(/\b(?:t|tr)\(\s*["']([a-zA-Z0-9_.-]+)["']/g)) {
@@ -506,8 +491,7 @@ test("I18N-11: zero-bloat detail i18n JSON packs have 100% parity, zero missing 
 
 test("I18N-12: the French texts are in French and say « vous » to the visitor", async () => {
   const [fr, pt] = await Promise.all(["fr", "pt"].map(loadMessages));
-  const detailsFr = (await import("../dashboard/frontend/src/i18n/details-fr.js")).default;
-  const toolsFr = JSON.parse(readFileSync(path.join(ROOT, "dashboard/frontend/public/i18n/tools/fr.json"), "utf8"));
+  const toolsFr = pack("tools", "fr");
   for (const [key, text] of Object.entries({ ...fr, ...detailsFr, ...toolsFr }))
     assert.doesNotMatch(text, /(?<!\p{L})(?:(?:tu|toi|ton|ta|tes|te)(?!\p{L})|t[’']\p{L})/iu, key);
   for (const key of Object.keys(fr).filter((k) => /^fantasyClub\.ruleset\..+\.primaryKpi$/.test(k)))
@@ -516,8 +500,7 @@ test("I18N-12: the French texts are in French and say « vous » to the visitor"
 
 const FORM = /_(one|few|many|other)$/;
 
-test("I18N-13: a text that goes with a number has every form its language asks for, from 0 to 200", async () => {
-  const pack = (name, lang) => JSON.parse(readFileSync(path.join(ROOT, `dashboard/frontend/public/i18n/${name}/${lang}.json`), "utf8"));
+test("I18N-13: a text that goes with a number has every form its language asks for, from 0 to 200", () => {
   let read = 0;
   try {
     for (const lang of SUPPORTED_LANGUAGES) {
@@ -544,9 +527,8 @@ test("I18N-13: a text that goes with a number has every form its language asks f
 });
 
 test("I18N-14: a number and its word agree in every language", async () => {
-  const details = async (lang) => (await import("../dashboard/frontend/src/i18n/details-server.js")).loadServerDetails(lang);
   const words = async (lang, base, ...counts) => {
-    const messages = { ...(await loadMessages(lang)), ...(await details(lang)) };
+    const messages = { ...(await loadMessages(lang)), ...(await loadServerDetails(lang)) };
     setActiveLocale(lang);
     return counts.map((n) => translate(messages, pluralKey(base, n), { count: n, age: n, done: n, played: n, total: 38 }, lang)).join(" · ");
   };
@@ -571,7 +553,7 @@ test("I18N-14: a number and its word agree in every language", async () => {
 
     // A figure shown with decimals: « 5,0 », in Russian, is not « 5 ».
     const faced = async (lang, prevented) => {
-      const pack = await details(lang);
+      const pack = await loadServerDetails(lang);
       setActiveLocale(lang);
       const answer = { shots: 22, goals: 3, xgot: 3 + prevented, prevented, per100: 4.5, minShots: 30 };
       const { headline, reading } = localizeFacedSummary(answer, (key, vars) => translateDetailFrom(pack, key, vars), lang, localeOf(lang));
@@ -581,7 +563,7 @@ test("I18N-14: a number and its word agree in every language", async () => {
     assert.equal(await faced("fr", 1.5), "22 tirs cadrés subis · 3 buts encaissés · +1,5 but évité");
     assert.equal(await faced("en", 1.5), "22 shots on target faced · 3 goals conceded · +1.5 goals prevented");
     const swap = async (lang) => {
-      const pack = await details(lang);
+      const pack = await loadServerDetails(lang);
       setActiveLocale(lang);
       const td = (key, vars) => translateDetailFrom(pack, key, vars);
       const answer = {
@@ -602,8 +584,7 @@ test("I18N-14: a number and its word agree in every language", async () => {
   }
 });
 
-test("I18N-15: win, draw and loss have the same letters everywhere in a language, and none of them means « played »", async () => {
-  const pack = (name, lang) => JSON.parse(readFileSync(path.join(ROOT, `dashboard/frontend/public/i18n/${name}/${lang}.json`), "utf8"));
+test("I18N-15: win, draw and loss have the same letters everywhere in a language, and none of them means « played »", () => {
   const letters = { fr: "VND", en: "WDL", es: "GEP", pt: "VED", de: "SUN", nl: "WGV", it: "VNP", ru: "ВНП" };
   const record = { wins: 21, draws: 11, losses: 6 };
   const seo = { name: "C", ...record, played: 38, points: 74, goalsFor: 60, goalsAgainst: 30 };
@@ -632,12 +613,11 @@ test("I18N-15: win, draw and loss have the same letters everywhere in a language
 
 test("I18N-16: the table of odds heads a draw « N » in French and « X » elsewhere, in the language's figures, under one sentence on the gap", async () => {
   const { compile, React, renderToStaticMarkup, defaultI18nContext, src } = await import("./support/render-component.mjs");
-  const { setActiveLocale } = await import("../dashboard/frontend/src/i18n/engine.js");
   const three = (home, draw, away) => ({ home, draw, away });
   const odds = { bookmakers: [{ key: "a", name: "A", ...three(2.1, 3.456, 4), opening: three(2.25, 3.4, null), readAt: "2026-12-29T01:06:00+00:00" }], best: three(2.1, 3.456, 4), market: three(0.45, 0.3, 0.25), vega: three(0.55, 0.25, 0.2) };
   const market = await src("services/market.js"), { fmt, percent } = await src("services/format.js");
   const render = async (lang, more = {}) => {
-    const texts = JSON.parse(readFileSync(new URL(`../dashboard/frontend/public/i18n/tools/${lang}.json`, import.meta.url), "utf8"));
+    const texts = pack("tools", lang);
     const tl = (key, vars = {}) => texts[key].replace(/\{(\w+)\}/g, (_, name) => vars[name]);
     const pass = ({ children, title }) => React.createElement(React.Fragment, null, title && React.createElement("strong", null, title), children);
     const { default: Market } = await compile("components/tools/Market.jsx", {
@@ -669,4 +649,40 @@ test("I18N-16: the table of odds heads a draw « N » in French and « X » else
   assert.match(alone, /pas encore de pronostic/);
   assert.match(alone, /09 74 75 13 13/);
   assert.match(alone, /29 décembre/);
+});
+
+test("number and date formats use the requested options in either call order", () => {
+  const at = "2026-12-30T14:32:19Z";
+  for (const [lang, reverse] of [["en", false], ["fr", true]]) {
+    const locale = localeOf(lang);
+    const order = (a,b) => reverse ? [b,a] : [a,b];
+    for (const unit of order("kilometer", "meter")) {
+      const options = { style: "unit", unit };
+      assert.equal(formatLocaleNumber(2, lang, options), new Intl.NumberFormat(locale, options).format(2));
+    }
+    for (const hour12 of order(false, true)) {
+      const options = {hour:"numeric", minute:"numeric", timeZone:"UTC", hour12};
+      assert.equal(formatLocaleDate(at, lang, options), new Intl.DateTimeFormat(locale, options).format(new Date(at)));
+    }
+    for (const useGrouping of order(false,"false")) {
+      const options = {useGrouping};
+      assert.equal(formatLocaleNumber(10934,lang,options), new Intl.NumberFormat(locale,options).format(10934));
+    }
+    const inherited = Object.create({numberingSystem:"arab"});
+    assert.equal(formatLocaleNumber(32,lang,inherited),new Intl.NumberFormat(locale,inherited).format(32));
+    assert.equal(formatLocaleNumber(32,lang,{}),new Intl.NumberFormat(locale).format(32));
+    const exact = Object.defineProperty({}, "second", {value:"numeric"});
+    for (const options of [exact, {}, {fractionalSecondDigits:3}])
+      assert.equal(formatLocaleDate(at, lang, options), new Intl.DateTimeFormat(locale, options).format(new Date(at)));
+  }
+});
+
+test("server dictionaries share a cold read across regional spellings of a language", async () => {
+  const { loadServerDetails } = await import("../dashboard/frontend/src/i18n/details-server.js?cold");
+  const { loadServerCoreMessages, loadServerExtraMessages } = await import("../dashboard/frontend/src/i18n/server-messages.js?cold");
+  for (const load of [loadServerCoreMessages, loadServerExtraMessages, loadServerDetails]) {
+    const [pt, region, alias] = await Promise.all(["pt", "PT-BR", "pt_BR"].map(load));
+    assert.notEqual(pt, await load("fr"));
+    assert.ok(pt === region && region === alias && pt === (await load("pt")));
+  }
 });

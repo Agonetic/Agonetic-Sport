@@ -8,6 +8,7 @@ import { officialRace } from "../services/home-race.js";
 import { usePointsTaken } from "../hooks/usePointsTaken.js";
 import { number } from "../services/format.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import {
   Kicker,
   clubLabel,
@@ -23,7 +24,7 @@ import { shortCompetition } from "../services/home-insights.js";
 function useLeaderboard(leaders, choices) {
   const [picked, onChange] = useState(null);
   const items = choices.filter(([key]) => leaders[key]?.length);
-  const value = leaders[picked]?.length ? picked : items[0]?.[0];
+  const value = leaders[picked]?.length ? picked : items[0][0];
   return { items, value, onChange };
 }
 
@@ -48,7 +49,6 @@ function Finishing({ leaders, scopeIds, favourites = null }) {
       ["wasteful", t("home.finishingWasteful")],
     ]);
   const mode = choice.value;
-  if (!mode) return null;
   const heading = choice.items.find(([key]) => key === mode)[1];
   const list = leaders[mode];
   const max = Math.max(1, ...list.map((p) => Math.max(p.goals, p.xg))) * 1.08;
@@ -142,7 +142,6 @@ function SeasonScorers({ leaders, scopeIds, favourites = null }) {
       ["assists", t("home.assistersTab")],
     ]);
   const mode = choice.value;
-  if (!mode) return null;
   const list = leaders[mode];
   const goals = mode === "goals";
   const heading = goals
@@ -240,7 +239,7 @@ function WinStreak({ streak, competitions, next, now, tables }) {
             {clubLabel(streak.name)}
           </Link>
           <small>
-            {t("home.winsInARow")}
+            {t(pluralKey("home.winsInARow", streak.streak))}
             {c?.name && ` · ${c.name}`}
           </small>
         </div>
@@ -374,10 +373,8 @@ function BestDefence({ defence, contenders = [], competitions, tables }) {
                 <span className="home-table-club" title={team.name}>
                   {clubLabel(team.name)}
                   <span className="sr-only">
-                    {t("home.defenceRivalMeta", {
-                      goals: team.goalsAgainst,
-                      played: team.played,
-                    })}
+                    {countLabel(t, "common.goal", team.goalsAgainst)} ·{" "}
+                    {countLabel(t, "common.match", team.played)}
                   </span>
                 </span>
                 <span className="home-defence-rate">

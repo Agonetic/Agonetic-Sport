@@ -1,6 +1,15 @@
 /* The half of an event and the order of a match (docs/FAILURE_MODES_SITE_HALVES.md). The first half's clock runs on past
  * 45 and the second half's starts again at 45: only the period tells them apart from 45 to 60. */
 
+// The final page, the live feed and the fantasy calendar stop at the same statuses.
+export const TERMINAL_STATUSES = Object.freeze([
+  "finished",
+  "abandoned",
+  "postponed",
+  "canceled",
+  "awarded",
+]);
+
 // By period, in either spelling (FirstHalf, first_half).
 const RANK = {
   firsthalf: 1,

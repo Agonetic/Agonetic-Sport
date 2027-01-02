@@ -2,7 +2,7 @@
 // Beside « Créer un compte » (docs/COMPTES_SITE.md, section 13): the choice of a club and what its season looks like.
 import { useMemo, useState } from "react";
 import { Search } from "lucide-react";
-import { formatOrdinal } from "../i18n/engine.js";
+import { formatOrdinal, pluralKey } from "../i18n/engine.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import useCrestColours from "../hooks/useCrestColours.js";
 import {
@@ -92,7 +92,7 @@ function ClubPreview({ club, onPick }) {
           <h2>{clubLabel(club.name)}</h2>
           {figures?.rank != null ? (
             <p>
-              {t("follow.standing", {
+              {t(pluralKey("follow.standing", figures.points), {
                 rank: formatOrdinal(figures.rank),
                 points: figures.points,
               })}

@@ -47,19 +47,15 @@ export function typeset(node) {
     : cloneElement(node, props, typeset(children));
 }
 
-/**
- * A fact from src/content/legal-identity.js: its value once filled, else « [À compléter : <label>] », marked so
- * it shows (legal.css) and so the E2E finds it (`data-legal-field`). `before` is the separator that goes with
- * it (« , »): an optional field the owner chose not to publish (false) leaves out both.
- */
 /** « 6,99 € » as an English text writes it: « €6.99 ». Any other value is left as written. */
 function englishAmount(value) {
   const match = /^(\d+)(?:,(\d+))? €$/.exec(value);
   return match ? `€${match[1]}${match[2] ? `.${match[2]}` : ""}` : value;
 }
 
+/** An omitted optional field takes its separator with it. Missing details keep
+ * a visible placeholder so publication checks can find them. */
 export function LegalField({ name, before = "", lang }) {
-  // The owner's four facts, then the sales terms' own (legalSale).
   const sale = !(name in legalFieldLabels) && name in legalSaleLabels;
   if (!(name in legalFieldLabels) && !sale)
     throw new Error(
@@ -137,7 +133,6 @@ export function legalRefs(sections) {
  * On a phone each row becomes a card, every cell under its column's name (legal.css).
  */
 export function LegalTable({ caption, columns, rows, nowrap = [] }) {
-  const cellClass = (i) => (nowrap.includes(i) ? "legal-nowrap" : undefined);
   return (
     <div className="legal-table-wrap">
       <table className="legal-table" data-columns={columns.length}>
@@ -155,22 +150,19 @@ export function LegalTable({ caption, columns, rows, nowrap = [] }) {
         <tbody>
           {rows.map((row, index) => (
             <tr key={index}>
-              {row.map((cell, i) =>
-                i === 0 ? (
-                  <th
+              {row.map((cell, i) => {
+                const Cell = i === 0 ? "th" : "td";
+                return (
+                  <Cell
                     key={i}
-                    scope="row"
+                    scope={i === 0 ? "row" : undefined}
                     data-label={columns[i]}
-                    className={cellClass(i)}
+                    className={nowrap.includes(i) ? "legal-nowrap" : undefined}
                   >
                     {cell}
-                  </th>
-                ) : (
-                  <td key={i} data-label={columns[i]} className={cellClass(i)}>
-                    {cell}
-                  </td>
-                ),
-              )}
+                  </Cell>
+                );
+              })}
             </tr>
           ))}
         </tbody>

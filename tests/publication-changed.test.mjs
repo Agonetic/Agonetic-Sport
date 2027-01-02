@@ -66,35 +66,42 @@ const performance = (generation) =>
     meta: { generation },
   });
 const params = (url) => new URL(url, "https://site.test").searchParams;
-function listen() {
+async function withPublicationListener(check) {
   const events = [];
   const stop = onPublicationChanged(() => events.push(Date.now()));
-  return { events, stop };
+  try {
+    await check(events);
+  } finally {
+    stop();
+  }
+}
+
+const performanceFilters = { season: "2026/2027", appearance: "m_aaaaaa:p_bbbbbb" };
+function pinnedPerformance(calls, filters = {}) {
+  const request = { ...performanceFilters, ...filters };
+  return readCompact("performance", { ...request, generation: "41" }, {
+    fetcher: async (url) => {
+      const query = params(url);
+      const generation = query.get("generation");
+      calls.push(generation);
+      query.delete("generation");
+      assert.deepEqual(Object.fromEntries(query), request);
+      return generation === "41" ? changed() : performance("42");
+    },
+  });
 }
 
 test("F1 a single read pinned to a stale publication is read again once, unpinned, without an error", async () => {
-  const calls = [],
-    seen = listen();
-  try {
-    const body = await readCompact(
-      "performance",
-      { season: "2026/2027", appearance: "m_aaaaaa:p_bbbbbb", leagues: "all", generation: "41" },
-      {
-        fetcher: async (url) => {
-          calls.push(params(url).get("generation"));
-          return params(url).get("generation") === "41" ? changed() : performance("42");
-        },
-      },
-    );
+  await withPublicationListener(async (events) => {
+    const calls = [];
+    const body = await pinnedPerformance(calls, { leagues: "all" });
     assert.deepEqual(calls, ["41", null]);
     assert.equal(body.data.row.name, "Joueur");
     // Labelled with the publication the site holds; the served one is kept beside it.
     assert.equal(body.meta.generation, "41");
     assert.equal(body.meta.servedGeneration, "42");
-    assert.ok(seen.events.length >= 1);
-  } finally {
-    seen.stop();
-  }
+    assert.ok(events.length >= 1);
+  });
 });
 
 test("F2 a read still refused without its pin fails once, with a neutral message", async () => {
@@ -103,7 +110,7 @@ test("F2 a read still refused without its pin fails once, with a neutral message
     await assert.rejects(
       readCompact(
         "performance",
-        { season: "2026/2027", appearance: "m_aaaaaa:p_bbbbbb", generation: "41" },
+        { ...performanceFilters, generation: "41" },
         {
           fetcher: async () => (++calls === 1 ? changed() : second()),
         },
@@ -123,7 +130,7 @@ test("F3 a read that names no publication is not read again on a 409, and says n
   await assert.rejects(
     readCompact(
       "performance",
-      { season: "2026/2027", appearance: "m_aaaaaa:p_bbbbbb" },
+      performanceFilters,
       { fetcher: async () => (calls++, changed()) },
     ),
     (error) => error.status === 409 && !STALE.test(error.message),
@@ -139,9 +146,8 @@ const playersPage = (page, generation, total = 3) =>
   });
 
 test("F4 a paged read refused on a next page restarts once from its first page, never mixing publications", async () => {
-  const calls = [],
-    seen = listen();
-  try {
+  await withPublicationListener(async (events) => {
+    const calls = [];
     let current = "41";
     const result = await readCompactPages(
       "players",
@@ -174,7 +180,7 @@ test("F4 a paged read refused on a next page restarts once from its first page, 
     );
     assert.equal(result.meta.generation, "41");
     assert.equal(result.meta.servedGeneration, "42");
-    assert.ok(seen.events.length >= 1);
+    assert.ok(events.length >= 1);
 
     const firstPageCalls = [];
     const firstPageResult = await readCompactPages(
@@ -196,9 +202,7 @@ test("F4 a paged read refused on a next page restarts once from its first page, 
       ["2", "42"],
     ]);
     assert.equal(firstPageResult.pages.length, 2);
-  } finally {
-    seen.stop();
-  }
+  });
 });
 
 test("F6 a paged read refused again after its restart fails with a neutral message, without a loop", async () => {
@@ -220,156 +224,104 @@ test("F6 a paged read refused again after its restart fails with a neutral messa
   assert.deepEqual(calls, ["1", "2", "1", "2"]);
 });
 
-const fixtureFilters = { season: "2026/2027", limit: "30", status: "played", order: "desc" };
-// A list of fixtures of one publication: page n's cursor is `<generation>-<n>`.
-const fixtures = (generation, index = 0, last = 9) =>
-  Response.json({
-    data: { matches: [{ id: `m_${generation}_${index}` }] },
-    pagination: {
-      generation,
-      nextCursor: index < last ? `${generation}-${index + 1}` : null,
+const fixtureFilters = Object.freeze({ season: "2026/2027", limit: "30", status: "played", order: "desc" });
+// Ask for a page of publication 41. Only 42 remains, with one match per page.
+async function oldPage(page, { last = 9, acceptOld = false, refuse } = {}) {
+  const calls = [];
+  const value = await readFixturePage(fixtureFilters, {
+    generation: "41",
+    ...(page ? { page, cursor: `41-${page}` } : {}),
+    fetcher: async (url) => {
+      const query = params(url);
+      const cursor = query.get("cursor");
+      calls.push(cursor);
+      query.delete("cursor");
+      assert.deepEqual(Object.fromEntries(query), fixtureFilters);
+      if ((!acceptOld && cursor?.startsWith("41-")) || cursor === refuse)
+        return new Response(null, { status: 409 });
+      const index = cursor ? Number(cursor.split("-")[1]) : 0;
+      return Response.json({
+        data: { matches: [{ id: `m_42_${index}` }] },
+        pagination: { generation: "42", nextCursor: index < last ? `42-${index + 1}` : null },
+      });
     },
   });
-const fixtureList = (generation, { refuse = () => false, last } = {}) => {
-  const calls = [];
-  const fetcher = async (url) => {
-    const cursor = params(url).get("cursor");
-    calls.push(cursor);
-    if (refuse(cursor, calls.length)) return new Response(null, { status: 409 });
-    if (cursor && !cursor.startsWith(`${generation}-`)) return new Response(null, { status: 409 });
-    return fixtures(generation, cursor ? Number(cursor.split("-")[1]) : 0, last);
-  };
-  return { calls, fetcher };
-};
+  return { calls, value };
+}
 
 test("F7 page 2 refused (stale publication): page 1 is read again, then page 2 at the new version", async () => {
-  const seen = listen();
-  try {
-    const list = fixtureList("42");
-    const value = await readFixturePage(fixtureFilters, {
-      cursor: "41-1",
-      generation: "41",
-      page: 1,
-      fetcher: list.fetcher,
-    });
-    assert.deepEqual(list.calls, ["41-1", null, "42-1"]);
+  await withPublicationListener(async (events) => {
+    const { value, calls } = await oldPage(1);
+    assert.deepEqual(calls, ["41-1", null, "42-1"]);
     assert.equal(value.restarted, true);
     assert.equal(value.page, 1);
     assert.deepEqual(value.cursors, [null, "42-1"]);
     assert.equal(value.pagination.generation, "42");
     assert.deepEqual(value.data.matches, [{ id: "m_42_1" }]);
     assert.equal(value.publicationUnsettled, undefined);
-    assert.ok(seen.events.length >= 1);
-  } finally {
-    seen.stop();
-  }
-  // Page 4: the new cursors up to it, all of the new publication.
-  const deep = fixtureList("42");
-  const fourth = await readFixturePage(fixtureFilters, {
-    cursor: "41-3",
-    generation: "41",
-    page: 3,
-    fetcher: deep.fetcher,
+    assert.ok(events.length >= 1);
   });
-  assert.deepEqual(deep.calls, ["41-3", null, "42-1", "42-2", "42-3"]);
+  // Page 4: the new cursors up to it, all of the new publication.
+  const { calls, value: fourth } = await oldPage(3);
+  assert.deepEqual(calls, ["41-3", null, "42-1", "42-2", "42-3"]);
   assert.equal(fourth.page, 3);
   assert.deepEqual(fourth.data.matches, [{ id: "m_42_3" }]);
   // The list got shorter: its last page.
-  const short = fixtureList("42", { last: 1 });
-  const last = await readFixturePage(fixtureFilters, {
-    cursor: "41-3",
-    generation: "41",
-    page: 3,
-    fetcher: short.fetcher,
-  });
+  const { value: last } = await oldPage(3, { last: 1 });
   assert.equal(last.page, 1);
   assert.deepEqual(last.cursors, [null, "42-1"]);
 });
 
 test("F8 a page of another publication never mixes rows; a second refusal keeps the list (publicationUnsettled)", async () => {
   // The cursor's page answered, but under a newer publication than the previous pages'.
-  const calls = [];
-  const value = await readFixturePage(fixtureFilters, {
-    cursor: "41-1",
-    generation: "41",
-    page: 1,
-    fetcher: async (url) => {
-      const cursor = params(url).get("cursor");
-      calls.push(cursor);
-      return fixtures("42", cursor ? Number(cursor.split("-")[1]) : 0);
-    },
-  });
+  const { calls, value } = await oldPage(1, { acceptOld: true });
   assert.deepEqual(calls, ["41-1", null, "42-1"]);
   assert.equal(value.restarted, true);
   assert.deepEqual(value.data.matches, [{ id: "m_42_1" }]);
   // A first page of a newer publication is itself the restart: no second request.
-  let first = 0;
-  const fresh = await readFixturePage(fixtureFilters, {
-    generation: "41",
-    fetcher: async () => (first++, fixtures("42")),
-  });
-  assert.equal(first, 1);
+  const { calls: first, value: fresh } = await oldPage(0);
+  assert.deepEqual(first, [null]);
   assert.equal(fresh.restarted, true);
   assert.equal(fresh.page, 0);
-  // Refused again during the recovery (page 2 at the new version, then the first page):
-  // no error, no loop, never the « Rechargez » notice.
-  for (const refuse of [(cursor) => cursor === "42-1", () => true]) {
-    const list = fixtureList("42", { refuse });
-    const unsettled = await readFixturePage(fixtureFilters, {
-      cursor: "41-1",
-      generation: "41",
-      page: 1,
-      fetcher: list.fetcher,
-    });
-    assert.deepEqual(unsettled, { publicationUnsettled: true });
-    assert.ok(list.calls.length <= 3);
+  // A second refusal on either recovery page leaves the list as it was.
+  for (const refuse of ["42-1", null]) {
+    const result = await oldPage(1, { refuse });
+    assert.deepEqual(result.value, { publicationUnsettled: true });
+    assert.deepEqual(result.calls, refuse ? ["41-1", null, "42-1"] : ["41-1", null]);
   }
 });
 
+function preview(generations, empty = false) {
+  const request = { league: "l_000001", season: "2026/2027", generation: "41" };
+  const calls = [];
+  const answer = competitionFixturePreview(request, {
+    fetcher: async (url) => {
+      const query = params(url);
+      assert.equal(query.get("league"), request.league);
+      assert.equal(query.get("season"), request.season);
+      const status = query.get("status");
+      const generation = generations[calls.length];
+      calls.push(status);
+      return Response.json({
+        data: { matches: empty ? [] : [{ id: status }] },
+        pagination: { generation, nextCursor: null },
+      });
+    },
+  });
+  return { answer, calls };
+}
+
 test("F9 the competition preview accepts a newer publication, and reads mixed pages again once", async () => {
-  const season = "2026/2027";
-  const newer = await competitionFixturePreview(
-    { league: "l_000001", season, generation: "41" },
-    {
-      fetcher: async (url) =>
-        Response.json({
-          data: { matches: [{ id: params(url).get("status") }] },
-          pagination: { generation: "42", nextCursor: null },
-        }),
-    },
-  );
-  assert.deepEqual(newer.matches.map(({ id }) => id), ["played", "upcoming"]);
-  let calls = 0;
-  const mixedOnce = await competitionFixturePreview(
-    { league: "l_000001", season, generation: "41" },
-    {
-      fetcher: async (url) => {
-        calls++;
-        const generation = calls === 1 ? "41" : "42";
-        return Response.json({
-          data: { matches: [{ id: params(url).get("status") }] },
-          pagination: { generation, nextCursor: null },
-        });
-      },
-    },
-  );
-  assert.equal(calls, 4);
-  assert.equal(mixedOnce.matches.length, 2);
-  let always = 0;
-  await assert.rejects(
-    competitionFixturePreview(
-      { league: "l_000001", season, generation: "41" },
-      {
-        fetcher: async () =>
-          Response.json({
-            data: { matches: [] },
-            pagination: { generation: String(++always), nextCursor: null },
-          }),
-      },
-    ),
-    (error) => error.status === 409 && !STALE.test(error.message),
-  );
-  assert.equal(always, 4);
+  const pair = ["played", "upcoming"];
+  const newer = preview(["42", "42"]);
+  assert.deepEqual((await newer.answer).matches.map(({ id }) => id), pair);
+  assert.deepEqual(newer.calls, pair);
+  const mixedOnce = preview(["41", "42", "42", "42"]);
+  assert.deepEqual((await mixedOnce.answer).matches.map(({ id }) => id), pair);
+  assert.deepEqual(mixedOnce.calls, [...pair, ...pair]);
+  const always = preview(["1", "2", "3", "4"], true);
+  await assert.rejects(always.answer, (error) => error.status === 409 && !STALE.test(error.message));
+  assert.deepEqual(always.calls, [...pair, ...pair]);
 });
 
 test("F11 a read pinned to the publication a ?v= link asked for is never read again at another", async () => {
@@ -377,16 +329,7 @@ test("F11 a read pinned to the publication a ?v= link asked for is never read ag
   try {
     const single = [];
     await assert.rejects(
-      readCompact(
-        "performance",
-        { season: "2026/2027", appearance: "m_aaaaaa:p_bbbbbb", generation: "41" },
-        {
-          fetcher: async (url) => {
-            single.push(params(url).get("generation"));
-            return params(url).get("generation") === "41" ? changed() : performance("42");
-          },
-        },
-      ),
+      pinnedPerformance(single),
       (error) => error.status === 409 && !STALE.test(error.message),
     );
     assert.deepEqual(single, ["41"]);
@@ -411,16 +354,7 @@ test("F11 a read pinned to the publication a ?v= link asked for is never read ag
   }
   // Released (the link left): the ordinary recovery again.
   const calls = [];
-  const body = await readCompact(
-    "performance",
-    { season: "2026/2027", appearance: "m_aaaaaa:p_bbbbbb", generation: "41" },
-    {
-      fetcher: async (url) => {
-        calls.push(params(url).get("generation"));
-        return params(url).get("generation") === "41" ? changed() : performance("42");
-      },
-    },
-  );
+  const body = await pinnedPerformance(calls);
   assert.deepEqual(calls, ["41", null]);
   assert.equal(body.meta.servedGeneration, "42");
 });

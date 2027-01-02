@@ -144,7 +144,8 @@ export default {
   "home.defence": "Best defence",
   "home.recentForm": "Recent form",
   "home.fullTime": "Full time",
-  "home.formGrades": "Agonetic Grade · Last {count} matches",
+  "home.formGrades_one": "Agonetic Grade · {count} match",
+  "home.formGrades_other": "Agonetic Grade · Last {count} matches",
   "home.teamXg": "Team xG",
   "home.shotLog": "Shot log",
   "home.shotByMinute": "Minute and player",
@@ -157,7 +158,7 @@ export default {
   "home.shotSaved": "Saved",
   "home.shotPost": "Woodwork",
   "home.shotMap": "Shot map",
-  "home.shotMapAria": "Map of {count} match shots",
+  "home.shotMapAria": "Match shot map ({count})",
   "home.shotBy": "{kind} by {player}",
   "home.shotHeight": "{height} m high",
   "home.shotCurveLeft": "Curled left",
@@ -214,7 +215,9 @@ export default {
   "home.yourPlayersTitle": "Your players this week",
   "home.noMatchThisWeek": "No match this week",
   "home.titleRaceKicker": "Title race",
-  "home.titleRaceAria":
+  "home.titleRaceAria_one":
+    "Cumulative points for the top {count} after {played} matchday",
+  "home.titleRaceAria_other":
     "Cumulative points for the top {count} after {played} matchdays",
   "home.fullStandings": "Full standings",
   "home.leagueLabel": "League",
@@ -226,7 +229,8 @@ export default {
   "home.titleRaceUneven": "By matches played · {min} to {max} matches played",
   "home.nextBillboard": "Featured fixtures",
   "home.inLeague": "{rank} in league",
-  "home.winsInARow": "wins in a row",
+  "home.winsInARow_one": "win in a row",
+  "home.winsInARow_other": "wins in a row",
   "home.streakLead": "{rank}{comp} · {points} pts in {played} matches",
   "home.nextTest": "Next test",
   "home.defenceKicker": "The wall",
@@ -284,8 +288,8 @@ export default {
   "ranking.clubsTitle": "Club ranking",
   "ranking.topThreeNationsAria": "Top three national teams",
   "ranking.nationsTitle": "National teams ranking",
-  "ranking.playersCount": "{count} players{roleSuffix}",
-  "ranking.nationsCount": "{count} teams",
+  "ranking.playersCount": "Players{roleSuffix}: {count}",
+  "ranking.nationsCount": "Teams: {count}",
   "ranking.atThisPosition": " in this role",
   "ranking.playersFallbackNote":
     "Up to 30 players with the highest Agonetic scores this season",
@@ -335,12 +339,14 @@ export default {
   "ballonDor.fairPlayNeutral": "Unmeasured (neutral)",
   "ballonDor.criteriaAria": "Ballon d’Or three-criteria breakdown for {name}",
   "ballonDor.gapToFirst": "Gap to 1st",
+  "ballonDor.differentMethods":
+    "The two dates use different scoring methods. Changes in points and rank are unavailable.",
   "ballonDor.breakoutsTitle": "Breakouts",
   "ballonDor.breakoutsCol": "Ahead",
   "ballonDor.breakoutsColTitle":
-    "Share of regular starters in their position outperformed per 90 minutes",
+    "Share of ranked players in the same position with a lower individual score. Ties do not count.",
   "ballonDor.breakoutsNote":
-    "Players under 23 who have not yet played enough to qualify for the main ranking, never full-season starters before, whose per-90 output already beats most starters in their position. “Ahead”: the percentage of those starters they outperform. Only players with a known birth date appear.",
+    "Players under 23 on 1 August with a known birth date, at least 270 minutes and no current or previous ranking eligibility. Their individual score reaches at least the 80th percentile among 30 or more identified players in the same men’s or women’s ranking and position.",
   "calendar.fixtures": "Fixtures",
   "calendar.matchCentre": "Match centre",
   "calendar.leagueForm": "League form",
@@ -451,7 +457,7 @@ export default {
     "This competition format does not allow computing standings from scores alone.",
   "competitions.noResultsForStandings":
     "No finished results available to compute standings.",
-  "competitions.matchesCounted": "{count} matches counted",
+  "competitions.matchesCounted": "Matches counted: {count}",
   "competitions.lastMatchOn": " · last match on {date}",
   "competitions.standingsRegionAria": "Competition standings",
   "competitions.standingsNamedAria": "Standings {name}",
@@ -469,8 +475,10 @@ export default {
   "competitions.colGD": "GD",
   "competitions.derivedDisclaimer":
     "Standings computed from available results. Point deductions and some tie-breakers are not included.",
-  "competitions.excludedMatches":
-    " {count} finished match(es) without usable scores were excluded.",
+  "competitions.excludedMatches_one":
+    " {count} finished match without a usable score was excluded.",
+  "competitions.excludedMatches_other":
+    " {count} finished matches without usable scores were excluded.",
   "competitions.loadingStandings": "Loading standings…",
   "competitions.unnamedPhases": "Some stage names are not specified.",
   "competitions.phaseAria": "Standings phase",
@@ -563,7 +571,8 @@ export default {
   "players.basisPerMatch": "Per match",
   "players.basisPer90": "Per 90 minutes",
   "players.columns": "Columns",
-  "players.matchesRecorded": "{observed} / {total} matches recorded",
+  "players.matchesRecorded_one": "{observed} / {total} match recorded",
+  "players.matchesRecorded_other": "{observed} / {total} matches recorded",
   "players.scoreTitle":
     "Season Agonetic Score out of 100: full season impact, volume, per-match quality and club strength",
   "players.emptyFiltered": "No players match these filters.",
@@ -832,7 +841,7 @@ export default {
   "report.download": "Download",
   "report.printPdf": "Print or save as PDF",
   "report.generatedFooter":
-    "Report generated on {date}. Grades and scores: methodology described in “Data & methodology”.",
+    "Report generated on {date}. See the Wiki for how grades and scores are calculated (/wiki/).",
   "report.foot.right": "right",
   "report.foot.left": "left",
   "report.foot.both": "both",
@@ -866,8 +875,6 @@ export default {
   "report.assistsShort": "A",
   "report.onTargetCol": "On target",
   "report.chancesShort": "Ch.",
-  "report.passesCol": "Passes",
-  "report.duelsCol": "Duels",
   "report.marketValue": "Market value",
   "report.valuesCaption": "Values",
   "report.valueCol": "Value",
@@ -937,7 +944,9 @@ export default {
     "The customer portal did not open. Try again in a moment.",
   "account.plan.upgrade": "Go {plan}",
   "account.plan.month": "{price} / month",
-  "account.plan.only": "{plan} plan only",
+  "account.plan.only": "{plan} or higher",
+  "account.plan.weekly":
+    "{plan} or higher, or one free match per week with an account",
   "account.plan.failed": "Your plan could not be read.",
   "account.unsavedWarning":
     "Your latest changes could not be saved to your account.",

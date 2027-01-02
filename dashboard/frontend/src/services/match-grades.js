@@ -14,12 +14,8 @@ export const playerOf = (row) => row?.playerId ?? row?.id;
 /** The fewest minutes for a match's best players: the reference's full matches (cameos are shown, not ranked). */
 export const LEADING_MINUTES = 60;
 
-/**
- * The match's best players (at most `count`), by Agonetic's grade from 60 minutes: the rows' own
- * normal score z when they carry it and are not fewer than the grades, else the grades' rank, each row then built from the grade
- * itself (its player's name, photo, team, minutes, goals) with the id of an appearance of
- * `match` (« match:player »), as the rows it stands in for.
- */
+/** Prefer graded rows once they fill the requested places or cover as many players
+ * as the grades. For a shorter summary, rebuild the leaders from the full ranking. */
 export function leadingPlayers(pool, grades, { match, count = 5 } = {}) {
   const graded = (pool || [])
     .filter((r) => r.minutes >= LEADING_MINUTES && isNumber(r.gradeZ))
@@ -27,8 +23,6 @@ export function leadingPlayers(pool, grades, { match, count = 5 } = {}) {
   const ranked = [...(grades || new Map()).entries()].filter(
     ([, g]) => g.minutes >= LEADING_MINUTES && g.name,
   );
-  // The rows decide while they hold as many graded players as the grades; a shorter pool (the summary's few leaders)
-  // gives way to the grades, every player graded (FAILURE_MODES § 63.5).
   if (
     graded.length &&
     (graded.length >= count || graded.length >= ranked.length)

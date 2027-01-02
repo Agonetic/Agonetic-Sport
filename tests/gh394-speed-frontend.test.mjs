@@ -1,26 +1,14 @@
 // Tests-first suite for GH #394 / VI-207 Frontend speed contracts (SP-5, SP-6, SP-7, SP-8).
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import { buildEuropePoolFromSummary, summarizeEuropeMatches } from "../dashboard/shared/europe-pool.js";
 import { playerReadParams, readCompactPages } from "../dashboard/frontend/src/services/compact-reads.js";
 import { EMPTY_ADVANCED } from "../dashboard/frontend/src/services/advanced-filters.js";
 import { actorReadParams } from "../dashboard/frontend/src/services/actor-reads.js";
-import { compileSource } from "./support/compile.mjs";
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+import { clubScout } from "./support/club-scout.mjs";
 
 function loadClubScout() {
-  const requireLocal = createRequire(path.join(ROOT, "dashboard/package.json"));
-  const React = requireLocal("react");
-  const stubs = {
-    react: React,
-    "../hooks/FootballContext.jsx": { useFootball: () => null },
-    "../data-url.js": { apiUrl: (p) => p },
+  return clubScout({
     "./public-api-fetch.js": { publicApiFetch: async () => assert.fail("no network in unit parity test") },
     "./publication-change.js": { isExplicitPublication: () => false },
     "./compact-reads.js": {
@@ -30,26 +18,7 @@ function loadClubScout() {
       readCompact: async () => assert.fail("no network"),
       readCompactPages: async () => assert.fail("no network"),
     },
-  };
-  const cache = new Map();
-  const load = (file) => {
-    if (cache.has(file)) return cache.get(file).exports;
-    const mod = { exports: {} };
-    cache.set(file, mod);
-    const code = compileSource(fs.readFileSync(file, "utf8"), file);
-    vm.runInThisContext("(function(require,module,exports,process){" + code + "\n})", { filename: file })(
-      (name) => {
-        if (name in stubs && (file.endsWith("club-scout.js") || name === "react")) return stubs[name];
-        if (!name.startsWith(".")) return requireLocal(name);
-        return load(path.resolve(path.dirname(file), name));
-      },
-      mod,
-      mod.exports,
-      process,
-    );
-    return mod.exports;
-  };
-  return load(path.join(ROOT, "dashboard/frontend/src/services/club-scout.js"));
+  });
 }
 
 test("SP-5: actorReadParams passes played=1 and detail=preview for upcoming match club preview when advertised", () => {

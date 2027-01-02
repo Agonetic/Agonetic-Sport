@@ -53,7 +53,7 @@ import {
   sortPlayerAverages,
 } from "../services/player-directory.js";
 import { EMPTY_ADVANCED } from "../services/advanced-filters.js";
-import { readDuel } from "../services/duel.js";
+import { readDuel, requestedPlayerView } from "../services/duel.js";
 import { playerCohort } from "../services/player-cohort.js";
 import { playerFirstKey } from "../services/player-resources.js";
 import { useResourceBootstrap } from "../services/resource-bootstrap.js";
@@ -179,13 +179,7 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
       void loadPlayerProfile().catch(() => {});
   }, [id, Profile]);
   const duel = readDuel(params.get("duel"));
-  // An address with players to compare opens « Comparer », alone he waits for the other (PL-3).
-  const directoryView =
-    duel.length >= 2
-      ? "compare"
-      : playerDirectoryView(
-          params.get("playersView") || (duel.length && "compare"),
-        );
+  const directoryView = playerDirectoryView(requestedPlayerView(params, duel));
   const comparing = !id && directoryView === "compare";
   const activeFantasyFilter = Boolean(
     directoryView === "table" && fantasyOnly && fantasy.hasFantasyPlayers,
@@ -328,8 +322,23 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
           sourcePage: requestedPage,
         });
       }
-    } else if (version && !directory.error && !directory.refreshError) {
-      setDirectoryFence({ key: queryKey, version, sourcePage: requestedPage });
+    } else if (
+      version &&
+      !directory.error &&
+      !directory.refreshError &&
+      !directory.refreshing
+    ) {
+      const current = { key: queryKey, version, sourcePage: requestedPage };
+      setDirectoryFence(current);
+      // Returning to this history entry must not retry the retired version.
+      if (
+        directoryView === "table" &&
+        directoryPage.key === queryKey &&
+        directoryPage.fence?.key === queryKey &&
+        directoryPage.fence.version !== version
+      ) {
+        setDirectoryPage({ ...directoryPage, fence: current });
+      }
     }
   }, [
     requestedPage,
@@ -337,6 +346,10 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
     directory.value?.meta?.version,
     directory.error,
     directory.refreshError,
+    directory.refreshing,
+    directoryView,
+    directoryPage,
+    setDirectoryPage,
     queryKey,
     activeFence,
   ]);
@@ -422,7 +435,6 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
           (((overview && radarEligible) || profileView === "stats") &&
             comparisonIntent === comparisonKey))
       : false);
-  // Tabs built on the cohort; elsewhere it only feeds the rail's Agonetic index.
   const cohortTab = ["similar", "compare", "advanced", "stats"].includes(
     profileView,
   );
@@ -529,7 +541,6 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
             className={
               id ? "players-page player-page" : "players-page directory-page"
             }
-            loader={<PlayersSkeleton player={Boolean(id)} />}
             performanceComparison={Boolean(id)}
           >
             {id && !overview && cohortTab && needsCohort && cohort.loading && (
@@ -550,7 +561,6 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
                 backHref={f.href("/joueurs/", { id: "", q: "" })}
                 rows={playerRows}
                 summaryProfile={subject}
-                scopeRows={summaryRows}
                 profiles={profiles}
                 comparisonsReady={
                   (overview && !radarEligible) ||
@@ -617,7 +627,7 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
             )}
             {!comparing &&
               (id || directoryView !== "table" || directory.error) && (
-                <ResearchComparisonTray performanceComparison={Boolean(id)} />
+                <ResearchComparisonTray />
               )}
           </Layout>
         </FootballContext.Provider>

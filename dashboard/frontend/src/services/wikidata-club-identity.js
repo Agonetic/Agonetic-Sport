@@ -1,3 +1,5 @@
+import { wikidataClaims, wikimediaRequest } from "./wikidata-club.js";
+
 const COUNTRIES = {
   FRA: "Q142",
   ITA: "Q38",
@@ -63,53 +65,39 @@ export async function resolveClubIdentity(name, country, fetcher = fetch) {
     name.length > 100
   )
     return null;
-  const url = new URL("https://www.wikidata.org/w/api.php");
-  for (const [key, value] of Object.entries({
-    action: "wbsearchentities",
-    search: name,
-    language: "en",
-    format: "json",
-    type: "item",
-    limit: "50",
-  }))
-    url.searchParams.set(key, value);
-  const response = await fetcher(url.href, {
-    headers: {
-      "User-Agent":
-        "StatArena/1.0 (https://github.com/OrionQuantPlatform/STATARENA)",
+  const response = await wikimediaRequest(
+    fetcher,
+    {
+      action: "wbsearchentities",
+      search: name,
+      language: "en",
+      format: "json",
+      type: "item",
+      limit: "50",
     },
-    signal: AbortSignal.timeout(8000),
-  });
+    8000,
+  );
   if (!response.ok) return null;
   const results = (await response.json()).search || [];
   if (results.length >= 50) return null;
+  const target = normal(name);
   const candidates = [
     ...new Set(
       results
         .filter(
           (item) =>
-            normal(item.match?.text) === normal(name) &&
+            normal(item.match?.text) === target &&
             /^Q[1-9]\d*$/.test(item.id || ""),
         )
         .map((item) => item.id),
     ),
   ];
   if (!candidates.length) return null;
-  const entitiesUrl = new URL("https://www.wikidata.org/w/api.php");
-  for (const [key, value] of Object.entries({
-    action: "wbgetentities",
-    ids: candidates.join("|"),
-    props: "claims",
-    format: "json",
-  }))
-    entitiesUrl.searchParams.set(key, value);
-  const entitiesResponse = await fetcher(entitiesUrl.href, {
-    headers: {
-      "User-Agent":
-        "StatArena/1.0 (https://github.com/OrionQuantPlatform/STATARENA)",
-    },
-    signal: AbortSignal.timeout(8000),
-  });
+  const entitiesResponse = await wikidataClaims(
+    fetcher,
+    candidates.join("|"),
+    8000,
+  );
   if (!entitiesResponse.ok) return null;
   const entities = (await entitiesResponse.json()).entities || {};
   const matches = candidates.filter(

@@ -75,6 +75,7 @@ export default function StadiumMap({ name, coordinates }) {
         );
         map.on("load", () => {
           if (!active) return;
+          clearTimeout(timer);
           try {
             const label = map
               .getStyle()
@@ -119,10 +120,8 @@ export default function StadiumMap({ name, coordinates }) {
               .setLngLat([lon, lat])
               .addTo(map);
             map.getCanvas().setAttribute("aria-label", mapAria3d);
-            clearTimeout(timer);
             setStatus("ready");
           } catch {
-            clearTimeout(timer);
             setStatus("error");
           }
         });

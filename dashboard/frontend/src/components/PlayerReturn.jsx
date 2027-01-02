@@ -1,6 +1,6 @@
 "use client";
 import React, { useId } from "react";
-import { usePlayerReturn } from "../services/player-return.js";
+import { usePlayerReturn } from "../services/player-availability.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeReturnSummary } from "../i18n/details-client.js";
 import s from "./PlayerScout.module.css";

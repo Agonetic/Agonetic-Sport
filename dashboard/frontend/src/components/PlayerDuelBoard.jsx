@@ -13,6 +13,7 @@ import {
   profileValue,
   advancedMetric,
 } from "../services/scouting.js";
+import { alignedGames } from "../services/duel-profile.js";
 import { technicalRates } from "../services/duel-technical.js";
 import { seasonMetric } from "../services/season-player.js";
 import { pairedFinishing } from "../services/directory-report.js";
@@ -81,7 +82,7 @@ function PlayerBanner({ sample, index, differentSeason }) {
         <strong>{name}</strong>
         <small>
           {club?.imageUrl && (
-            <Media kind="club" name={club.name} url={club.imageUrl} size={18} />
+            <Media kind="club" name={club.name} url={club.imageUrl} />
           )}
           {[
             profile.teams?.[0],
@@ -111,11 +112,10 @@ function PlayerBanner({ sample, index, differentSeason }) {
 
 function Finishing({ samples, basis }) {
   const { t, td, locale } = useI18n();
-  const values = samples.map((item) =>
-    pairedFinishing(item.profile, basis === "centiles" ? "total" : basis),
-  );
+  const mode = basis === "centiles" ? "total" : basis;
+  const values = samples.map((item) => pairedFinishing(item.profile, mode));
   if (!values.some(Boolean)) return null;
-  const digits = basis === "per90" || basis === "perMatch" ? 2 : 0;
+  const digits = mode === "per90" || mode === "perMatch" ? 2 : 0;
   return (
     <section className="pc-finish">
       <header>
@@ -129,7 +129,7 @@ function Finishing({ samples, basis }) {
                 .join(" · ") +
               " " +
               td("player.tab.games")
-            : td(`player.cmp.basis.${basis === "centiles" ? "total" : basis}`)}
+            : td(`player.cmp.basis.${mode}`)}
         </small>
       </header>
       {[
@@ -280,14 +280,14 @@ function MetricDetail({ metric, samples, cohorts, legend, withMedian, label }) {
       {row(unit ? td("player.chart.value") : td("player.mode.per90"), (d) =>
         format(d.measured.value),
       )}
-      {ranked &&
-        withMedian &&
-        row(td("player.cmp.posMedianBtn"), (d) => format(d.ranked?.dist[2]))}
-      {ranked &&
-        withMedian &&
-        row("P25 – P75", ({ ranked: r }) =>
-          r ? format(r.dist[1]) + " – " + format(r.dist[3]) : "—",
-        )}
+      {ranked && withMedian && (
+        <>
+          {row(td("player.cmp.posMedianBtn"), (d) => format(d.ranked?.dist[2]))}
+          {row("P25 – P75", ({ ranked: r }) =>
+            r ? format(r.dist[1]) + " – " + format(r.dist[3]) : "—",
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -315,6 +315,18 @@ export default function PlayerDuelBoard({
   const { t, td, locale } = useI18n();
   const { tl } = useTools();
   const everyFigure = useAccess("playerStats") === "open";
+  const logs = React.useMemo(
+    () =>
+      everyFigure
+        ? samples.map((sample, i) =>
+            alignedGames(
+              sample.profile,
+              sample.gameRows || gameLogs.value?.[i],
+            ),
+          )
+        : null,
+    [everyFigure, samples, gameLogs.value],
+  );
   const names = samples.map(({ name }) => name);
   const shortNames = names.map((n) => n.split(" ").at(-1));
   const distinct = shortNames[0] !== shortNames[1];
@@ -388,6 +400,7 @@ export default function PlayerDuelBoard({
         ]}
       >
         <DuelScouting
+          rows={logs}
           samples={samples}
           gameLogs={gameLogs}
           cohorts={cohorts}
@@ -396,7 +409,7 @@ export default function PlayerDuelBoard({
         <DuelImpact
           key={samples.map((s) => s.id + s.season).join("|")}
           samples={samples}
-          gameLogs={gameLogs}
+          logs={logs}
           cohorts={cohorts}
           withMedian={withMedian}
         />

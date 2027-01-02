@@ -1000,7 +1000,7 @@ class Withdrawn(Base):
         super().setUp()
         self.read(WALES)
         self.seal()
-        self.id = self.stored(*self.GONE)
+        self.match_id = self.stored(*self.GONE)
         self.key = f"{self.FOLDER}:{SEASON}:{'|'.join(self.GONE[:3])}"
 
     def without(self, *games):
@@ -1016,7 +1016,7 @@ class Withdrawn(Base):
         """Caernarfon - Haverfordwest was still shown on 26 December: they held it too."""
         games = [*self.without(self.GONE), (str(date.fromisoformat(self.GONE[0]) + timedelta(days=17)), *self.GONE[1:3], (0, 0), self.GONE[4])]
         elo, players, _ = self.night().values()
-        self.assertEqual((self.id in elo, self.id in players), (True, True))
+        self.assertEqual((self.match_id in elo, self.match_id in players), (True, True))
         with patch.dict(snapshot.RETRACTIONS, {("open_matchday", self.key): "test: reviewed"}):
             self.assertEqual(self.read(games), [])
             self.assertEqual(self.shown(), sorted(games))
@@ -1051,7 +1051,7 @@ class Withdrawn(Base):
         self.refused("RESULT_DOWNGRADED", [(*g[:3], None, g[4]) if g == self.GONE else g for g in WALES])
 
     def test_14_a_match_of_another_source_is_refused(self):
-        self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('match', 'pitchapi', 'm_wales', %s)", (self.id,))
+        self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('match', 'pitchapi', 'm_wales', %s)", (self.match_id,))
         self.refused("SHARED_MATCH", [(*g[:3], (7, 7), g[4]) if g == self.GONE else g for g in WALES])
 
 

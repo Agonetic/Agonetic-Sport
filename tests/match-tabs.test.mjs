@@ -1,6 +1,7 @@
 // The match page's header, line-ups, players and analyses read from the match's families.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { matchTimeline, settledEvents } from "../dashboard/frontend/src/services/match-gaps.js";
 import {
   boardRows, cardCount, cardsOf, lineupView, markerSpot, playerRows, shootersOf, sortRows, styleGroups, teamStatsByPeriod,
 } from "../dashboard/frontend/src/services/match-tabs.js";
@@ -45,6 +46,31 @@ test("the shooters of a side, the most dangerous first, own goals left out", () 
     { teamId: "t_a", playerId: "p_b", playerName: "B", xg: 2 },
   ];
   assert.deepEqual(shootersOf(shots, "t_h").map((r) => [r.name, r.shots, Math.round(r.xg * 10) / 10, r.goals]), [["A", 2, 0.7, 1], ["E", 1, 0.5, 0]]);
+});
+
+test("the line-up shows the counted stoppage-time goal from the timeline for the same scorer", () => {
+  const result = { home: { id: "t_h", score: 0 }, away: { id: "t_a", score: 1 } };
+  const rows = [{ id: "p_a", goals: null, ownGoals: null }];
+  const cancelled = { ...events[0], id: 1, minute: 90, period: "SecondHalf", minute_added: 1 };
+  const counted = { ...cancelled, id: 2, minute_added: 5, is_own_goal: true };
+  const lineup = { home: { starters: [{ player_id: "p_a" }] } };
+  for (const list of [[cancelled, counted], [counted, cancelled], [{ ...cancelled, minute_added: 5 }, counted]]) {
+    const goals = matchTimeline(list, result, rows).rows;
+    assert.deepEqual(goals.map((g) => [g.minuteAdded, g.ownGoal, g.score]), [[5, true, "0–1"]]);
+    const settled = settledEvents(list, result, rows);
+    assert.deepEqual(settled, [counted]);
+    const starter = lineupView(lineup, settled, rows).home.starters[0];
+    assert.deepEqual([starter.goals, starter.ownGoals], [[], ["90+5"]]);
+  }
+});
+
+test("a goal without a known team cannot claim a settled event", () => {
+  const result = { home: { id: "t_h", score: 0 }, away: { id: "t_a", score: 1 } };
+  const unassigned = { ...events[0], team_id: null, is_own_goal: false };
+  const counted = { ...events[0], is_own_goal: true };
+  const shootout = { ...events[0], period: "Penalties" };
+  const all = [unassigned, counted, events[1], shootout];
+  assert.deepEqual(settledEvents(all, result, []), all);
 });
 
 test("each starter's match on the line-up, and the substitutes in the order they came on", () => {

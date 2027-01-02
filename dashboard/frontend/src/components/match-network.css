@@ -308,9 +308,6 @@ dialog.modal.pn-dialog {
   }
 }
 @media (max-width: 640px) {
-  .pn-large {
-    min-width: 0;
-  }
   .pn-large .pn-pitch {
     height: auto;
     max-height: min(60dvh, 135vw);

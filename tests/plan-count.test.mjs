@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as plans from "../dashboard/frontend/src/services/plan-access.js";
-import { compile, defaultI18nStub, React, renderToStaticMarkup } from "./support/render-component.mjs";
+import { compile, React, renderToStaticMarkup } from "./support/render-component.mjs";
 
 globalThis.React = React;
 const text = (key, vars) => (vars?.count === undefined ? key : `${vars.count} ${key}`);
@@ -13,11 +13,12 @@ async function draw(name, props, { level, match = null, weekly = null, tl = text
     "./PlansLink.jsx": await compile("components/PlansLink.jsx", { "next/link": link, "../services/plan-access.js": plans }),
     "../../../shared/plan-access.js": await import("../dashboard/shared/plan-access.js"),
     "../hooks/useAccess.js": {
-      MatchOfPage: React.createContext(match), useAccess: () => "open", useDepth: () => ({}), useLevel: () => level,
-      useWeekly: () => (weekly ? { match: weekly } : null), usePlayedPlan: () => null,
+      MatchOfPage: React.createContext(match),
+      useAccess: (feature) => plans.accessTo(feature, level, { match, weekly }),
+      useLevel: () => level,
+      useWeekly: () => (weekly ? { match: weekly } : null),
     },
-    "../i18n/I18nProvider.jsx": defaultI18nStub,
-    "../i18n/tools.js": { useTools: () => ({ ready: tl === text, tl }) },
+    "../i18n/tools.js": { useTools: () => ({ tl }) },
     "../services/account-links.js": { signInHref: () => "/connexion" },
     "../services/account-state.js": { openWeeklyMatch: () => {}, refreshLevel: () => {} },
     "../services/plan-access.js": plans,
@@ -57,4 +58,16 @@ test("P20 while the locks' sentences are on their way, a page repeats no link an
   assert.equal(lock.split("Se connecter").length, 2, lock);
   assert.match(await draw("PlanLock", { feature: "matchAnalysis", title: "T", says: "turns" }, { level: 0, match: "m_a" }), /lock\.weeklyJoin/);
   assert.match(await count([null, "matchAnalysis"], late), /^\|1 /);
+});
+
+test("the spoken lock gives the minimum tier and only offers a free match for eligible features", async () => {
+  const mark = (feature, level = 1, weekly) =>
+    draw("LockMark", { feature }, { level, match: "m_a", weekly });
+  for (const feature of ["matchAnalysis", "matchStyle"]) {
+    assert.match(await mark(feature), /Dès Plus.*un match gratuit par semaine/);
+    assert.equal(await mark(feature, 1, "m_a"), "");
+    assert.equal(await mark(feature, 3), "");
+  }
+  assert.equal(await mark("playerStats"), "|Dès Plus|");
+  assert.equal(await mark("passMaps", 2), "|Dès Pro|");
 });

@@ -102,3 +102,35 @@ test("A3 the page whose lock led to the plans is kept with its query and its tab
   keepLockedPage();
   assert.equal(lockedPage(), "/clubs?id=t_1#style");
 });
+
+test("the invoice portal remains reachable after cancellation if optional translations fail", async () => {
+  const { React, renderToStaticMarkup, defaultI18nStub } = await import("./support/render-component.mjs");
+  const { tree } = await import("./support/render-tree.mjs");
+  const empty = () => null;
+  let invoice = "Mes factures";
+  const AccountSettings = tree({
+    "i18n/I18nProvider.jsx": defaultI18nStub,
+    "i18n/tools.js": { useTools: () => ({ ready: Boolean(invoice), tl: key => key === "sub.invoices" ? invoice : "" }) },
+    "components/AccountParts.jsx": { ThemeChoice: empty, CountryChoice: empty, DeleteAction: empty, ExportAction: empty, ToggleSwitch: empty },
+    "components/ConsentSettingsLink.jsx": empty,
+    "components/LanguagePicker.jsx": empty,
+    "components/account/AccountUI.jsx": { AssistantMark: empty },
+    "services/account-state.js": {openPayment: empty},
+    "next/link": empty,
+  })("components/account/AccountSettingsTab.jsx").default;
+  const draw = (state, billingState = "read") => {
+    const page = {
+      plan: "Free", billingState, billing: resolveBillingView(state),
+      providers: [], sessions: { others: [] }, notifications: { prefs: {}, effective: {} },
+    };
+    return renderToStaticMarkup(React.createElement(AccountSettings, { page }));
+  };
+  const button = ">" + defaultI18nStub.useI18n().t("account.plan.manage") + "</button>";
+  const past = account(1, {status:"canceled", level:2});
+  assert.match(draw(past), />Mes factures<\/button>/);
+  invoice = "";
+  assert.ok(draw(past).includes(button));
+  assert.ok(draw(account(2, {status:"active"})).includes(button));
+  assert.ok(!draw(account(1,null)).includes(button));
+  assert.ok(!draw(past,"failed").includes(button));
+});

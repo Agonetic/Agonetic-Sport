@@ -499,7 +499,6 @@
     display: grid;
     grid-template-columns: 84px minmax(0, 1fr);
     gap: 12px;
-    padding: 2px 0;
   }
   .legal-table .legal-nowrap {
     white-space: normal;

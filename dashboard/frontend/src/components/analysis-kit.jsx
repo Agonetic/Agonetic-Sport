@@ -1,6 +1,7 @@
 "use client";
 // The pieces every « Analyse » view is made of. The page keeps its own header and tabs.
 import React, { useId } from "react";
+import { useI18n } from "../i18n/I18nProvider.jsx";
 import { scoreGrid } from "../../../shared/inplay.js";
 import { fmt, percent, signed } from "../services/format.js";
 import useBoxWidth from "../hooks/useBoxWidth.js";
@@ -31,6 +32,32 @@ export function Analysis({ teams, children, ...props }) {
     </TipArea>
   );
 }
+
+/** What a tool shows when its reads failed: the button asks for them again, in place (CN-5). */
+export function ToolFailed({ onRetry }) {
+  const { t } = useI18n();
+  return (
+    <div role="alert" className="chart-empty tool-failed">
+      <span>{t("errors.loadFailed")}</span>
+      <button
+        type="button"
+        className="button button-secondary"
+        onClick={onRetry}
+      >
+        {t("errors.retry")}
+      </button>
+    </div>
+  );
+}
+
+/** A file of its own, not text in the JavaScript: every page that holds a tool would carry it. */
+export const ToolStyles = () => (
+  <link
+    rel="stylesheet"
+    href="/styles/analysis-tools.css"
+    precedence="match-summary"
+  />
+);
 
 /** What the page found: [{value, text, to, tone}]. Each figure leads to its proof. */
 export function Findings({ items }) {
@@ -108,6 +135,19 @@ export function Chart({
   );
 }
 
+export const GapBar = ({ gap, position }) => (
+  <span className="an-axis" aria-hidden="true">
+    <u style={{ left: "50%" }} />
+    <i
+      data-down={gap < 0}
+      style={{
+        left: `${Math.min(50, position)}%`,
+        width: `${Math.abs(position - 50)}%`,
+      }}
+    />
+  </span>
+);
+
 export const scale = (from, to, start, end) => (v) =>
   start + ((v - from) / (to - from || 1)) * (end - start);
 export function ticks(from, to, count = 5) {
@@ -123,14 +163,10 @@ export function ticks(from, to, count = 5) {
 export const tickLabel = (v, format = fmt) =>
   format(v, v.toFixed(10).split(".")[1].replace(/0+$/, "").length);
 export const Crest = ({ team }) => (
-  <Media
-    className="crest"
-    name={team?.name || ""}
-    url={team?.imageUrl || team?.image_url}
-  />
+  <Media name={team?.name || ""} url={team?.imageUrl || team?.image_url} />
 );
 export const Face = ({ name, url }) => (
-  <Media className="face" name={name || ""} url={url} />
+  <Media kind="player" className="face" name={name || ""} url={url} />
 );
 
 /** Home, draw, away on one bar with both ends written. */

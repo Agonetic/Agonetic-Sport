@@ -33,6 +33,13 @@ export function ClubFacts({ club, matches, more = [] }) {
   )
     ? photo.sourceUrl
     : null;
+  const portrait = (
+    <Media
+      name={coach?.name || "?"}
+      url={photo?.url}
+      className="club-coach-photo"
+    />
+  );
   const alias = wiki?.stadiumAlias;
   return (
     <Card fold title={td("club.facts.title")} className="club-facts-card">
@@ -54,18 +61,10 @@ export function ClubFacts({ club, matches, more = [] }) {
                       .join(" · "),
                   })}
                 >
-                  <Media
-                    name={coach?.name || "?"}
-                    url={photo?.url}
-                    className="club-coach-photo"
-                  />
+                  {portrait}
                 </a>
               ) : (
-                <Media
-                  name={coach?.name || "?"}
-                  url={photo?.url}
-                  className="club-coach-photo"
-                />
+                portrait
               )}
               <div className="club-fact-copy">
                 <span className="club-fact-label">

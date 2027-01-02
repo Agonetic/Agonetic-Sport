@@ -28,7 +28,7 @@ import os
 import unittest
 
 import psycopg
-from template_base import fresh, is_disposable_local_dsn
+from template_base import fresh, is_disposable_local_dsn, plan_nodes
 from vega.panna import identity_guard as guard
 from vega.panna.identity_cli import manage_entity_alias
 from vega.panna.identity_guard import baseline_report, require_preserved
@@ -36,15 +36,27 @@ from vega.panna.identity_guard import baseline_report, require_preserved
 DSN = os.getenv("VEGA_V2_PANNADATA_E2E_DSN")
 
 
+def panna_database(case, dsn):
+    if not is_disposable_local_dsn(dsn, exact=("vega_v2_pannadata_e2e",), prefixes=("vega_v2_reep_",)):
+        raise RuntimeError("local disposable database required")
+    db = fresh(dsn)
+    case.addCleanup(db.close)
+    return db
+
+
+def collector(case, dsn):
+    if not is_disposable_local_dsn(dsn):
+        raise RuntimeError("local disposable database required")
+    db = fresh(dsn)
+    case.addCleanup(db.close)
+    db.execute("SET ROLE vega_collect")
+    return db, db.execute
+
+
 @unittest.skipUnless(DSN, "local PostgreSQL 18 required")
 class Preservation(unittest.TestCase):
     def setUp(self):
-        if not is_disposable_local_dsn(DSN):
-            raise RuntimeError("local disposable database required")
-        self.db = fresh(DSN)
-        self.addCleanup(self.db.close)
-        self.x = self.db.execute
-        self.x("SET ROLE vega_collect")
+        self.db, self.x = collector(self, DSN)
         self.x("""
             INSERT INTO core.players(id,name) VALUES (71001,'First'), (71002,'Second'), (71003,'Other');
             INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current) VALUES
@@ -271,8 +283,7 @@ class Preservation(unittest.TestCase):
         def after(sql):
             with self.db.transaction(force_rollback=True):
                 self.x(sql)
-                keys = dict(zip(guard._FIELDS, self.x(guard._KEYS).fetchone(), strict=True))
-                return keys, keys["opta_keys_lost"]
+                return self.lost()
 
         for name, sql in dict(
             wikidata="UPDATE core.provider_ids SET is_current=false WHERE provider_key='Q1'",
@@ -283,14 +294,14 @@ class Preservation(unittest.TestCase):
                      UPDATE core.provider_ids SET entity_id=71003 WHERE entity_id=71001""",
         ).items():
             with self.subTest(ordinary=name):
-                self.assertEqual(after(sql)[1], 0)
+                self.assertEqual(after(sql), 0)
         for name, sql in dict(
             deleted="DELETE FROM core.provider_ids WHERE provider_key='private_current'",
             moved="UPDATE core.provider_ids SET entity_id=71003 WHERE provider_key='private_current'",
             retired="UPDATE core.provider_ids SET is_current=false WHERE provider_key='private_current'",
         ).items():
             with self.subTest(loss=name):
-                self.assertEqual(after(sql)[1], 1)
+                self.assertEqual(after(sql), 1)
 
         # The same rule through the real entry point, on committed changes.
         self.x("UPDATE core.provider_ids SET is_current=false WHERE provider_key='Q1'")
@@ -585,9 +596,6 @@ class Preservation(unittest.TestCase):
                 plan = self.x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement).fetchone()[0][0]["Plan"]
                 self.assertEqual(plan["Temp Written Blocks"], 0)
                 if statement == _BATCH:
-                    def scans(node):
-                        if node.get("Relation Name") == "provider_ids":
-                            yield (node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"]
-                        for child in node.get("Plans", []):
-                            yield from scans(child)
-                    self.assertLessEqual(sum(scans(plan)), 256)
+                    rows = sum((node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"]
+                               for node in plan_nodes(plan) if node.get("Relation Name") == "provider_ids")
+                    self.assertLessEqual(rows, 256)

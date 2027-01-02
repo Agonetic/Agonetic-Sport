@@ -11,13 +11,12 @@ from pathlib import Path
 import re
 import sys
 import unittest
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import fresh, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -96,9 +95,7 @@ def definition(number, name):
 class EntityReads(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_classements_test":
-            raise RuntimeError("dedicated local test DB required")
+        require_local_database(DSN, "/vega_v2_classements_test", "dedicated local test DB required")
         from vega.store import Store
 
         cls.db = fresh(DSN)

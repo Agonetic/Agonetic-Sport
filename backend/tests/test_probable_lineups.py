@@ -17,14 +17,13 @@ import sys
 import threading
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemas, fresh, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -632,19 +631,12 @@ def eleven(match):
 
 
 @required(DSN and psycopg, "requires a disposable local probable line-ups DB (VEGA_V2_PROBABLE_TEST_DSN) and psycopg")
-class RefreshBase(unittest.TestCase):
+class RefreshBase(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_probable_test":
-            raise RuntimeError("dedicated local probable line-ups DB required")
+        require_local_database(DSN, "/vega_v2_probable_test", "dedicated local probable line-ups DB required")
         cls.db = fresh(DSN)
         cls.seed()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     @classmethod
     def seed(cls):

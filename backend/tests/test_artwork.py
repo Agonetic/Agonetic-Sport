@@ -11,13 +11,12 @@ import json
 import os
 from pathlib import Path
 import shutil
-import struct
 import sys
 import tempfile
 import unittest
-from urllib.parse import urlparse
-import zlib
-from template_base import fresh
+
+from artwork_pack import png, sha, write_pack
+from template_base import DropSchemas, fresh, other_connection, require_local_database
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -31,19 +30,7 @@ NOW = datetime(2026, 11, 17, 21, tzinfo=timezone.utc)
 UEFA = "https://img.uefa.com/imgml/TP/teams/logos/70x70/64125.png"
 
 
-def png(width=2, height=2, tone=0):
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    rows = b"".join(b"\x00" + bytes([tone, 0, 0, 255]) * width for _ in range(height))
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
-
-
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2"/></svg>'
-
-
-def sha(body):
-    return hashlib.sha256(body).hexdigest()
 
 
 def record(entity_type, provider, key, name, country, display, origin=None, image_url=None, fmt="png", **extra):
@@ -58,37 +45,12 @@ def record(entity_type, provider, key, name, country, display, origin=None, imag
     }
 
 
-def write_pack(root, records, files, corrupt=None):
-    """The pack's layout: manifest.json, originals/<sha256>, images/<sha256>."""
-    root = Path(root)
-    (root / "originals").mkdir(parents=True, exist_ok=True)
-    (root / "images").mkdir(exist_ok=True)
-    for r in records:
-        if r["origin_sha256"] in files:
-            (root / "originals" / r["origin_sha256"]).write_bytes(files[r["origin_sha256"]])
-        if r["display_sha256"] in files:
-            (root / "images" / r["display_sha256"]).write_bytes(files[r["display_sha256"]])
-    counts = {}
-    for r in records:
-        counts[r["entity_type"]] = counts.get(r["entity_type"], 0) + 1
-    manifest = root / "manifest.json"
-    manifest.write_bytes(json.dumps({"records": len(records), "counts": counts, "attribution": "test", "artwork": records}).encode())
-    return manifest, sha(manifest.read_bytes())
-
-
 @unittest.skipUnless(DSN and psycopg, "requires a disposable local artwork DB (VEGA_V2_ARTWORK_TEST_DSN) and psycopg")
-class ArtworkTest(unittest.TestCase):
+class ArtworkFixture(DropSchemas):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_artwork_test":
-            raise RuntimeError("dedicated local artwork DB required")
+        require_local_database(DSN, "/vega_v2_artwork_test", "dedicated local artwork DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         x = self.x = self.db.execute
@@ -147,6 +109,8 @@ class ArtworkTest(unittest.TestCase):
     def outcomes(self, report):
         return {(r["entity_type"], r["key"]): r["outcome"] for r in report["records"]}
 
+
+class ArtworkTest(ArtworkFixture, unittest.TestCase):
     def test_21_plan_writes_nothing_and_codes_every_record(self):
         before = self.snapshot()
         report = self.run_pack()
@@ -262,18 +226,10 @@ class ArtworkTest(unittest.TestCase):
         self.assertEqual(self.x("SELECT count(*) FROM core.assets WHERE source_url = %s", (UEFA,)).fetchone()[0], 1)
 
 
-@unittest.skipUnless(DSN and psycopg, "requires a disposable local artwork DB (VEGA_V2_ARTWORK_TEST_DSN) and psycopg")
-class ArtworkCorrectionsTest(ArtworkTest):
+class ArtworkCorrectionsTest(ArtworkFixture, unittest.TestCase):
     """22v-22y (FAILURE_MODES.md §22, written before the code): one canonical entity, one display; publication
     conditional on the binding and the asset still being the reviewed ones after the upload; any storage error
     stops with a receipt; UEFA's crest goes to the canonical club of a merged alias."""
-
-    def other(self):
-        from vega.store import connect_local
-
-        conn = connect_local(DSN)
-        self.addCleanup(conn.close)
-        return conn
 
     def crest(self, team):
         return self.x("SELECT crest_asset_id FROM core.teams WHERE id = %s", (team,)).fetchone()[0]
@@ -326,7 +282,7 @@ class ArtworkCorrectionsTest(ArtworkTest):
         self.assertIsNone(self.crest(1))
 
     def test_22w_a_binding_moved_during_the_upload_links_nothing(self):
-        other = self.other()
+        other = other_connection(self, DSN)
         moved = other.execute("INSERT INTO core.teams(name, country_code, is_national) VALUES ('Airdrieonians', 'SCO', false) RETURNING id").fetchone()[0]
 
         def put(key, body, kind):
@@ -344,7 +300,7 @@ class ArtworkCorrectionsTest(ArtworkTest):
         self.x("INSERT INTO core.assets(kind, source_url) VALUES ('crest', %s)", (url,))
         mine, theirs = png(5, 5, 1), png(5, 5, 2)
         race = record("team", "open_matchday", "name:Airdrieonians", "Airdrieonians", "SCO", mine, image_url=url)
-        other = self.other()
+        other = other_connection(self, DSN)
 
         def put(key, body, kind):
             other.execute("UPDATE core.assets SET s3_key = 'sources/v2/images/theirs.png', sha256 = %s WHERE source_url = %s",
@@ -413,12 +369,6 @@ class ArtworkCorrectionsTest(ArtworkTest):
             uefa.save(self.db, "uefa_clubs", 2027, [row], "2026-11-06T22:00:00Z", NOW)
         self.assertEqual((self.crest(1), self.crest(4), self.crest(8)), (None, None, None))
 
-    # The parent's tests run once, in ArtworkTest.
-    test_21_plan_writes_nothing_and_codes_every_record = test_21abd_apply_links_once_with_its_provenance = None
-    test_21f_a_corrupt_pack_is_refused_before_any_write = test_21g_one_entity_bound_to_two_displays_is_a_conflict = None
-    test_21h_an_asset_with_the_reference_and_other_bytes_is_a_conflict = test_21i_a_failed_storage_write_links_nothing = None
-    test_21j_a_crest_written_meanwhile_wins = test_21k_uefa_fills_an_empty_crest_from_its_own_logo_once = None
-
 
 class MirrorShapeTest(unittest.TestCase):
     """21k (mirror): the exact UEFA club logo form is copied; other UEFA paths and the Agonetic reference are not."""
@@ -440,16 +390,16 @@ class StorageIntegrityTest(unittest.TestCase):
     """22x (storage, written before the code): an object already at the content address must hold these bytes; its HEAD
     alone does not prove it."""
 
-    def client(self, stored):
+    def client(self, stored, *, head_error="404"):
         import io
         from botocore.exceptions import ClientError
 
         class Client:
             puts = []
 
-            def head_object(self, Bucket, Key):
+            def head_object(self, *, Bucket, Key, ChecksumMode):
                 if Key not in stored:
-                    raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+                    raise ClientError({"Error": {"Code": head_error}}, "HeadObject")
                 return {}
 
             def get_object(self, Bucket, Key):
@@ -461,6 +411,21 @@ class StorageIntegrityTest(unittest.TestCase):
                 return {"ETag": '"' + hashlib.md5(kw["Body"]).hexdigest() + '"'}
 
         return Client()
+
+    def test_a_failed_head_is_not_a_missing_object(self):
+        from unittest.mock import Mock
+        from vega import media
+
+        for error in (TypeError("invalid response"), OSError("request 404 interrupted")):
+            with self.subTest(error=error):
+                client = self.client({})
+                client.head_object = Mock(side_effect=error)
+                put = media.s3_writer("bucket", client=client)
+                with self.assertRaises(type(error)) as caught:
+                    put("image.png", b"picture", "image/png")
+                self.assertIs(caught.exception, error)
+                client.head_object.assert_called_once_with(Bucket="bucket", Key="data/image.png", ChecksumMode="ENABLED")
+                self.assertEqual(client.puts, [])
 
     def test_an_existing_object_is_read_back_before_it_is_trusted(self):
         from vega import media
@@ -474,8 +439,24 @@ class StorageIntegrityTest(unittest.TestCase):
         with self.assertRaises(media.MediaError) as caught:
             media.s3_writer("bucket", client=other)(key, body, "image/png")
         self.assertEqual(caught.exception.code, "STORAGE_CHECKSUM")
-        fresh = self.client({})
-        self.assertTrue(media.s3_writer("bucket", client=fresh)(key, body, "image/png"))
+
+    def test_only_a_missing_object_allows_an_upload(self):
+        from vega import media
+
+        body = png(3, 3, 1)
+        key = f"sources/v2/images/{sha(body)}.png"
+        for code in ("404", "NotFound", "NoSuchKey"):
+            with self.subTest(code=code):
+                client = self.client({}, head_error=code)
+                self.assertTrue(media.s3_writer("bucket", client=client)(key, body, "image/png"))
+                self.assertEqual(client.puts, ["data/" + key])
+        for code in ("AccessDenied", "503"):
+            with self.subTest(code=code):
+                client = self.client({}, head_error=code)
+                with self.assertRaises(media.MediaError) as caught:
+                    media.s3_writer("bucket", client=client)(key, body, "image/png")
+                self.assertEqual(caught.exception.code, "STORAGE_ERROR")
+                self.assertEqual(client.puts, [])
 
 
 if __name__ == "__main__":

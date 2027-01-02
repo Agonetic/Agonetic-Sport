@@ -2,21 +2,11 @@
 // Failure modes: docs/calculs/09-audit-2026-11/FAILURE_MODES_OPTIMISATIONS.md (GH374-1, GH374-2).
 import assert from "node:assert/strict";
 import test from "node:test";
-import pg from "pg";
+import { asOwner as withAdminDb } from "./owner.mjs";
 import { createReader } from "../src/db.mjs";
 import { createHandler } from "../src/handler.mjs";
 import { createHomeReadRoute, homeReadQuery } from "../src/routes/home.mjs";
 import { context, get, skip } from "./context.mjs";
-
-async function withAdminDb(fn) {
-  const client = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await client.connect();
-  try {
-    return await fn(client);
-  } finally {
-    await client.end();
-  }
-}
 
 function collectNodes(plan, out = []) {
   if (!plan) return out;
@@ -86,6 +76,17 @@ test("the pinned home revalidates in one statement and reloads in two", async ()
   assert.notEqual(next, etag);
 });
 
+async function writeGrade(db, r) {
+  await db.query(
+    "UPDATE core.player_match_stats SET minutes_played=$1 WHERE season_id=2025 AND match_id=$2 AND player_id=$3",
+    [r.minutes_played, r.match_id, r.player_id],
+  );
+  await db.query(
+    "UPDATE agg.player_match_grades SET minutes=$1, z=$2 WHERE season_id=2025 AND match_id=$3 AND player_id=$4",
+    [r.grade_minutes, r.z, r.match_id, r.player_id],
+  );
+}
+
 test("GH374-2: /api/read/home parity across scopes, archive, dirty fallback, UCL raceOpen, empty scope and generation fence", { skip }, async () => {
   const baseAll = await get("/api/read/home?season=2025/2026&leagues=all");
   assert.equal(baseAll.response.status, 200);
@@ -147,22 +148,8 @@ test("GH374-2: /api/read/home parity across scopes, archive, dirty fallback, UCL
        ORDER BY g.z DESC LIMIT 2`,
     );
     assert.equal(rows.length, 2, "expected at least 2 graded players in m_aaaaa1");
-    await db.query(
-      "UPDATE core.player_match_stats SET minutes_played=59 WHERE season_id=2025 AND match_id=$1 AND player_id=$2",
-      [rows[0].match_id, rows[0].player_id],
-    );
-    await db.query(
-      "UPDATE agg.player_match_grades SET minutes=60, z=9.5 WHERE season_id=2025 AND match_id=$1 AND player_id=$2",
-      [rows[0].match_id, rows[0].player_id],
-    );
-    await db.query(
-      "UPDATE core.player_match_stats SET minutes_played=60 WHERE season_id=2025 AND match_id=$1 AND player_id=$2",
-      [rows[1].match_id, rows[1].player_id],
-    );
-    await db.query(
-      "UPDATE agg.player_match_grades SET minutes=59, z=8.5 WHERE season_id=2025 AND match_id=$1 AND player_id=$2",
-      [rows[1].match_id, rows[1].player_id],
-    );
+    await writeGrade(db, { ...rows[0], minutes_played: 59, grade_minutes: 60, z: 9.5 });
+    await writeGrade(db, { ...rows[1], minutes_played: 60, grade_minutes: 59, z: 8.5 });
     return rows;
   });
   try {
@@ -194,16 +181,7 @@ test("GH374-2: /api/read/home parity across scopes, archive, dirty fallback, UCL
     );
   } finally {
     await withAdminDb(async (db) => {
-      for (const r of origMinutes) {
-        await db.query(
-          "UPDATE core.player_match_stats SET minutes_played=$1 WHERE season_id=2025 AND match_id=$2 AND player_id=$3",
-          [r.minutes_played, r.match_id, r.player_id],
-        );
-        await db.query(
-          "UPDATE agg.player_match_grades SET minutes=$1, z=$2 WHERE season_id=2025 AND match_id=$3 AND player_id=$4",
-          [r.grade_minutes, r.z, r.match_id, r.player_id],
-        );
-      }
+      for (const row of origMinutes) await writeGrade(db, row);
     });
   }
 });

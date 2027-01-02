@@ -2,14 +2,10 @@
 // at once: a browser sends the hover and the focus of a tap before its click, and the click toggles.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { React, compile, renderToStaticMarkup, src } from "./support/render-component.mjs";
+import { React, compile, others, renderToStaticMarkup, serviceModules } from "./support/render-component.mjs";
 import { openPage } from "./support/drive-component.mjs";
 
-const nothing = new Proxy({}, { get: (_, name) => (name === "__esModule" ? true : () => null) });
-const services = {
-  "../services/scouting.js": await src("services/scouting.js"),
-  "../services/player-replacements.js": await src("services/player-replacements.js"),
-};
+const services = await serviceModules("radar-axis", "scouting", "player-replacements");
 const h = React.createElement;
 
 /** A radar whose state is kept from one drawing to the next, and the handlers of its axes. */
@@ -28,10 +24,7 @@ async function radar(file, element) {
       return h(type, props, ...children);
     },
   };
-  const module = await compile(file, new Proxy({ react, ...services }, {
-    has: (own, name) => name in own || !name.startsWith("../i18n/"),
-    get: (own, name) => own[name] ?? nothing,
-  }));
+  const module = await compile(file, others({ react, ...services }));
   const Page = () => element(module, react);
   const draw = () => ((slot = 0), renderToStaticMarkup(h(Page)));
   draw();
@@ -77,10 +70,7 @@ async function replacements(root, { value, searchIdentities } = {}) {
     "../services/player-replacements.js": { ...services["../services/player-replacements.js"], usePlayerReplacements:()=>({enabled: Boolean(value), value}) },
     "../services/global-search-client.js": { searchIdentities },
   };
-  const { default: Replacements } = await compile("components/PlayerReplacements.jsx", new Proxy(stubs, {
-    has: (own,name) => name in own || (name !== "react" && !name.startsWith("../i18n/")),
-    get: (own,name) => own[name] ?? nothing,
-  }));
+  const { default: Replacements } = await compile("components/PlayerReplacements.jsx", others(stubs));
   return root.mount(Replacements, {fallback: value?.reference});
 }
 
@@ -189,4 +179,25 @@ for (const [name, [file, [first, second], element]] of Object.entries(RADARS))
     assert.deepEqual(open(), [second], "then over the next");
     send(first, [focus(true)]);
     assert.deepEqual(open(), [first], "the keyboard only has to reach it");
+  });
+
+for (const [name, [file, [first], element]] of Object.entries(RADARS))
+  test(`the radar of ${name}: Enter and Space toggle the focused axis once per press`, async () => {
+    const { send, open, draw } = await radar(file, element);
+    const press = (key, repeat = false) => {
+      let prevented = false;
+      send(first, [["onKeyDown", { key, repeat, preventDefault() { prevented = true; } }]]);
+      return prevented;
+    };
+    send(first, [focus(true)]);
+    assert.deepEqual(open(), [first]);
+    assert.equal(press("Enter"), true);
+    assert.deepEqual(open(), []);
+    assert.equal(press(" "), true);
+    assert.deepEqual(open(), [first]);
+    assert.equal(press(" ", true), true);
+    assert.deepEqual(open(), [first]);
+    assert.equal(press("Tab"), false);
+    assert.deepEqual(open(), [first]);
+    assert.match(draw(), /<svg[^>]*role="group"[^>]*aria-label=/);
   });

@@ -26,8 +26,7 @@ export function refusedBy(before, next, level) {
   const full = next.lists.some(
     (list) =>
       isOwn(list) &&
-      players(list) > limits.players &&
-      players(list) > (former.get(list.id) ?? 0),
+      players(list) > Math.max(limits.players, former.get(list.id) ?? 0),
   );
   return full ? { reason: "players", plan, limits } : null;
 }

@@ -10,10 +10,7 @@ Computes and persists two edition-scoped aggregate tables read by api.match_prev
   when uncollected; never mixed with Opta chain_xg).
 """
 
-ATTACKING_ZONES_SQL = """
-WITH picked_matches AS MATERIALIZED (
-  SELECT m.id AS match_id, m.home_team_id, m.away_team_id
-  FROM core.matches m
+_EDITION_MATCHES = """FROM core.matches m
   WHERE m.season_id = %(sid)s
     AND m.competition_season_id = %(cs)s
     AND m.status = 'finished'
@@ -21,7 +18,16 @@ WITH picked_matches AS MATERIALIZED (
       %(all)s
       OR (m.home_team_id IS NOT NULL AND m.home_team_id = ANY(%(teams)s::integer[]))
       OR (m.away_team_id IS NOT NULL AND m.away_team_id = ANY(%(teams)s::integer[]))
-    )
+    )"""
+
+_TEAM_SCOPE = """WHERE side.team_id IS NOT NULL
+    AND (side.is_home OR m.home_team_id IS DISTINCT FROM m.away_team_id)
+    AND (%(all)s OR side.team_id = ANY(%(teams)s::integer[]))"""
+
+ATTACKING_ZONES_SQL = f"""
+WITH picked_matches AS MATERIALIZED (
+  SELECT m.id AS match_id, m.home_team_id, m.away_team_id
+  {_EDITION_MATCHES}
 ),
 team_matches AS MATERIALIZED (
   SELECT side.team_id, m.match_id
@@ -30,9 +36,7 @@ team_matches AS MATERIALIZED (
     VALUES (m.home_team_id, true),
            (m.away_team_id, false)
   ) AS side(team_id, is_home)
-  WHERE side.team_id IS NOT NULL
-    AND (side.is_home OR m.home_team_id IS DISTINCT FROM m.away_team_id)
-    AND (%(all)s OR side.team_id = ANY(%(teams)s::integer[]))
+  {_TEAM_SCOPE}
 ),
 hm AS MATERIALIZED (
   SELECT
@@ -140,18 +144,10 @@ WHERE z.competition_season_id = %(cs)s
 """
 
 
-CONCEDED_BY_POSITION_SQL = """
+CONCEDED_BY_POSITION_SQL = f"""
 WITH picked_matches AS MATERIALIZED (
   SELECT m.id AS match_id, m.source::text AS match_source, m.home_team_id, m.away_team_id
-  FROM core.matches m
-  WHERE m.season_id = %(sid)s
-    AND m.competition_season_id = %(cs)s
-    AND m.status = 'finished'
-    AND (
-      %(all)s
-      OR (m.home_team_id IS NOT NULL AND m.home_team_id = ANY(%(teams)s::integer[]))
-      OR (m.away_team_id IS NOT NULL AND m.away_team_id = ANY(%(teams)s::integer[]))
-    )
+  {_EDITION_MATCHES}
 ),
 team_matches AS MATERIALIZED (
   SELECT side.team_id, m.match_id, m.match_source, side.opp_team_id
@@ -160,9 +156,7 @@ team_matches AS MATERIALIZED (
     VALUES (m.home_team_id, m.away_team_id, true),
            (m.away_team_id, m.home_team_id, false)
   ) AS side(team_id, opp_team_id, is_home)
-  WHERE side.team_id IS NOT NULL
-    AND (side.is_home OR m.home_team_id IS DISTINCT FROM m.away_team_id)
-    AND (%(all)s OR side.team_id = ANY(%(teams)s::integer[]))
+  {_TEAM_SCOPE}
 ),
 needed_opp_matches AS MATERIALIZED (
   SELECT DISTINCT match_id, match_source
@@ -199,6 +193,8 @@ picked_opta AS MATERIALIZED (
   SELECT od.match_id, od.player_id, od.position, od.position_side, od.sub_position
   FROM core.opta_lineup_details od
   WHERE od.season_id = %(sid)s
+    -- An empty ANY array can still filter a sequential scan. Skip the scan entirely on PitchAPI editions.
+    AND EXISTS (SELECT 1 FROM needed_opp_matches WHERE match_source = 'opta')
     AND od.match_id = ANY(ARRAY(SELECT match_id FROM needed_opp_matches WHERE match_source = 'opta'))
 ),
 picked_adv AS MATERIALIZED (
@@ -304,7 +300,6 @@ slot_sums AS MATERIALIZED (
     p.slot,
     sum(p.goals) AS goals,
     sum(p.assists) AS assists,
-    sum(p.goals + p.assists) AS gi,
     sum(p.xg ORDER BY p.match_id, p.player_id) FILTER (WHERE p.has_xg) AS xg,
     sum(p.xa ORDER BY p.match_id, p.player_id) FILTER (WHERE p.has_xg) AS xa,
     sum(p.xt_total ORDER BY p.match_id, p.player_id) FILTER (WHERE p.has_xt) AS xt
@@ -321,7 +316,7 @@ agg_rows AS MATERIALIZED (
     tc.matches,
     coalesce(t.goals, 0)::integer AS goals,
     coalesce(t.assists, 0)::integer AS assists,
-    coalesce(t.gi, 0)::integer AS gi,
+    coalesce(t.goals + t.assists, 0)::integer AS gi,
     coalesce(t.xg, 0)::double precision AS xg,
     coalesce(t.xa, 0)::double precision AS xa,
     tc.xg_matches,
@@ -330,7 +325,6 @@ agg_rows AS MATERIALIZED (
   FROM team_counts tc
   CROSS JOIN (VALUES ('LW'), ('CF'), ('RW'), ('CAM'), ('CDM'), ('CM'), ('LB'), ('CB'), ('RB')) AS s(slot)
   LEFT JOIN slot_sums t ON t.team_id = tc.team_id AND t.slot = s.slot
-  WHERE tc.matches > 0
 ),
 upserted AS (
   INSERT INTO agg.team_conceded_by_position (

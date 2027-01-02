@@ -30,27 +30,24 @@ MOVED_WITHIN = 31
 
 def _load():
     out = {}
+    documents = {}
     for name, digest in FILES.items():
         raw = (Path(__file__).parent / "data" / name).read_bytes()
         if sha256(raw).hexdigest() != digest:
             raise ValueError(f"Open Matchday attested results changed: {name}")
-        for row in json.loads(raw)["results"]:
+        documents[name] = json.loads(raw)
+        for row in documents[name]["results"]:
             if row["provider_key"] in out:
                 raise ValueError(f"Open Matchday result attested twice: {row['provider_key']}")
             out[row["provider_key"]] = row
-    return out
+    # Opta has these cup ties after 90 minutes alone. Keep every provider alias on the same verified entry.
+    # See docs/audits/2026-12-25/FAILURE_MODES_EXTRA_TIME_DOUBLES.md.
+    rows = documents["open_matchday_reviewed.json"]["after_extra_time"]
+    return out, {key: row for row in rows for key in row["provider_keys"]}
 
 
-def _finals():
-    """{provider key: entry} of the cup ties whose score after extra time is reviewed: Opta has them after 90 minutes alone
-    (docs/audits/2026-12-25/FAILURE_MODES_EXTRA_TIME_DOUBLES.md). A tie has the keys of every name the source gave it."""
-    rows = json.loads((Path(__file__).parent / "data" / "open_matchday_reviewed.json").read_bytes())["after_extra_time"]
-    return {key: row for row in rows for key in row["provider_keys"]}
-
-
-RESULTS = _load()
+RESULTS, FINALS = _load()
 WITHDRAWN_IDS = tuple(sorted(row["id_at_incident"] for row in RESULTS.values() if "id_at_incident" in row))
-FINALS = _finals()
 
 
 def reviewed_final(key, opta):

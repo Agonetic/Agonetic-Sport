@@ -1,4 +1,5 @@
 import test from "node:test";
+import { pendingFetch } from "./support/pending-fetch.mjs";
 import assert from "node:assert/strict";
 import { loadRemoteMatch } from "../dashboard/frontend/src/services/remote-match.js";
 import { FootballDataClient } from "../dashboard/frontend/src/services/football-client.js";
@@ -18,18 +19,6 @@ const clientForDetails = (configured = true, manifest) => {
   return client;
 };
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
-function pendingFetch(t) {
-  const requests = [];
-  t.mock.method(globalThis, "fetch", (url, { signal } = {}) => {
-    return new Promise((resolve, reject) => {
-      requests.push({ url: String(url), signal, resolve, reject });
-      signal?.addEventListener("abort", () => reject(signal.reason), {
-        once: true,
-      });
-    });
-  });
-  return requests;
-}
 
 test("a match without a summary is read on its own route", async () => {
   let route = "";
@@ -112,33 +101,34 @@ test("aborting a summary never reads the match's own route", async () => {
   assert.equal(reads, 1);
 });
 
+function failedFetch(t, failure, error = { message: "Unavailable" }) {
+  const calls = [];
+  const mock = t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url);
+    if (failure instanceof Error) throw failure;
+    return Response.json({ error }, { status: failure });
+  });
+  return { calls, restore: () => mock.mock.restore() };
+}
+
 test("a temporary match-family failure is kept, and nothing else is asked", async (t) => {
   for (const failure of [500, 503, new TypeError("Failed to fetch")]) {
-    const calls = [];
-    const mock = t.mock.method(globalThis, "fetch", async (url) => {
-      calls.push(String(url));
-      if (failure instanceof Error) throw failure;
-      return Response.json(
-        { error: { code: "TEMPORARILY_UNAVAILABLE", message: "Try again" } },
-        { status: failure },
-      );
+    const { calls, restore } = failedFetch(t, failure, {
+      code: "TEMPORARILY_UNAVAILABLE",
+      message: "Try again",
     });
     const client = clientForDetails();
     await client.ensureEndpoint(fixture, "shots");
-    assert.deepEqual(calls, [`/api/matches/${fixture.id}/shots`]);
+    assert.deepEqual(calls.map(String), [`/api/matches/${fixture.id}/shots`]);
     assert.ok(client.payloads.get(familyKey("shots")).error);
     assert.equal(client.payloads.get(familyKey("shots")).source, undefined);
-    mock.mock.restore();
+    restore();
   }
 });
 
 test("authorization, version and rate-limit errors ask nothing else", async (t) => {
   for (const status of [400, 403, 409, 410, 413, 422, 429]) {
-    const requests = [];
-    const mock = t.mock.method(globalThis, "fetch", async (url) => {
-      requests.push(url);
-      return Response.json({ error: { message: "Unavailable" } }, { status });
-    });
+    const { calls: requests, restore } = failedFetch(t, status);
     const client = clientForDetails();
     await client.ensureEndpoint(fixture, "events");
     assert.equal(requests.length, status === 429 ? 3 : 1, String(status));
@@ -149,7 +139,7 @@ test("authorization, version and rate-limit errors ask nothing else", async (t) 
     );
     assert.ok(requests.every((url) => url.includes("/events")));
     assert.ok(client.payloads.get(familyKey("events")).error);
-    mock.mock.restore();
+    restore();
   }
 });
 
@@ -262,23 +252,15 @@ test("an aborted forced refresh retains the last valid family value", async (t) 
 
 test("a relational manifest still attempts the native family after a failed status check", async (t) => {
   for (const failure of [503, new TypeError("Failed to fetch")]) {
-    const calls = [];
-    const mock = t.mock.method(globalThis, "fetch", async (url) => {
-      calls.push(String(url));
-      if (failure instanceof Error) throw failure;
-      return Response.json(
-        { error: { message: "Unavailable" } },
-        { status: failure },
-      );
-    });
+    const { calls, restore } = failedFetch(t, failure);
     const client = clientForDetails(false, {
       storage: "aws-relational",
       publicationVersion: "42",
     });
     await client.ensureEndpoint(fixture, "events");
-    assert.deepEqual(calls, [`/api/matches/${fixture.id}/events`]);
+    assert.deepEqual(calls.map(String), [`/api/matches/${fixture.id}/events`]);
     assert.ok(client.payloads.get(familyKey("events")).error);
-    mock.mock.restore();
+    restore();
   }
 });
 

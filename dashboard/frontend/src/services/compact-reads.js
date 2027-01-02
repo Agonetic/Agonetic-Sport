@@ -1,3 +1,4 @@
+import { compactGeneration, mergeSeasonPages } from "./season-version.js";
 import { publicApiFetch, wasPublicApiThrottle } from "./public-api-fetch.js";
 import {
   isExplicitPublication,
@@ -18,8 +19,7 @@ export function supportsCompactRead(manifest, kind, { ranking } = {}) {
   );
 }
 
-export const compactGeneration = (manifest) =>
-  manifest?.publicationVersion || manifest?.scouting?.sourceDigest || "";
+export { compactGeneration };
 
 /** Catalogue identities keep the selected edition's counts without its rows. */
 export function compactCatalogue(manifest, season) {
@@ -453,8 +453,6 @@ async function readSelectionPages(
     onPage?.({ page, pages: expectedPages, total: expectedTotal });
     if (page === expectedPages && seen.size !== expectedTotal)
       throw new Error("La cohorte reçue est incomplète.");
-    if (page > expectedPages)
-      throw new Error("La pagination des données est invalide.");
     return { pages, meta: result.meta, pagination };
   }
   async function readAll() {
@@ -516,18 +514,6 @@ async function readSelectionPages(
 }
 
 export function mergeActorPages(result, manifest, season) {
-  const names = [
-    "matches",
-    "fixtures",
-    "appearances",
-    "teams",
-    "competitions",
-    "metrics",
-  ];
-  const playerScores = Object.assign(
-    {},
-    ...result.pages.map((page) => page?.playerScores || {}),
-  );
   return {
     meta: {
       storage: manifest.storage,
@@ -536,18 +522,6 @@ export function mergeActorPages(result, manifest, season) {
       ...result.meta,
       complete: true,
     },
-    ...(Object.keys(playerScores).length ? { playerScores } : {}),
-    ...Object.fromEntries(
-      names.map((name) => [
-        name,
-        [
-          ...new Map(
-            result.pages
-              .flatMap((page) => page[name] || [])
-              .map((row) => [row.id || row.key, row]),
-          ).values(),
-        ],
-      ]),
-    ),
+    ...mergeSeasonPages(result.pages),
   };
 }

@@ -8,7 +8,6 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -18,7 +17,8 @@ from vega.sources import SourceError, sportscore
 from sportscore_cases import CASES, GROUPS, GROUPS_AND_SECOND, H, START, T0, replace, tables, without
 import sportscore_replay as replay
 from prerequisites import require, required
-from template_base import fresh
+from read_http import read_http
+from template_base import DropSchemas, fresh, other_connection, require_local_database
 
 try:
     import psycopg
@@ -28,22 +28,15 @@ DSN = os.environ.get("VEGA_V2_SOURCES_TEST_DSN")
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
-class SportScoreDatabase(unittest.TestCase):
+class SportScoreDatabase(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from vega.store import Store
 
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
-            raise RuntimeError("dedicated local sources DB required")
+        require_local_database(DSN, "/vega_v2_sources_test", "dedicated local sources DB required")
         cls.db = fresh(DSN)
         with cls.db.transaction():
             replay.build(cls.db, Store(cls.db))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
 
 class SportScoreStandingsTest(SportScoreDatabase):
@@ -362,10 +355,7 @@ class SportScoreNativeRaceTest(SportScoreDatabase):
     provider called while the publication lock is held."""
 
     def setUp(self):
-        from vega.store import connect_local
-
-        self.collect = connect_local(DSN)
-        self.addCleanup(self.collect.close)
+        self.collect = other_connection(self, DSN)
         self.collect.execute("SET ROLE vega_collect")
         self.scope = "standings:" + CASES[0]["key"]
 
@@ -379,17 +369,12 @@ class SportScoreNativeRaceTest(SportScoreDatabase):
                                   WHERE competition_season_id = 5001 AND source = 'sportscore' ORDER BY team_id""").fetchall()
 
     def http(self, etag=None):
-        import json
         import shutil
-        import subprocess
 
         node = shutil.which("node")
         require(self, node and (ROOT / "api" / "node_modules" / "pg").is_dir(), "requires node and backend/api/node_modules")
-        done = subprocess.run([node, str(ROOT / "tests" / "read_http.mjs"), DSN,
-                               json.dumps([{"path": f"/api/standings?competition={CASES[0]['key']}", "etag": etag}])],
-                              capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout.strip().splitlines()[-1])[0]
+        request = {"path": f"/api/standings?competition={CASES[0]['key']}", "etag": etag}
+        return read_http(self, node, DSN, [request])[0]
 
     def test_35t_a_fourth_club_written_after_qualification_refuses_the_publication(self):
         self.assertEqual(self.run_scope(START, T0), "ok")

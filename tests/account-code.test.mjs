@@ -8,6 +8,7 @@
 //  R8 the reset request tries Better Auth's current route, then the one Neon documents on a 404 only.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { memoryStorage } from "./support/memory-storage.mjs";
 import {
   cleanCode,
   codeReady,
@@ -128,11 +129,11 @@ test("R8 the reset request: the current route, then Neon's documented one on a 4
 });
 
 test("R12 a code step outlives a reload, at its own address, until it is over", () => {
-  const held = new Map();
+  const held = memoryStorage();
   const tab = { location: { search: "?mode=creer&next=/offres" } };
   Object.assign(globalThis, {
     window: tab,
-    sessionStorage: { getItem: (key) => held.get(key) ?? null, setItem: (key, value) => held.set(key, value), removeItem: (key) => held.delete(key) },
+    sessionStorage: held,
   });
   try {
     assert.equal(keptStep(), null);
@@ -143,7 +144,7 @@ test("R12 a code step outlives a reload, at its own address, until it is over", 
     tab.location.search = "?mode=creer&next=/offres";
     keepStep(null);
     assert.equal(keptStep(), null);
-    held.set("vega.signin-step", "{");
+    held.map.set("vega.signin-step", "{");
     assert.equal(keptStep(), null, "what cannot be read is no step");
     globalThis.sessionStorage = { getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); }, removeItem() { throw new Error("blocked"); } };
     keepStep({ mode: "reset", email: "ana@example.test" });

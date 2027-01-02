@@ -171,6 +171,33 @@ def _norm_name(raw: str) -> str:
     return ".".join(_norm_ident(p) for p in parts).lower() if parts else raw.strip().lower()
 
 
+def _quote_end(text: str, i: int) -> int:
+    """Skip a quoted identifier or string, including doubled quotes."""
+    q = text[i]
+    j = i + 1
+    while j < len(text):
+        if text[j] == q:
+            if j + 1 < len(text) and text[j + 1] == q:
+                j += 2
+                continue
+            return j + 1
+        j += 1
+    return j
+
+
+def _sql_quote_end(sql: str, i: int) -> int:
+    """Statement and comment scans also skip complete dollar-quoted bodies."""
+    if sql[i] != "$":
+        return _quote_end(sql, i)
+    m = re.match(r"\$([A-Za-z_][A-Za-z0-9_]*)?\$", sql[i:])
+    if m:
+        tag = m.group(0)
+        end = sql.find(tag, i + len(tag))
+        if end != -1:
+            return end + len(tag)
+    return i + 1
+
+
 def _extract_paren_group(text: str, open_idx: int) -> tuple[str, int] | None:
     if open_idx >= len(text) or text[open_idx] != "(":
         return None
@@ -178,16 +205,7 @@ def _extract_paren_group(text: str, open_idx: int) -> tuple[str, int] | None:
     while i < n:
         ch = text[i]
         if ch in ("'", '"'):
-            q = ch
-            i += 1
-            while i < n:
-                if text[i] == q:
-                    if i + 1 < n and text[i + 1] == q:
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                i += 1
+            i = _quote_end(text, i)
             continue
         if ch == "(":
             depth += 1
@@ -206,16 +224,7 @@ def _split_top_level_commas(text: str) -> list[str]:
     while i < n:
         ch = text[i]
         if ch in ("'", '"'):
-            q = ch
-            j = i + 1
-            while j < n:
-                if text[j] == q:
-                    if j + 1 < n and text[j + 1] == q:
-                        j += 2
-                        continue
-                    j += 1
-                    break
-                j += 1
+            j = _quote_end(text, i)
             buf.append(text[i:j])
             i = j
             continue
@@ -275,30 +284,10 @@ def strip_sql_comments(sql: str) -> str:
     i, n = 0, len(sql)
     while i < n:
         ch = sql[i]
-        if ch in ("'", '"'):
-            q = ch
-            j = i + 1
-            while j < n:
-                if sql[j] == q:
-                    if j + 1 < n and sql[j + 1] == q:
-                        j += 2
-                        continue
-                    j += 1
-                    break
-                j += 1
+        if ch in ("'", '"', "$"):
+            j = _sql_quote_end(sql, i)
             out.append(sql[i:j])
             i = j
-        elif ch == "$":
-            m = re.match(r"\$([A-Za-z_][A-Za-z0-9_]*)?\$", sql[i:])
-            if m:
-                tag = m.group(0)
-                end = sql.find(tag, i + len(tag))
-                if end != -1:
-                    out.append(sql[i : end + len(tag)])
-                    i = end + len(tag)
-                    continue
-            out.append(ch)
-            i += 1
         elif ch == "-" and i + 1 < n and sql[i + 1] == "-":
             j = sql.find("\n", i)
             if j == -1:
@@ -331,30 +320,10 @@ def split_sql_statements(sql: str) -> list[str]:
     i, n = 0, len(sql)
     while i < n:
         ch = sql[i]
-        if ch in ("'", '"'):
-            q = ch
-            j = i + 1
-            while j < n:
-                if sql[j] == q:
-                    if j + 1 < n and sql[j + 1] == q:
-                        j += 2
-                        continue
-                    j += 1
-                    break
-                j += 1
+        if ch in ("'", '"', "$"):
+            j = _sql_quote_end(sql, i)
             buf.append(sql[i:j])
             i = j
-        elif ch == "$":
-            m = re.match(r"\$([A-Za-z_][A-Za-z0-9_]*)?\$", sql[i:])
-            if m:
-                tag = m.group(0)
-                end = sql.find(tag, i + len(tag))
-                if end != -1:
-                    buf.append(sql[i : end + len(tag)])
-                    i = end + len(tag)
-                    continue
-            buf.append(ch)
-            i += 1
         elif ch == ";":
             stmt = "".join(buf).strip()
             if stmt:
@@ -510,16 +479,7 @@ def _find_top_level_keyword(sql_text: str, keyword: str) -> int | None:
     while i < n:
         ch = sql_text[i]
         if ch in ("'", '"'):
-            q = ch
-            i += 1
-            while i < n:
-                if sql_text[i] == q:
-                    if i + 1 < n and sql_text[i + 1] == q:
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                i += 1
+            i = _quote_end(sql_text, i)
             continue
         if ch == "(":
             depth += 1
@@ -900,10 +860,8 @@ def _brief_lock_refusals(stmts: list[str], online: bool) -> Iterator[str]:
         yield "a view in the file that keeps readers from a table cancels the view's readers (deadlock): write the view in the next file, marked `-- vega:online`."
 
 
-def _check_migration_text(path_label: str, raw_sql: str, grants: _SelectGrants) -> list[Violation]:
+def _check_migration_text(path_label: str, raw_sql: str, stmts: list[str], grants: _SelectGrants) -> list[Violation]:
     violations: list[Violation] = []
-    clean = strip_sql_comments(raw_sql)
-    stmts = split_sql_statements(clean)
 
     # M1: Positive bounded lock_timeout (1ms..10s, non-zero) before the first DDL statement.
     # CREATE and TRUNCATE in a privilege list are not DDL.
@@ -1197,9 +1155,9 @@ def _table_rights(privileges: str) -> tuple[set[str], set[str]]:
     return whole, named
 
 
-def _replay_collector_rights(raw_sql: str, path_label: str, tables: dict[str, _CollectorRights]) -> None:
+def _replay_collector_rights(stmts: list[str], path_label: str, tables: dict[str, _CollectorRights]) -> None:
     """Replay, in order, what a migration does to vega_collect's rights on the tables of core and ops it creates or names."""
-    for stmt in split_sql_statements(strip_sql_comments(raw_sql)):
+    for stmt in stmts:
         if made := re.match(rf"^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?({PG_QUAL_NAME})", stmt, re.I):
             if (table := _norm_name(made[1])).startswith(("core.", "ops.")):
                 tables.setdefault(table, _CollectorRights(set(COLLECTOR_DEFAULT), set(), set()))
@@ -1255,8 +1213,9 @@ def _check_migration_series(migrations: Iterable[tuple[str, str]]) -> list[Viola
     collector: dict[str, _CollectorRights] = {}
     violations: list[Violation] = []
     for path_label, raw_sql in migrations:
-        violations.extend(_check_migration_text(path_label, raw_sql, grants))
-        _replay_collector_rights(raw_sql, path_label, collector)
+        stmts = split_sql_statements(strip_sql_comments(raw_sql))
+        violations.extend(_check_migration_text(path_label, raw_sql, stmts, grants))
+        _replay_collector_rights(stmts, path_label, collector)
     for (role, table), sources in sorted(grants.items()):
         violations.append(Violation(
             "M5", sources.get(None) or min(sources.values()),
@@ -1290,10 +1249,7 @@ def check_migrations(root: Path = ROOT) -> list[Violation]:
 
 def _has_conflict_update_distinct_guard(scope: str) -> bool:
     """True iff an ON CONFLICT ... DO UPDATE SET scope has a top-level WHERE with IS DISTINCT FROM."""
-    m_upd = re.search(r"\bDO\s+UPDATE\s+SET\b", scope, re.I)
-    if not m_upd:
-        return True
-    tail = scope[m_upd.end() :]
+    _, tail = re.split(r"\bDO\s+UPDATE\s+SET\b", scope, maxsplit=1, flags=re.I)
     ret_idx = _find_top_level_keyword(tail, "RETURNING")
     if ret_idx is not None:
         tail = tail[:ret_idx]

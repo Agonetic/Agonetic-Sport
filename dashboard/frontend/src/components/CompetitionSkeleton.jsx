@@ -1,15 +1,7 @@
 "use client";
 import React from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-
-const line = (width, height, className = "") => (
-  <span
-    className={`skeleton-line ${className}`.trim()}
-    aria-hidden="true"
-    style={{ width, height }}
-  />
-);
-const NAME_WIDTHS = ["46%", "38%", "52%", "34%", "44%", "40%", "50%", "36%"];
+import { line, nameLine } from "./skeleton-line.jsx";
 
 /** Table-height loading shell matching a league standings card while /api/standings loads. */
 export function StandingsTableSkeleton({
@@ -35,7 +27,7 @@ export function StandingsTableSkeleton({
         >
           {line("14px")}
           <span className="skeleton-line competition-skeleton-crest" />
-          {line(NAME_WIDTHS[i % NAME_WIDTHS.length])}
+          {nameLine(i)}
           {line("28px")}
         </div>
       ))}
@@ -44,13 +36,12 @@ export function StandingsTableSkeleton({
 }
 
 /** Match highlights reserve their column while the calendar loads. */
-export function CompetitionHighlightsSkeleton({ standalone = true } = {}) {
-  const Tag = standalone ? "aside" : "div";
+export function CompetitionHighlightsSkeleton() {
   return (
-    <Tag
+    <aside
       className="competition-skeleton-side"
-      aria-hidden={standalone ? "true" : undefined}
-      data-highlights-loading={standalone ? "" : undefined}
+      aria-hidden="true"
+      data-highlights-loading=""
     >
       {[5, 7].map((rows, i) => (
         <div
@@ -66,7 +57,7 @@ export function CompetitionHighlightsSkeleton({ standalone = true } = {}) {
           ))}
         </div>
       ))}
-    </Tag>
+    </aside>
   );
 }
 

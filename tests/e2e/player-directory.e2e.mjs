@@ -65,6 +65,12 @@ try {
     const initialScope = new URL(p.url()).searchParams;
     const first = await rows.first().getAttribute("data-player-id");
     const second = await rows.nth(1).getAttribute("data-player-id");
+    assert.ok(first, "first player ID");
+    const waitForFirstPlayer = ({ changed = false } = {}) =>
+      p.waitForFunction(({ first, changed }) => {
+        const id = document.querySelector(".pd-roster tbody tr")?.dataset.playerId;
+        return Boolean(id) && (changed ? id !== first : id === first);
+      }, { first, changed });
     const save = async (name) => {
       await p.evaluate(async () => {
         window.scrollTo(0, 0);
@@ -193,12 +199,7 @@ try {
       for (const key of ["ranking", "leagues", "basis"]) {
         assert.equal(restored.get(key), initialScope.get(key));
       }
-      await p.waitForFunction(
-        (id) =>
-          document.querySelector(".pd-roster tbody tr")?.dataset.playerId ===
-          id,
-        first,
-      );
+      await waitForFirstPlayer();
       await openMenu();
       await menu.getByRole("button", { name: "Recherches" }).waitFor();
       await menu.getByRole("button", { name: "Colonnes" }).waitFor();
@@ -372,10 +373,7 @@ try {
       };
       p.on("request", record);
       await $(".pd-foot .pagination button").last().click();
-      await p.waitForFunction((id) => {
-        const next = document.querySelector(".pd-roster tbody tr");
-        return next && next.dataset.playerId !== id;
-      }, first);
+      await waitForFirstPlayer({ changed: true });
       await p.waitForFunction(
         (v) =>
           document.querySelector(".pd-compare-table tbody")?.innerText === v,
@@ -385,12 +383,7 @@ try {
       assert.deepEqual(reads, []);
       await save("off-page");
       await $(".pd-foot .pagination button").first().click();
-      await p.waitForFunction(
-        (id) =>
-          document.querySelector(".pd-roster tbody tr")?.dataset.playerId ===
-          id,
-        first,
-      );
+      await waitForFirstPlayer();
       await $(".pd-open").waitFor();
     }
     await $(".pd-open").click();
@@ -406,10 +399,7 @@ try {
     await $(".pd-chips button").first().click();
     if (width < 600) await $(".pd-return").click();
     await $(".pd-foot .pagination button").last().click();
-    await p.waitForFunction((id) => {
-      const el = document.querySelector(".pd-roster tbody tr");
-      return el && el.dataset.playerId !== id;
-    }, first);
+    await waitForFirstPlayer({ changed: true });
     if (width <= 520) {
       await $("#pd-basis").click();
       await $('.pd-tools .select-pill-option[data-value="per90"]').click();

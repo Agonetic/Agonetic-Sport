@@ -536,9 +536,22 @@ def _close_connection(conn):
         conn.close()
 
 
-class Worker:
-    _held = ()  # a worker made without __init__ holds nothing (run)
+@contextmanager
+def _page_step(name):
+    """Report writes and failures only, including errors opening a keeper for the first time."""
+    started = time.monotonic()
 
+    def written():
+        emit_metric(name, (time.monotonic() - started) * 1000, outcome="ok")
+
+    try:
+        yield written
+    except Exception as error:
+        emit_metric(name, (time.monotonic() - started) * 1000, outcome="error")
+        print(f"{name.replace('_', ' ')} error={getattr(error, 'code', None) or error_code(error)}", flush=True)
+
+
+class Worker:
     def __init__(self, store, client, *, lanes=DEFAULT_LANES, clock=_now, cohort_delay=600, calc_conn=None, calc_dsn=None, backfill=None, source_get=None, media_io=None, deferred_rollups=None, schedule_windows=False, webhook_queue=None, ahead_interval=0):
         unknown = set(lanes) - set(LANE_ORDER)
         if unknown or not lanes:
@@ -1154,66 +1167,50 @@ class Worker:
     def home_snapshots(self):
         """The homes everyone opens, kept ready (home_snapshots.py): one scope when it is due. In the calculator's
         process, which writes agg: the collection never waits for it."""
-        started = time.monotonic()
-        try:
+        with _page_step("home_snapshots") as written:
             if self._home_snapshots is None:
                 from . import home_snapshots
 
                 self._home_snapshots = home_snapshots.keeper()
             if self._home_snapshots.step(self.calc_conn) == "written":
-                emit_metric("home_snapshots", (time.monotonic() - started) * 1000, outcome="ok")
-        except Exception as error:
-            emit_metric("home_snapshots", (time.monotonic() - started) * 1000, outcome="error")
-            print(f"home snapshots error={getattr(error, 'code', None) or error_code(error)}", flush=True)
+                written()
 
     def match_pages(self):
         """The finished matches' pages, kept ready (match_pages.py): one when it is due. In the calculator's process, as
         the homes: what it writes of a match's grades and xG is what makes its page due."""
-        started = time.monotonic()
-        try:
+        with _page_step("match_pages") as written:
             if self._match_pages is None:
                 from . import match_pages
 
                 self._match_pages = match_pages.keeper()
             if self._match_pages.step(self.calc_conn) == "written":
-                emit_metric("match_pages", (time.monotonic() - started) * 1000, outcome="ok")
-        except Exception as error:
-            emit_metric("match_pages", (time.monotonic() - started) * 1000, outcome="error")
-            print(f"match pages error={getattr(error, 'code', None) or error_code(error)}", flush=True)
+                written()
 
     def player_pages(self):
         """The players' pages, kept ready (player_pages.py): one when it is due. In the calculator's process, as the matches'."""
-        started = time.monotonic()
-        try:
+        with _page_step("player_pages") as written:
             if self._player_pages is None:
                 from . import player_pages
 
                 self._player_pages = player_pages.keeper()
             if self._player_pages.step(self.calc_conn) == "written":
-                emit_metric("player_pages", (time.monotonic() - started) * 1000, outcome="ok")
-        except Exception as error:
-            emit_metric("player_pages", (time.monotonic() - started) * 1000, outcome="error")
-            print(f"player pages error={getattr(error, 'code', None) or error_code(error)}", flush=True)
+                written()
 
     def kept_reads(self):
         """The clubs' seasons and the players' comparison groups, kept ready (kept_reads.py): one when it is due. In the
         calculator's process, as the players' pages."""
-        started = time.monotonic()
-        try:
+        with _page_step("kept_reads") as written:
             if self._kept_reads is None:
                 from . import kept_reads
 
                 self._kept_reads = kept_reads.keeper()
             done = self._kept_reads.step(self.calc_conn)
             if done == "written":
-                emit_metric("kept_reads", (time.monotonic() - started) * 1000, outcome="ok")
+                written()
             elif done == "listed":
                 from . import kept_reads
 
                 print(f"kept reads ready {kept_reads.ready(self.calc_conn, self._kept_reads.season)}", flush=True)
-        except Exception as error:
-            emit_metric("kept_reads", (time.monotonic() - started) * 1000, outcome="error")
-            print(f"kept reads error={getattr(error, 'code', None) or error_code(error)}", flush=True)
 
     def list_rows(self):
         """The rows every player list reads, kept in the base's memory (list_rows.py). In the calculator's process: the
@@ -2500,6 +2497,20 @@ def rounds_due(calc_conn, now, *, blocked=None, schedule_windows=False):
     return due
 
 
+# Only the regional check needs competition data. The global probe returns one row per season.
+_PROJECTION_ROUNDS = """FROM (
+               SELECT sp.season_id, sp.competition_season_id, max(fm.fitted_at) AS fitted_at
+                 FROM agg.season_projections sp
+                 JOIN agg.forecast_models fm ON fm.id = sp.model_id
+                GROUP BY sp.season_id, sp.competition_season_id
+             ) sp
+             JOIN agg.league_rounds r
+               ON r.competition_season_id = sp.competition_season_id
+              AND r.season_id = sp.season_id"""
+_STALE_PROJECTIONS = """WHERE r.status IN ('closed', 'amended')
+              AND r.updated_at > sp.fitted_at"""
+
+
 def projections_due_by_edition(calc_conn, *, blocked=None, active_regions=None):
     """Return {season_id: set(competition_season_id)} whose published season projections
     are older than a closed or amended league round of the same edition and season.
@@ -2508,20 +2519,11 @@ def projections_due_by_edition(calc_conn, *, blocked=None, active_regions=None):
         return {}
     blocked = blocked or (lambda _name: False)
     rows = calc_conn.execute(
-        """SELECT DISTINCT sp.season_id, sp.competition_season_id, c.country_code
-             FROM (
-               SELECT sp.season_id, sp.competition_season_id, max(fm.fitted_at) AS fitted_at
-                 FROM agg.season_projections sp
-                 JOIN agg.forecast_models fm ON fm.id = sp.model_id
-                GROUP BY sp.season_id, sp.competition_season_id
-             ) sp
-             JOIN agg.league_rounds r
-               ON r.competition_season_id = sp.competition_season_id
-              AND r.season_id = sp.season_id
+        f"""SELECT DISTINCT sp.season_id, sp.competition_season_id, c.country_code
+             {_PROJECTION_ROUNDS}
              JOIN core.competition_seasons cs ON cs.id = sp.competition_season_id
              JOIN core.competitions c ON c.id = cs.competition_id
-            WHERE r.status IN ('closed', 'amended')
-              AND r.updated_at > sp.fitted_at
+            {_STALE_PROJECTIONS}
             ORDER BY 1, 2"""
     ).fetchall()
     out = defaultdict(set)
@@ -2544,18 +2546,9 @@ def projections_due(calc_conn, *, blocked=None, now=None, schedule_windows=False
         return sorted(projections_due_by_edition(calc_conn, blocked=blocked, active_regions=active))
     blocked = blocked or (lambda _name: False)
     rows = calc_conn.execute(
-        """SELECT DISTINCT sp.season_id
-             FROM (
-               SELECT sp.season_id, sp.competition_season_id, max(fm.fitted_at) AS fitted_at
-                 FROM agg.season_projections sp
-                 JOIN agg.forecast_models fm ON fm.id = sp.model_id
-                GROUP BY sp.season_id, sp.competition_season_id
-             ) sp
-             JOIN agg.league_rounds r
-               ON r.competition_season_id = sp.competition_season_id
-              AND r.season_id = sp.season_id
-            WHERE r.status IN ('closed', 'amended')
-              AND r.updated_at > sp.fitted_at
+        f"""SELECT DISTINCT sp.season_id
+             {_PROJECTION_ROUNDS}
+            {_STALE_PROJECTIONS}
             ORDER BY 1"""
     ).fetchall()
     return [s for (s,) in rows if not blocked(f"projections {s}")]

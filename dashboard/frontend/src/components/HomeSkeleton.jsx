@@ -1,14 +1,7 @@
 "use client";
 import React from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-
-const line = (width, height, className = "") => (
-  <span
-    className={`skeleton-line ${className}`.trim()}
-    aria-hidden="true"
-    style={{ width, height }}
-  />
-);
+import { line } from "./skeleton-line.jsx";
 
 function Card({ className = "", title = "34%", children }) {
   return (

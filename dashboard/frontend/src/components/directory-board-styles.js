@@ -79,8 +79,8 @@ export const directoryStyles = `
 .pd-secondary>.button,.pd-secondary>.select-pill,.pd-secondary>.select-pill>.home-settings,.pd-secondary #pd-sort{width:100%;justify-content:flex-start}
 .pd-secondary>.button{background:none;border:none;box-shadow:none;padding:0 12px;font-size:var(--pill-text);font-weight:500;min-height:40px;border-radius:12px;text-decoration:none}
 .pd-secondary #pd-sort .home-settings-chevron{margin-left:auto}
-.pd-root .pd-chips{flex-wrap:wrap}
-.pd-root .pd-chips button{height:40px;padding:0 14px;border:0;box-shadow:inset 0 0 0 1px var(--veil-line);border-radius:100px;background:var(--pill-track);font-weight:500;white-space:nowrap;font-size:13px}
+.pd-root .pd-chips{flex-wrap:wrap;margin:4px 0 16px}
+.pd-root .pd-chips button{height:40px;padding:0 10px 0 6px;border:0;box-shadow:inset 0 0 0 1px var(--veil-line);border-radius:100px;background:var(--pill-track);font-weight:500;white-space:nowrap;font-size:13px}
 .pd-chips svg,.pd-foot svg,.pd-return svg{width:15px;height:15px}
 .pd-tools .segmented-control,.pd-comparison .segmented-control{height:40px;display:inline-flex;align-items:center;background:var(--pill-track);border-radius:40px;padding:3px}
 .pd-root .segmented-control button{border:0;border-radius:32px;height:34px;background:none;color:var(--muted);padding:0 12px;font-size:13px;white-space:nowrap}
@@ -118,7 +118,7 @@ export const directoryStyles = `
 .pd-foot>button:hover,.pd-banner a:hover b,.pd-table th button:hover{text-decoration:underline}
 .pd-root .pd-report{outline:none;scroll-margin-top:76px}
 .pd-report .pd-banner,.pd-root .pd-compact{position:relative;overflow:hidden;isolation:isolate;border-radius:12px;background:linear-gradient(112deg,color-mix(in srgb,var(--ink) 10%,transparent),color-mix(in srgb,var(--ink) 4%,transparent));box-shadow:inset 0 0 0 1px var(--veil-line);padding:0 13px}
-.pd-root .pd-banner a{flex:1;min-height:110px}
+.pd-root .pd-banner a{flex:1;min-height:110px;color:inherit;text-decoration:none}
 .pd-root .pd-banner b{font-size:clamp(17px,1.6vw,22px);font-weight:550;letter-spacing:-.035em;line-height:1.15}
 .pd-root .pd-banner small{margin-top:7px;gap:4px;font-size:12px;color:var(--ink)}
 .pd-banner .pd-bust{width:100px;height:100px;align-self:end;flex:none;border-radius:0;background:none;transform-origin:center bottom;transform:scale(1.09)}
@@ -136,11 +136,8 @@ export const directoryStyles = `
 .pd-rate i i{border-radius:0 3px 3px 0}
 .pd-empty{color:var(--muted)}
 .pd-comparison{margin-top:24px}
-.pd-root .pd-chips{margin:4px 0 16px}
-.pd-root .pd-chips button{padding:0 10px 0 6px}
 .pd-compare-table th:first-child{white-space:normal;min-width:124px}
 .pd-compare-table td,.pd-compare-table th+th{min-width:98px}
-.pd-root .pd-banner a{color:inherit;text-decoration:none}
 .pd-root :is(.pd-return,.pd-compact){display:none}
 /* Let both desktop columns use the space above the footer. Short results keep their natural row height. */
 @media(min-width:1041px){
@@ -227,7 +224,7 @@ ${playersBar}
 @media(max-width:1040px){
  .pd-grid{grid-template-columns:100%;gap:16px}
  .pd-root .pd-return{display:grid;place-items:center;transform:rotate(180deg);width:32px;height:32px;background:var(--pd-shade);border-radius:50%}
- .pd-root button.pd-compact{display:grid;background:linear-gradient(112deg,color-mix(in srgb,var(--ink) 10%,transparent),color-mix(in srgb,var(--ink) 4%,transparent));padding:12px;border-radius:12px;grid-template-columns:32px minmax(0,1fr) auto auto;gap:10px;text-align:left;width:100%;padding:12px;margin:0 0 12px;align-items:center}
+ .pd-root button.pd-compact{display:grid;background:linear-gradient(112deg,color-mix(in srgb,var(--ink) 10%,transparent),color-mix(in srgb,var(--ink) 4%,transparent));border-radius:12px;grid-template-columns:32px minmax(0,1fr) auto auto;gap:10px;text-align:left;width:100%;padding:12px;margin:0 0 12px;align-items:center}
  .pd-root .pd-compact small{display:block}
  .pd-compact>span:nth-last-child(-n+2){text-align:right}
 }
@@ -239,18 +236,14 @@ ${playersBar}
  .pd-root .pd-table [data-field=name]{max-width:40vw;width:42%}
  .pd-root .pd-heading h2{font-size:14px}
 .pd-root .pd-heading{gap:5px}
- .pd-root .pd-heading>span{font-size:11px}
+ .pd-root .pd-heading>span{font-size:11px;max-width:43%;text-align:right}
  .pd-root  .pd-root :is(td,th){padding:0 4px}
 
  .pd-root .pd-comparison .pd-heading{flex-wrap:wrap;padding:6px 0}
- .pd-root .pd-compact{margin-top:0}
  .pd-root .pd-rate{grid-template-columns:1.2fr 1fr 26px}
  .pd-root .pd-banner .pd-bust{width:74px;height:88px}
  .pd-root .pd-banner small{font-size:11px}
  .pd-root .pd-banner a{min-height:96px}
- .pd-root .pd-heading>span{max-width:43%;text-align:right}
-}
-@media(max-width:840px){
  .directory-page .players-filter-body .filter-applied{display:flex;flex-flow:row nowrap;overflow:auto;scrollbar-width:none;gap:6px}
  .directory-page .filter-applied .filter-chip{flex-shrink:0}
 }

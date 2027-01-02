@@ -4,6 +4,7 @@ import Link from "next/link";
 import { formatDayMonthIso } from "../i18n/details-client.js";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import { useResource } from "../services/resources.js";
 import {
   compactGeneration,
@@ -110,7 +111,9 @@ function Recent({ games }) {
   if (!games.length) return null;
   return (
     <div className="award-recent">
-      <span>{t("home.formGrades", { count: games.length })}</span>
+      <span>
+        {t(pluralKey("home.formGrades", games.length), { count: games.length })}
+      </span>
       <div>
         {games.map((game) => {
           const grade = matchGrade10(game.grade);
@@ -141,7 +144,6 @@ function Recent({ games }) {
               {game.opponent && (
                 <Media
                   kind="club"
-                  className="crest"
                   name={game.opponent.name}
                   url={game.opponent.imageUrl}
                 />
@@ -277,7 +279,9 @@ export default function AwardPerformance({ players, keeper, before }) {
           >
             {!b && data ? (
               <>
-                {fmt(data.count, 0)} {t("ranking.matches").toLocaleLowerCase()}{" "}
+                {t(pluralKey("common.match", data.count), {
+                  count: fmt(data.count, 0),
+                })}{" "}
                 · {fmt(data.minutes, 0)} min
               </>
             ) : before ? (

@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import {
   auditBroadcastRights,
   BROADCAST_COUNTRIES,
@@ -65,6 +67,7 @@ test("Ligue 1 and Champions League resolve accurately in France and Russia", () 
   };
   const frL1 = resolveMatchBroadcasters(psgToulouse, "FR");
   assert.equal(frL1.country, "FRA");
+  assert.equal(frL1.precision, "competition");
   assert.deepEqual(
     frL1.channels.map((c) => c.name),
     ["Ligue 1+", "DAZN"],
@@ -240,6 +243,49 @@ test("deterministic kickoff-slot, club-home, date, and global rules work as expe
   );
 });
 
+test("Champions League picks follow the local weekday, with the whole package when unknown", () => {
+  const picks = (country, time_utc) => {
+    const { precision, channels } = resolveMatchBroadcasters({ leagueId: "l_0bfbkO", time_utc }, country);
+    return [precision, ...channels.map((c) => c.noteKey || c.id)];
+  };
+  const lateTuesday = "2026-12-08T23:30:00Z";
+  assert.deepEqual(picks("GBR", lateTuesday), ["slot", "tnt_sports", "tuesdayTopPick"]);
+  assert.deepEqual(picks("GER", lateTuesday), ["slot", "dazn"]);
+  assert.deepEqual(picks("ITA", lateTuesday), ["slot", "sky_it", "wednesdayTopPick"]);
+  assert.deepEqual(picks("ITA", "2026-12-08T20:00:00Z"), ["slot", "sky_it"]);
+  assert.deepEqual(picks("GER"), ["competition", "dazn", "tuesdayTopPick"]);
+});
+
+test("Bundesliga singles differ in Austria outside the joint Saturday window", () => {
+  const rights = (country, time) => {
+    const match = { leagueId: "l_1Isor4", timeUtc: `2026-12-12T${time}:00Z` };
+    const { precision, channels } = resolveMatchBroadcasters(match, country);
+    return [precision, ...channels.map((c) => c.noteKey || c.id)];
+  };
+  for (const time of ["14:00", "15:00"]) {
+    for (const country of ["GER", "AUT"]) assert.deepEqual(rights(country, time), ["slot", "singleMatch", "konferenz"]);
+  }
+  for (const time of ["13:59", "15:01"]) {
+    assert.deepEqual(rights("GER", time), ["slot", "sky_de"]);
+    assert.deepEqual(rights("AUT", time), ["competition", "sky_de", "dazn"]);
+  }
+});
+
+test("Europa and Conference League share the French transition but differ in Germany and Austria", () => {
+  const channels = (leagueId, country, date) =>
+    resolveMatchBroadcasters({ leagueId, date }, country).channels.map((channel) => channel.id);
+  const europa = "l_38d9HA";
+  const conference = "l_2WZ2tt";
+  for (const id of [europa, conference]) {
+    assert.deepEqual(channels(id, "FRA", "2026-12-31"), ["canal_plus"]);
+    assert.deepEqual(channels(id, "FRA", "2027-01-01"), ["bein_sports"]);
+  }
+  assert.deepEqual(channels(europa, "GER"), ["rtl", "sky_de"]);
+  assert.deepEqual(channels(conference, "GER"), ["rtl"]);
+  assert.deepEqual(channels(europa, "AUT"), ["sky_de", "orf_servus"]);
+  assert.deepEqual(channels(conference, "AUT"), ["sky_de", "canal_plus"]);
+});
+
 test("a match's own broadcasters come before its competition's", () => {
   const customMatch = {
     leagueId: "l_3FJFUl",
@@ -335,6 +381,34 @@ test("semi-annual broadcast rights audit flags upcoming expiries and staleness",
   assert.equal(detectReviewWindow("2026-04-15"), "manual");
   const auditDirect = auditBroadcastRights("2026-12-26");
   assert.equal(auditDirect.stats.countriesCount, BROADCAST_COUNTRIES.length);
+});
+
+const auditCli = (date, ...args) => spawnSync(process.execPath, [
+  fileURLToPath(new URL("../dashboard/scripts/broadcast-rights-audit.mjs", import.meta.url)),
+  "--json", "--date", date, ...args,
+], { encoding: "utf8" });
+
+test("the rights command keeps a zero-day horizon inclusive of today", () => {
+  const date = RIGHTS_CYCLES.map((cycle) => cycle.validThrough).sort()[0];
+  for (const horizonDays of [undefined, 0, 1, 240]) {
+    const result = auditCli(date, ...(horizonDays === undefined ? [] : ["--horizon", String(horizonDays)]));
+    assert.equal(result.status, 0, result.stderr);
+    const { audit } = JSON.parse(result.stdout);
+    assert.deepEqual(audit, buildBroadcastAuditReport({ date, horizonDays }).audit);
+    if (horizonDays === 0) {
+      assert.ok(audit.expiringSoon.length);
+      assert.ok(audit.expiringSoon.every((cycle) => cycle.daysRemaining === 0));
+    }
+  }
+});
+
+test("the rights command rejects missing or invalid days instead of widening the review", () => {
+  for (const args of [[], [""], ["abc"], ["-1"], ["1.5"], ["9007199254740992"]]) {
+    const result = auditCli("2026-12-26", "--horizon", ...args);
+    assert.notEqual(result.status, 0, JSON.stringify(args));
+    assert.match(result.stderr, /--horizon/);
+    assert.equal(result.stdout, "");
+  }
 });
 
 test("the match page knows without the rights table which competitions have a channels' row", async () => {

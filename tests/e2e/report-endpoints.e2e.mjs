@@ -31,9 +31,8 @@
 // PRODUCTION (default https://app.agonetic.com) for R2. Some 50 reads of the public API in all.
 // It writes evidence.json (setup, inputs, expected, actual, reads, console) and screenshots; exit code 1 when a
 // check fails.
-import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
-import { existsSync, readdirSync } from "node:fs";
+import { playwright } from "./support/playwright.mjs";
 import os from "node:os";
 import path from "node:path";
 
@@ -56,8 +55,9 @@ const check = (id, expected, actual, ok) => {
   console.log(ok ? "PASS" : "FAIL", id, "—", typeof actual === "string" ? actual : JSON.stringify(actual));
 };
 
-async function recorded() {
-  return (await fetch(`${recorder}/__reads`)).json();
+async function recorded(since) {
+  const query = since === undefined ? "" : `?since=${since}`;
+  return (await fetch(`${recorder}/__reads${query}`)).json();
 }
 /** A request to the site and the API reads it caused. */
 async function request(url, init = {}) {
@@ -65,7 +65,7 @@ async function request(url, init = {}) {
   const started = Date.now();
   const response = await fetch(base + url, { redirect: "manual", ...init, signal: AbortSignal.timeout(180_000) });
   const body = Buffer.from(await response.arrayBuffer());
-  const reads = (await (await fetch(`${recorder}/__reads?since=${before}`)).json()).map((r) => r.path + r.query);
+  const reads = (await recorded(before)).map((r) => r.path + r.query);
   const headers = Object.fromEntries(["cache-control", "content-type", "location", "vary", "allow", "content-security-policy"].map((k) => [k, response.headers.get(k)]));
   const entry = { url, method: init.method || "GET", status: response.status, ms: Date.now() - started, bytes: body.length, headers, reads };
   log.push(entry);
@@ -164,18 +164,7 @@ for (const method of ["POST", "PUT", "DELETE"]) {
 }
 
 // P1, W1: in a browser.
-function playwright() {
-  const roots = [
-    process.env.PLAYWRIGHT_CORE,
-    ...(() => {
-      const npx = path.join(os.homedir(), ".npm/_npx");
-      return existsSync(npx) ? readdirSync(npx).map((d) => path.join(npx, d, "node_modules/playwright-core")) : [];
-    })(),
-  ].filter((p) => p && existsSync(path.join(p, "package.json")));
-  if (!roots.length) throw new Error("playwright not found: set PLAYWRIGHT_CORE");
-  return createRequire(import.meta.url)(roots[0]);
-}
-const { chromium } = playwright();
+const { chromium } = playwright(import.meta.url, "playwright");
 const browser = await chromium.launch();
 try {
   const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });

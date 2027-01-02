@@ -1,24 +1,52 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { clubMatchHistory } from "../dashboard/frontend/src/services/club-matches.js";
+import { normalizedFixture } from "../dashboard/frontend/src/services/club-competitions.js";
 
-function match(
-  id,
-  date,
-  home,
-  away,
-  homeScore,
-  awayScore,
-  status = "finished",
-) {
+function match(id, date, home, away, homeScore, awayScore) {
   return {
     id,
     date,
-    status,
+    status: "finished",
     home: { id: home, name: home, score: homeScore },
     away: { id: away, name: away, score: awayScore },
   };
 }
+
+test("the history accepts a legacy finished flag only without status and keeps mixed fixture aliases", () => {
+  const raw = {
+    id: "m1",
+    league: "League",
+    leagueId: "raw",
+    home_team: { id: "club", imageUrl: "home" },
+    away_team: { id: "other", image_url: "away" },
+    score_home: 0,
+    score_away: 1,
+    timeUtc: "2026-10-04T20:00:00Z",
+  };
+  const partial = { ...raw, home: raw.home_team, finished: true };
+  const history = clubMatchHistory(
+    [],
+    [
+      partial,
+      { ...raw, id: "m2", finished: 1 },
+      { ...raw, id: "m3", finished: true, status: "awarded" },
+    ],
+    "club",
+  );
+  assert.deepEqual(
+    history.map((game) => game.id),
+    ["m1"],
+  );
+  const [game] = history;
+  assert.deepEqual(game.home, { ...raw.home_team, score: 0 });
+  assert.deepEqual(game.away, { ...raw.away_team, imageUrl: "away", score: 1 });
+  assert.equal(game.timeUtc, raw.timeUtc);
+  assert.equal(game.leagueId, raw.leagueId);
+  assert.equal(game.league, raw.league);
+  assert.equal(normalizedFixture(partial), partial);
+  assert.equal(normalizedFixture(raw).home.imageUrl, undefined);
+});
 
 test("the club history combines results from competitions and deduplicates fixtures", () => {
   const matches = [

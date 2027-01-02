@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import { tree } from "./support/render-tree.mjs";
 import { React, compile, renderToStaticMarkup } from "./support/render-component.mjs";
 import {
   normalizeHomeState,
@@ -407,28 +408,32 @@ test("RH-7 the cookie follows a choice made on any page, and none is given to wh
   assert.deepEqual(decodeHomeState(encodeHomeState({ clientOnly: true })), { clientOnly: true });
 });
 
-test("RH-8 the guard comes just before the server's home, and only with one", async (t) => {
-  preserveGlobals(t, "React");
+test("RH-8 the guard comes just before the server's home, and only with one", async () => {
   const made = served(cookieOf({ season: SITE }));
-  globalThis.React = React; // the pages do not import it
   for (const file of ["home/[country]/page.jsx", "home-dynamic/page.jsx"]) {
     let bootstrap = made;
-    const up = file.startsWith("home/") ? "../../../../../../" : "../../../../../";
-    const { default: Page } = await compile(`../app/(locale)/loc/[lang]/${file}`, {
+    const load = tree({
       "next/headers": { cookies: async () => new Map(), headers: async () => new Map() },
-      [`${up}src/views/OverviewPage.jsx`]: { __esModule: true, default: () => React.createElement("main", { "data-server-home": true }) },
-      [`${up.slice(3)}providers.jsx`]: { __esModule: true, default: ({ children }) => children },
-      [`${up}src/server/home-ahead.js`]: { homesAhead: () => () => [], homeBudget: () => undefined },
-      [`${up}src/server/home-bootstrap.js`]: { prepareHomeBootstrap: async () => bootstrap },
-      [`${up}src/services/home-bootstrap-preferences.js`]: { HOME_STATE_COOKIE: "vega.home.v1", decodeHomeState, homeBootstrapGuardScript },
-      [`${up}src/server/seo.js`]: { safeJsonLd: JSON.stringify, websiteJsonLd: () => ({}) },
-      [`${up}src/i18n/config.js`]: await import("../dashboard/frontend/src/i18n/config.js"),
-      [`${up}src/i18n/engine.js`]: {},
+      "views/OverviewPage.jsx": { __esModule: true, default: () => React.createElement("main", { "data-server-home": true }) },
+      "../app/providers.jsx": { __esModule: true, default: ({ children }) => children },
+      "server/home-ahead.js": { homesAhead: () => () => [], homeBudget: () => undefined },
+      "server/home-bootstrap.js": { prepareHomeBootstrap: async () => {
+        if (bootstrap instanceof Error) throw bootstrap;
+        return bootstrap;
+      } },
+      "services/home-bootstrap-preferences.js": { HOME_STATE_COOKIE: "vega.home.v1", decodeHomeState, homeBootstrapGuardScript },
+      "server/seo.js": { safeJsonLd: JSON.stringify, websiteJsonLd: () => ({}) },
+      "i18n/engine.js": {},
     });
+    const { default: Page } = load(`../app/(locale)/loc/[lang]/${file}`);
     const draw = async () => renderToStaticMarkup(await Page({ params: Promise.resolve({ lang: "fr", country: "FR" }), searchParams: Promise.resolve({}) }));
     const html = await draw();
     const at = html.indexOf(homeBootstrapGuardScript(made));
     assert.ok(at > 0 && at < html.indexOf("<main"), file);
-    for (bootstrap of [null, { ...made, homeReady: false }]) assert.ok(!(await draw()).includes("homeBootstrapMismatch"), file);
+    for (bootstrap of [null, { ...made, homeReady: false }, new Error("offline")]) {
+      const fallback = await draw();
+      assert.match(fallback, /data-server-home/, file);
+      assert.doesNotMatch(fallback, /homeBootstrapMismatch/, file);
+    }
   }
 });

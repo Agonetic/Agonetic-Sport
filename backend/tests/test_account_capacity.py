@@ -8,21 +8,19 @@ Failure modes, and what is expected:
 - a copy that sleeps and never gives its connection back -> the base closes its idle session
   within two minutes;
 """
-import re
 import unittest
 from pathlib import Path
 
 from vega import migrate
 
+if __package__:
+    from .template_blocks import one
+else:
+    from template_blocks import one
+
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = (ROOT / "infra/aws/account.yaml").read_text()
 STORE = (ROOT / "backend/account/lambda/store-index.mjs").read_text()
-
-
-def one(pattern, text, what):
-    found = re.findall(pattern, text, re.S)
-    assert len(found) == 1, f"{what}: expected once, found {len(found)}"
-    return found[0]
 
 
 class AccountCapacityTest(unittest.TestCase):

@@ -3,23 +3,15 @@ import React from "react";
 import { TeamHeroSkeleton, TeamSkeletonTabs } from "./ClubSkeleton.jsx";
 import s from "./Nations.module.css";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-
-const line = (width, height) => (
-  <span
-    className="skeleton-line"
-    aria-hidden="true"
-    style={{ width, height }}
-  />
-);
+import { line } from "./skeleton-line.jsx";
 
 /**
  * A nation's page while it loads, in the page's shape (FAILURE_MODES § 86): the head with its six figures, the five
  * tabs' track, then the Elo chart beside the coming matches, in grey. The site shell shows it before the page's code
  * and data arrive, so it stays light.
  */
-export default function NationSkeleton({ label }) {
+export default function NationSkeleton() {
   const { t } = useI18n();
-  const text = label ?? t("skeleton.nation");
   return (
     <div
       className="club-skeleton team-skeleton"
@@ -28,7 +20,7 @@ export default function NationSkeleton({ label }) {
       data-page-loading=""
       data-nation-skeleton=""
     >
-      <span className="sr-only">{text}</span>
+      <span className="sr-only">{t("skeleton.nation")}</span>
       <div data-skeleton-part="head">
         <TeamHeroSkeleton />
       </div>

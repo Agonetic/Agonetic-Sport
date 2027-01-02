@@ -17,10 +17,12 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useLiveScores from "../hooks/useLiveScores.js";
+import { tickLiveClock, wakeForKickoff } from "../hooks/useLiveSettings.js";
 import { useStaticQuery, useStaticTime } from "../hooks/useStaticRender.js";
 import { clubLabel } from "../services/club-names.js";
 import { useResource } from "../services/resources.js";
 import {
+  compareOrder,
   isLiveWindow,
   isProvisionalFallbackWindow,
 } from "../services/live-client.js";
@@ -34,10 +36,11 @@ import {
 import { roundLabel } from "../services/competition-matchdays.js";
 import {
   loadMatchNav,
+  navMatch,
   navPenalties,
-  navPosition,
   navRounds,
   navSearch,
+  navWindow,
   recoverMatchNavUnpinned,
 } from "../services/match-nav.js";
 import { number } from "../services/format.js";
@@ -255,8 +258,7 @@ const Tile = memo(function Tile({
   } = matchDisplay(match, liveData, now, i18n, timeZone, current);
   const hx = Number.isFinite(match.home?.xg) ? match.home.xg : null;
   const ax = Number.isFinite(match.away?.xg) ? match.away.xg : null;
-  const showXg =
-    coreScore && !showLive && hx != null && ax != null && hx + ax > 0;
+  const showXg = coreScore && !showLive && hx != null && ax != null;
   const computedLiveForecast =
     showLive && tick?.tone !== "over"
       ? liveForecast(match.forecast, match.rates, liveData, inplayModel, {
@@ -409,14 +411,7 @@ function Row({
 }
 
 /** A round's matches under the day they are played. */
-function Days({
-  matches,
-  current,
-  href,
-  onPick,
-  liveByMatch = null,
-  now = null,
-}) {
+function Days({ matches, renderRows }) {
   const { td, locale } = useI18n();
   const timeZone = useVisitorTimeZone();
   const days = [];
@@ -435,19 +430,7 @@ function Days({
   return days.map((d) => (
     <section key={d.name} className={s.day}>
       <h4>{d.name}</h4>
-      <ul className={s.list}>
-        {d.matches.map((m) => (
-          <Row
-            key={m.id}
-            match={m}
-            current={m.id === current}
-            href={href}
-            onPick={onPick}
-            liveData={liveByMatch?.[m.id] || null}
-            now={now}
-          />
-        ))}
-      </ul>
+      {renderRows(d.matches)}
     </section>
   ));
 }
@@ -512,14 +495,27 @@ function Picker({
       );
   };
   const searching = query.trim().length > 0;
-  const byRound = searching
-    ? groups
-        .map((g) => ({
-          group: g,
-          matches: found.filter((f) => f.group === g).map((f) => f.match),
-        }))
-        .filter((g) => g.matches.length)
-    : [];
+  const byRound = [];
+  for (const { group, match } of found) {
+    if (byRound.at(-1)?.group !== group) byRound.push({ group, matches: [] });
+    byRound.at(-1).matches.push(match);
+  }
+  const renderRows = (matches) => (
+    <ul className={s.list}>
+      {matches.map((m) => (
+        <Row
+          key={m.id}
+          match={m}
+          current={m.id === current}
+          href={href}
+          onPick={onClose}
+          showDay={searching}
+          liveData={liveByMatch?.[m.id] || null}
+          now={now}
+        />
+      ))}
+    </ul>
+  );
   const span = (g) => {
     const first = day(g.matches[0], locale, timeZone),
       last = day(g.matches.at(-1), locale, timeZone);
@@ -646,14 +642,7 @@ function Picker({
               <Icon name="arrow" />
             </button>
           </div>
-          <Days
-            matches={group.matches}
-            current={current}
-            href={href}
-            onPick={onClose}
-            liveByMatch={liveByMatch}
-            now={now}
-          />
+          <Days matches={group.matches} renderRows={renderRows} />
         </>
       )}
       {searching &&
@@ -664,20 +653,7 @@ function Picker({
                 <span>{groupLabel(g)}</span>
                 <small>{span({ matches })}</small>
               </h3>
-              <ul className={s.list}>
-                {matches.map((m) => (
-                  <Row
-                    key={m.id}
-                    match={m}
-                    current={m.id === current}
-                    href={href}
-                    onPick={onClose}
-                    showDay
-                    liveData={liveByMatch?.[m.id] || null}
-                    now={now}
-                  />
-                ))}
-              </ul>
+              {renderRows(matches)}
             </section>
           ))
         ) : (
@@ -685,15 +661,6 @@ function Picker({
         ))}
     </Modal>
   );
-}
-
-/** The tiles around the current match: up to `around` before and after, in the season's order. */
-function windowOf(groups, id, around = 6) {
-  const order = groups.flatMap((group) =>
-    group.matches.map((match) => ({ match, group })),
-  );
-  const at = order.findIndex((item) => item.match.id === id);
-  return at < 0 ? [] : order.slice(Math.max(0, at - around), at + around + 1);
 }
 
 function Thread({
@@ -747,6 +714,26 @@ function Thread({
       />
     </nav>
   );
+}
+
+function correctedSides(cached, summary) {
+  const side = (previous, current) => ({
+    ...previous,
+    // An explicit null score withdraws a result. Only measured xG replace earlier readings.
+    score: Object.hasOwn(current || {}, "score")
+      ? current.score
+      : previous.score,
+    xg: Number.isFinite(current?.xg) ? current.xg : previous.xg,
+  });
+  const home = Number.isFinite(summary.home?.xg);
+  const away = Number.isFinite(summary.away?.xg);
+  // An outcome certifies readings from its own match report, never a mixed pair.
+  return navMatch({
+    home: side(cached.home, summary.home),
+    away: side(cached.away, summary.away),
+    outcome:
+      home !== away ? undefined : home ? summary.outcome : cached.outcome,
+  });
 }
 
 /** The head of the match page: `back` (the way back), `logo` (the competition's), `actions` (report, bookmark). */
@@ -822,16 +809,10 @@ export default function MatchHead({
       const matches = group.matches.map((m) => {
         if (m.id !== match.id) return m;
         const nextStatus = match.status || m.status;
-        // Preserve explicit null score corrections (e.g. canceled match clearing cached 1–1; Astra #2).
-        const nextHomeScore = Object.hasOwn(match.home || {}, "score")
-          ? match.home.score
-          : m.home.score;
-        const nextAwayScore = Object.hasOwn(match.away || {}, "score")
-          ? match.away.score
-          : m.away.score;
+        const { home, away, outcome } = correctedSides(m, match);
         const penalties = navPenalties(match);
         const sameGoals =
-          m.home.score === nextHomeScore && m.away.score === nextAwayScore;
+          m.home.score === home.score && m.away.score === away.score;
         // Never promote an in-progress tally to a final shoot-out at handoff.
         const inherit =
           sameGoals &&
@@ -842,18 +823,12 @@ export default function MatchHead({
               m.penalties?.[0] !== m.penalties?.[1]));
         const nextPenalties =
           penalties === undefined && inherit ? m.penalties : penalties;
-        const nextHomeXg = Number.isFinite(match.home?.xg)
-          ? match.home.xg
-          : m.home.xg;
-        const nextAwayXg = Number.isFinite(match.away?.xg)
-          ? match.away.xg
-          : m.away.xg;
         if (
           m.status === nextStatus &&
           m.penalties === nextPenalties &&
           sameGoals &&
-          m.home.xg === nextHomeXg &&
-          m.away.xg === nextAwayXg
+          m.home.xg === home.xg &&
+          m.away.xg === away.xg
         ) {
           return m;
         }
@@ -862,55 +837,40 @@ export default function MatchHead({
           ...m,
           status: nextStatus,
           penalties: nextPenalties,
-          home: { ...m.home, score: nextHomeScore, xg: nextHomeXg },
-          away: { ...m.away, score: nextAwayScore, xg: nextAwayXg },
+          home,
+          away,
+          outcome,
         };
       });
       return { ...group, matches };
     });
     return changed ? synced : built;
   }, [navData, match]);
-  const position = useMemo(
-    () => navPosition(groups, match.id),
+  const { position, current, tiles, allMatches } = useMemo(
+    () => navWindow(groups, match.id),
     [groups, match.id],
   );
   const [clock, setNow] = useState(() => Date.now());
   const now = useStaticTime(clock);
-  const tiles = useMemo(() => windowOf(groups, match.id), [groups, match.id]);
-  const allMatches = useMemo(() => groups.flatMap((g) => g.matches), [groups]);
   const liveTileIds = useMemo(
     () => allMatches.filter((m) => needsLiveScore(m, now)).map((m) => m.id),
     [allMatches, now],
   );
   useEffect(() => {
-    if (liveTileIds.length) {
-      const id = window.setInterval(() => setNow(Date.now()), 30_000);
-      return () => window.clearInterval(id);
-    }
-    const curNow = Math.max(now, Date.now());
-    if (allMatches.some((m) => needsLiveScore(m, curNow))) {
-      setNow(curNow);
-      return undefined;
-    }
-    let nextWake = Infinity;
-    for (const m of allMatches) {
-      if (finished(m)) continue;
-      const ko = Date.parse(m.timeUtc || "");
-      if (!Number.isFinite(ko)) continue;
-      const openAt = ko - 30 * 60 * 1000;
-      if (openAt > curNow && openAt < nextWake) nextWake = openAt;
-    }
-    if (!Number.isFinite(nextWake)) return undefined;
-    const delay = Math.min(3_600_000, Math.max(1_000, nextWake - curNow));
-    const timer = window.setTimeout(() => setNow(Date.now()), delay);
-    return () => window.clearTimeout(timer);
+    if (liveTileIds.length) return tickLiveClock(setNow);
+    return wakeForKickoff(
+      allMatches,
+      now,
+      setNow,
+      needsLiveScore,
+      (m) => !finished(m) && m.timeUtc,
+    );
   }, [liveTileIds.length, allMatches, now]);
   const liveScores = useLiveScores(liveTileIds, liveTileIds.length > 0);
   // LP-10: merge MatchDetail's authoritative live state for the current match over batch liveScores
   // so the active tile never lags behind or contradicts the hero scoreboard.
   const liveByMatch = useMemo(() => {
-    const fixture =
-      tiles.find((item) => item.match.id === match.id)?.match || match;
+    const fixture = current || match;
     const batch = liveScores[match.id];
     const hasCurrent = currentLive?.match === match.id;
     // Outside the window, a batch can only correct a terminal result. The detail feed remains authoritative.
@@ -922,34 +882,16 @@ export default function MatchHead({
     )
       return { ...liveScores, [match.id]: hasCurrent ? currentLive : null };
     if (!hasCurrent) return liveScores;
-    const batchGen = Number.isFinite(batch?.generation)
-      ? batch.generation
-      : null;
-    const curGen = Number.isFinite(currentLive?.generation)
-      ? currentLive.generation
-      : null;
-    const batchNewer = Boolean(
-      batch &&
-      (batchGen !== null && curGen !== null && batchGen !== curGen
-        ? batchGen > curGen
-        : (batch.revision ?? 0) > (currentLive.revision ?? 0)),
-    );
+    const batchNewer = batch && compareOrder(batch, currentLive) > 0;
     return { ...liveScores, [match.id]: batchNewer ? batch : currentLive };
-  }, [liveScores, currentLive, match, now, tiles]);
+  }, [liveScores, currentLive, match, now, current]);
   const href = useMatchHref(league, season);
   const [open, setOpen] = useState(false);
   const [showThread, setShowThread] = useState(false);
-  useEffect(() => {
-    setOpen(false);
-    setShowThread(false);
-  }, [match.id]);
   const name = match.league || competition?.name || t("ui.competition");
   const compact = Boolean(renderBanner);
   // Reuse the same corrected score as the match picker.
-  const final =
-    compact && match.status === "finished"
-      ? allMatches.find((m) => m.id === match.id)
-      : null;
+  const final = compact && match.status === "finished" ? current : null;
   const finalPenalties =
     final?.penalties && final.penalties[0] !== final.penalties[1]
       ? final.penalties

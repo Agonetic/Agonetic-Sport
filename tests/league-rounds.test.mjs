@@ -1,7 +1,8 @@
 // A league's matchweeks on the site: a round's label and its Team of the Round by line.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { roundLabel, teamLines, raceRowsThatFit } from "../dashboard/frontend/src/services/league-rounds.js";
+import { roundLabel, teamLines, raceRowsThatFit, roundStar, racePage, RACE_PAGE } from "../dashboard/frontend/src/services/league-rounds.js";
+import { React, compile, renderToStaticMarkup, src } from "./support/render-component.mjs";
 
 test("a round reads « Journée N », a week its first day", () => {
   assert.equal(roundLabel({ label: "11" }), "Journée 11");
@@ -26,8 +27,7 @@ test("the race fills its card: the whole rows that fit, one at least, the race k
   assert.equal(raceRowsThatFit({ available: Number.NaN, rowHeight: 40, gap: 12, max: 3 }), 3);
 });
 
-test("the Player of the Round: the best grade of the Team of the Round, the lowest slot on a tie", async () => {
-  const { roundStar } = await import("../dashboard/frontend/src/services/league-rounds.js");
+test("the Player of the Round: the best grade of the Team of the Round, the lowest slot on a tie", () => {
   const players = [
     { slot: 0, grade: 70 }, { slot: 4, grade: 89 }, { slot: 9, grade: 89 }, { slot: 10, grade: 81 },
   ];
@@ -38,8 +38,7 @@ test("the Player of the Round: the best grade of the Team of the Round, the lowe
   assert.equal(roundStar(null), null);
 });
 
-test("the whole race, 20 a page: the page asked for, kept inside the race", async () => {
-  const { racePage, RACE_PAGE } = await import("../dashboard/frontend/src/services/league-rounds.js");
+test("the whole race, 20 a page: the page asked for, kept inside the race", () => {
   assert.equal(RACE_PAGE, 20);
   const race = Array.from({ length: 45 }, (_, i) => ({ rank: i + 1 }));
   const first = racePage(race, 1);
@@ -53,7 +52,6 @@ test("the whole race, 20 a page: the page asked for, kept inside the race", asyn
 });
 
 test("a round that could not be read says so in both cards, and is asked again", async () => {
-  const { React, compile, renderToStaticMarkup, src } = await import("./support/render-component.mjs");
   const cards = async (round) => {
     const { default: LeagueRoundCards } = await compile("components/LeagueRoundCards.jsx", {
       "../services/league-rounds.js": { ...(await src("services/league-rounds.js")), useLeagueRounds: () => ({ loading: false, value: { latest: "11", rounds: [{ key: "11", label: "11" }] } }), useLeagueRound: () => round },
@@ -69,7 +67,6 @@ test("a round that could not be read says so in both cards, and is asked again",
 });
 
 test("a league's « Joueurs » tab says when a round has no team, in the overview's words, beside its ranking", async () => {
-  const { React, compile, renderToStaticMarkup, src } = await import("./support/render-component.mjs");
   const tab = async (body, { leagueLayout = true } = {}) => {
     const { default: LeagueRace } = await compile("components/LeagueRace.jsx", {
       "../services/league-rounds.js": { ...(await src("services/league-rounds.js")), useLeagueRounds: () => ({ loading: false, value: { latest: "r8", rounds: [{ key: "r8", label: "8", status: "closed" }] } }), useLeagueRace: () => ({ loading: false, value: body }) },
@@ -84,6 +81,8 @@ test("a league's « Joueurs » tab says when a round has no team, in the overvie
   const round = { label: "8" }, race = [{ playerId: "p_1", rank: 1, name: "A", team: "T", matches: 7, minutes: 630, grade: 60 }];
   const none = /Équipe de la journée Journée 8 Pas assez de matchs notés dans cette journée pour composer une équipe\.$/;
   const without = await tab({ round, race, raceTotal: 1, team: null });
+  assert.match(without, /title="Joueurs classés : 1 · [^"]+">Joueurs : 1</);
+  assert.match(await tab({ round, race, raceTotal: 2, team: null }), /title="Joueurs classés : 2 · [^"]+">Joueurs : 2</);
   assert.match(text(without), none);
   // The same two columns as with a team, the ranking first.
   const withTeam = await tab({ round, race, raceTotal: 1, team: { formation: "4-3-3", players: [] } });

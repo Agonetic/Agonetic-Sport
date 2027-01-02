@@ -47,14 +47,19 @@ import {
 } from "../services/competition-standings.js";
 import { matchStandingsClubs } from "../services/standings-clubs.js";
 import { useLeagueFates } from "../services/league-fates.js";
-import { Term } from "./Hint.jsx";
+import { StandingsHead } from "./StandingsHead.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { formatOrdinal } from "../i18n/engine.js";
-export const zoneLabel = (zone, t) => {
+import { formatOrdinal, pluralKey } from "../i18n/engine.js";
+function translatedZone(zone, t, fallback) {
   const key = `competitions.zone.${zone}`;
   const translated = t(key);
-  return translated === key ? ZONES[zone]?.label || zone : translated;
-};
+  return translated === key ? ZONES[zone]?.label || fallback : translated;
+}
+
+export const zoneLabel = (zone, t) => translatedZone(zone, t, zone);
+export const zoneTitle = (zone, t) =>
+  zone ? translatedZone(zone, t) : undefined;
+
 const teamKey = (name) => normalizeText(name).replace(/[^\p{L}\p{N}]/gu, "");
 const isMatchTeam = (row, club, teams) =>
   teams.some((team) => {
@@ -231,33 +236,7 @@ function useMatchRange(compact, teams, rows = [], clubs = []) {
   };
 }
 
-export function StandingsHead({ team }) {
-  const { t } = useI18n();
-  return (
-    <thead>
-      <tr>
-        <th scope="col">#</th>
-        <th scope="col">
-          <Term label="Équipe">{team}</Term>
-        </th>
-        {[
-          ["Pts", "competitions.colPts"],
-          ["J", "competitions.colPlayed"],
-          ["G", "competitions.colWon"],
-          ["N", "competitions.colDrawn"],
-          ["D", "competitions.colLost"],
-          ["BP", "competitions.colGF"],
-          ["BC", "competitions.colGA"],
-          ["Diff.", "competitions.colGD"],
-        ].map(([label, key]) => (
-          <th scope="col" key={key}>
-            <Term label={label}>{t(key)}</Term>
-          </th>
-        ))}
-      </tr>
-    </thead>
-  );
-}
+export { StandingsHead };
 
 function ResultStandings({
   compact,
@@ -361,7 +340,9 @@ function ResultStandings({
       <p className="standings-note">
         {t("competitions.derivedDisclaimer")}
         {table.excluded
-          ? t("competitions.excludedMatches", { count: table.excluded })
+          ? t(pluralKey("competitions.excludedMatches", table.excluded), {
+              count: table.excluded,
+            })
           : ""}
       </p>
     </div>

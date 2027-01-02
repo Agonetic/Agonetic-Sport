@@ -130,11 +130,7 @@ class GH418PostgresE2ETest(unittest.TestCase):
 
     def setUp(self):
         self.db = fresh(DSN)
-        self.db.autocommit = True
-
-    def tearDown(self):
-        if self.db is not None and not self.db.closed:
-            self.db.close()
+        self.addCleanup(self.db.close)
 
     @contextmanager
     def _collect_and_calc(self):

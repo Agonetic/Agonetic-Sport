@@ -69,22 +69,25 @@ export function matchGradeForDisplay(ranking, appearanceGrade = null) {
 /** The matches a season grade reads: 20 minutes or more (vega/power.py, GRADE_SEASON_MINUTES). */
 export const GRADE_SEASON_MINUTES = 20;
 
+export function addSeasonGrade(acc, { minutes, gradeZ }) {
+  if (!(minutes >= GRADE_SEASON_MINUTES) || !isNumber(gradeZ)) return;
+  acc.gradeZm += minutes * gradeZ;
+  acc.gradeMinutes += minutes;
+  acc.gradeCount++;
+}
+
+export const seasonGradeValue = ({ gradeMinutes, gradeZm }) =>
+  gradeMinutes ? gradeOf(gradeZm / gradeMinutes) : null;
+
 /**
  * A season grade: the grade of the minutes-weighted mean z of the rows' matches of 20 minutes
  * or more (averaging z, not grades: the curve compresses its tails). { grade, count, minutes }.
  */
 export function seasonGrade(rows) {
-  let zm = 0,
-    minutes = 0,
-    count = 0;
-  for (const row of rows || []) {
-    if (!(row.minutes >= GRADE_SEASON_MINUTES) || !isNumber(row.gradeZ))
-      continue;
-    zm += row.minutes * row.gradeZ;
-    minutes += row.minutes;
-    count++;
-  }
-  return { grade: minutes ? gradeOf(zm / minutes) : null, count, minutes };
+  const acc = { gradeZm: 0, gradeMinutes: 0, gradeCount: 0 };
+  for (const row of rows || []) addSeasonGrade(acc, row);
+  const { gradeCount: count, gradeMinutes: minutes } = acc;
+  return { grade: seasonGradeValue(acc), count, minutes };
 }
 
 /** About the best 7 % of full matches (z ≥ 1.47) and the worst 7 %. */

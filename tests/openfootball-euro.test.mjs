@@ -130,21 +130,21 @@ test("a two-letter weekday is a date; the 2016 file's two misdated group matches
   assert.deepEqual(parseEuroText(text, 2016, { 2016: 3 }).map((r) => r.date), ["2016-06-22", "2016-06-22", "2016-06-21"]);
 });
 
+const partial1960 = "▪ Final\nJuly 10\n  20:30    Soviet Union   v Yugoslavia  2-1 a.e.t.  @ Parc des Princes, Paris\n";
+
 test("an edition read in part, a match before any date or a team that is no name throws", () => {
-  const one = "▪ Final\nJuly 10\n  20:30    Soviet Union   v Yugoslavia  2-1 a.e.t.  @ Parc des Princes, Paris\n";
-  assert.equal(parseEuroText(one, 1960, { 1960: 1 }).length, 1);
-  assert.throws(() => parseEuroText(one, 1960), /Incomplete/);
+  assert.equal(parseEuroText(partial1960, 1960, { 1960: 1 }).length, 1);
+  assert.throws(() => parseEuroText(partial1960, 1960), /Incomplete/);
   assert.throws(() => parseEuroText("▪ Final\n  Soviet Union   v Yugoslavia  2-1\n", 1960, { 1960: 1 }), /date/);
   assert.throws(() => parseEuroText("▪ Final\nJuly 10\n  Soviet 2 Union   v Yugoslavia  2-1\n", 1960, { 1960: 1 }), /team/);
-  assert.throws(() => parseEuroText(one, 1961), /edition/);
+  assert.throws(() => parseEuroText(partial1960, 1961), /edition/);
 });
 
 test("the Euros before 2020 are read from openfootball/euro by the source projection", async () => {
-  const text = "▪ Final\nJuly 10\n  20:30    Soviet Union   v Yugoslavia  2-1 a.e.t.  @ Parc des Princes, Paris\n";
   const { GET } = await import("../backend/sources/projections/open-cups.mjs");
   const asked = [];
   const original = globalThis.fetch;
-  globalThis.fetch = async (url) => { asked.push(String(url)); return new Response(text); };
+  globalThis.fetch = async (url) => { asked.push(String(url)); return new Response(partial1960); };
   try {
     const response = await GET(new Request("http://bridge/api/open-cups?competition=euro&season=1960"));
     // The file holds one of the edition's four matches: the edition is refused whole.

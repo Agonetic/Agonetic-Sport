@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import pg from "pg";
+import { asOwner } from "./owner.mjs";
 import { API_ORIGIN } from "../../../dashboard/frontend/src/api-origin.js";
 import { createHandler } from "../src/handler.mjs";
 import { createHomeReadRoute, homeScopeKey } from "../src/routes/home.mjs";
@@ -20,15 +20,6 @@ const LIVE = "/*vega:v2:home*/";
 const MINUTE = 60_000;
 const BACKEND = fileURLToPath(new URL("../..", import.meta.url));
 
-async function asOwner(run) {
-  const client = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await client.connect();
-  try {
-    return await run(client);
-  } finally {
-    await client.end();
-  }
-}
 /** What the worker does of the API's answers (backend/vega/home_snapshots.py, write), as the calculator's role. */
 function keep(...answers) {
   const script = `

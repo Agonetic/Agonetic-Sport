@@ -596,8 +596,7 @@ def correct_sides(conn):
         ).fetchall()
         # PN-73: Include all FK-free Migration-188 per-match team tables (partition-pruned by season_id below!).
         mig188_cols = {(f"core.{tbl}", "team_id") for tbl in _existing_mig188_team_tables(conn)}
-        for pair in sorted(mig188_cols - set(columns)):
-            columns.append(pair)
+        columns.extend(sorted(mig188_cols - set(columns)))
         moved = done = held = again = 0
         editions = set()
         for ref, side, day, opponent, home_score, away_score in c["matches"]:
@@ -619,19 +618,13 @@ def correct_sides(conn):
                 held += 1
                 continue
             editions.add(values["edition"])
-            if values[side] == right:
-                # P1-9: Even when core.matches side was already moved to `right`, idempotently repoint any
-                # stranded Migration-188 per-match child rows still referencing `wrong`!
-                for table, column in sorted(mig188_cols):
-                    conn.execute(
-                        f"UPDATE {table} SET {column} = %s WHERE season_id = %s AND match_id = %s AND {column} = %s",
-                        (right, values["season"], values["id"], wrong),
-                    )
-                done += 1
-                continue
-            conn.execute(f"UPDATE core.matches SET {side}_team_id = %s, updated_at = now() WHERE id = %s AND {side}_team_id = %s",
-                         (right, values["id"], wrong))
-            for table, column in columns:
+            already_moved = values[side] == right
+            if not already_moved:
+                conn.execute(f"UPDATE core.matches SET {side}_team_id = %s, updated_at = now() WHERE id = %s AND {side}_team_id = %s",
+                             (right, values["id"], wrong))
+            # P1-9: A previously corrected match may still have stranded Migration-188 child rows.
+            children = sorted(mig188_cols) if already_moved else columns
+            for table, column in children:
                 if (table, column) in mig188_cols:
                     conn.execute(
                         f"UPDATE {table} SET {column} = %s WHERE season_id = %s AND match_id = %s AND {column} = %s",
@@ -639,6 +632,9 @@ def correct_sides(conn):
                     )
                 else:
                     conn.execute(f"UPDATE {table} SET {column} = %s WHERE match_id = %s AND {column} = %s", (right, values["id"], wrong))
+            if already_moved:
+                done += 1
+                continue
             # A side moved before and put back since (a re-read resolved it by a key a held match kept on the wrong club)
             # is moved again; the journal, which the collection role may only add to, keeps its first move (§46).
             again += not conn.execute(

@@ -6,25 +6,13 @@
 // as in club-league-cohort.test.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import { buildEuropePoolFromSummary, summarizeEuropeMatches } from "../dashboard/shared/europe-pool.js";
 import { outcomeChances } from "../dashboard/shared/match-outcome.js";
-import { compileSource } from "./support/compile.mjs";
-
-const root = fileURLToPath(new URL("../", import.meta.url)),
-  requireLocal = createRequire(path.join(root, "dashboard/package.json")),
-  React = requireLocal("react");
+import { clubScout } from "./support/club-scout.mjs";
 
 /** club-scout.js; `league` answers the league reads: {league id: {clubs, matches}}. */
 function loadClubScout(league = {}) {
-  const stubs = {
-    react: React,
-    "../hooks/FootballContext.jsx": { useFootball: () => null },
-    "../data-url.js": { apiUrl: (p) => p },
+  return clubScout({
     "./public-api-fetch.js": { publicApiFetch: async () => assert.fail("no other read") },
     "./compact-reads.js": {
       compactGeneration: (manifest) => manifest?.publicationVersion || "",
@@ -38,24 +26,7 @@ function loadClubScout(league = {}) {
         return assert.fail("unexpected read " + kind);
       },
     },
-  };
-  const cache = new Map();
-  const load = (file) => {
-    if (cache.has(file)) return cache.get(file).exports;
-    const mod = { exports: {} };
-    cache.set(file, mod);
-    const code = compileSource(fs.readFileSync(file, "utf8"), file);
-    vm.runInThisContext("(function(require,module,exports,process){" + code + "\n})", { filename: file })(
-      (name) => {
-        if (name in stubs && (file.endsWith("club-scout.js") || name === "react")) return stubs[name];
-        if (!name.startsWith(".")) return requireLocal(name);
-        return load(path.resolve(path.dirname(file), name));
-      },
-      mod, mod.exports, process,
-    );
-    return mod.exports;
-  };
-  return load(path.join(root, "dashboard/frontend/src/services/club-scout.js"));
+  });
 }
 
 const scout = loadClubScout();
@@ -105,14 +76,12 @@ function row({ gf = 2, ga = 1, own = {}, opp = {}, shots = [], away = false, sco
   return {
     match: { id: "m", home: away ? them : us, away: away ? us : them, shots }, side: away ? "away" : "home", opponent: them, gf, ga,
     result: gf > ga ? "V" : gf === ga ? "N" : "D", points: gf > ga ? 3 : gf === ga ? 1 : 0, own: o, opp: p,
-    xpts: o.xg != null && p.xg != null ? law(o.xg, p.xg).xpts : null,
   };
 }
 // Shots as the embedded club records give them (api.match_shots through match-record.mjs): the
 // normalized situation codes, a goal's explicit own-goal flag; a non-goal attempt may have none.
 // A missing situation is an unknown classification (FAILURE_MODES §7.2).
 const goal = (teamId, extra = {}) => ({ teamId, isGoal: true, isOwnGoal: false, situation: "regular_play", ...extra });
-const ownGoal = (teamId) => ({ teamId, isGoal: true, isOwnGoal: true });
 const miss = (teamId, extra = {}) => ({ teamId, isGoal: false, situation: "regular_play", ...extra });
 const unclassified = (teamId) => ({ teamId, isGoal: false });
 
@@ -308,11 +277,8 @@ test("an impossible expected-goals input has no law", () => {
   // there is no law, without an error or a silent clamp.
   const edge = outcomeChances(100, 1), reference = law(100, 1);
   for (const key of ["win", "draw", "loss", "xpts"]) close(edge?.[key], reference[key], 1e-9, `100 v 1 ${key}`);
-  for (const [a, b] of [[100.5, 1], [750, 1], [1, 750], [1e300, 1], [1, Number.MAX_VALUE]]) {
-    let got;
-    assert.doesNotThrow(() => (got = outcomeChances(a, b)), `${a} v ${b} throws`);
-    assert.equal(got, null, `${a} v ${b}`);
-  }
+  for (const [a, b] of [[100.5, 1], [750, 1], [1, 750], [1e300, 1], [1, Number.MAX_VALUE]])
+    assert.equal(outcomeChances(a, b), null, `${a} v ${b}`);
   const [r] = teamRows([{ id: "m1", status: "finished", date: "2026-01-01", leagueId: "l_x", coverage: { teamStatsReliable: true },
     home: { id: CLUB, score: 1 }, away: { id: OPP, score: 0 }, stats: [{ key: "expected_goals", home: -0.4, away: 1.1 }] }], CLUB);
   assert.equal(r.xpts, null);

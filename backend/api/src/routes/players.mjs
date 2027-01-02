@@ -47,6 +47,7 @@ import {
   rememberEditions,
   resolveEditions,
   seasonPlan,
+  seasonTtl,
   versionGate,
   versionParam,
 } from "../publication.mjs";
@@ -1637,11 +1638,6 @@ export async function resolveDirectoryState(read, scope, now, { profiles = false
  *   the planner expects one row from each table it has just computed and would compare
  *   them row by row.
  */
-const seasonTtl = (season, now) => {
-  const endYear = Number(String(season || "").slice(-4));
-  return Number.isFinite(endYear) && endYear > 0 && endYear < new Date(now).getUTCFullYear() ? 3600 : 120;
-};
-
 function readSelection(read, filters, params, editions, { includePower = false } = {}) {
   if (supportsPlayerRollup(filters)) {
     const { sql, values } = playerRollupQuery(filters, params, editions, { includePower });

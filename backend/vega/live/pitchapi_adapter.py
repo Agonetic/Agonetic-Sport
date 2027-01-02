@@ -33,12 +33,11 @@ import psycopg
 from .. import normalize as vega_normalize
 from .. import power as _power_mod
 from .. import scope
-from ..normalize import NormalizationError
 from ..pitchapi import STREAM_READ_TIMEOUT, PitchClient, PitchError
 from ..sources import normalize as normalize_name
 from . import link
 from .model import Event, Fixture, LiveAdapter, LiveError, Snapshot, TeamStats
-from .store import safe_log
+from .store import _quota_block_until, safe_log
 from .stream import StreamMailbox, StreamSlot, run_stream
 
 _UNSET = object()
@@ -115,6 +114,14 @@ STREAM_REQUIRED_KEYS = (
     "match_id", "status", "live", "score_home", "score_away", "home_team", "away_team",
     "events", "stats", "fetched_at", "age_seconds", "stale",
 )
+
+
+def _accepts_wall_clock(method):
+    try:
+        params = inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+    return "wall_clock" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 def _same_match_content(first, second):
@@ -647,14 +654,8 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
         home_score, away_score = away_score, home_score
         home_penalty_score, away_penalty_score = away_penalty_score, home_penalty_score
 
-    # 4. Lineup squads (for own_goal Tier 1 beneficiary side guard).
-    raw_lineups = data.get("lineups") if isinstance(data.get("lineups"), dict) else None
-    if raw_lineups is not None and flipped:
-        lineups = {"home": raw_lineups.get("away"), "away": raw_lineups.get("home")}
-    else:
-        lineups = raw_lineups
-    home_squad_ids, home_squad_names = _extract_squad(lineups, "home")
-    away_squad_ids, away_squad_names = _extract_squad(lineups, "away")
+    # 4. The two lineups are only needed to resolve own goals.
+    squads = None
 
     def resolve_event_side(team_id_val):
         if not isinstance(team_id_val, str) or not team_id_val.strip():
@@ -727,12 +728,16 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
             # Own-goal Tier 1 beneficiary side check using lineups.
             og_resolved = False
             if mapped_type == "own_goal":
-                in_home = (p_key is not None and p_key in home_squad_ids) or (
-                    p_name is not None and normalize_name(p_name) in home_squad_names and normalize_name(p_name) not in away_squad_names
-                )
-                in_away = (p_key is not None and p_key in away_squad_ids) or (
-                    p_name is not None and normalize_name(p_name) in away_squad_names and normalize_name(p_name) not in home_squad_names
-                )
+                if squads is None:
+                    lineups = data.get("lineups")
+                    squads = (
+                        _extract_squad(lineups, "away" if flipped else "home"),
+                        _extract_squad(lineups, "home" if flipped else "away"),
+                    )
+                (home_ids, home_names), (away_ids, away_names) = squads
+                name = normalize_name(p_name) if p_name is not None else None
+                in_home = p_key in home_ids or (name in home_names and name not in away_names)
+                in_away = p_key in away_ids or (name in away_names and name not in home_names)
                 if in_home and not in_away:
                     ev_side = "away"
                     og_resolved = True
@@ -741,7 +746,6 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
                     og_resolved = True
 
             record = {
-                "idx": idx,
                 "event_type": mapped_type,
                 "minute": ev_min,
                 "minute_added": ev_added,
@@ -756,7 +760,7 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
             if mapped_type == "own_goal" and not og_resolved:
                 ambiguous_own_goals.append(record)
             parsed_events.append(record)
-        except (LiveError, ValueError, TypeError) as err:
+        except (ValueError, TypeError) as err:
             if log:
                 log(f"live provider=pitchapi fixture={fixture.key} outcome=event_skipped idx={idx} reason={err}")
 
@@ -766,11 +770,10 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
         if og["side"] in ("home", "away") and og["period"] != "penalties":
             other_h = sum(1 for e in parsed_events if e is not og and e["event_type"] in ("goal", "own_goal", "penalty_goal") and e["period"] != "penalties" and e["side"] == "home")
             other_a = sum(1 for e in parsed_events if e is not og and e["event_type"] in ("goal", "own_goal", "penalty_goal") and e["period"] != "penalties" and e["side"] == "away")
-            cur_pair = (other_h + (1 if og["side"] == "home" else 0), other_a + (1 if og["side"] == "away" else 0))
             flip_side = _flip_side(og["side"])
             flip_pair = (other_h + (1 if flip_side == "home" else 0), other_a + (1 if flip_side == "away" else 0))
             target_pair = (home_score, away_score)
-            if flip_pair == target_pair and cur_pair != target_pair:
+            if flip_pair == target_pair:
                 og["side"] = flip_side
 
     # Identifiable-player dismissal dedup within snapshot (NEVER dedup two anonymous red cards!).
@@ -792,23 +795,7 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
                     continue
         deduped.append(rec)
 
-    events_tuple = tuple(
-        Event(
-            provider_event_id=f"raw:{i}",
-            event_type=r["event_type"],
-            minute=r["minute"],
-            minute_added=r["minute_added"],
-            period=r["period"],
-            side=r["side"],
-            player_key=r["player_key"],
-            related_player_key=r["related_player_key"],
-            player_name=r["player_name"],
-            related_player_name=r["related_player_name"],
-            is_cancelled=False,
-            unclassified_penalty=r["unclassified_penalty"],
-        )
-        for i, r in enumerate(deduped, 1)
-    )
+    events_tuple = tuple(Event(provider_event_id=f"raw:{i}", **record) for i, record in enumerate(deduped, 1))
 
     # 6. Team stats (allowlisted, per-field fault boundary, strict string key guard, flipped coherently, zero ratings).
     raw_stats = data.get("stats")
@@ -836,7 +823,7 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
                 parsed_val = _parse_stat_value(target, stat[side_key], fmt)
                 if parsed_val is not None:
                     bucket[target] = parsed_val
-            except (NormalizationError, ValueError, TypeError) as err:
+            except (ValueError, TypeError) as err:
                 if log:
                     log(f"live provider=pitchapi fixture={fixture.key} outcome=stat_skipped key={raw_key} side={side_key} reason={err}")
 
@@ -846,7 +833,7 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
     if away_stats:
         stats_list.append(TeamStats(side="away", values=away_stats))
 
-    if "live" not in data or not isinstance(data.get("live"), bool):
+    if not isinstance(data.get("live"), bool):
         raise LiveError("INVALID_LIVE_FLAG")
     raw_stale = data.get("stale")
     if raw_stale is not None and not isinstance(raw_stale, bool):
@@ -984,7 +971,6 @@ class PitchApiLiveAdapter(LiveAdapter):
         self._stream_404 = set()
         self._stream_embargo_until = None
         self._stream_recovery_delay = timedelta(0)
-        self._stream_cap_limit = None
         self._stream_retry_at = {}
         self._stream_needs_rest = set()
         self._stream_failures = {}
@@ -1298,7 +1284,6 @@ class PitchApiLiveAdapter(LiveAdapter):
                 stop=self._stop,
                 pool_maxsize=max(8, self._max_workers * 2),
             )
-            self._owns_client = True
         return self._client
 
     def _resolve_team(self, team_key):
@@ -1338,13 +1323,14 @@ class PitchApiLiveAdapter(LiveAdapter):
                 core_source,
                 is_neutral,
                 is_current_season,
-            ) = row[:12]
-            core_status = row[12] if len(row) > 12 else None
-            comp_tier = row[13] if len(row) > 13 else None
-            comp_kind = row[14] if len(row) > 14 else None
-            comp_country = row[15] if len(row) > 15 else None
-            comp_key = row[16] if len(row) > 16 else None
-            if comp_kind != "international" and not (len(row) > 17 and row[17]) and scope.excluded(comp_country):
+                core_status,
+                comp_tier,
+                comp_kind,
+                comp_country,
+                comp_key,
+                is_international,
+            ) = row
+            if comp_kind != "international" and not is_international and scope.excluded(comp_country):
                 continue
             eff_kickoff = _when(kickoff_at)
             if eff_kickoff is None:
@@ -1386,12 +1372,12 @@ class PitchApiLiveAdapter(LiveAdapter):
         ).fetchall()
         out = {}
         for row in rows:
-            mid, pkey, status, kickoff_at, h_canon, a_canon, source, is_neutral, is_current_season, eligible = row[:10]
-            comp_tier = row[10] if len(row) > 10 else None
-            comp_kind = row[11] if len(row) > 11 else None
-            comp_country = row[12] if len(row) > 12 else None
-            comp_key = row[13] if len(row) > 13 else None
-            if comp_kind != "international" and not (len(row) > 17 and row[17]) and scope.excluded(comp_country):
+            (
+                mid, pkey, status, kickoff_at, h_canon, a_canon, source,
+                is_neutral, is_current_season, eligible, comp_tier, comp_kind,
+                comp_country, comp_key, revision, events, team_stats, is_international,
+            ) = row
+            if comp_kind != "international" and not is_international and scope.excluded(comp_country):
                 eligible = False
             out[mid] = {
                 "provider_key": pkey,
@@ -1407,7 +1393,7 @@ class PitchApiLiveAdapter(LiveAdapter):
                 "competition_kind": comp_kind,
                 "competition_country": comp_country,
                 "competition_key": comp_key,
-                "core_mark": (status, *row[14:17]) if len(row) > 16 else None,  # what the hand-over reads (handoff.core_mark)
+                "core_mark": (status, revision, events, team_stats),  # what the hand-over reads (handoff.core_mark)
             }
         return out
 
@@ -1718,6 +1704,18 @@ class PitchApiLiveAdapter(LiveAdapter):
             est_rpm = self._lane_rpm(n_norm, n_stop, n_burst, base_lane, est)
         return est, est_rpm
 
+    def _past_poll_cutoff(self, state, kickoff, now):
+        # Interrupted staging stays pollable up to MAX_STAGING_POLL_SPAN.
+        if state.get("staging") is True:
+            return kickoff is not None and now >= kickoff + MAX_STAGING_POLL_SPAN
+        status = state.get("status")
+        if state.get("live_finalized") or (status == "abandoned" and self.explicit_cancellations):
+            return True
+        if status == "finished":
+            since = _when(state.get("provisional_finished_since") or state.get("finished_at"))
+            return since is not None and now >= since + PROVISIONAL_FINISH_WAIT
+        return False
+
     def workload_profile(self, states, now, *, needs_polling_fn=None):
         """Compute two-lane REST demand (including burst/stoppage modifiers), elastic overload stretch, Tier <= 1 reserved RPM, and 503 probe count (PL-64, PL-68, P1-3)."""
         now_ts = now.timestamp()
@@ -1757,18 +1755,8 @@ class PitchApiLiveAdapter(LiveAdapter):
             status = s.get("status")
             kickoff = _when(s.get("kickoff_at"))
             is_staging = s.get("staging") is True
-            if is_staging:
-                if kickoff is not None and now >= kickoff + MAX_STAGING_POLL_SPAN:
-                    continue
-            else:
-                if s.get("live_finalized"):
-                    continue
-                if status == "abandoned" and self.explicit_cancellations:
-                    continue
-                if status == "finished":
-                    prov_since = _when(s.get("provisional_finished_since") or s.get("finished_at"))
-                    if prov_since is not None and now >= prov_since + PROVISIONAL_FINISH_WAIT:
-                        continue
+            if self._past_poll_cutoff(s, kickoff, now):
+                continue
             skip_until = self._match_skip_until.get(key)
             if skip_until is not None and skip_until > horizon:
                 continue
@@ -1970,7 +1958,7 @@ class PitchApiLiveAdapter(LiveAdapter):
             delta = (now - kickoff).total_seconds()
             if delta < 0:
                 return None  # PL-67: 0 automatic REST calls before kickoff
-            if 0 <= delta <= 180:
+            if delta <= 180:
                 if self._is_detail_hot(state, now) or self._stream_comp_tier(state) <= 1:
                     return 15.0  # PL-47 / PL-67: fast kickoff detection for HOT / Big-5 / UCL
                 return 30.0
@@ -2045,19 +2033,8 @@ class PitchApiLiveAdapter(LiveAdapter):
             confirmation = self._quiet_confirmation_at(slot, state)
             if confirmation is None:
                 return None
-        # Claude P2-1 / R4 P2-2: interrupted staging=True stays pollable up to MAX_STAGING_POLL_SPAN.
-        if state.get("staging") is True:
-            if kickoff is not None and now >= kickoff + MAX_STAGING_POLL_SPAN:
-                return None
-        else:
-            if state.get("live_finalized"):
-                return None
-            if status == "abandoned" and self.explicit_cancellations:
-                return None
-            if status == "finished":
-                prov_since = _when(state.get("provisional_finished_since") or state.get("finished_at"))
-                if prov_since is not None and now >= prov_since + PROVISIONAL_FINISH_WAIT:
-                    return None
+        if self._past_poll_cutoff(state, kickoff, now):
+            return None
 
         global_wait = self._global_pause_until(now)
 
@@ -2285,20 +2262,7 @@ class PitchApiLiveAdapter(LiveAdapter):
             )
             item = quota_item or {}
             rem = item.get("provider_remaining")
-            raw_reset = item.get("provider_reset_at")
-            # R4-P2-3 / R10-P1-1: when remaining-only headers omitted reset_at (None), default to UTC day boundary;
-            # cap block deadline with provider_remaining_until when present!
-            reset_at = (
-                (datetime.strptime(utc_day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() + 86400.0)
-                if raw_reset is None
-                else float(raw_reset)
-            )
-            raw_rem_until = item.get("provider_remaining_until")
-            block_until = (
-                min(reset_at, float(raw_rem_until))
-                if isinstance(raw_rem_until, (int, float)) and not isinstance(raw_rem_until, bool)
-                else reset_at
-            )
+            block_until = _quota_block_until(utc_day, item)
             paused_until = item.get("provider_paused_until") or 0
             if not allowed:
                 # If refused strictly because in-flight calls reach quota_reserve (while provider_remaining > reserve),
@@ -2366,19 +2330,21 @@ class PitchApiLiveAdapter(LiveAdapter):
 
     def _account_cap_with_status(self, receipt_ts):
         """Return (cap_ts_or_None, read_ok) from queued pending embargoes and quota#account (R14-P1-4 / R15-P1-4 / R15-R2-P1-4)."""
+        def apply_cap(current, observed, until):
+            if (
+                isinstance(observed, (int, float))
+                and not isinstance(observed, bool)
+                and float(observed) > receipt_ts
+                and isinstance(until, (int, float))
+                and not isinstance(until, bool)
+            ):
+                cap = float(until)
+                return cap if current is None else min(current, cap)
+            return current
+
         cap = None
         for pending in self._pending_embargoes:
-            p_obs = pending.get("observed_at")
-            p_ru = pending.get("remaining_until")
-            if (
-                isinstance(p_obs, (int, float))
-                and not isinstance(p_obs, bool)
-                and float(p_obs) > receipt_ts
-                and isinstance(p_ru, (int, float))
-                and not isinstance(p_ru, bool)
-            ):
-                p_ru_f = float(p_ru)
-                cap = p_ru_f if cap is None else min(cap, p_ru_f)
+            cap = apply_cap(cap, pending.get("observed_at"), pending.get("remaining_until"))
         read_ok = True
         if self.store is not None:
             has_gqa = hasattr(self.store, "get_quota_account")
@@ -2392,27 +2358,43 @@ class PitchApiLiveAdapter(LiveAdapter):
                         read_ok = True
                         break
                     except Exception:
-                        acct = None
                         if attempt == 0:
                             time.sleep(0.02)
             if isinstance(acct, dict):
-                acct_obs = acct.get("provider_observed_at")
-                acct_ru = acct.get("provider_remaining_until")
-                if (
-                    isinstance(acct_obs, (int, float))
-                    and not isinstance(acct_obs, bool)
-                    and float(acct_obs) > receipt_ts
-                    and isinstance(acct_ru, (int, float))
-                    and not isinstance(acct_ru, bool)
-                ):
-                    acct_ru_f = float(acct_ru)
-                    cap = acct_ru_f if cap is None else min(cap, acct_ru_f)
+                cap = apply_cap(cap, acct.get("provider_observed_at"), acct.get("provider_remaining_until"))
         return cap, read_ok
 
     def _account_cap_for(self, receipt_ts):
         """Return strictly newer quota#account / pending-embargo remaining_until cap (R14-P1-4 / R15-P1-4) if present."""
         cap, _ = self._account_cap_with_status(receipt_ts)
         return cap
+
+    def _widen_daily_pause(self, target):
+        """Keep the original pause for rollback if this observation extends it."""
+        previous = self._daily_paused_until
+        if previous is None or target > previous:
+            self._daily_paused_until = target
+            return previous
+        return _UNSET
+
+    def _persist_daily_pause(
+        self, target, previous, now, receipt, receipt_day, recorded, *, remaining, reset_at, remaining_until, limit=None,
+    ):
+        # Queue and flush embargoes in observation order (R15-R2-P1-3/4/8).
+        self._queue_pending_embargo(
+            target.timestamp(),
+            remaining=remaining,
+            limit=limit,
+            reset_at=reset_at,
+            now=now.timestamp(),
+            observed_at=receipt.timestamp(),
+            remaining_until=remaining_until,
+            prev_daily_paused=previous,
+            receipt_day=receipt_day,
+            day_row_written=recorded is not None,
+            daily_target=target,
+        )
+        self._flush_pending_embargo(max_attempts=2, retry_sleep=0.02)
 
     def _sync_quota_headers(self, quota, now, *, received_at=None, persist_embargo=True, remaining_until=None):
         if not isinstance(quota, dict):
@@ -2440,9 +2422,7 @@ class PitchApiLiveAdapter(LiveAdapter):
         # 3. Return early without writing if acct_cap <= now; clamp eff_remaining_until ONLY when acct_cap < obs_bound;
         # 4. If acct_read_ok is False and remaining <= reserve without a bounded eff_remaining_until, skip writing
         #    an uncapped exhausted zero to the day row (local/account embargo still fail closed & flush clamps)!
-        acct_cap = None
         acct_cap_checked = False
-        acct_read_ok = True
         eff_remaining_until = remaining_until
         skip_day_row_write = False
         if isinstance(remaining, (int, float)) and not isinstance(remaining, bool) and remaining <= self.quota_reserve:
@@ -2633,12 +2613,8 @@ class PitchApiLiveAdapter(LiveAdapter):
                     embargo_reset_at = external_cap
             wait = max(0.0, (target - now).total_seconds())
             paused_until_ts = target.timestamp()
-            prev_dp = self._daily_paused_until
-            widened = prev_dp is None or target > prev_dp
-            if widened:
-                self._daily_paused_until = target
+            previous = self._widen_daily_pause(target)
             self.log(f"live provider=pitchapi outcome=quota_budget_paused remaining={effective_remaining} reserve={self.quota_reserve} reset_s={int(round(wait))}")
-            # Astra P1-03 / R14-P1-4 / R15-P1-4 / R15-R2-P1-3/4/8: queue & flush ordered per-observation embargo!
             embargo_rem_until = None
             if isinstance(rec_rem_until, (int, float)) and not isinstance(rec_rem_until, bool):
                 embargo_rem_until = float(rec_rem_until)
@@ -2646,20 +2622,10 @@ class PitchApiLiveAdapter(LiveAdapter):
                 embargo_rem_until = float(eff_remaining_until)
             if external_cap is not None and external_cap <= paused_until_ts and (embargo_rem_until is None or external_cap < embargo_rem_until):
                 embargo_rem_until = external_cap
-            self._queue_pending_embargo(
-                paused_until_ts,
-                remaining=effective_remaining,
-                limit=limit,
-                reset_at=embargo_reset_at,
-                now=now.timestamp(),
-                observed_at=receipt.timestamp(),
-                remaining_until=embargo_rem_until,
-                prev_daily_paused=prev_dp if widened else _UNSET,
-                receipt_day=receipt_day,
-                day_row_written=(recorded is not None),
-                daily_target=target,
+            self._persist_daily_pause(
+                target, previous, now, receipt, receipt_day, recorded,
+                remaining=effective_remaining, limit=limit, reset_at=embargo_reset_at, remaining_until=embargo_rem_until,
             )
-            self._flush_pending_embargo(max_attempts=2, retry_sleep=0.02)
         return recorded
 
     def _plan_healthy_recently(self, now):
@@ -2736,12 +2702,13 @@ class PitchApiLiveAdapter(LiveAdapter):
                     if isinstance(rec, dict):
                         candidates.append((day_key, rec))
 
+            cand_rst_ts = receipt.timestamp() + q_reset_s if q_reset_s is not None else None
+
             def _check_row(day_key, rec):
                 rec_rst = rec.get("provider_reset_at")
                 rec_rem = rec.get("provider_remaining")
                 rec_obs = rec.get("provider_observed_at")
                 rec_rem_until = rec.get("provider_remaining_until")
-                cand_rst_ts = (receipt.timestamp() + q_reset_s) if q_reset_s is not None else None
                 # R13-P1-4 / R13-P1-5: any durable provider_window_floor strictly past receipt (or >= cand_rst_ts)
                 # supersedes this old-window 429 before any telemetry or account embargo can be written!
                 if self._superseded_by_floor(rec, receipt.timestamp(), cand_rst_ts):
@@ -2761,28 +2728,19 @@ class PitchApiLiveAdapter(LiveAdapter):
                                     return "exhausted", rec_rem, eff_cap
                             else:
                                 return "exhausted", rec_rem, float(rec_rst)
-                    # R12-P1-1: same-or-newer window with strictly newer exhausted provider_remaining_until caps older explicit-reset 429!
-                    if (
-                        isinstance(rec_rem, (int, float))
-                        and rec_rem <= self.quota_reserve
-                        and has_rem_until
-                        and newer_obs
-                        and (rec_rst is None or float(rec_rst) >= cand_rst_ts - 60.0)
-                    ):
-                        eff_cap = min(float(rec_rst), float(rec_rem_until)) if isinstance(rec_rst, (int, float)) else float(rec_rem_until)
-                        return "capped_exhausted", rec_rem, eff_cap
-                    return None, None, None
-                if isinstance(rec_rem, (int, float)) and rec_rem > self.quota_reserve:
-                    if day_key > receipt_day:
-                        return "superseded", rec_rem, None
-                    if newer_obs:
-                        return "superseded", rec_rem, None
+                elif isinstance(rec_rem, (int, float)) and rec_rem > self.quota_reserve and (day_key > receipt_day or newer_obs):
+                    return "superseded", rec_rem, None
+                # A newer exhausted observation caps the refusal only in the same or a newer window (R12-P1-1).
                 if (
                     isinstance(rec_rem, (int, float))
                     and rec_rem <= self.quota_reserve
                     and has_rem_until
                     and newer_obs
-                    and day_key >= receipt_day
+                    and (
+                        day_key >= receipt_day
+                        if cand_rst_ts is None
+                        else rec_rst is None or float(rec_rst) >= cand_rst_ts - 60.0
+                    )
                 ):
                     eff_cap = min(float(rec_rst), float(rec_rem_until)) if isinstance(rec_rst, (int, float)) else float(rec_rem_until)
                     return "capped_exhausted", rec_rem, eff_cap
@@ -2790,17 +2748,24 @@ class PitchApiLiveAdapter(LiveAdapter):
 
             newer_exhausted_rst = None
             newer_capped_until = self._account_cap_for(receipt.timestamp())
-            for day_key, rec in candidates:
+
+            def _accumulate(day_key, rec):
+                nonlocal newer_exhausted_rst, newer_capped_until
                 verdict, rec_rem, val_ts = _check_row(day_key, rec)
                 if verdict == "superseded":
                     self.log(f"live provider=pitchapi fixture={key} outcome=daily_quota_superseded remaining={rec_rem}")
-                    return None
+                    return True
                 if verdict == "exhausted" and val_ts is not None:
                     if newer_exhausted_rst is None or val_ts > newer_exhausted_rst:
                         newer_exhausted_rst = val_ts
                 elif verdict == "capped_exhausted" and val_ts is not None:
                     if newer_capped_until is None or val_ts < newer_capped_until:
                         newer_capped_until = val_ts
+                return False
+
+            for day_key, rec in candidates:
+                if _accumulate(day_key, rec):
+                    return None
 
             if newer_capped_until is not None:
                 target = min(target, datetime.fromtimestamp(newer_capped_until, tz=timezone.utc))
@@ -2827,17 +2792,8 @@ class PitchApiLiveAdapter(LiveAdapter):
                 persist_embargo=False,
                 remaining_until=rem_until_ts,
             )
-            if isinstance(recorded, dict):
-                verdict, rec_rem, val_ts = _check_row(receipt_day, recorded)
-                if verdict == "superseded":
-                    self.log(f"live provider=pitchapi fixture={key} outcome=daily_quota_superseded remaining={rec_rem}")
-                    return None
-                if verdict == "exhausted" and val_ts is not None:
-                    if newer_exhausted_rst is None or val_ts > newer_exhausted_rst:
-                        newer_exhausted_rst = val_ts
-                elif verdict == "capped_exhausted" and val_ts is not None:
-                    if newer_capped_until is None or val_ts < newer_capped_until:
-                        newer_capped_until = val_ts
+            if isinstance(recorded, dict) and _accumulate(receipt_day, recorded):
+                return None
             if newer_capped_until is not None:
                 target = min(target, datetime.fromtimestamp(newer_capped_until, tz=timezone.utc))
             # R8-P1-2: preserve max(target, newer_exhausted_rst) so an exhausted durable row never shortens Retry-After!
@@ -2847,24 +2803,12 @@ class PitchApiLiveAdapter(LiveAdapter):
                 self.log(f"live provider=pitchapi fixture={key} outcome=daily_quota_expired")
                 return None
             reset_s = max(0.0, (target - now).total_seconds())
-            prev_dp = self._daily_paused_until
-            widened = prev_dp is None or target > prev_dp
-            if widened:
-                self._daily_paused_until = target
+            previous = self._widen_daily_pause(target)
             dq_rem_until = rem_until_ts if rem_until_ts is not None else (target.timestamp() if (q_reset_s is None and has_explicit_retry) else None)
-            self._queue_pending_embargo(
-                target.timestamp(),
-                remaining=0,
-                reset_at=target.timestamp(),
-                now=now.timestamp(),
-                observed_at=receipt.timestamp(),
-                remaining_until=dq_rem_until,
-                prev_daily_paused=prev_dp if widened else _UNSET,
-                receipt_day=receipt_day,
-                day_row_written=(recorded is not None),
-                daily_target=target,
+            self._persist_daily_pause(
+                target, previous, now, receipt, receipt_day, recorded,
+                remaining=0, reset_at=target.timestamp(), remaining_until=dq_rem_until,
             )
-            self._flush_pending_embargo(max_attempts=2, retry_sleep=0.02)
             self.log(f"live provider=pitchapi fixture={key} outcome=daily_quota_exceeded reset_s={int(round(reset_s))}")
             return None
 
@@ -2944,10 +2888,7 @@ class PitchApiLiveAdapter(LiveAdapter):
             return None
 
         # Generic 5xx / transport / envelope errors: 30s -> 60s -> 120s + global breaker after 5 consecutive errors.
-        prev = self._match_err_backoff.get(key)
-        delay = 30.0 if prev is None else min(120.0, prev * 2.0)
-        self._match_err_backoff[key] = delay
-        self._match_next_poll[key] = now + timedelta(seconds=delay)
+        delay = self._backoff_fixture_error(key, now)
         self._consecutive_global_errors += 1
         if self._consecutive_global_errors >= 5:
             self._error_breaker_until = now + ERROR_BREAKER_TTL
@@ -3016,9 +2957,7 @@ class PitchApiLiveAdapter(LiveAdapter):
         if not done:
             return 0
         # Also include any other futures that are already done at this instant so a wave's 403+200 reconcile together!
-        for fut in list(self._inflight.keys()):
-            if fut.done():
-                done.add(fut)
+        ready = [fut for fut in self._inflight if fut.done() or fut in done]
         local_plan_403 = [] if deferred_plan_403 is None else deferred_plan_403
         auth_err = None
         processed = 0
@@ -3030,15 +2969,16 @@ class PitchApiLiveAdapter(LiveAdapter):
             elif results is not None:
                 results.append(item)
 
-        for fut in [f for f in list(self._inflight.keys()) if f in done]:
+        for fut in ready:
             entry = self._inflight.pop(fut, None)
             if entry is None:
                 continue
             processed += 1
             state, fixture, rid = entry
             done_now = self.clock()
-            quota_now = (self._fetch_meta.get(fut) or {}).get("quota_received_at") or done_now
-            self._fetch_seconds += 0.1 * ((self._fetch_meta.get(fut) or {}).get("seconds", self._fetch_seconds) - self._fetch_seconds)
+            timing = self._fetch_meta.get(fut) or {}
+            quota_now = timing.get("quota_received_at") or done_now
+            self._fetch_seconds += 0.1 * (timing.get("seconds", self._fetch_seconds) - self._fetch_seconds)
             is_current_round = active_round_id is not None and rid == active_round_id
             try:
                 res = fut.result()
@@ -3068,7 +3008,7 @@ class PitchApiLiveAdapter(LiveAdapter):
                     self.log(f"live provider=pitchapi fixture={fixture.key} outcome=db_query_timeout scope=normalize backoff_s={int(round(delay))}")
                     if is_current_round:
                         collect((state, None, err), fut)
-                except (LiveError, ValueError, TypeError) as err:
+                except (ValueError, TypeError) as err:
                     if is_current_round:
                         collect((state, None, err), fut)
             self._fetch_meta.pop(fut, None)
@@ -3093,17 +3033,10 @@ class PitchApiLiveAdapter(LiveAdapter):
 
     def _client_fetch_with_clock(self, client, endpoint, *, timeout=None):
         """Invoke client.fetch(..., wall_clock=self.clock) when supported so header arrival is stamped before body read (R10-P1-3)."""
-        try:
-            params = inspect.signature(client.fetch).parameters
-            accepts_wall = "wall_clock" in params or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-            )
-        except (TypeError, ValueError):
-            accepts_wall = False
         kwargs = {}
         if timeout is not None:
             kwargs["timeout"] = timeout
-        if accepts_wall:
+        if _accepts_wall_clock(client.fetch):
             kwargs["wall_clock"] = self.clock
         return client.fetch(endpoint, **kwargs)
 
@@ -3309,16 +3242,13 @@ class PitchApiLiveAdapter(LiveAdapter):
 
     def wait_for_input(self, timeout):
         """Block up to `timeout` s until a fetch completes or a stream posts (keepalives never wake). True if woken."""
-        if self._mailbox_has_input():
+        if self._mailbox.has_input():
             self._wake.clear()
             return True
         woke = self._wake.wait(max(0.0, float(timeout)))
         if woke:
             self._wake.clear()
         return woke
-
-    def _mailbox_has_input(self):
-        return self._mailbox.has_input()
 
     def stream_eligible(self, state, now):
         """Matches eligible for SSE: active in_play/half_time, core in_play, or T-45s pre-warm (PL-47, PL-50)."""
@@ -3582,10 +3512,9 @@ class PitchApiLiveAdapter(LiveAdapter):
             if self._stream_embargo_until > cur_now:
                 return 0
             self._stream_embargo_until = None
-            self._stream_cap_limit = None
         if not self._stream_capable():
             return 0
-        cap = self.max_streams if self._stream_cap_limit is None else min(self.max_streams, self._stream_cap_limit)
+        cap = self.max_streams
         if self._stream_supported is not True:
             cap = min(cap, 1)  # one probe at a time until a stream has opened in this run (PL-36)
         inflight_keys = {fx.key for _, fx, _ in self._inflight.values()}
@@ -3672,16 +3601,9 @@ class PitchApiLiveAdapter(LiveAdapter):
             self._stream_ever_opened.add(key)
         client = self._get_client()
         endpoint = f"/matches/{key}/live/stream"
-        try:
-            open_params = inspect.signature(client.open_stream).parameters
-            accepts_wall = "wall_clock" in open_params or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in open_params.values()
-            )
-        except (TypeError, ValueError):
-            accepts_wall = False
         open_fn = (
             (lambda: client.open_stream(endpoint, wall_clock=self.clock))
-            if accepts_wall
+            if _accepts_wall_clock(client.open_stream)
             else (lambda: client.open_stream(endpoint))
         )
         thread = threading.Thread(
@@ -3717,56 +3639,49 @@ class PitchApiLiveAdapter(LiveAdapter):
             slot.frames += 1
             meta = {"via": "stream", "generation": slot.generation, "received_at": received_at, "received_mono": received_mono}
             snap, err = self._stream_frame(slot, doc, now)
-            if err is not None:
-                if not isinstance(err, psycopg.errors.QueryCanceled):
-                    changed = self._end_stream(slot.key, "invalid_frame", now, sid=slot.sid, ban=STREAM_INCOMPLETE_BAN, detail=str(err)) or changed
-                verdict = on_snapshot(slot.match, slot.key, None, err, meta)
-            else:
-                # PL-38 (P1-2) & PL-40 (P1-4): apply FIRST, then sync generation, increment slot.applied ONLY on acceptance,
-                # and advance last_snapshot_at / last_document ONLY on fresh, non-stale newer observations!
-                verdict = on_snapshot(slot.match, slot.key, snap, None, meta)
-                if verdict is False:
-                    return changed
-                if verdict == "drop":
-                    changed = self._end_stream(slot.key, "not_applicable", now, sid=slot.sid, retry=False) or changed
-                    continue
-                if not meta.get("match_fence_deferred") and not meta.get("query_canceled"):
-                    if meta.get("new_generation") is not None:
-                        slot.generation = meta["new_generation"]
-                    slot.applied += 1
-                    self._stream_consec_errors.clear()
-                    if "fresh_accepted" in meta:
-                        fresh_accepted = bool(meta["fresh_accepted"])
-                    else:
-                        fresh_accepted = (not snap.is_stale) and (
-                            snap.fetched_at is None
-                            or slot.last_fresh_fetched_at is None
-                            or snap.fetched_at > slot.last_fresh_fetched_at
-                        )
-                    if fresh_accepted:
-                        slot.fresh_frames += 1
-                        slot.last_snapshot_at = now
-                        slot.last_document = snap
-                        if snap.fetched_at is not None:
-                            slot.last_fresh_fetched_at = snap.fetched_at
-                    if slot.pending_confirmation is not None and not snap.is_stale and snap.fetched_at is not None:
-                        _, expected = slot.pending_confirmation
-                        # Equal data confirms delivery. The ingestor independently fences older capture times (PL-52).
-                        if snap.fetched_at > expected.fetched_at or _same_match_content(snap, expected):
-                            slot.pending_confirmation = None
-                    if slot.last_lease_check_at is None:
-                        slot.last_lease_check_at = now
-                    if snap.status == "half_time":
-                        if slot.half_time_since is None:
-                            slot.half_time_since = self._match_half_time_since.setdefault(slot.key, now)
-                    else:
-                        slot.half_time_since = None
-                        self._match_half_time_since.pop(slot.key, None)
-                continue
+            if err is not None and not isinstance(err, psycopg.errors.QueryCanceled):
+                changed = self._end_stream(slot.key, "invalid_frame", now, sid=slot.sid, ban=STREAM_INCOMPLETE_BAN, detail=str(err)) or changed
+            # Apply first. Only an accepted snapshot advances the generation and freshness clocks (PL-38, PL-40).
+            verdict = on_snapshot(slot.match, slot.key, snap, err, meta)
             if verdict is False:
                 return changed
             if verdict == "drop":
                 changed = self._end_stream(slot.key, "not_applicable", now, sid=slot.sid, retry=False) or changed
+                continue
+            if err is not None:
+                continue
+            if not meta.get("match_fence_deferred") and not meta.get("query_canceled"):
+                if meta.get("new_generation") is not None:
+                    slot.generation = meta["new_generation"]
+                slot.applied += 1
+                self._stream_consec_errors.clear()
+                if "fresh_accepted" in meta:
+                    fresh_accepted = bool(meta["fresh_accepted"])
+                else:
+                    fresh_accepted = (not snap.is_stale) and (
+                        snap.fetched_at is None
+                        or slot.last_fresh_fetched_at is None
+                        or snap.fetched_at > slot.last_fresh_fetched_at
+                    )
+                if fresh_accepted:
+                    slot.fresh_frames += 1
+                    slot.last_snapshot_at = now
+                    slot.last_document = snap
+                    if snap.fetched_at is not None:
+                        slot.last_fresh_fetched_at = snap.fetched_at
+                if slot.pending_confirmation is not None and not snap.is_stale and snap.fetched_at is not None:
+                    _, expected = slot.pending_confirmation
+                    # Equal data confirms delivery. The ingestor independently fences older capture times (PL-52).
+                    if snap.fetched_at > expected.fetched_at or _same_match_content(snap, expected):
+                        slot.pending_confirmation = None
+                if slot.last_lease_check_at is None:
+                    slot.last_lease_check_at = now
+                if snap.status == "half_time":
+                    if slot.half_time_since is None:
+                        slot.half_time_since = self._match_half_time_since.setdefault(slot.key, now)
+                else:
+                    slot.half_time_since = None
+                    self._match_half_time_since.pop(slot.key, None)
         changed = self._check_stream_health(now, on_lease_check) or changed
         self._stream_threads = [t for t in self._stream_threads if t.is_alive()]
         return changed
@@ -3807,7 +3722,7 @@ class PitchApiLiveAdapter(LiveAdapter):
         except psycopg.errors.QueryCanceled as err:
             _unwind_conn(self.conn)
             return None, err
-        except (LiveError, ValueError, TypeError) as err:
+        except (ValueError, TypeError) as err:
             return None, err
         self._mark_match_healthy(slot.fixture, now)
         return snap, None
@@ -3833,7 +3748,6 @@ class PitchApiLiveAdapter(LiveAdapter):
             return
         if self._stream_embargo_until is None or until > self._stream_embargo_until:
             self._stream_embargo_until = until
-        self._stream_cap_limit = len(self._streams)
         self._stream_retry_at[key] = self._stream_embargo_until
         self.log(f"live provider=pitchapi fixture={key} outcome=stream_rate_limited open_streams={len(self._streams)} retry_s={int(round(wait_s))}")
 
@@ -4111,6 +4025,24 @@ class PitchApiLiveAdapter(LiveAdapter):
                 times.append(until)
         return min(times) if times else None
 
+    def _join_streams(self):
+        """Join within a shared deadline and drain account controls, even after abort."""
+        deadline = time.monotonic() + STREAM_JOIN_SECONDS
+        for thread in self._stream_threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        self._stream_threads = [t for t in self._stream_threads if t.is_alive()]
+        resolved_sids = set()
+        for entry in self._mailbox.take_batch():
+            if entry[0] == "control":
+                _, slot, kind, info = entry
+                if kind in ("opened", "failed"):
+                    resolved_sids.add(slot.sid)
+                try:
+                    self._stream_control(slot, kind, info, self.clock())
+                except AuthFailedError:
+                    self.auth_failed = True
+        return resolved_sids
+
     def pause_streams(self, reason="store_unavailable"):
         """Abort and join all open/connecting streams during DB/DynamoDB reconnect loops without closing the adapter (PL-48)."""
         slots = list(self._streams.values())
@@ -4121,17 +4053,7 @@ class PitchApiLiveAdapter(LiveAdapter):
         for slot in slots:
             slot.abort()
             self._log_stream_closed(slot, reason, now)
-        deadline = time.monotonic() + STREAM_JOIN_SECONDS
-        for thread in self._stream_threads:
-            thread.join(max(0.0, deadline - time.monotonic()))
-        self._stream_threads = [t for t in self._stream_threads if t.is_alive()]
-        for entry in self._mailbox.take_batch():
-            if entry[0] == "control":
-                _, slot, kind, info = entry
-                try:
-                    self._stream_control(slot, kind, info, self.clock())
-                except AuthFailedError:
-                    self.auth_failed = True
+        self._join_streams()
         return len(slots)
 
     def stream_health_metrics(self, now):
@@ -4161,20 +4083,7 @@ class PitchApiLiveAdapter(LiveAdapter):
         self._streams.clear()
         for slot in slots:
             slot.abort()
-        deadline = time.monotonic() + STREAM_JOIN_SECONDS
-        for thread in self._stream_threads:
-            thread.join(max(0.0, deadline - time.monotonic()))
-        self._stream_threads = [t for t in self._stream_threads if t.is_alive()]
-        resolved_sids = set()
-        for entry in self._mailbox.take_batch():
-            if entry[0] == "control":
-                _, slot, kind, info = entry
-                if kind in ("opened", "failed"):
-                    resolved_sids.add(slot.sid)
-                try:
-                    self._stream_control(slot, kind, info, self.clock())
-                except AuthFailedError:
-                    self.auth_failed = True
+        resolved_sids = self._join_streams()
         for sid in resolved_sids:
             self._unacked_stream_opens.pop(sid, None)
         alive_threads = set(self._stream_threads)

@@ -13,6 +13,22 @@ const empty = () => ({
   matches: [],
   fixtures: [],
 });
+
+function nativeObservation(stats = {}) {
+  const data = empty();
+  data.competitions.push({ id: "l_provider", name: "UEFA Nations League" });
+  data.appearances.push({
+    playerId: id,
+    teamId: "t_486gYN",
+    leagueId: "l_provider",
+    date: "2026-09-29",
+    matchId: "m_native",
+    minutes: 68,
+    ...stats,
+  });
+  return data;
+}
+
 test("official UEFA supplement produces a sourced Spain competition with observed totals", () => {
   const data = addUefaNationsSnapshot(empty(), id, season);
   const profile = aggregateSeason(data.appearances, id);
@@ -31,18 +47,7 @@ test("official UEFA supplement produces a sourced Spain competition with observe
   assert.equal(profile.stats.xg, undefined);
 });
 test("matching provider observations replace the corresponding UEFA date", () => {
-  const data = empty();
-  data.competitions.push({ id: "l_provider", name: "UEFA Nations League" });
-  data.appearances.push({
-    playerId: id,
-    teamId: "t_486gYN",
-    leagueId: "l_provider",
-    date: "2026-09-29",
-    matchId: "m_native",
-    minutes: 68,
-    goals: 2,
-    assists: 1,
-  });
+  const data = nativeObservation({ goals: 2, assists: 1 });
   const merged = addUefaNationsSnapshot(data, id, season);
   assert.equal(merged.appearances.length, 4);
   assert.equal(aggregateSeason(merged.appearances, id).minutes, 281);
@@ -52,24 +57,14 @@ test("matching provider observations replace the corresponding UEFA date", () =>
 test("2024/25 retains the seven official UEFA observations", () => {
   const data = addUefaNationsSnapshot(null, id, "2024/2025");
   const profile = aggregateSeason(data.appearances, id);
+  assert.equal(data.matches.length, 7);
   assert.equal(profile.matches, 7);
   assert.equal(profile.minutes, 605);
   assert.equal(profile.stats.goals.sum, 3);
   assert.equal(profile.stats.assists.sum, 1);
 });
 test("partial provider coverage shares one competition and ignores missing minutes", () => {
-  const data = empty();
-  data.competitions.push({ id: "l_provider", name: "UEFA Nations League" });
-  data.appearances.push({
-    playerId: id,
-    teamId: "t_486gYN",
-    leagueId: "l_provider",
-    date: "2026-09-29",
-    matchId: "m_native",
-    minutes: 68,
-    goals: 2,
-    assists: 1,
-  });
+  const data = nativeObservation({ goals: 2, assists: 1 });
   data.appearances.push({
     playerId: id,
     teamId: "t_486gYN",
@@ -88,16 +83,7 @@ test("partial provider coverage shares one competition and ignores missing minut
 });
 
 test("UEFA matches include official identity, scores, and links only for added rows", () => {
-  const data = empty();
-  data.competitions.push({ id: "l_provider", name: "UEFA Nations League" });
-  data.appearances.push({
-    playerId: id,
-    teamId: "t_486gYN",
-    leagueId: "l_provider",
-    date: "2026-09-29",
-    matchId: "m_native",
-    minutes: 68,
-  });
+  const data = nativeObservation();
   const merged = addUefaNationsSnapshot(data, id, season);
   assert.equal(merged.matches.length, 3);
   assert.equal(
@@ -112,5 +98,4 @@ test("UEFA matches include official identity, scores, and links only for added r
     "https://www.uefa.com/uefanationsleague/match/2048018/",
   );
   assert.equal(match.leagueId, "l_provider");
-  assert.equal(addUefaNationsSnapshot(null, id, "2024/2025").matches.length, 7);
 });

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createResourceCache } from "../dashboard/frontend/src/services/resource-cache.js";
 import { matchResourceKey } from "../dashboard/frontend/src/services/match-resources.js";
+import { pendingLoad } from "./support/pending-fetch.mjs";
 import { tree } from "./support/render-tree.mjs";
 
 test("navigation reuses a fresh response and refreshes it after its lifetime", async () => {
@@ -24,24 +25,17 @@ test("concurrent forced refreshes share one request and update every observer", 
   const stop = seen.map((list) =>
     cache.subscribe("manifest", (state) => list.push(state)),
   );
-  let resolve,
-    reads = 0;
-  const loader = () => {
-    reads++;
-    return new Promise((done) => {
-      resolve = done;
-    });
-  };
-  const first = cache.load("manifest", loader, { force: true });
-  const second = cache.load("manifest", loader, { force: true });
+  const pending = pendingLoad();
+  const first = cache.load("manifest", pending.load, { force: true });
+  const second = cache.load("manifest", pending.load, { force: true });
   assert.equal(first, second);
   assert.equal(cache.peek("manifest").value, "before");
   assert.equal(cache.peek("manifest").loading, false);
   assert.equal(cache.peek("manifest").refreshing, true);
   await Promise.resolve();
-  resolve("after");
+  pending.resolve("after");
   await first;
-  assert.equal(reads, 1);
+  assert.equal(pending.calls, 1);
   for (const list of seen) assert.equal(list.at(-1).value, "after");
   stop.forEach((fn) => fn());
 });
@@ -69,18 +63,12 @@ test("a failed refresh retains the published value and can be retried", async ()
 
 test("an evicted request cannot overwrite a newer response under the same key", async () => {
   const cache = createResourceCache();
-  let resolve;
-  const old = cache.load(
-    "match",
-    () =>
-      new Promise((done) => {
-        resolve = done;
-      }),
-  );
+  const pending = pendingLoad();
+  const old = cache.load("match", pending.load);
   await Promise.resolve();
   cache.forget("match");
   await cache.load("match", () => "new");
-  resolve("old");
+  pending.resolve("old");
   await old;
   assert.equal(cache.peek("match").value, "new");
 });
@@ -89,40 +77,30 @@ test("unsubscribing one consumer does not abort another consumer's request", asy
   const cache = createResourceCache();
   const first = cache.subscribe("search", () => {});
   const second = cache.subscribe("search", () => {});
-  let signal, resolve;
-  const request = cache.load("search", (options) => {
-    signal = options.signal;
-    return new Promise((done) => {
-      resolve = done;
-    });
-  });
+  const pending = pendingLoad();
+  const request = cache.load("search", pending.load);
   await Promise.resolve();
   first();
   await Promise.resolve();
-  assert.equal(signal.aborted, false);
+  assert.equal(pending.signal.aborted, false);
   second();
   await Promise.resolve();
-  assert.equal(signal.aborted, true);
-  resolve("discarded");
+  assert.equal(pending.signal.aborted, true);
+  pending.resolve("discarded");
   await request;
   assert.equal(cache.value("search"), undefined);
 });
 
 test("a rapid remount and an intentional background load survive unsubscribe", async () => {
   const cache = createResourceCache();
-  let resolve, signal;
+  const pending = pendingLoad();
   const stop = cache.subscribe("match", () => {});
-  const promise = cache.load("match", (options) => {
-    signal = options.signal;
-    return new Promise((done) => {
-      resolve = done;
-    });
-  });
+  const promise = cache.load("match", pending.load);
   await Promise.resolve();
   stop();
   const stopAgain = cache.subscribe("match", () => {});
   await Promise.resolve();
-  assert.equal(signal.aborted, false);
+  assert.equal(pending.signal.aborted, false);
   cache.load(
     "match",
     () => {
@@ -132,8 +110,8 @@ test("a rapid remount and an intentional background load survive unsubscribe", a
   );
   stopAgain();
   await Promise.resolve();
-  assert.equal(signal.aborted, false);
-  resolve(null);
+  assert.equal(pending.signal.aborted, false);
+  pending.resolve(null);
   assert.equal(await promise, null);
   assert.equal(cache.value("match"), null);
 });
@@ -187,8 +165,7 @@ test("a forced final result outlives a pending refresh, including a late failure
 
 test("seed reuses server data but cannot overwrite fresher or in-flight client work", async () => {
   let now = 1000,
-    reads = 0,
-    resolve;
+    reads = 0;
   const cache = createResourceCache({ now: () => now, maxAge: 100 });
   cache.seed("home", { value: "server" }, { updatedAt: 950 });
   assert.deepEqual(await cache.load("home", () => ++reads), {
@@ -197,17 +174,11 @@ test("seed reuses server data but cannot overwrite fresher or in-flight client w
   assert.equal(reads, 0);
   cache.seed("home", { value: "older" }, { updatedAt: 900 });
   assert.equal(cache.peek("home").value.value, "server");
-  const pending = cache.load(
-    "home",
-    () =>
-      new Promise((done) => {
-        resolve = done;
-      }),
-    { force: true },
-  );
+  const request = pendingLoad();
+  const pending = cache.load("home", request.load, { force: true });
   await Promise.resolve();
   cache.seed("home", { value: "late server" }, { updatedAt: 1100 });
-  resolve({ value: "network" });
+  request.resolve({ value: "network" });
   await pending;
   assert.equal(cache.peek("home").value.value, "network");
   now = 1100;

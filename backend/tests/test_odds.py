@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from vega import sources, worker
 from vega.sources import http, odds, snapshot
-from template_base import fresh
+from template_base import fresh, require_local_database
 
 try:
     import psycopg
@@ -126,9 +126,7 @@ class PureTest(unittest.TestCase):
 
 class OddsFixture:
     def setUp(self):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
-            raise RuntimeError("dedicated local sources DB required")
+        require_local_database(DSN, "/vega_v2_sources_test", "dedicated local sources DB required")
         self.db = fresh(DSN)
         self.addCleanup(self.db.close)
         x = self.db.execute

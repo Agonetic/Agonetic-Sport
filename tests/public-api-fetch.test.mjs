@@ -1,4 +1,6 @@
+import { installGlobals } from "./support/globals.mjs";
 import test from "node:test";
+import { pendingFetcher } from "./support/pending-fetch.mjs";
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import {
@@ -9,18 +11,6 @@ import { readCompactPages } from "../dashboard/frontend/src/services/compact-rea
 import { readPages } from "../dashboard/frontend/src/season_data.js";
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
-function pendingFetcher() {
-  const started = [];
-  const fetcher = (url, { signal } = {}) =>
-    new Promise((resolve, reject) => {
-      const item = { url, signal, finish: () => resolve(new Response("ok")) };
-      signal?.addEventListener("abort", () => reject(signal.reason), {
-        once: true,
-      });
-      started.push(item);
-    });
-  return { fetcher, started };
-}
 
 test("one shared budget bounds API bursts and reserves capacity for interactive data", async () => {
   const transport = createPublicApiTransport({ concurrency: 4, imageConcurrency: 2 }),
@@ -218,6 +208,7 @@ test("503 retry requires a throttle signal; malformed sources and network errors
     /Failed to fetch/,
   );
   assert.equal(calls, 1);
+  assert.deepEqual(waits, [1000, 400]);
   assert.deepEqual(transport.pending(), { active: 0, images: 0, queued: 0 });
 });
 
@@ -485,14 +476,10 @@ test("LC-12 a read that its caller gives up while the line is down is not sent a
 
 function browserEvents(t) {
   const events = new EventTarget();
-  for (const key of ["addEventListener", "removeEventListener"]) {
-    const before = globalThis[key];
-    globalThis[key] = events[key].bind(events);
-    t.after(() => {
-      if (before === undefined) delete globalThis[key];
-      else globalThis[key] = before;
-    });
-  }
+  t.after(installGlobals({
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+  }));
   return events;
 }
 
@@ -680,38 +667,23 @@ test("LC-13 coming online ahead of the timer cancels the outstanding pause", asy
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const cleared = t.mock.method(globalThis, "clearTimeout");
   const transport = createPublicApiTransport({ patient: true });
+  const listen = t.mock.fn(globalThis.addEventListener);
+  globalThis.addEventListener = listen;
+  const sent = [];
   let back = false;
-  const read = transport.read("/api/a", {}, async () => back ? new Response("ok") : cut());
+  const read = transport.read("/api/a", {}, async (url, { method = "GET" } = {}) => {
+    sent.push(method);
+    return back ? new Response("ok") : cut();
+  });
   await turn();
+  assert.deepEqual(sent, ["GET"]);
+  assert.deepEqual(listen.mock.calls.map(({ arguments: [type] }) => type), ["online"]);
   back = true;
   events.dispatchEvent(new Event("online"));
   assert.equal(await (await read).text(), "ok");
+  assert.deepEqual(sent, ["GET", "HEAD", "GET"]);
   assert.equal(cleared.mock.callCount(), 1);
   assert.equal(getEventListeners(events, "online").length, 0);
-});
-
-test("LC-13 the browser's word that it is online again ends the wait", async () => {
-  const heard = [],
-    before = globalThis.addEventListener;
-  globalThis.addEventListener = (type, act) => heard.push([type, act]);
-  try {
-    let back = false;
-    const sent = [],
-      transport = createPublicApiTransport({ patient: true, sleep: () => new Promise(() => {}) });
-    const read = transport.read("/api/a", {}, async (url, { method = "GET" } = {}) => {
-      sent.push(method);
-      return back ? new Response("ok") : cut();
-    });
-    await turn();
-    assert.deepEqual(sent, ["GET"]);
-    assert.deepEqual(heard.map(([type]) => type), ["online"]);
-    back = true;
-    heard[0][1]();
-    assert.equal(await (await read).text(), "ok");
-    assert.deepEqual(sent, ["GET", "HEAD", "GET"]);
-  } finally {
-    globalThis.addEventListener = before;
-  }
 });
 
 test("a tool's own second and third tries do not add to a read that has waited for the line", async () => {

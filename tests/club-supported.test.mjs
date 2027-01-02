@@ -8,8 +8,6 @@
 //   against on those whose xG against is known.
 // - A season total of a per-match indicator (finishing, keeper, placement): its mean times the
 //   matches that support it, never times every match; unknown when none does; a known 0 stays 0.
-// - The service's own fields win when it gives them (VI-23's pairedFields and coverage); without
-//   them the same definitions are read on the club's match rows.
 // - A sum with an unknown term is unknown; known zeros stay zero.
 import assert from "node:assert/strict";
 import test from "node:test";

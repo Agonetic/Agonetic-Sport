@@ -106,26 +106,26 @@ after(() => {
   console.error = real.error;
 });
 
-async function png(render) {
+async function png(render, label) {
   asked = [];
   const response = await render();
   assert.equal(response.status, 200);
   const bytes = Buffer.from(await response.arrayBuffer());
   assert.equal(bytes.subarray(1, 4).toString(), "PNG");
+  assert.deepEqual(asked, [], label);
   return bytes;
 }
 const draw = (text, fontWeight) =>
   png(() => new ImageResponse(
     React.createElement("div", { style: { display: "flex", flexWrap: "wrap", fontFamily: "Inter", fontSize: 40, fontWeight } }, text),
     { width: 800, height: 600, fonts },
-  ));
+  ), text);
 
 // CF-3. Use exactly the files the route just handed to the real renderer.
 async function checkAlphabet() {
   const letters = new Set(SUPPORTED_LANGUAGES.flatMap((lang) => [...JSON.stringify(cardsServer.cardCopy(lang))]));
   assert.ok(letters.size > 100 && letters.has("я") && letters.has("ã"));
   await draw([...letters].join(""), 400);
-  assert.deepEqual(asked, []);
 }
 
 for (const [route, url] of [
@@ -165,8 +165,7 @@ test("CF-1 CF-3 CF-4 share cards draw rare names and bold letters without a call
   for (const [kind, id] of [["player", "p_aaaaa1"], ["club", "t_aaaaa1"], ["match", "m_aaaaa1"]])
     for (const lang of ["fr", "ru"]) {
       fonts = undefined;
-      await png(() => share.GET(new Request(`https://site.test${address.shareImageUrl(kind, id, "2026/2027", lang)}`)));
-      assert.deepEqual(asked, [], `${kind} ${lang}`);
+      await png(() => share.GET(new Request(`https://site.test${address.shareImageUrl(kind, id, "2026/2027", lang)}`)), `${kind} ${lang}`);
       assert.ok(fonts?.length, `${kind} ${lang}`);
     }
   await checkAlphabet();
@@ -181,8 +180,7 @@ test("CF-2 CF-3 report cards draw the result tick and every language without a c
   for (const n of [1, 5])
     for (const lang of ["fr", "ru"]) {
       fonts = undefined;
-      await png(() => image.GET(new Request(`https://site.test${reports.reportImageUrl("m_aaaaa1", n, undefined, lang)}`)));
-      assert.deepEqual(asked, [], `${n} ${lang}`);
+      await png(() => image.GET(new Request(`https://site.test${reports.reportImageUrl("m_aaaaa1", n, undefined, lang)}`)), `${n} ${lang}`);
       assert.ok(fonts?.length, `${n} ${lang}`);
     }
   await checkAlphabet();

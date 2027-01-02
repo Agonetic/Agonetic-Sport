@@ -33,7 +33,7 @@
 //     and is kept. Without either header nothing changes (local runs, the E2E suites).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compile } from "./support/render-component.mjs";
+import { compileProxy, makeReq } from "./support/proxy.mjs";
 import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
 import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
 import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
@@ -45,31 +45,16 @@ const { LANG_ASK_COOKIE, LANG_COOKIE, languageCorrection, resolveLanguage } = i1
 const SITE = "https://app.agonetic.com";
 
 async function loadProxy() {
-  const response = (extra) => {
-    const set = [];
-    return { ...extra, cookiesSet: set, cookies: { set: (name, value, options) => set.push({ name, value, options }) } };
-  };
-  const NextResponseMock = {
-    next: () => response({ headers: new Headers() }),
-    redirect: (url, status = 307) => response({ status, headers: new Headers({ location: String(url) }) }),
-    rewrite: (url) => response({ status: 200, headers: new Headers({ "x-middleware-rewrite": String(url) }) }),
-  };
-  const { proxy } = await compile("../proxy.js", {
-    "next/server": { NextResponse: NextResponseMock },
+  return compileProxy({
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/player-matches-page.js": playerMatchesPage,
     "./src/services/relay.js": relay,
     "./src/services/view-pages.js": viewPages,
     "./src/services/visitor-offer.js": visitorOffer,
-  });
-  return proxy;
+  }, { recordCookies: true });
 }
-const request = (path, { headers = {}, cookies = {} } = {}) => {
-  const nextUrl = new URL(`${SITE}${path}`);
-  nextUrl.clone = () => new URL(nextUrl.href);
-  return { url: nextUrl.href, nextUrl, headers: new Headers(headers), cookies: { get: (k) => (cookies[k] ? { value: cookies[k] } : undefined) } };
-};
+const request = (path, init) => makeReq(new URL(`${SITE}${path}`).href, init);
 const written = (response, name) => response.cookiesSet.filter((cookie) => cookie.name === name);
 
 test("I18N-ASK-1: the proxy tells the page when a cookie and the browser disagree, only where a country is named", async () => {

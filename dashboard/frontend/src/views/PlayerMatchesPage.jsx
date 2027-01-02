@@ -30,12 +30,9 @@ import {
   historyRead,
   playerHistoryKey,
 } from "../services/scouting-history.js";
-import {
-  aggregateSeason,
-  finishedAppearances,
-} from "../services/season-player.js";
 import { addUefaNationsSnapshot } from "../services/uefa-nations-snapshot.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import { localizeCountry } from "../i18n/countries.js";
 // Its import registers the page's French texts (opened directly, nothing else does).
 import {
@@ -77,7 +74,7 @@ function MatchResults({ rows, matches, label, season }) {
         {[
           season && td("player.overview.seasonAria", { season }),
           label,
-          td("player.matchesPage.playedCount", {
+          td(pluralKey("player.matchesPage.playedCount", rows.length), {
             count: formatLocalizedNumber(rows.length, 0, locale),
           }),
         ]
@@ -192,8 +189,7 @@ function useSentSeason(id, season) {
     const data = addUefaNationsSnapshot(read, id, season);
     return {
       season,
-      data,
-      profile: aggregateSeason(finishedAppearances(data), id),
+      data: data.appearances ? data : { ...data, appearances: [] },
     };
   }, [read, id, season]);
   return old ? null : entry;

@@ -31,7 +31,6 @@ const { default: PlayerActionValues } = await compile("components/PlayerActionVa
   "./Hint.jsx": { Hint: ({ label, text }) => (helps.push([label, text]), null) },
   "./UI.jsx": { Missing: () => null },
   "../i18n/I18nProvider.jsx": { useI18n: () => i18n },
-  "./PlayerScout.module.css": { __esModule: true, default: {} },
 });
 
 test("the help of the VAEP and of the possession value is in the visitor's language", () => {
@@ -48,7 +47,7 @@ test("the help of the VAEP and of the possession value is in the visitor's langu
     vaep[lang] = helps[0][1];
   }
   assert.equal(vaep.fr, "Ce que ses actions changent aux chances de marquer et d’encaisser");
-  assert.equal(vaep.en, "How his actions change the chances of scoring and conceding");
+  assert.equal(vaep.en, "How the player’s actions change the chances of scoring and conceding");
   assert.equal(vaep.es, "Lo que sus acciones cambian en la probabilidad de marcar y de encajar");
   assert.equal(new Set(Object.values(vaep)).size, 8, "one text for each language");
 });

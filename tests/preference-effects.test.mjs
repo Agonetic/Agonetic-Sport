@@ -57,6 +57,8 @@ test("favourite sets come from every list (the contract's favouritesOf)", () => 
   assert.deepEqual([...sets.clubs], ["t_a", "t_b"]);
   assert.deepEqual([...sets.players], ["p_a"]);
   assert.deepEqual(favouriteSets(null), { clubs: new Set(), players: new Set(), order: { clubs: [], players: [] } });
+  assert.notStrictEqual(favouriteSets(null).order.clubs, favouriteSets(undefined).order.clubs);
+  assert.notStrictEqual(favouriteSets(null).order.players, favouriteSets(undefined).order.players);
 });
 
 test("E1 the ticker: favourites, then the country, then the weight, in both priorities", () => {

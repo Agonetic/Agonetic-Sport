@@ -63,9 +63,6 @@
 .scoreboard-away > div {
   text-align: right;
 }
-.scoreboard-away span:not(.crest):not(.image-fallback) {
-  color: var(--muted);
-}
 .scoreboard-center {
   display: flex;
   flex-direction: column;
@@ -199,11 +196,9 @@
 }
 .match-status.is-pause > span {
   background: var(--gold);
-  animation: none;
 }
 .match-status.is-stale > span {
   background: var(--muted);
-  animation: none;
 }
 @keyframes live-beat {
   0%,
@@ -212,11 +207,6 @@
   }
   60% {
     opacity: 0.35;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .match-status.is-live > span {
-    animation: none;
   }
 }
 @media (max-width: 760px) {
@@ -426,9 +416,6 @@
   gap: 16px;
   min-width: 0;
 }
-.match-leaders-list .match-player-row:last-child {
-  border-bottom: 0;
-}
 /* On a phone the views' choice takes the card's width, each label whole. */
 @media (max-width: 640px) {
   .match-flow-card .card-actions,
@@ -443,7 +430,6 @@
   }
   .match-flow-card .segmented-control button {
     flex: 1 1 auto;
-    padding: 4px 6px;
     white-space: normal;
     line-height: 1.2;
   }
@@ -469,6 +455,7 @@
     display: flex;
     flex-direction: column;
   }
+  .match-overview-grid > .match-leaders-card > .card-body > .match-leaders-list,
   .match-overview-grid > .card > .card-body {
     display: flex;
     flex: 1 1 auto;
@@ -505,14 +492,6 @@
   /* The best grades end with the shot map beside them (hugo, 25 Nov): the rows share the card's height. */
   .match-overview-grid
     > .match-leaders-card
-    > .card-body
-    > .match-leaders-list {
-    display: flex;
-    flex: 1 1 auto;
-    flex-direction: column;
-  }
-  .match-overview-grid
-    > .match-leaders-card
     .match-leaders-list
     > .match-player-row {
     flex: 1 1 auto;
@@ -533,9 +512,6 @@
 .match-detail .card-body {
   padding: 0 0 16px;
 }
-.match-detail .inline-link {
-  color: var(--accent-dark);
-}
 .match-detail .card-footer {
   border-color: var(--border);
 }
@@ -551,8 +527,6 @@
   line-height: 1.7;
 }
 .match-detail .chart-legend {
-  color: var(--muted);
-  font-size: var(--text-sm);
   gap: 8px 18px;
 }
 .match-detail .chart-legend strong {
@@ -837,16 +811,6 @@
 }
 .match-player-row .player-avatar {
   flex: 0 0 var(--media-32);
-  width: var(--media-32);
-  height: var(--media-32);
-}
-.match-player-row .player-name {
-  color: var(--ink-strong);
-  font-size: var(--text-md);
-}
-.match-player-row .player-meta {
-  color: var(--muted);
-  font-size: var(--text-xs);
 }
 .match-player-minutes {
   min-width: 30px;
@@ -865,11 +829,6 @@
   }
   .scoreboard-team {
     gap: 12px;
-  }
-  .scoreboard-team > .crest {
-    flex-basis: var(--media-64);
-    width: var(--media-64);
-    height: var(--media-64);
   }
   .scoreboard-team strong {
     font-size: 19px;
@@ -890,8 +849,7 @@
     flex-direction: column;
     text-align: center;
   }
-  .scoreboard-team > div,
-  .scoreboard-away > div {
+  .scoreboard-team > div {
     text-align: center;
   }
   .scoreboard-team strong {
@@ -907,24 +865,17 @@
   }
   .scoreboard-main {
     gap: 8px;
-    padding: 16px 10px 18px;
   }
   .scoreboard-team {
     gap: 8px;
   }
   .scoreboard-team > .crest {
-    flex-basis: var(--media-48);
-    width: var(--media-48);
-    height: var(--media-48);
     padding: 4px;
-    border-radius: 0;
   }
   .scoreboard-team strong {
-    font-size: var(--text-md);
     letter-spacing: -0.01em;
   }
   .scoreboard-team span:not(.crest):not(.image-fallback) {
-    font-size: var(--text-2xs);
     line-height: 1.4;
   }
   .scoreboard-score {
@@ -956,12 +907,6 @@
   }
   .match-status:has(> [data-live-first]:not([data-ahead][hidden])) {
     min-height: calc(2lh + 6px);
-  }
-  .match-view-tabs {
-    margin: 14px 0 16px;
-  }
-  .match-view-tabs button .icon {
-    width: 14px;
   }
   .match-detail .card-header {
     padding: 12px 14px;
@@ -1005,8 +950,6 @@
     padding-left: 14px;
     padding-right: 14px;
   }
-}
-@media (max-width: 640px) {
   .match-detail .xg-timeline .chart-tick {
     font-size: 17px;
   }

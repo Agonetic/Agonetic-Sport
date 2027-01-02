@@ -4,8 +4,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   compile,
+  defaultI18nContext,
   React,
   renderToStaticMarkup,
+  serviceModules,
   src,
 } from "./support/render-component.mjs";
 
@@ -39,20 +41,20 @@ test("the player filter describes the selected basis for counts and keeps ratios
 });
 
 const reads = [];
+let language = defaultI18nContext;
 let sortKeys;
 let near = false,
   answer = { loading: false };
 const { default: PlayerDirectory } = await compile(
   "components/PlayerDirectory.jsx",
   {
+    "../i18n/I18nProvider.jsx": { useI18n: () => language },
     "next/link": {
       __esModule: true,
       default: ({ children }) => React.createElement("a", null, children),
     },
     "next/navigation": { useSearchParams: () => new URLSearchParams() },
     "../hooks/useEntryState.js": { keptState: () => null },
-    "../services/public-half.js": await import("../dashboard/frontend/src/services/public-half.js"),
-    "../services/percentile-tone.js": await import("../dashboard/frontend/src/services/percentile-tone.js"),
     "../hooks/FootballContext.jsx": {
       useFootball: () => ({
         compactMode: true,
@@ -94,10 +96,7 @@ const { default: PlayerDirectory } = await compile(
       comparisonKey: () => "",
     },
     "../services/scouting.js": { SCOUT_METRICS: {}, profileValue: () => null },
-    "../services/directory-report.js": await src(
-      "services/directory-report.js",
-    ),
-    "../services/format.js": await src("services/format.js"),
+    ...(await serviceModules("directory-report", "format", "percentile-tone")),
     "../services/season-player.js": { aggregateSeasonPlayers: () => [] },
     "./UI.jsx": {
       Empty: Nothing,
@@ -162,6 +161,12 @@ test("the player report keeps its sort menu order and blank measurements", () =>
   assert.match(html, /<td[^>]*>—<\/td>/);
 });
 
+test("the directory names the total appearances even when just one has a measurement", () => {
+  const tooltip = matches => render({ ...profile, matches, stats: { goals: { count: 1, sum: 0 } } }).html;
+  assert.match(tooltip(1), /title="1 \/ 1 match renseigné"/);
+  assert.match(tooltip(2), /title="1 \/ 2 matchs renseignés"/);
+});
+
 test("far from the screen, the report keeps its place and reads nothing", () => {
   near = false;
   const { html, asked } = render();
@@ -186,4 +191,34 @@ test("near the screen, the report reads its players, then shows them", () => {
   assert.match(waiting.html, /class="waiting"/);
   answer = { loading: false, value: { data: { players: [] } } };
   assert.doesNotMatch(render().html, /class="waiting"/);
+});
+
+test("the position title keeps the peer count independent of the role's grammatical form", async () => {
+  const { loadMessages, translate } = await import("../dashboard/frontend/src/i18n/engine.js");
+  near = true;
+  const defender = {
+    ...profile,
+    role: { group: "D" },
+    matches: 3,
+    minutes: 270,
+    stats: { passesAccurate: { sum: 100, count: 3, minutes: 270 } },
+    ratios: {},
+  };
+  try {
+    for (const [lang, noun] of [["ru", "защитники"], ["de", "Verteidiger"]]) {
+      const pack = await loadMessages(lang);
+      language = { ...defaultI18nContext, lang, t: (key, vars) => translate(pack, key, vars, lang) };
+      for (const count of [30, 31, 32, 34, 35, 41]) {
+        const players = Array.from({ length: count }, (_, i) => ({
+          profile: i ? { ...defender, id: "p_" + i } : defender,
+        }));
+        answer = { value: { data: { players } } };
+        const { html } = render(defender);
+        const titles = Array.from(html.matchAll(/class="pd-rate" title="([^"]+)"/g), (match) => match[1]);
+        assert.ok(titles.some((title) => title.startsWith(noun + " (" + count + ") · ")), JSON.stringify(titles));
+      }
+    }
+  } finally {
+    language = defaultI18nContext;
+  }
 });

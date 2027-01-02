@@ -25,23 +25,10 @@ import {
   finishedAppearances,
   MIN_SEASON_MINUTES,
 } from "../services/season-player.js";
-import { readBeside, within } from "./page-read.js";
+import { readBeside } from "./page-read.js";
+import { firstReader, READ, SHOWN_MS, UNCHANGED_S } from "./profile-first.js";
 import { shownUntil, unchangedS } from "./shown-until.js";
 
-// The API gives up a read after 8 s. The last answer kept replaces one later than `waitMs`: an hour old at most, and up to
-// `UNCHANGED_S` while his club has not played (club-first.js).
-const READ = Object.freeze({
-  waitMs: 250,
-  bareMs: 8000,
-  budgetMs: 8000,
-  keptS: 3600,
-  revalidate: 300,
-});
-const UNCHANGED_S = 6 * 3600;
-// What the page waits for all of it (club-first.js, WAIT_MS).
-const WAIT_MS = 1200;
-// His peers play without him: his ranks move a little without a match of his own.
-const SHOWN_MS = 12 * 3600_000;
 /** His page's filters when its address names none (hooks/FootballContext.jsx). A visitor with others has another key. */
 const FILTERS = Object.freeze({
   query: "",
@@ -54,13 +41,6 @@ const FILTERS = Object.freeze({
   ranking: "all",
   advanced: EMPTY_ADVANCED,
 });
-
-const readEurope = (fetchJson, season) =>
-  readBeside(
-    fetchJson,
-    `/api/clubs/europe?${new URLSearchParams({ season })}`,
-    READ,
-  );
 
 async function made({
   id,
@@ -143,15 +123,5 @@ async function made({
  * behind the page, and the next making has it. `leftMs`: the page's own time left; `again`: it was made before.
  */
 export function playerFirstReader(fetchJson, season) {
-  const early = readEurope(fetchJson, season);
-  return ({ leftMs = Infinity, ...asked }) =>
-    within(
-      made({
-        ...asked,
-        fetchJson,
-        europe:
-          asked.season === season ? early : readEurope(fetchJson, asked.season),
-      }),
-      Math.min(WAIT_MS, leftMs),
-    );
+  return firstReader(fetchJson, season, "/api/clubs/europe", made);
 }

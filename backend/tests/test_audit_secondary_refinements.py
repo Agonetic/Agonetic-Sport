@@ -1,5 +1,4 @@
 """Strict TDD tests for #429 / VI-221 (Audit secondary refinements: §4.3, §4.12, §4.17, §4.18)."""
-from datetime import date, datetime, timedelta, timezone
 from math import sqrt
 import os
 from pathlib import Path
@@ -8,6 +7,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from template_base import DropSchemas, fresh, seed_seasons
 
 try:
     import psycopg
@@ -132,15 +133,11 @@ class RoundsRefinementsTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local DB and psycopg")
-class SecondaryRefinementsDbTest(unittest.TestCase):
+class SecondaryRefinementsDbTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from template_base import fresh
-        from vega.store import Store
-
         cls.db = fresh(DSN)
-        with cls.db.transaction():
-            Store(cls.db).season("2025/2026")
+        seed_seasons(cls.db, "2025/2026")
         x = cls.db.execute
         x("INSERT INTO core.countries(code) VALUES ('FRA'),('INT') ON CONFLICT DO NOTHING")
         x("INSERT INTO core.competitions(id,name,kind,country_code) VALUES (1,'Ligue 1','league','FRA'),(2,'UEFA Euro','cup','INT')")
@@ -170,11 +167,6 @@ class SecondaryRefinementsDbTest(unittest.TestCase):
              VALUES (2025,2,103,10,192,%s)""", (cells,))
         x("""INSERT INTO agg.power_runs(id,kind,season_id,method_version,status,finished_at,elo_home_advantage)
              VALUES (1,'elo',2025,'elo-v1','published','2025-10-01T00:00:00Z',60)""")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def test_ref7_exact_pitch_thirds_and_opta_zones_fallback(self):
         # Uniform 16x12 grid (192 cells): exact thirds = 64, 64, 64!

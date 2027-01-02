@@ -7,7 +7,6 @@ import { useUpcomingAbsences } from "./Absences.jsx";
 import { PreviewStripPlaceholder } from "./MatchReserved.jsx";
 import { Skeleton } from "./UI.jsx";
 import {
-  isUpcomingForOdds,
   useMatchForecast,
   useMatchOdds,
   useMatchWinProbability,
@@ -30,7 +29,7 @@ function usePreviewReads(match) {
   useUpcomingAbsences(match);
   // Nothing waits for these two: their blocks are lower in the preview, or in its own code's next piece.
   useMatchWinProbability(match.id);
-  useMatchOdds(match, isUpcomingForOdds(match));
+  useMatchOdds(match);
   return {
     forecast: useResourceState(forecastKey(match.id, depth)),
     context: useMatchContext(match),

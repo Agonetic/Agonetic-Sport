@@ -4,27 +4,21 @@
 // contract rules of the Digital Markets, Competition and Consumers Act 2024 and the Consumer Subscription Contracts
 // (Cancellation and Information) Regulations 2026, in force on 1 January 2027; the Consumer Rights Act 2015 for
 // remedies. Written in English: the page keeps its typography and marks it lang="en" (LegalPage.jsx).
-// Inside a body: <p>, <ul>/<li>, <strong>, links, <LegalTable>, <LegalField> and <Ref to="id" />.
+// Inside a body: <p>, <ul>/<li>, <strong>, links, <PlanPrices />, <LegalField> and <Ref to="id" />.
 import Link from "next/link";
-import {
-  LegalField,
-  LegalPublisher,
-  LegalTable,
-  legalRefs,
-} from "../components/Legal.jsx";
+import { LegalField, legalRefs } from "../components/Legal.jsx";
 import { SITE_URL } from "../brand-config.js";
 import { planChangesEn } from "./legal-plan-changes.js";
+import {
+  Address,
+  Email,
+  EnglishPublisher as Name,
+  PlanPrices,
+  saleSiblings,
+  Withdraw,
+} from "./legal-sale-shared.jsx";
 
 const Ref = legalRefs(() => saleUk.sections);
-const Name = () => <LegalPublisher lang="en" />;
-const Address = () => <LegalField name="publisherAddress" before=", " />;
-const Email = () => <LegalField name="supportEmail" />;
-const Withdraw = () => (
-  <Link prefetch={false} href="/retractation">
-    Withdraw from contract here
-  </Link>
-);
-
 export const saleUk = {
   path: "/conditions-generales-de-vente/royaume-uni",
   language: "en",
@@ -34,10 +28,7 @@ export const saleUk = {
   updated: "2026-12-26",
   intro:
     "These terms apply to Agonetic Sport's paid subscriptions, monthly or yearly, if you live in the United Kingdom.",
-  siblings: [
-    { path: "/conditions-utilisation/", title: "Conditions d'utilisation" },
-    { path: "/confidentialite/", title: "Confidentialité" },
-  ],
+  siblings: saleSiblings,
   saleFields: true,
   facts: [
     {
@@ -126,31 +117,7 @@ export const saleUk = {
             open at a given time, and what each one includes, are shown on the
             “Offres” (plans) page before you subscribe.
           </p>
-          <LegalTable
-            caption="Plans and prices"
-            columns={["Plan", "What it includes", "Monthly", "Yearly"]}
-            nowrap={[2, 3]}
-            rows={[
-              [
-                "Free",
-                "The statistics, ratings and forecasts open to all, with or without an account.",
-                "€0",
-                "€0",
-              ],
-              [
-                "Plus",
-                "Everything in Free, and the features reserved for Plus.",
-                <LegalField key="pm" name="pricePlusMonthly" lang="en" />,
-                <LegalField key="py" name="pricePlusYearly" lang="en" />,
-              ],
-              [
-                "Pro",
-                "Everything in Plus, and the features reserved for Pro.",
-                <LegalField key="rm" name="priceProMonthly" lang="en" />,
-                <LegalField key="ry" name="priceProYearly" lang="en" />,
-              ],
-            ]}
-          />
+          <PlanPrices />
           <p>
             Prices include all taxes. The price you pay, in the currency shown
             on the payment page, is the one shown when you subscribe, and it
@@ -297,7 +264,6 @@ export const saleUk = {
     {
       id: "reminders",
       title: "Renewal and reminders",
-      short: "Renewal and reminders",
       body: (
         <>
           <p>

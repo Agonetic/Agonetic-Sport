@@ -6,7 +6,9 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
-import pg from "pg";
+import { seedWide } from "./directory-fixture.mjs";
+import { openOwner } from "./owner.mjs";
+import { summarizeEuropeMatches } from "../../../dashboard/shared/europe-pool.js";
 import { context, skip } from "./context.mjs";
 import { createReader, PLANNER_SETTINGS } from "../src/db.mjs";
 import { createHandler } from "../src/handler.mjs";
@@ -17,10 +19,8 @@ const SEASON = "2025/2026", S = encodeURIComponent(SEASON);
 let owner, reader;
 before(async () => {
   if (skip) return;
-  owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-  for (const statement of readFileSync(new URL("./read-10x.sql", import.meta.url), "utf8").split(/;\s*\n/).filter((s) => s.trim()))
-    await owner.query(statement);
+  owner = await openOwner();
+  await seedWide(owner);
   reader = createReader(process.env.VEGA_V2_API_NODE_TEST_DSN, { role: "vega_read", max: 1 });
 });
 after(() => Promise.all([owner?.end(), reader?.end()]));
@@ -160,7 +160,7 @@ test("C3: one league named keeps its live read", { skip }, async () => {
 });
 
 // D ------------------------------------------------------------------------------------------------------------------
-const walk = async (path) => {
+const walk = async (path, wanted) => {
   const ids = [];
   let cursor = null, pages = 0, first;
   do {
@@ -170,7 +170,12 @@ const walk = async (path) => {
     ids.push(...answer.body.data.matches.map((m) => m.id));
     cursor = answer.body.pagination.nextCursor;
   } while (cursor && ++pages < 200);
-  return { ids, first };
+  assert.equal(cursor, null, path + " must exhaust every page");
+  assert.deepEqual(ids, wanted);
+  // Four public ids a match (its own, its clubs', its league's), looked up for the page's matches and the rest of its
+  // last day, never for the season's. Small tables would be hashed whole here, which production's are not.
+  const { tables } = await touched(one(first.statements, /json_agg\(r\)/), ["enable_hashjoin=off", "enable_mergejoin=off"]);
+  assert.ok(tables.provider_ids <= 4 * 80 + 100, `provider_ids: ${tables.provider_ids} rows for 38 matches`);
 };
 for (const [name, query, where, order] of [
   ["to come", "&status=upcoming", "status='not_started'", "asc"],
@@ -182,12 +187,7 @@ for (const [name, query, where, order] of [
 ])
   test(`D1-D3, D7: the season's fixtures ${name}, page after page`, { skip }, async () => {
     const wanted = (await reference(`SELECT id FROM api.fixtures WHERE season=$1 AND ${where} ORDER BY day ${order} NULLS LAST,id ${order}`, [SEASON])).map((r) => r.id);
-    const { ids, first } = await walk(`/api/fixtures?season=${S}&limit=37${query}`);
-    assert.deepEqual(ids, wanted);
-    // Four public ids a match (its own, its clubs', its league's), looked up for the page's matches and the rest of its
-    // last day, never for the season's. Small tables would be hashed whole here, which production's are not.
-    const { tables } = await touched(one(first.statements, /json_agg\(r\)/), ["enable_hashjoin=off", "enable_mergejoin=off"]);
-    assert.ok(tables.provider_ids <= 4 * 80 + 100, `provider_ids: ${tables.provider_ids} rows for 38 matches`);
+    await walk(`/api/fixtures?season=${S}&limit=37${query}`, wanted);
   });
 test("D4: fewer matches than a page", { skip }, async () => {
   const wanted = await reference("SELECT id FROM api.fixtures WHERE season=$1 AND day BETWEEN '2025-10-01' AND '2025-10-02' ORDER BY day,id", [SEASON]);
@@ -230,10 +230,7 @@ for (const [name, query, where, text, order] of [
     const folded = text.toLowerCase().replace("à", "a").replace("_", "\\_");
     const wanted = (await reference(`SELECT id FROM api.fixtures WHERE season=$1 AND ${where} AND ${TEXT} LIKE '%'||$2||'%' ORDER BY day ${order} NULLS LAST,id ${order}`, [SEASON, folded])).map((r) => r.id);
     assert.equal(wanted.length > 0, !text.includes("_"));
-    const { ids, first } = await walk(`/api/fixtures?season=${S}&limit=37${query}&q=${encodeURIComponent(text)}`);
-    assert.deepEqual(ids, wanted);
-    const { tables } = await touched(one(first.statements, /json_agg\(r\)/), ["enable_hashjoin=off", "enable_mergejoin=off"]);
-    assert.ok(tables.provider_ids <= 4 * 80 + 100, `provider_ids: ${tables.provider_ids} rows for 38 matches`);
+    await walk(`/api/fixtures?season=${S}&limit=37${query}&q=${encodeURIComponent(text)}`, wanted);
   });
 
 // docs/audits/2026-12-25/FAILURE_MODES_CALENDAR_PLANS.md, CP1: looked for among the orders of eighteen tables, a page's
@@ -342,7 +339,6 @@ for (const [name, path, own] of [
 
 // F ------------------------------------------------------------------------------------------------------------------
 test("F1, F2: the Europe summary is the one its published matches give", { skip }, async () => {
-  const { summarizeEuropeMatches } = await import("../../../dashboard/shared/europe-pool.js");
   await owner.query("UPDATE core.match_coverage SET team_stats='error' WHERE season_id=2025 AND match_id=3");
   await owner.query("DELETE FROM core.team_match_stats WHERE season_id=2025 AND match_id=2 AND team_id=4");
   const pool = (await ask(`/api/clubs/europe?season=${S}`)).body.data;
@@ -357,9 +353,22 @@ test("F1, F2: the Europe summary is the one its published matches give", { skip 
   assert.doesNotMatch(sql, /row_to_json\(f\)|to_json\(th\)|to_json\(ta\)/);
 });
 
+// Each test reads its uncommitted changes, with planner settings local to one query.
+function transactionReader() {
+  const handle = createHandler({
+    clock: () => context.now,
+    read: async (sql, values, { plan = [] } = {}) => {
+      await owner.query(["SAVEPOINT one", ...plan.map((name) => `SET LOCAL ${PLANNER_SETTINGS[name]}`)].join(";"));
+      const { rows } = await owner.query(sql, values);
+      await owner.query("ROLLBACK TO SAVEPOINT one");
+      return rows;
+    },
+  });
+  return async (path) => (await (await handle(new Request("https://api.test" + path))).json()).data;
+}
+
 // The summary counts the goals and the shots of its matches itself: api.match_scoring, which says the rule, reads them match by match.
 test("F3: the summary's own goals and penalties are those of api.match_scoring, whatever the source gives", { skip }, async () => {
-  const { summarizeEuropeMatches } = await import("../../../dashboard/shared/europe-pool.js");
   const [HOME, AWAY, THIRD] = [1, 2, 3];
   const goal = (team, own = false, period = "first_half") => [team, own, period];
   const shot = (team, outcome = "miss", { own = null, situation = "regular_play", period = "first_half", xgot = outcome === "goal" ? 0.75 : null } = {}) =>
@@ -396,16 +405,7 @@ test("F3: the summary's own goals and penalties are those of api.match_scoring, 
   };
   await owner.query("BEGIN; SET LOCAL search_path=api; SET LOCAL session_replication_role=replica");
   try {
-    const handle = createHandler({
-      clock: () => context.now,
-      read: async (sql, values, { plan = [] } = {}) => {
-        await owner.query(["SAVEPOINT one", ...plan.map((name) => `SET LOCAL ${PLANNER_SETTINGS[name]}`)].join(";"));
-        const { rows } = await owner.query(sql, values);
-        await owner.query("ROLLBACK TO SAVEPOINT one");
-        return rows;
-      },
-    });
-    const data = async (path) => (await (await handle(new Request("https://api.test" + path))).json()).data;
+    const data = transactionReader();
     const seen = {};
     for (const [name, [change, expected, penaltyXgot = FACED]] of Object.entries(cases)) {
       const { score, goals, shots, totals, events, shotsRead } = { ...base, ...change };
@@ -435,7 +435,6 @@ test("F3: the summary's own goals and penalties are those of api.match_scoring, 
 
 // agg.match_xpts_v3 reads one match at a time: the summary works the same law out from the shots it has already read.
 test("F5: the summary's expected points are those of agg.match_xpts_v3, whatever the shots give", { skip }, async () => {
-  const { summarizeEuropeMatches } = await import("../../../dashboard/shared/europe-pool.js");
   const [HOME, AWAY, THIRD] = [1, 2, 3];
   const shot = (team, xg, minute = 10, { period = "first_half", added = null, own = false } = {}) => [team, xg, minute, period, added, own];
   const SHOTS = [shot(HOME, 0.4), shot(HOME, 0.3, 30), shot(AWAY, 0.2, 40)];
@@ -463,16 +462,7 @@ test("F5: the summary's expected points are those of agg.match_xpts_v3, whatever
   };
   await owner.query("BEGIN; SET LOCAL search_path=api; SET LOCAL session_replication_role=replica");
   try {
-    const handle = createHandler({
-      clock: () => context.now,
-      read: async (sql, values, { plan = [] } = {}) => {
-        await owner.query(["SAVEPOINT one", ...plan.map((name) => `SET LOCAL ${PLANNER_SETTINGS[name]}`)].join(";"));
-        const { rows } = await owner.query(sql, values);
-        await owner.query("ROLLBACK TO SAVEPOINT one");
-        return rows;
-      },
-    });
-    const data = async (path) => (await (await handle(new Request("https://api.test" + path))).json()).data;
+    const data = transactionReader();
     await owner.query("UPDATE core.matches SET home_score=2,away_score=1 WHERE id=1");
     await owner.query("UPDATE core.match_coverage SET shots='ok',team_stats='ok' WHERE match_id=1");
     const seen = {};

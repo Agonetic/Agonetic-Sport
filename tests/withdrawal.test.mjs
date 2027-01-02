@@ -295,3 +295,11 @@ test("The address chosen for the receipt survives startup and later changes of t
     }
   }
 });
+
+test("the address shown in the withdrawal receipt matches the actual delivery address", async () => {
+  const receipt = "first$&last@example.org";
+  const { status, body, mails } = await send({ ...STATEMENT, receipt }, { api: DONE });
+  assert.equal(status, 200);
+  assert.deepEqual(mails[1].to, [receipt]);
+  assert.ok(body.received.includes(receipt), body.received);
+});

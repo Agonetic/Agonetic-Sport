@@ -12,7 +12,7 @@ export const analysisStyles = `
 .an button{font:inherit;color:inherit}
 .an :is(button,a,[role=slider]):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .an .crest,.an .face{width:22px;height:22px;flex:none;object-fit:contain}
-.an .face{width:28px;height:28px;border-radius:50%;overflow:hidden;background:var(--an-tint)}
+.an .face{width:28px;height:28px;border:0;border-radius:50%;overflow:hidden;background:var(--an-tint)}
 .an :is(.crest,.face) img{width:100%;height:100%;padding:0;object-fit:contain}
 .an .face img{object-fit:cover;object-position:top}
 .an-views{display:flex;justify-content:center;gap:24px;margin-bottom:-4px;border-bottom:1px solid var(--an-line)}
@@ -60,12 +60,12 @@ export const analysisStyles = `
 :is(button,a).an-row:hover{background:var(--an-tint)}
 .an-row[aria-pressed=true],.an-row[data-on=true]{background:color-mix(in srgb,var(--an-a) 12%,var(--bg));box-shadow:inset 2px 0 var(--an-a)}
 .an-row strong{font-weight:500;color:var(--ink-strong)}
-.an-row small{color:var(--muted);font-size:11.5px}
+.an-row small{color:var(--muted);font-size:11.5px;line-height:1.25}
 .an-row output,.an-row b{font-weight:650;color:var(--ink-strong);text-align:right}
 .an-cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
 .an-head{min-height:28px;color:var(--muted);font-size:11px}
 .an-right{text-align:right}
-.an-id{display:flex;align-items:center;gap:8px}.an-id>span{min-width:0}.an-row small{line-height:1.25}
+.an-id{display:flex;align-items:center;gap:8px}.an-id>span{min-width:0}
 .an-bar{display:block;height:8px;border-radius:0 3px 3px 0;background:var(--an-a);min-width:1px}
 .an-bar[data-mark=b]{background:var(--an-b)}.an-bar[data-mark=soft]{background:var(--an-soft)}
 .an-bar+.an-bar{margin-top:3px}
@@ -83,9 +83,10 @@ export const analysisStyles = `
 .an-axis span{transform:translateX(-50%);white-space:nowrap;font-size:11px;top:6px}
 .an-three{display:grid;grid-template-columns:36px minmax(0,1fr) 36px;gap:8px;align-items:center}
 .an-three[data-bare]{grid-template-columns:minmax(0,1fr)}
-.an-three>span{display:flex;gap:2px;height:7px}
-.an-three i{background:var(--an-a);border-radius:3px;min-width:2px}
-.an-three i:nth-child(2){background:var(--an-soft)}.an-three i:nth-child(3){background:var(--an-b)}
+.an-three>span,.an-share>span{display:flex;gap:2px;height:7px}
+.an-three i,.an-share i{background:var(--an-a);min-width:2px}
+.an-three i{border-radius:3px}.an-share i{border-radius:2px}
+.an-three i:nth-child(2),.an-share i:nth-child(2){background:var(--an-soft)}.an-three i:nth-child(3),.an-share i:nth-child(3){background:var(--an-b)}
 .an-three b:last-child{text-align:right}
 .an-big{display:flex;align-items:center;gap:14px;padding:4px 0 10px}
 .an-big b{white-space:nowrap;font-size:34px;line-height:1;letter-spacing:-.04em;font-weight:600;color:var(--ink-strong)}
@@ -136,7 +137,7 @@ a.an-card:hover{background:color-mix(in srgb,var(--ink) 9%,var(--bg))}
 .an-line{display:grid;grid-template-columns:76px minmax(0,1fr);gap:10px;align-items:center;min-height:24px}
 .an-line>span:first-child{color:var(--muted)}
 .an-cells{display:grid;gap:3px}
-.an-cells span{display:grid;place-items:center;border-radius:6px;font-size:12px;color:var(--ink-strong)}
+.an-cells span{display:grid;place-items:center;border-radius:6px;font-size:12px;color:var(--ink-strong);min-height:30px;background:color-mix(in srgb,var(--c,var(--muted)) calc(6% + 58%*var(--p)),transparent)}
 .an-lines{display:grid;gap:14px}
 .an-lines>div{border-bottom:1px solid var(--an-line);padding-bottom:12px}
 .an-lines header{display:flex;justify-content:space-between;gap:10px}
@@ -181,7 +182,6 @@ a.an-card:hover{background:color-mix(in srgb,var(--ink) 9%,var(--bg))}
 .an-trio span{color:var(--muted)}
 .an-cells[data-scores]{grid-template-columns:20px repeat(6,minmax(0,1fr));margin:14px 0 8px}
 .an-cells em{display:grid;place-items:center;font-style:normal;font-size:11px;color:var(--muted)}
-.an-cells span{min-height:30px;background:color-mix(in srgb,var(--c,var(--muted)) calc(6% + 58%*var(--p)),transparent)}
 .an-cells span[data-side=a]{--c:var(--an-a)}.an-cells span[data-side=b]{--c:var(--an-b)}
 .an-cells span[data-top]{box-shadow:0 0 0 2px var(--ink-strong);font-weight:650}
 @media(max-width:1180px){.an-grid,.an-grid[data-even=true]{grid-template-columns:minmax(0,1fr)}}
@@ -215,8 +215,6 @@ a.an-card:hover{background:color-mix(in srgb,var(--ink) 9%,var(--bg))}
 .an-game>:is(time,.an-active){grid-column:3/5;text-align:center;color:var(--ink-strong);font-weight:600}
 .an-active{text-align:center}.an-active>span{display:block;font-size:11px;line-height:1.15;overflow-wrap:anywhere}
 .an-share{display:grid;grid-template-columns:minmax(0,1fr) 40px;gap:8px;align-items:center}
-.an-share>span{display:flex;gap:2px;height:7px}
-.an-share i{background:var(--an-a);border-radius:2px;min-width:2px}.an-share i:nth-child(2){background:var(--an-soft)}.an-share i:nth-child(3){background:var(--an-b)}
 .an-duel{display:grid;grid-template-columns:30px minmax(0,1fr) minmax(0,1fr) 30px;gap:6px;align-items:center}
 .an-duel i{display:block;height:8px;border-radius:2px;background:var(--an-a)}.an-duel i:first-of-type{justify-self:end}.an-duel i+i{background:var(--an-b)}
 .an-duel>:last-child{text-align:right}

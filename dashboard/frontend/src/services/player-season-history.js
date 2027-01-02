@@ -56,9 +56,9 @@ function groupRows(rows, keyFor) {
   return groups;
 }
 
-function seasonAppearances(data, profile, playerId) {
-  const rows = [...profile.rows];
-  const missingMinutes = new Set(profile.unknownMatches);
+export function seasonAppearances(data, profile, playerId) {
+  const rows = [...(profile.rows || [])];
+  const missingMinutes = new Set(profile.unknownMatches || []);
   if (!missingMinutes.size) return rows;
 
   for (const row of data?.appearances || []) {

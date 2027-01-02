@@ -1,6 +1,6 @@
 /* The match page's previous / next and its round picker: the competition season's fixtures,
- * grouped by round in kick-off order. One read of the season's fixtures (/api/fixtures/season, shared with the
- * « Classement »; its pages by 50 when the API does not serve it). A row of the native API carries its round
+ * grouped by round in kick-off order. Prefer cached fixtures with xG or a compact season read, falling back
+ * to the full season or its pages (fixture-pages.js). A row of the native API carries its round
  * (`round_name`, null without one): /api/matchdays, built from the same fixtures, names no round it lacks, and is not
  * asked. A row without the field (the football client's snapshot, an older server's pages) takes its round from
  * /api/matchdays as before (FAILURE_MODES_OPTIMISATIONS.md GH129-e, GH129-n). */
@@ -169,13 +169,10 @@ const kickoff = (match) => {
 const byKickoff = (a, b) => kickoff(a) - kickoff(b);
 
 /**
- * A league's rounds to come, read from the dates (FAILURE_MODES § 73, GH #404). The provider names the round of played
- * matches only: without this the picker stopped at the last round played (11 of Ligue 1's 34). Only for a league (every
- * named round a number, no play-off), whose named rounds hold `size` matches between `2 × size` clubs. Walking round
- * numbers sequentially `1 .. 2 × (clubs - 1)`, partial rounds at or before the current slot take a match to come of two
- * clubs they lack when that match is the next of both (future advance rounds like LaLiga J23 wait until their own slot
- * so they never steal earlier rounds' fixtures). Missing slots take `size` matches by kick-off, each club once; at the
- * first slot that does not, inference stops and the rest stays unnamed (out of the picker, as before).
+ * Infer league rounds after any earlier qualifying stage, never across playoffs (FAILURE_MODES § 73, GH #404).
+ * Partial rounds wait their turn so advance fixtures cannot take an earlier round's matches. A full round needs
+ * every club exactly once. Historical gaps can be skipped to complete a later named round, even when that round
+ * is beyond the two-leg limit for new numbers. Unassigned fixtures stay out of the picker.
  */
 export function inferRounds(groups) {
   const unknown = groups.find((group) => group.key === "unknown");
@@ -218,6 +215,7 @@ export function inferRounds(groups) {
     if (fitsClubPool && afterPrefix) eligible.push(match);
     else leftover.push(match);
   }
+  // Both sides of every remaining match are in the league's club pool.
   let rest = eligible.sort(byKickoff);
   // Merge equivalent numeric labels ("02" and "2") under their canonical integer key so no named fixture is ever dropped.
   const byNumber = new Map();
@@ -272,10 +270,8 @@ export function inferRounds(groups) {
       const pairCounts = new Map();
       for (const match of rest) {
         const [mh, ma] = sides(match);
-        if (mh && ma) {
-          const pk = pairOf(mh, ma);
-          pairCounts.set(pk, (pairCounts.get(pk) || 0) + 1);
-        }
+        const pk = pairOf(mh, ma);
+        pairCounts.set(pk, (pairCounts.get(pk) || 0) + 1);
         for (const club of [mh, ma]) if (!next.has(club)) next.set(club, match);
       }
       // Detect when the head of `rest` forms an intact disjoint full round within a 5-day matchday window
@@ -284,8 +280,7 @@ export function inferRounds(groups) {
       const fullRoundSpan = (slice) => {
         if (slice.length !== size) return Infinity;
         const s = new Set(slice.flatMap(sides));
-        if (s.size !== clubs.size || ![...s].every((c) => clubs.has(c)))
-          return Infinity;
+        if (s.size !== clubs.size) return Infinity;
         const span = kickoff(slice[slice.length - 1]) - kickoff(slice[0]);
         return Number.isFinite(span) ? span : Infinity;
       };
@@ -301,8 +296,6 @@ export function inferRounds(groups) {
         if (seen.has(club) || !match) continue;
         const [home, away] = sides(match);
         if (
-          !clubs.has(home) ||
-          !clubs.has(away) ||
           seen.has(home) ||
           seen.has(away) ||
           next.get(home) !== match ||
@@ -347,18 +340,23 @@ export function inferRounds(groups) {
   for (let n = 1; n <= limit; n++) {
     fillUpTo(n);
     if (byNumber.has(n)) continue;
-    // Never invent speculative new rounds past 2*(clubs-1) (e.g. post-split fixtures in 12-club 33-round leagues),
-    // while still completing in-progress named rounds above maxRounds (e.g. round 25 in Scotland/Switzerland).
-    if (n > maxRounds) break;
+    // Past two legs never infer a new round. A full matchday's worth of fixtures could also
+    // be the missing halves of two named rounds in different weeks.
+    if (
+      n > maxRounds &&
+      rest.length >= size &&
+      kickoff(rest[size - 1]) - kickoff(rest[0]) <= MAX_ROUND_SPAN_MS
+    )
+      break;
     const blockedByLater = laterCompleteTime(n);
     if (
       blockedByLater < Infinity &&
       (!rest.length || kickoff(rest[0]) >= blockedByLater)
     )
       continue;
-    if (rest.length < size) {
+    if (rest.length < size || n > maxRounds) {
       if (!rest.length) break;
-      // Allow skipping an absent historical round `n` only when too few unnamed fixtures remain to build
+      // Allow skipping an absent historical round `n` only when too few fixtures remain in scope to build
       // round `n` AND a later partial named round `k > n` is chronologically plausible (at least 2 days / 48 h per
       // round step after the preceding named round, supporting compressed schedules while ruling out out-of-order
       // advance fixtures like round 5 on Aug 5 after round 1 on Aug 1) AND `rest[0]` is no earlier than round
@@ -396,8 +394,7 @@ export function inferRounds(groups) {
     }
     const chunk = rest.slice(0, size);
     const seen = new Set(chunk.flatMap(sides));
-    if (seen.size !== clubs.size || [...seen].some((club) => !clubs.has(club)))
-      break;
+    if (seen.size !== clubs.size) break;
     const name = String(n);
     const hasLeagueStage = [...byNumber.values()].some((g) =>
       /^Phase de ligue · /i.test(g.label || ""),
@@ -424,8 +421,7 @@ export function inferRounds(groups) {
 
 export { unsetTime, withoutUnsetTimes } from "./competition-matches.js";
 
-/** Rounds in order, each with its matches by kick-off (times not set yet left out); a league's rounds to come read from
- * the dates (inferRounds); round-less competitions partitioned into weekly matchweeks; undated matches left out. */
+/** Keep dated matches even without a kick-off time. Competitions without named rounds use weekly groups. */
 export function navRounds(value) {
   if (!value?.matches?.length) return [];
   return withWeeklyMatchdays(
@@ -433,18 +429,29 @@ export function navRounds(value) {
   ).filter((group) => group.key !== "unknown");
 }
 
-/** The current match's round and its neighbours across the season's order. */
-export function navPosition(groups, id) {
+/** The strip, neighbours and complete season in a single match order. */
+export function navWindow(groups, id) {
   const order = groups.flatMap((group) =>
     group.matches.map((match) => ({ match, group })),
   );
   const at = order.findIndex((item) => item.match.id === id);
-  if (at < 0 || order.length < 2) return null;
   return {
-    group: order[at].group,
-    previous: order[at - 1]?.match || null,
-    next: order[at + 1]?.match || null,
+    current: order[at]?.match,
+    allMatches: order.map(({ match }) => match),
+    tiles: at < 0 ? [] : order.slice(Math.max(0, at - 6), at + 7),
+    position:
+      at < 0 || order.length < 2
+        ? null
+        : {
+            group: order[at].group,
+            previous: order[at - 1]?.match || null,
+            next: order[at + 1]?.match || null,
+          },
   };
+}
+
+export function navPosition(groups, id) {
+  return navWindow(groups, id).position;
 }
 
 /** The season's matches of a club whose name holds the query (accents and case ignored). */

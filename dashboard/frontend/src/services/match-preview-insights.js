@@ -121,15 +121,9 @@ export function verdictSummary(reading, homeName, awayName, clubs, absents) {
       : maxWin >= 0.45 && gap >= 0.1
         ? "medium"
         : "low";
-  let verdictKey = "even";
   const favSide = f.home >= f.away ? "home" : "away";
-  if (gap < 0.06) {
-    verdictKey = "even";
-  } else if (favSide === "home") {
-    verdictKey = f.home >= 0.62 ? "homeStrong" : "homeEdge";
-  } else {
-    verdictKey = f.away >= 0.62 ? "awayStrong" : "awayEdge";
-  }
+  const verdictKey =
+    gap < 0.06 ? "even" : `${favSide}${f[favSide] >= 0.62 ? "Strong" : "Edge"}`;
   const missingStars = topAbsentStars(clubs, absents, 2);
   // A prior meeting is present in both clubs' season records.
   const homeGames = new Set(clubs?.home?.forms?.map(({ match }) => match.id));
@@ -166,25 +160,16 @@ export function computeMatchupModel(matchup, dir = "home", metric = "gi") {
   const oppDefMap = oppDef?.[activeMetric] || defMap;
   if (!defMap) return null;
 
+  const value = (map, slot) => (isNumber(map[slot]) ? map[slot] : 0);
   const values = Object.fromEntries(
-    MATCHUP_SLOTS.map((slot) => [
-      slot,
-      isNumber(defMap[slot]) ? defMap[slot] : 0,
-    ]),
-  );
-  const oppValues = Object.fromEntries(
-    MATCHUP_SLOTS.map((slot) => [
-      slot,
-      isNumber(oppDefMap[slot]) ? oppDefMap[slot] : 0,
-    ]),
+    MATCHUP_SLOTS.map((slot) => [slot, value(defMap, slot)]),
   );
   const max = Math.max(0, ...Object.values(values));
-  const globalMax = Math.max(max, ...Object.values(oppValues));
-  const shares = [
-    att.channels.left.share,
-    att.channels.centre.share,
-    att.channels.right.share,
-  ];
+  const globalMax = Math.max(
+    max,
+    ...MATCHUP_SLOTS.map((slot) => value(oppDefMap, slot)),
+  );
+  const shares = MATCHUP_LANES.map((lane) => att.channels[lane.key].share);
   const maxShare = Math.max(1, ...shares);
 
   const lanes = MATCHUP_LANES.map((lane, index) => {

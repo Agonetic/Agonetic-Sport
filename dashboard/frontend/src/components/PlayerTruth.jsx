@@ -6,6 +6,7 @@ import { localizeMetricLabel } from "../i18n/domain.js";
 import { formatDayMonthIso } from "../i18n/details-client.js";
 import { useTools } from "../i18n/tools.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import { useDepth } from "../hooks/useAccess.js";
 import { previousSeason } from "../services/club-scout.js";
 import { again } from "../services/again.js";
@@ -169,7 +170,9 @@ function Road({ steps, stat, role, at, onAt }) {
                   {tl("truth.firstMatch")}
                 </text>
                 <text x={w} y="260" textAnchor="end">
-                  {tl("truth.matches", { count: steps.length })}
+                  {t(pluralKey("common.match", steps.length), {
+                    count: steps.length,
+                  })}
                 </text>
               </>
             );
@@ -230,7 +233,7 @@ function Coming({ b }) {
 
 /** Last season's matches, once: they weigh in what is believed, not in what is shown. */
 const NO_SEASON = { value: [] };
-function useLastSeason(id, season) {
+export function useLastSeason(id, season) {
   const last = previousSeason(season);
   const { depth } = useDepth("playerStats");
   const read = useResource(

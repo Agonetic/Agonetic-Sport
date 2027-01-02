@@ -5,7 +5,7 @@
  */
 export const MIN_RUN = 3;
 
-const winner = (meeting) =>
+export const winner = (meeting) =>
   meeting.home.score === meeting.away.score
     ? null
     : meeting.home.score > meeting.away.score

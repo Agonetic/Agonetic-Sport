@@ -50,6 +50,40 @@ test("normalised exact and limited legal-affix matches reject ambiguity", () => 
     "b",
   );
 });
+
+test("a missing crest can be filled for the same identity, never by breaking a tie", () => {
+  const parent = team("first", "FC Barcelona");
+  const blank = team("reserves", "Barcelona B", "");
+  assert.equal(
+    marketClubCrest("Barcelona B", [
+      blank,
+      team("reserves", "Barcelona B", "crest"),
+      parent,
+    ]),
+    "crest",
+  );
+  assert.equal(
+    marketClubCrest("Barcelona B", [
+      blank,
+      team("other", "Barcelona B"),
+      parent,
+    ]),
+    "",
+  );
+  assert.equal(
+    marketClubCrest("Barça Atlètic", [
+      blank,
+      team("other", "FC Barcelona B"),
+      parent,
+    ]),
+    "",
+  );
+  assert.equal(
+    marketClubCrest("Lyon", [team("a", "Lyon", ""), team("b", "FC Lyon")]),
+    "",
+  );
+});
+
 test("search failures remain isolated and cancellation propagates", async () => {
   const originalFetch = globalThis.fetch;
   const queries = [];

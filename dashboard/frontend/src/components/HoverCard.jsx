@@ -78,9 +78,8 @@ export function useHoverBubble({
   useEffect(() => cancel, [cancel]);
   useEffect(() => {
     if (!state) return undefined;
-    const hide = () => close();
-    window.addEventListener("scroll", hide, { passive: true, capture: true });
-    window.addEventListener("resize", hide);
+    window.addEventListener("scroll", close, { passive: true, capture: true });
+    window.addEventListener("resize", close);
     // A pinned bubble: Escape, or a press outside both it and its element, closes it.
     const key = (event) => event.key === "Escape" && close();
     const press = (event) => {
@@ -96,8 +95,8 @@ export function useHoverBubble({
       document.addEventListener("pointerdown", press, true);
     }
     return () => {
-      window.removeEventListener("scroll", hide, { capture: true });
-      window.removeEventListener("resize", hide);
+      window.removeEventListener("scroll", close, { capture: true });
+      window.removeEventListener("resize", close);
       document.removeEventListener("keydown", key);
       document.removeEventListener("pointerdown", press, true);
     };
@@ -181,20 +180,17 @@ export function useHoverBubble({
 
 /**
  * An element that opens its bubble when hovered, focused or touched (a touch toggles it).
- * `content`: what the bubble says. `fit` (§ 74): the bubble the width of the element, on its edges (the row's when the
- * element is narrower than 260 px).
+ * `content`: what the bubble says. It fits the element, or its row when the element is narrower
+ * than 260 px (§ 74).
  */
 export default function HoverCard({
   content,
   children,
   className = "",
   label,
-  width = 320,
-  fit = false,
 }) {
   const ref = useRef(null);
-  const { show, hide, bubble, open, id } = useHoverBubble({ width, fit });
-  if (!content) return <div className={className}>{children}</div>;
+  const { show, hide, bubble, open, id } = useHoverBubble({ fit: true });
   // A touch toggles the bubble; a mouse already opened it by hovering.
   return (
     <>

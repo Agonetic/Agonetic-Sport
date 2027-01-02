@@ -13,7 +13,7 @@ import {
   hashForTab,
   normalizeSessions,
   parseSessionAgent,
-  resolveAccountTarget,
+  resolveAccountTarget as at,
   resolveBillingView,
 } from "../dashboard/frontend/src/services/account-page.js";
 import { localizeSyncNote } from "../dashboard/frontend/src/i18n/domain.js";
@@ -86,7 +86,6 @@ test("C3 without the account API the sync is unavailable, whatever the state say
 });
 
 test("settings tabs and legacy/new hash anchors resolve cleanly", () => {
-  const at = (hash) => resolveAccountTarget(hash);
   assert.deepEqual(at(""), { tab: "follow", anchor: null });
   assert.deepEqual(at("favoris"), { tab: "follow", anchor: "favoris" });
   assert.deepEqual(at("#fantasy"), { tab: "fantasy", anchor: null });

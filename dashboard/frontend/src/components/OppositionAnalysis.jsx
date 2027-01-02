@@ -21,7 +21,7 @@ import s from "./OppositionAnalysis.module.css";
 import PlanGate, { LockMark } from "./PlanGate.jsx";
 import { useAccess } from "../hooks/useAccess.js";
 
-function Focus({ row, label, attack, defence }) {
+function Focus({ row, label, sides }) {
   const { td } = useI18n();
   const max = Math.max(
     0.01,
@@ -36,8 +36,8 @@ function Focus({ row, label, attack, defence }) {
         {row.matchesAtLevel !== null && (
           <p>
             {td("opposition.frequency", {
-              attack: attack.name,
-              defence: defence.name,
+              attack: sides[0].team.name,
+              defence: sides[1].team.name,
               value: number(row.attack.mean, row.digits ?? 1),
               hits: row.matchesAtLevel,
               count: row.defence.count,
@@ -45,24 +45,18 @@ function Focus({ row, label, attack, defence }) {
           </p>
         )}
       </div>
-      <History
-        team={attack}
-        sample={row.attack}
-        digits={row.digits}
-        reference={row.matchesAtLevel !== null ? row.attack.mean : null}
-        role={td("match.inAttack")}
-        max={max}
-        colour="var(--att)"
-      />
-      <History
-        team={defence}
-        sample={row.defence}
-        digits={row.digits}
-        reference={row.matchesAtLevel !== null ? row.attack.mean : null}
-        role={td("match.inDefence")}
-        max={max}
-        colour="var(--def)"
-      />
+      {sides.map(({ phase, team, role, colour }) => (
+        <History
+          key={phase}
+          team={team}
+          sample={row[phase]}
+          digits={row.digits}
+          reference={row.matchesAtLevel !== null ? row.attack.mean : null}
+          role={td(role)}
+          max={max}
+          colour={colour}
+        />
+      ))}
     </div>
   );
 }
@@ -164,8 +158,22 @@ export default function OppositionAnalysis({
   const swap = td("opposition.swap");
   const title = td("opposition.title");
   const selectedSeason = seasonLabel(season || f.season);
-  const forLabel = td("club.xg.forShort");
-  const againstLabel = td("club.xg.againstShort");
+  const sides = [
+    {
+      phase: "attack",
+      team: attack,
+      label: td("club.xg.forShort"),
+      role: "match.inAttack",
+      colour: "var(--att)",
+    },
+    {
+      phase: "defence",
+      team: defence,
+      label: td("club.xg.againstShort"),
+      role: "match.inDefence",
+      colour: "var(--def)",
+    },
+  ];
   return (
     <Card
       title={title}
@@ -270,14 +278,12 @@ export default function OppositionAnalysis({
           <div className={s.metrics} data-live={live ? "true" : undefined}>
             <div className={s.columns}>
               <span>{td("player.mode.perMatch")}</span>
-              <span>
-                <ClubCrest club={attack} size={20} label />
-                {forLabel}
-              </span>
-              <span>
-                <ClubCrest club={defence} size={20} label />
-                {againstLabel}
-              </span>
+              {sides.map(({ phase, team, label }) => (
+                <span key={phase}>
+                  <ClubCrest club={team} size={20} label />
+                  {label}
+                </span>
+              ))}
               {live && (
                 <span title={live.status.label} data-tone={live.status.tone}>
                   {live.status.clock}
@@ -286,7 +292,7 @@ export default function OppositionAnalysis({
             </div>
             <div role="group" aria-label={t("players.basisPerMatch")}>
               {rows.map((row) => {
-                const digits = row.digits ?? 1;
+                const above = live && aboveBoth(row);
                 return (
                   <button
                     key={row.key}
@@ -300,27 +306,22 @@ export default function OppositionAnalysis({
                       {label(row)}
                       <Icon name="right" />
                     </span>
-                    <Mean
-                      label={`${attack.name} · ${forLabel}`}
-                      sample={row.attack}
-                      digits={digits}
-                      limit={limit}
-                    />
-                    <Mean
-                      label={`${defence.name} · ${againstLabel}`}
-                      sample={row.defence}
-                      digits={digits}
-                      limit={limit}
-                    />
+                    {sides.map(({ phase, team, label }) => (
+                      <Mean
+                        key={phase}
+                        label={`${team.name} · ${label}`}
+                        sample={row[phase]}
+                        digits={row.digits ?? 1}
+                        limit={limit}
+                      />
+                    ))}
                     {live && (
-                      <strong data-above={aboveBoth(row) || undefined}>
+                      <strong data-above={above || undefined}>
                         <span className="sr-only">{live.status.label} </span>
                         <span data-opposition-current="">
                           {number(row.current, row.digits ?? 0)}
                         </span>
-                        {aboveBoth(row) && (
-                          <i aria-label={td("opposition.above")}>↑</i>
-                        )}
+                        {above && <i aria-label={td("opposition.above")}>↑</i>}
                       </strong>
                     )}
                   </button>
@@ -335,8 +336,7 @@ export default function OppositionAnalysis({
             key={side + active.key + limit}
             row={active}
             label={label(active)}
-            attack={attack}
-            defence={defence}
+            sides={sides}
           />
         </div>
       )}

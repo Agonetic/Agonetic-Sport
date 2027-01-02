@@ -8,7 +8,6 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -16,7 +15,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import required  # noqa: E402
 from cli_signals import run_cli  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemasSeparately, FreshAggregate, aggregate_test_dsn  # noqa: E402
+from sql_recorder import SqlRecorder  # noqa: E402
 
 try:
     import psycopg
@@ -26,11 +26,31 @@ except ImportError:
 DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN") or os.environ.get("VEGA_V2_TEST_DSN")
 
 
-def _local_allowed(dsn):
-    if not dsn:
-        return False
-    u = urlparse(dsn)
-    return u.hostname in ("127.0.0.1", "localhost", "::1") and u.path.startswith("/vega_v2_")
+WORKER_ENV = {
+    "V2_DATABASE_URL": "postgresql://vega_v2_collect:x@127.0.0.1:5432/vega_v2",
+    "V2_CALC_DATABASE_URL": "postgresql://vega_v2_calc:y@127.0.0.1:5432/vega_v2",
+    "PITCHAPI_API_KEY": "pk_test_" + "a" * 24,
+}
+
+
+class FakeConn:
+    closed = False
+
+    def execute(self, *args, **kwargs):
+        class Cur:
+            def fetchall(self):
+                return []
+
+            def fetchone(self):
+                return (None,)
+
+            def __iter__(self):
+                return iter(())
+
+        return Cur()
+
+    def close(self):
+        self.closed = True
 
 
 class PerfBackendStaticTests(unittest.TestCase):
@@ -39,65 +59,22 @@ class PerfBackendStaticTests(unittest.TestCase):
 
         opened = []
 
-        class FakeConn:
-            closed = False
-
-            def execute(self, *args, **kwargs):
-                class Cur:
-                    def fetchall(self):
-                        return []
-
-                    def fetchone(self):
-                        return (None,)
-
-                    def __iter__(self):
-                        return iter(())
-
-                return Cur()
-
-            def close(self):
-                self.closed = True
-
         def fake_connect(dsn):
             opened.append(dsn)
             return FakeConn()
 
-        env = {
-            "V2_DATABASE_URL": "postgresql://vega_v2_collect:x@127.0.0.1:5432/vega_v2",
-            "V2_CALC_DATABASE_URL": "postgresql://vega_v2_calc:y@127.0.0.1:5432/vega_v2",
-            "PITCHAPI_API_KEY": "pk_test_" + "a" * 24,
-        }
-        with patch.dict(os.environ, env, clear=False), \
+        with patch.dict(os.environ, WORKER_ENV, clear=False), \
              patch.object(worker, "connect", side_effect=fake_connect), \
              patch.object(worker, "calc_loop", side_effect=lambda w, **kw: None):
             rc = run_cli(worker.main, ["--calc-work", "only"])
         self.assertEqual(rc, 0)
-        self.assertEqual(opened, [env["V2_CALC_DATABASE_URL"]], "calc-work only must not open a collect connection")
+        self.assertEqual(opened, [WORKER_ENV["V2_CALC_DATABASE_URL"]], "calc-work only must not open a collect connection")
 
     def test_PERF_WRK_4_deferred_rollups_survive_reconnect_across_keep_running(self):
         from vega import worker
 
         seen_dicts = []
         attempt = [0]
-
-        class FakeConn:
-            closed = False
-
-            def execute(self, *args, **kwargs):
-                class Cur:
-                    def fetchall(self):
-                        return []
-
-                    def fetchone(self):
-                        return (None,)
-
-                    def __iter__(self):
-                        return iter(())
-
-                return Cur()
-
-            def close(self):
-                self.closed = True
 
         def fake_calc_loop(w, **kw):
             attempt[0] += 1
@@ -110,18 +87,13 @@ class PerfBackendStaticTests(unittest.TestCase):
             self.assertIn(42, w._deferred_rollups, "deferred rollups must survive keep_running reconnect")
             w._deferred_rollups.pop(42)
 
-        env = {
-            "V2_DATABASE_URL": "postgresql://vega_v2_collect:x@127.0.0.1:5432/vega_v2",
-            "V2_CALC_DATABASE_URL": "postgresql://vega_v2_calc:y@127.0.0.1:5432/vega_v2",
-            "PITCHAPI_API_KEY": "pk_test_" + "a" * 24,
-        }
         ticks = [0.0]
 
         def fake_clock():
             ticks[0] += 1.0
             return ticks[0]
 
-        with patch.dict(os.environ, env, clear=False), \
+        with patch.dict(os.environ, WORKER_ENV, clear=False), \
              patch.object(worker, "connect", side_effect=lambda _: FakeConn()), \
              patch.object(worker, "calc_loop", side_effect=fake_calc_loop), \
              patch.object(worker.time, "sleep", side_effect=lambda _: None), \
@@ -132,18 +104,9 @@ class PerfBackendStaticTests(unittest.TestCase):
         self.assertIs(seen_dicts[0], seen_dicts[1], "keep_running reconnect must preserve pending_rollups dict")
 
 
-@required(psycopg is not None and _local_allowed(DSN), "requires local disposable PostgreSQL 18 DSN and psycopg")
-class PerfBddWorkerDbTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.db = fresh(DSN)
-        cls.x = cls.db.execute
-
-    @classmethod
-    def tearDownClass(cls):
-        for schema in ("api", "ops", "agg", "core"):
-            cls.db.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
-        cls.db.close()
+@required(psycopg is not None and aggregate_test_dsn(DSN), "requires local disposable PostgreSQL 18 DSN and psycopg")
+class PerfBddWorkerDbTests(DropSchemasSeparately, FreshAggregate, unittest.TestCase):
+    dsn = DSN
 
     def test_PERF_BDD_2_archive_removal_guard_guc_fast_path_and_invalidation(self):
         # Migration 196 adds tx-local GUC caching to ops.reject_removed_archive_reference() and invalidates it on
@@ -268,18 +231,9 @@ class PerfBddWorkerDbTests(unittest.TestCase):
         try:
             self.assertFalse(elo_due(self.db))
             # Second call with unchanged watermark must NOT run the full NOT EXISTS anti-join against core.matches.
-            sqls = []
-            real = self.db
-
-            class Spy:
-                def __getattr__(self, name):
-                    return getattr(real, name)
-
-                def execute(self, query, params=None, **kwargs):
-                    sqls.append(str(query))
-                    return real.execute(query, params, **kwargs)
-
-            self.assertFalse(elo_due(Spy()))
+            recorded = SqlRecorder(self.db)
+            self.assertFalse(elo_due(recorded))
+            sqls = recorded.queries
             self.assertFalse(
                 any("agg.team_elo e WHERE NOT EXISTS" in q for q in sqls),
                 f"idle elo_due should skip full anti-join when watermark is unchanged; ran: {sqls}",
@@ -338,7 +292,11 @@ class PerfBddWorkerDbTests(unittest.TestCase):
         from vega import calculator
         from vega.store import Store
 
-        self.assertTrue(hasattr(calculator, "flush_deferred_rollups"))
+        def edition_version():
+            return self.x(
+                "SELECT version FROM ops.resource_versions WHERE resource_kind = 'competition_season' AND resource_id = 9511"
+            ).fetchone()[0]
+
         store = Store(self.db)
         with self.db.transaction():
             season = store.season("2025/2026")
@@ -359,21 +317,9 @@ class PerfBddWorkerDbTests(unittest.TestCase):
         self.x("INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id) VALUES ('player_season', 9511, 9511, 9511)")
         try:
             deferred = {}
-            sqls = []
-            real = self.db
-
-            class Spy:
-                def __getattr__(self, name):
-                    return getattr(real, name)
-
-                def transaction(self):
-                    return real.transaction()
-
-                def execute(self, query, params=None, **kwargs):
-                    sqls.append(str(query))
-                    return real.execute(query, params, **kwargs)
-
-            done = calculator.process_dirty(Spy(), deferred_rollups=deferred, now=100.0)
+            recorded = SqlRecorder(self.db)
+            done = calculator.process_dirty(recorded, deferred_rollups=deferred, now=100.0)
+            sqls = recorded.queries
             self.assertEqual(done, 1)
             self.assertIn(9511, deferred, "edition rollup should be queued in deferred_rollups")
             self.assertFalse(any("refresh_player_list" in q for q in sqls), "incremental pass must defer refresh_player_list")
@@ -384,9 +330,7 @@ class PerfBddWorkerDbTests(unittest.TestCase):
                 1,
                 "deferred edition rollup must be persisted durably in ops.deferred_edition_rollups",
             )
-            ver_before = self.x(
-                "SELECT version FROM ops.resource_versions WHERE resource_kind = 'competition_season' AND resource_id = 9511"
-            ).fetchone()[0]
+            ver_before = edition_version()
 
             # Before quiet/max window expires: nothing flushed
             self.assertEqual(calculator.flush_deferred_rollups(self.db, deferred, now=110.0), 0)
@@ -400,18 +344,14 @@ class PerfBddWorkerDbTests(unittest.TestCase):
                 0,
             )
             self.assertEqual(self.x("SELECT count(*) FROM agg.player_list_editions WHERE competition_season_id = 9511").fetchone()[0], 1)
-            ver_after = self.x(
-                "SELECT version FROM ops.resource_versions WHERE resource_kind = 'competition_season' AND resource_id = 9511"
-            ).fetchone()[0]
+            ver_after = edition_version()
             self.assertGreater(ver_after, ver_before, "deferred rollup flush must advance competition_season version atomically")
 
             # Simulate OOM/SIGKILL process restart (empty in-memory dict): replacement calculator recovers durable marker from Postgres!
             self.x("INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id) VALUES ('player_season', 9511, 9511, 9511)")
             self.assertEqual(calculator.process_dirty(self.db, deferred_rollups={}, now=300.0), 1)
             self.x("UPDATE ops.deferred_edition_rollups SET first_queued_at = now() - interval '60 seconds', last_queued_at = now() - interval '60 seconds' WHERE competition_season_id = 9511")
-            ver_pre_restart = self.x(
-                "SELECT version FROM ops.resource_versions WHERE resource_kind = 'competition_season' AND resource_id = 9511"
-            ).fetchone()[0]
+            ver_pre_restart = edition_version()
             restarted_tracker = {}
             with self.db.transaction():
                 self.x("SET LOCAL ROLE vega_calc")
@@ -420,9 +360,7 @@ class PerfBddWorkerDbTests(unittest.TestCase):
                 self.x("SELECT count(*) FROM ops.deferred_edition_rollups WHERE competition_season_id = 9511").fetchone()[0],
                 0,
             )
-            ver_post_restart = self.x(
-                "SELECT version FROM ops.resource_versions WHERE resource_kind = 'competition_season' AND resource_id = 9511"
-            ).fetchone()[0]
+            ver_post_restart = edition_version()
             self.assertGreater(ver_post_restart, ver_pre_restart)
         finally:
             self.x("DELETE FROM ops.dirty_scopes WHERE competition_season_id = 9511")
@@ -461,21 +399,22 @@ class PerfBddWorkerDbTests(unittest.TestCase):
         )
         try:
             cols = ["season_id", "match_id", "team_id", "player_id", "minutes_played", "goals"]
-            rows = [(season, 952101, 9521, 9521, 90, 2)]
-            with self.db.transaction():
-                _copy_upsert(self.db, "player_match_stats", cols, rows, ["season_id", "match_id", "player_id"], coalesce_update=True)
-            xmin_before = self.x(
-                "SELECT xmin::text FROM core.player_match_stats WHERE season_id = %s AND match_id = 952101 AND player_id = 9521",
-                (season,),
-            ).fetchone()[0]
+
+            def upsert(goals):
+                rows = [(season, 952101, 9521, 9521, 90, goals)]
+                with self.db.transaction():
+                    _copy_upsert(self.db, "player_match_stats", cols, rows, ["season_id", "match_id", "player_id"], coalesce_update=True)
+                return self.x(
+                    "SELECT xmin::text, goals FROM core.player_match_stats WHERE season_id = %s AND match_id = 952101 AND player_id = 9521",
+                    (season,),
+                ).fetchone()
+
+            xmin_before, goals = upsert(2)
+            self.assertEqual(goals, 2)
             self.x("SELECT ops.fold_data_changes()")
             # Identical re-upsert must not rewrite the heap tuple or emit a data_changes mark.
-            with self.db.transaction():
-                _copy_upsert(self.db, "player_match_stats", cols, rows, ["season_id", "match_id", "player_id"], coalesce_update=True)
-            xmin_after = self.x(
-                "SELECT xmin::text FROM core.player_match_stats WHERE season_id = %s AND match_id = 952101 AND player_id = 9521",
-                (season,),
-            ).fetchone()[0]
+            xmin_after, goals = upsert(2)
+            self.assertEqual(goals, 2)
             self.assertEqual(xmin_after, xmin_before, "_copy_upsert rewrote an identical tuple (missing IS DISTINCT FROM guard)")
             self.assertEqual(
                 self.x("SELECT count(*) FROM ops.data_changes WHERE relation = 'core.player_match_stats'").fetchone()[0],
@@ -483,12 +422,8 @@ class PerfBddWorkerDbTests(unittest.TestCase):
                 "identical _copy_upsert must leave 0 ops.data_changes marks",
             )
             # Genuine value change still updates cleanly.
-            with self.db.transaction():
-                _copy_upsert(self.db, "player_match_stats", cols, [(season, 952101, 9521, 9521, 90, 3)], ["season_id", "match_id", "player_id"], coalesce_update=True)
-            self.assertEqual(
-                self.x("SELECT goals FROM core.player_match_stats WHERE season_id = %s AND match_id = 952101 AND player_id = 9521", (season,)).fetchone()[0],
-                3,
-            )
+            _, goals = upsert(3)
+            self.assertEqual(goals, 3)
         finally:
             self.x("DELETE FROM core.player_match_stats WHERE match_id = 952101")
             self.x("DELETE FROM core.matches WHERE id = 952101")

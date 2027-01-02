@@ -1,7 +1,7 @@
 import { foldLetters } from "../../shared/fold-letters.js";
 import { playerSearchAliases } from "./services/player-aliases.js";
 
-const currentLocale = () =>
+export const currentLocale = () =>
   typeof globalThis.__vegaActiveLocale === "function"
     ? globalThis.__vegaActiveLocale()
     : "fr-FR";
@@ -9,6 +9,15 @@ const currentLocale = () =>
 /** Pure, null-aware helpers shared by the views and regression tests. */
 export const isNumber = (value) =>
   typeof value === "number" && Number.isFinite(value);
+export function sortedMedian(ordered) {
+  const i = Math.floor(ordered.length / 2);
+  return ordered.length
+    ? ordered.length % 2
+      ? ordered[i]
+      : (ordered[i - 1] + ordered[i]) / 2
+    : null;
+}
+
 export const normalizeText = (value) =>
   foldLetters(
     String(value ?? "")
@@ -16,9 +25,8 @@ export const normalizeText = (value) =>
       .replace(/[\u0300-\u036f]/g, "")
       .toLocaleLowerCase("fr"),
   );
-const collator = new Intl.Collator("fr");
 /** Same order as `a.localeCompare(b, "fr")`, without building a collator per call. */
-export const compareText = (a, b) => collator.compare(a, b);
+export const compareText = new Intl.Collator("fr").compare;
 // Search text is normalised once per distinct string and once per record:
 // typing in the search box must not re-normalise ~170k rows per keystroke.
 const normalizedParts = new Map();

@@ -12,7 +12,8 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
-from test_panna_halves_e2e import A, CARD, DSN, GOAL, H, MISS, TODAY, OptaFilesCase, raw_file  # noqa: F401
+from template_base import plan_nodes
+from test_panna_halves_e2e import A, CARD, DSN, GOAL, H, MISS, TODAY, OptaFilesCase
 from vega import match_reports as mr
 from vega import transfermarkt as tm
 
@@ -20,26 +21,26 @@ HOME, AWAY = "371", "208"
 TYPES = {"goal": ("GOAL", 202), "own": ("GOAL", 206), "card": ("CARD", 301), "sub": ("SUBSTITUTE", 400), "in": ("SHOOTOUT", 601), "out": ("SHOOTOUT", 602)}
 
 
-def listed(key, day, score=(1, 0), home=HOME, away=AWAY, ending="none", minutes=90, winner=None):
+def listed(key, day, score=(1, 0), *, ending="none", minutes=90):
     return {"gameId": key, "id": key, "baseDetails": {"seasonId": 2026, "competitionId": "FR1", "date": {"dateTimeUTC": f"{day}T18:00:00+00:00"}},
-            "extendedDetails": {"duration": minutes}, "homeClub": {"clubId": home}, "awayClub": {"clubId": away},
-            "score": {"home": score[0], "away": score[1], "additionType": ending, "knockoutWinnerClubId": winner}, "isFinished": True}
+            "extendedDetails": {"duration": minutes}, "homeClub": {"clubId": HOME}, "awayClub": {"clubId": AWAY},
+            "score": {"home": score[0], "away": score[1], "additionType": ending, "knockoutWinnerClubId": None}, "isFinished": True}
 
 
-def report(key, actions, score=(1, 0), minutes=90, ending="none", home=HOME, away=AWAY):
+def report(key, actions, score=(1, 0), minutes=90, ending="none"):
     """actions: (kind, home side?, minute, added time)."""
-    return {"id": key, "homeClub": {"clubId": home}, "awayClub": {"clubId": away}, "extendedDetails": {"duration": minutes},
+    return {"id": key, "homeClub": {"clubId": HOME}, "awayClub": {"clubId": AWAY}, "extendedDetails": {"duration": minutes},
             "score": {"home": score[0], "away": score[1], "additionType": ending},
             "actions": [{"actionId": 77790, "minute": 90, "addedTime": 0, "type": "PLACEHOLDER"}, *(
-                {"type": TYPES[kind][0], "actionId": TYPES[kind][1], "actionReasonId": 0, "clubId": home if side else away,
+                {"type": TYPES[kind][0], "actionId": TYPES[kind][1], "actionReasonId": 0, "clubId": HOME if side else AWAY,
                  "minute": minute, "addedTime": added, "activePlayerId": "9"} for kind, side, minute, added in actions)]}
 
 
 class Provider:
     """The provider's API: the answers by path, and what was asked."""
 
-    def __init__(self, lists=None, games=None):
-        self.lists, self.games, self.asked = lists or {}, games or {}, []
+    def __init__(self, lists, games):
+        self.lists, self.games, self.asked = lists, games, []
 
     def __call__(self, path, params=()):
         params, parts = dict(params), path.strip("/").split("/")
@@ -65,8 +66,11 @@ class PureTest(unittest.TestCase):
 
         facts = Facts(1, 2, at_90=(1, 0), final=(1, 0))
         goal = mr.Action("goal", True, 10, 0)
-        ask = lambda minute, *actions, team=1, kind="yellow_card": mr.halves(  # noqa: E731
-            [Row(kind, minute, None, team, 7)], [goal, *(mr.Action("substitution" if kind == "substitution" else "card", *a) for a in actions)], facts)[0]
+
+        def ask(minute, *actions, kind="yellow_card"):
+            action = "substitution" if kind == "substitution" else "card"
+            return mr.halves([Row(kind, minute, None, 1, 7)], [goal, *(mr.Action(action, *a) for a in actions)], facts)[0]
+
         self.assertEqual(ask(47, (True, 45, 2)), "first_half")
         self.assertEqual(ask(47, (True, 45, 3)), "first_half")  # Opta 47:20, the report's 48th minute
         self.assertEqual(ask(47, (True, 48, 0)), "second_half")
@@ -128,20 +132,41 @@ class MatchReportsTest(OptaFilesCase):
         super().setUp()
         for team, club in ((H, HOME), (A, AWAY)):
             self.key("team", club, self.team[team], "transfermarkt")
-        limit = mock.patch.object(tm, "REPORTS_PER_HOUR", 1000)
-        limit.start()
-        self.addCleanup(limit.stop)
+        self.enterContext(mock.patch.object(tm, "REPORTS_PER_HOUR", 1000))
 
-    def read(self, provider, turns=20, *, clock=None):
+    def test_repairs_yield_to_sync_and_unlock_even_when_interrupted_at_startup(self):
+        import psycopg
+        from vega.panna import extra_time, goal_figures, halves, own_goals, shoot_outs
+
+        with psycopg.connect(DSN, autocommit=True) as peer:
+            lock = "hashtextextended('vega_v2_panna_sync', 0)"
+            self.assertTrue(peer.execute(f"SELECT pg_try_advisory_lock({lock})").fetchone()[0])
+            for repair, args in (
+                (mr.settle_match_reports, {}),
+                (extra_time.repair_opta_extra_time, {}),
+                (own_goals.repair_opta_own_goals, {}),
+                (shoot_outs.repair_shoot_outs, {}),
+                (goal_figures.refresh_goal_figures, {"path": self.dir / "unused"}),
+                (halves.repair_opta_halves, {"paths": [self.dir / "unused"]}),
+            ):
+                with self.subTest(repair=repair.__name__):
+                    self.assertEqual(repair(self.db, dry_run=True, **args), {"status": "skipped_locked", "dry_run": True})
+            self.assertTrue(peer.execute(f"SELECT pg_advisory_unlock({lock})").fetchone()[0])
+
+            for module, repair in ((extra_time, extra_time.repair_opta_extra_time), (own_goals, own_goals.repair_opta_own_goals)):
+                with self.subTest(repair=repair.__name__), psycopg.connect(DSN, autocommit=True) as db:
+                    with mock.patch.object(module, "Counter", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                        repair(db)
+                    self.assertTrue(peer.execute(f"SELECT pg_try_advisory_lock({lock})").fetchone()[0])
+                    self.assertTrue(peer.execute(f"SELECT pg_advisory_unlock({lock})").fetchone()[0])
+
+    def read(self, provider, *, clock=None):
         """The reader's own loop: plan, then a unit at a time. Its other pages (players, clubs) are not found here."""
         self.db.execute("UPDATE ops.transfermarkt_state SET planned_at = NULL")
         reader = tm.Reader(self.db, provider, clock=clock, interval=0, jitter=0, sleep=lambda s: None, log=lambda *a, **k: None)
-        said = []
-        for _ in range(turns):
-            said.append(reader.step())
-            if said[-1] == "idle":
+        for _ in range(20):
+            if reader.step() == "idle":
                 break
-        return said
 
     def halves(self, mid):
         return [(kind, minute, period) for kind, minute, period, _p in self.events(mid)]
@@ -153,8 +178,8 @@ class MatchReportsTest(OptaFilesCase):
     AFTER = [("yellow_card", 47, "first_half"), ("substitution", 50, "first_half"), ("goal", 47, "second_half"),
              ("yellow_card", 47, "second_half"), ("yellow_card", 52, None)]
 
-    def provider(self, **kw):
-        return Provider({"FR1:2026": [listed("4646290", self.DAY)]}, {"4646290": report("4646290", self.ACTIONS, **kw)})
+    def provider(self, *, score=(1, 0)):
+        return Provider({"FR1:2026": [listed("4646290", self.DAY)]}, {"4646290": report("4646290", self.ACTIONS, score)})
 
     def _quarantine_away(self):
         self.db.execute("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,
@@ -303,7 +328,7 @@ class MatchReportsTest(OptaFilesCase):
         self.sync(events=self.EVENTS)
         self._dispute("reep", self.team[H], "99999")
         with mock.patch.dict(mr.CODES, {"Ligue_1": ()}):
-            provider = Provider()
+            provider = Provider({}, {})
             self.read(provider)
             self.assertNotIn(f"{HOME}:2026", provider.asked)
             self.assertIn(f"{AWAY}:2026", provider.asked)
@@ -332,7 +357,7 @@ class MatchReportsTest(OptaFilesCase):
         other = self.db.execute("INSERT INTO core.teams(name) VALUES('Other') RETURNING id").fetchone()[0]
         self.match("om", score=(1, 0), away_team_id=other)
         self.sync(events=self.EVENTS)
-        provider = Provider()
+        provider = Provider({}, {})
         with mock.patch.dict(mr.CODES, {"Ligue_1": ()}):
             self.read(provider)
         self.assertNotIn(f"{AWAY}:2026", provider.asked)
@@ -399,6 +424,132 @@ class MatchReportsTest(OptaFilesCase):
         self.read(self.provider())
         self.sync()
         self.assertEqual(self.halves(mid), self.AFTER)
+
+    def _old_cup_report(self, events, raw, actions, *, minutes=120):
+        self.db.execute("UPDATE core.competitions SET kind='cup' WHERE id=(SELECT competition_id FROM core.competition_seasons WHERE id=%s)",
+                        (self.ed,))
+        mid = self.match("om", score=(0, 0))
+        self.sync(events=events, raw=raw)
+        # A partial file arrived before the result distinguished 90 minutes from 120.
+        self.db.execute("""UPDATE core.matches SET home_score=1,away_score=0,home_score_90=0,away_score_90=0,
+                           home_score_et=1,away_score_et=0,computed_extra_time=NULL WHERE id=%s""", (mid,))
+        self.db.execute("""UPDATE core.match_events SET period='second_half'
+                           WHERE season_id=2026 AND match_id=%s AND minute>90""", (mid,))
+        ending = "after_extra_time" if minutes == 120 else "none"
+        games = mr.parse_games({"games": [listed("4646290", self.DAY, ending=ending, minutes=minutes)]})
+        mr.write_games(self.db, "FR1", 2026, games, datetime.now(timezone.utc), 2026)
+        sheet = mr.parse_report(report("4646290", actions, minutes=minutes, ending=ending))
+        self.assertEqual(mr.write_report(self.db, "4646290", sheet), len(actions))
+        return mid
+
+    def test_a_partial_action_file_does_not_vouch_for_unrelated_second_half_labels(self):
+        from test_panna_halves_e2e import OFF, ON
+
+        events = [("om", "substitution", 91, 0, A, "a1", "a2"), ("om", "yellow_card", 92, 0, A, "a3", None),
+                  ("om", "yellow_card", 92, 0, H, "h2", None), ("om", "yellow_card", 94, 0, H, "h3", None),
+                  ("om", "yellow_card", 96, 0, H, "h4", None), ("om", "substitution", 104, 0, H, "h3", "h4"),
+                  ("om", "goal", 110, 0, H, "h1", None)]
+        raw = [("om", 1, OFF, 2, 91, 0, A, "a1"), ("om", 2, ON, 3, 91, 0, A, "a2"),
+               ("om", 3, CARD, 2, 96, 0, H, "h4")]
+        actions = [("card", True, 90, 2), ("sub", False, 91, 0), ("card", False, 92, 0),
+                   ("card", True, 94, 0), ("card", True, 96, 0), ("sub", True, 105, 0), ("goal", True, 110, 0)]
+        mid = self._old_cup_report(events, raw, actions)
+        self.db.execute("""UPDATE core.match_events SET minute_added=4
+                           WHERE season_id=2026 AND match_id=%s AND minute=94""", (mid,))
+        before = self.state(mid)
+        plan = mr.settle_match_reports(self.db, dry_run=True)
+        self.assertEqual(self.state(mid), before)
+        self.assertEqual((plan["matches"], plan["events"], plan["shots"]), (1, 3, 0), plan)
+        self.sync()
+        self.assertEqual(self.events(mid), [
+            ("substitution", 91, "second_half", "a1"), ("yellow_card", 92, "second_half", "h2"),
+            ("yellow_card", 94, "second_half", "h3"), ("yellow_card", 96, "second_half", "h4"),
+            ("yellow_card", 92, "extra_time", "a3"), ("substitution", 104, "extra_time", "h3"),
+            ("goal", 110, "extra_time", "h1")])
+        settled = self.state(mid)
+        self.assertEqual(mr.settle_match_reports(self.db)["reports"], 0)
+        self.sync()
+        self.assertEqual(self.state(mid), settled)
+
+    def test_reissued_events_respect_the_report_at_the_restart_and_keep_ambiguous_clocks(self):
+        events = [("om", "substitution", 90, 0, H, "h2", "h3"), ("om", "yellow_card", 92, 0, A, "a1", None),
+                  ("om", "yellow_card", 93, 0, A, "a2", None), ("om", "goal", 110, 0, H, "h1", None)]
+        raw = [("om", 1, GOAL, 4, 110, 0, H, "h1")]
+        actions = [("card", False, 90, 2), ("sub", True, 91, 0), ("card", False, 93, 0), ("goal", True, 110, 0)]
+        mid = self._old_cup_report(events, raw, actions)
+        # A previous import already marked the report as used. Replacing the list itself must also work.
+        self.db.execute("UPDATE ops.match_reports SET applied_at=now() WHERE match_id=%s", (mid,))
+        self.db.execute("""UPDATE core.match_events SET period='extra_time'
+                           WHERE season_id=2026 AND match_id=%s AND minute=110""", (mid,))
+        incoming = [("om", "yellow_card", 22, 0, H, "h4", None), *events]
+        self.sync(events=incoming)
+        self.assertEqual(self.halves(mid), [
+            ("yellow_card", 22, "first_half"), ("yellow_card", 92, "second_half"),
+            ("substitution", 90, "extra_time"), ("yellow_card", 93, "extra_time"), ("goal", 110, "extra_time")])
+        settled = self.state(mid)
+        self.sync(events=incoming)
+        self.assertEqual(self.state(mid), settled)
+
+    def test_a_report_contradicting_regulation_does_not_relabel_known_periods(self):
+        mid = self._old_cup_report([("om", "goal", 95, 0, H, "h1", None), ("om", "yellow_card", 101, 0, A, "a1", None)],
+                                   [("om", 1, CARD, 1, 12, 0, H, "h2")],
+                                   [("goal", True, 90, 5), ("card", False, 101, 0)])
+        before = self.state(mid)
+        self.assertEqual(mr.settle_match_reports(self.db)["matches"], 0)
+        self.assertEqual(self.state(mid), before)
+
+    def test_action_replay_preserves_added_time_and_the_restart_when_the_report_is_withheld(self):
+        events = [("om", "yellow_card", 94, 0, H, "h4", None), ("om", "substitution", 90, 0, H, "h2", "h3"),
+                  ("om", "goal", 110, 0, H, "h1", None)]
+        raw = [("om", 1, GOAL, 4, 110, 0, H, "h1")]
+        actions = [("sub", True, 91, 0), ("card", True, 94, 0), ("goal", True, 110, 0)]
+        mid = self._old_cup_report(events, raw, actions)
+        self.db.execute("""UPDATE core.match_events SET minute_added=4
+                           WHERE season_id=2026 AND match_id=%s AND minute=94""", (mid,))
+        self.db.execute("""UPDATE core.match_events SET period='extra_time'
+                           WHERE season_id=2026 AND match_id=%s AND minute IN (90,110)""", (mid,))
+        expected = [("yellow_card", 94, "second_half"), ("substitution", 90, "extra_time"), ("goal", 110, "extra_time")]
+        self.sync(raw=[*raw, ("om", 2, MISS, 1, 30, 0, A, "a1")])
+        self.assertEqual(self.halves(mid), expected)
+        self._quarantine_away()
+        self.sync(raw=[*raw, ("om", 3, MISS, 1, 31, 0, A, "a1")])
+        self.assertEqual(self.halves(mid), expected)
+
+    def test_a_withheld_report_cannot_turn_stoppage_into_extra_time_on_raw_replay(self):
+        events = [("om", "yellow_card", 106, 0, A, "a1", None), ("om", "yellow_card", 108, 0, H, "h2", None),
+                  ("om", "goal", 110, 0, H, "h1", None)]
+        raw = [("om", 1, GOAL, 4, 110, 0, H, "h1")]
+        actions = [("card", False, 90, 16), ("card", True, 90, 18), ("goal", True, 110, 0)]
+        mid = self._old_cup_report(events, raw, actions)
+        self.sync()
+        expected = [("yellow_card", 106, "second_half"), ("yellow_card", 108, "second_half"),
+                    ("goal", 110, "extra_time")]
+        self.assertEqual(self.halves(mid), expected)
+        self._quarantine_away()
+        self.sync(raw=[*raw, ("om", 2, MISS, 1, 31, 0, H, "h3")])
+        self.assertEqual(self.halves(mid), expected)
+
+    def test_a_consumed_restart_survives_the_loss_of_both_sources(self):
+        events = [("om", "substitution", 90, 0, A, "a1", "a2"), ("om", "goal", 110, 0, H, "h1", None)]
+        mid = self._old_cup_report(events, [("om", 1, GOAL, 4, 110, 0, H, "h1")],
+                                   [("sub", False, 91, 0), ("goal", True, 110, 0)])
+        self.sync()
+        confirmed = [("substitution", 90, "extra_time"), ("goal", 110, "extra_time")]
+        self.assertEqual(self.halves(mid), confirmed)
+        self._quarantine_away()
+        self.db.execute("DELETE FROM core.match_actions WHERE season_id=2026 AND match_id=%s", (mid,))
+        self.sync(events=[("om", "yellow_card", 18, 0, H, "h3", None), *events])
+        self.assertEqual(self.halves(mid), [("yellow_card", 18, "first_half"), *confirmed])
+
+    def test_explicit_added_time_outlives_the_action_file(self):
+        events = [("om", "yellow_card", 94, 0, H, "h4", None), ("om", "goal", 110, 0, H, "h1", None)]
+        mid = self._old_cup_report(events, [("om", 1, GOAL, 4, 110, 0, H, "h1")],
+                                   [("card", True, 94, 0), ("goal", True, 110, 0)])
+        self.db.execute("DELETE FROM core.match_actions WHERE season_id=2026 AND match_id=%s", (mid,))
+        self.db.execute("""UPDATE core.match_events SET minute_added=4
+                           WHERE season_id=2026 AND match_id=%s AND minute=94""", (mid,))
+        self.sync()
+        self.assertEqual(self.halves(mid), [("yellow_card", 94, "second_half"), ("goal", 110, "extra_time")])
 
     def test_the_raw_file_comes_first(self):
         """PN-172."""
@@ -552,10 +703,7 @@ class MatchReportsTest(OptaFilesCase):
         def scans(sql, args=None):
             root = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, args).fetchone()[0][0]["Plan"]
             self.assertEqual(root["Temp Written Blocks"], 0)
-            nodes = [root]
-            while nodes:
-                node = nodes.pop()
-                nodes.extend(node.get("Plans", []))
+            for node in plan_nodes(root):
                 if "Relation Name" in node and node["Actual Loops"]:
                     yield node["Relation Name"], node["Actual Rows"] * node["Actual Loops"]
 
@@ -586,12 +734,7 @@ class MatchReportsTest(OptaFilesCase):
         x("SET enable_hashjoin = off")  # the plan the planner takes when it expects a single match
         x("SET enable_mergejoin = off")
         root = x("EXPLAIN (ANALYZE, FORMAT JSON) " + mr._IN_NEED, args).fetchone()[0][0]["Plan"]
-        nodes, counted = [root], []
-        while nodes:
-            node = nodes.pop()
-            nodes.extend(node.get("Plans", []))
-            if node["Node Type"] == "Aggregate":
-                counted.append(node["Actual Loops"])
+        counted = [node["Actual Loops"] for node in plan_nodes(root) if node["Node Type"] == "Aggregate"]
         self.assertEqual(counted, [1])
 
     def test_a_match_missing_from_the_list_is_looked_for_at_its_club(self):

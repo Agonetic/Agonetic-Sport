@@ -21,13 +21,12 @@ import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemas, fresh, other_connection, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -46,10 +45,6 @@ LATEST = {POL1: "772fb543b5"}
 
 def version(folder, sha):
     return (HISTORY / f"{folder}@{sha}.csv").read_text(encoding="utf-8")
-
-
-def lines(text):
-    return text.splitlines()
 
 
 def csv_rows(text):
@@ -74,7 +69,7 @@ def attested_of(folder):
 
 
 @required(DSN and psycopg, "requires a disposable local window DB (VEGA_V2_WINDOW_TEST_DSN) and psycopg")
-class WindowBase(unittest.TestCase):
+class WindowBase(DropSchemas, unittest.TestCase):
     """A fresh migrated base per test; the writer under vega_collect."""
     attested = None  # None: the module's own attestations; a dict: patched in (RESULTS)
 
@@ -82,23 +77,13 @@ class WindowBase(unittest.TestCase):
     def setUpClass(cls):
         from vega.store import connect_local
 
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_window_test":
-            raise RuntimeError("dedicated local window DB required")
+        require_local_database(DSN, "/vega_v2_window_test", "dedicated local window DB required")
         cls.db = connect_local(DSN)
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
-
     def setUp(self):
-        from vega.store import connect_local
-
         type(self).db = fresh(DSN, self.db)
         self.x = self.db.execute
-        self.collect = connect_local(DSN)
-        self.addCleanup(self.collect.close)
+        self.collect = other_connection(self, DSN)
         self.collect.execute("SET ROLE vega_collect")
         self.step = 0
         if self.attested is not None:
@@ -220,7 +205,7 @@ class LeftEdgeTest(WindowBase):
 
     def test_41d_41e_41f_inside_withdrawals_a_disjoint_version_and_a_moved_result_are_refused(self):
         before = self.slide(POL1, "06b3cf482d", "772fb543b5")
-        head, *rows = lines(version(POL1, "772fb543b5"))
+        head, *rows = version(POL1, "772fb543b5").splitlines()
         old = self.keys(POL1, version(POL1, "06b3cf482d"))
         start = min(r.split(",")[1] for r in rows)
         first_day = [r for r in rows if r.split(",")[1] == start and f"{POL1}:{SEASON}:{'|'.join(r.split(',')[1:2] + r.split(',')[3:5])}" in old]
@@ -243,7 +228,7 @@ class LeftEdgeTest(WindowBase):
 
     def test_41g_a_score_corrected_inside_the_window_while_results_leave_is_written(self):
         before = self.slide(POL1, "06b3cf482d", "772fb543b5")
-        head, *rows = lines(version(POL1, "772fb543b5"))
+        head, *rows = version(POL1, "772fb543b5").splitlines()
         old, new = self.keys(POL1, version(POL1, "06b3cf482d")), self.keys(POL1, version(POL1, "772fb543b5"))
         index = next(i for i, r in enumerate(rows) if f"{POL1}:{SEASON}:{'|'.join(r.split(',')[1:2] + r.split(',')[3:5])}" in old)
         cells = rows[index].split(",")
@@ -258,13 +243,12 @@ class LeftEdgeTest(WindowBase):
 
 
 class AttestedTest(WindowBase):
-    """41g (English), 41k, 41l, 41q, 41r with both attestation files."""
-    attested = ATTESTED
+    """41g (English), 41k, 41l, 41q, 41r with all three attestation files."""
 
     def test_41g_english_a_score_corrected_inside_the_window_while_results_leave_is_written(self):
         self.assertEqual(self.read({NORTH: version(NORTH, "226252ce7c")})[0], "ok")
         before = self.state(NORTH)
-        head, *rows = lines(version(NORTH, "13a434955d"))
+        head, *rows = version(NORTH, "13a434955d").splitlines()
         cells = rows[len(rows) // 2].split(",")
         key = f"{NORTH}:{SEASON}:{cells[1]}|{cells[3]}|{cells[4]}"
         self.assertIn(key, before)
@@ -315,7 +299,7 @@ class AttestedTest(WindowBase):
         self.assertEqual(len(self.failures("ATTESTED_RESULT_NOT_CREATED")), 1)
 
     def test_41q_a_source_attestation_contradicted_and_an_attested_final_listed_unplayed_still_refuse(self):
-        head, *rows = lines(version(POL1, "06b3cf482d"))
+        head, *rows = version(POL1, "06b3cf482d").splitlines()
         own = attested_of(POL1)
         index = next(i for i, r in enumerate(rows) if f"{POL1}:{SEASON}:{'|'.join(r.split(',')[1:2] + r.split(',')[3:5])}" in own)
         cells = rows[index].split(",")
@@ -334,7 +318,7 @@ class AttestedTest(WindowBase):
         import importlib
         from vega.sources import open_matchday_history
 
-        self.assertEqual(dict(open_matchday_history.RESULTS), ATTESTED)  # red: the ledger alone
+        self.assertEqual(dict(open_matchday_history.RESULTS), ATTESTED)
         for name in ("open_matchday_history.json", "open_matchday_published.json", "open_matchday_reviewed.json"):
             with self.subTest(name=name):
                 original = (DATA / name).read_bytes()
@@ -351,11 +335,10 @@ class EloAfterCreationTest(WindowBase):
 
     def setUp(self):
         super().setUp()
-        from vega.store import Store, connect_local
+        from vega.store import Store
         from vega.worker import Worker
 
-        self.calc = connect_local(DSN)
-        self.addCleanup(self.calc.close)
+        self.calc = other_connection(self, DSN)
         self.calc.execute("SET ROLE vega_calc")
         self.clock = NOW
         self.worker = Worker(Store(self.collect), SimpleNamespace(), clock=lambda: self.clock, calc_conn=self.calc, source_get=self.get)

@@ -18,7 +18,7 @@ from vega.live.broadcast import AppSyncPublisher, MemoryPublisher
 from vega.live.ingestor import Ingestor, main
 from vega.live.model import Event, LiveError, TeamStats
 from vega.live.store import DynamoStore, MemoryStore
-from template_base import fresh
+from template_base import DropSchemas, fresh
 
 DSN = os.environ.get("VEGA_V2_LIVE_TEST_DSN")
 KICKOFF = datetime(2025, 9, 20, 19, 0, tzinfo=timezone.utc)
@@ -254,7 +254,7 @@ class PureTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN, "requires VEGA_V2_LIVE_TEST_DSN")
-class IngestorTest(unittest.TestCase):
+class IngestorTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from vega.store import Store
@@ -285,10 +285,21 @@ class IngestorTest(unittest.TestCase):
         x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, match_date, kickoff_at)
              VALUES (11, 2, 2025, 'openfootball', 'not_started', 1, 2, '2025-09-20', '2025-09-20T19:00:00Z')""")
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
+    def test_retired_keys_still_resolve_players_and_webhook_notifications(self):
+        from vega.live import link
+        from vega.webhooks import resolve_match_id
+
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""INSERT INTO core.players(id, name, merged_into)
+                               VALUES (8, 'A. Striker alias', 7), (9, 'No public key', NULL)""")
+            self.db.execute("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+                               VALUES ('player','pitchapi','p_alias1',8,false), ('player','pitchapi','p_old009',9,false),
+                                      ('match','pitchapi','m_old010',10,false)""")
+            keys = ["p_alias1", "p_old009", "p_aaaaa1", "p_alias1", "p_absent"]
+            players = link.players_by_keys(self.db, "pitchapi", keys)
+            self.assertEqual(players, {"p_alias1": "p_aaaaa1", "p_old009": "p_v0000009", "p_aaaaa1": "p_aaaaa1"})
+            self.assertEqual(next(iter(players)), "p_aaaaa1")
+            self.assertEqual(resolve_match_id(self.db, "m_old010"), 10)
 
     def test_skipped_events_preserve_the_scorer_until_the_identity_agrees(self):
         execute = self.db.execute

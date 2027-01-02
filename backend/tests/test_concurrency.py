@@ -6,13 +6,12 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 import unittest
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vega.normalize import normalize_family
 from vega.store import Store, connect_local
-from template_base import fresh
+from template_base import fresh, require_local_database
 
 DSN = os.environ.get("VEGA_V2_CONCURRENCY_TEST_DSN")
 
@@ -21,12 +20,7 @@ DSN = os.environ.get("VEGA_V2_CONCURRENCY_TEST_DSN")
 class ConcurrentPublicationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if (
-            target.hostname not in ("localhost", "127.0.0.1", "::1")
-            or target.path != "/vega_v2_concurrency_test"
-        ):
-            raise RuntimeError("dedicated local vega_v2_concurrency_test required")
+        require_local_database(DSN, "/vega_v2_concurrency_test", "dedicated local vega_v2_concurrency_test required")
         cls.admin = connect_local(DSN)
         if cls.admin.execute(
             "SELECT to_regnamespace('core') IS NOT NULL OR to_regnamespace('agg') IS NOT NULL OR to_regnamespace('ops') IS NOT NULL"
@@ -112,12 +106,22 @@ class ConcurrentPublicationTest(unittest.TestCase):
                 jobs = [pool.submit(save, i) for i in range(2)]
                 return [job.result(timeout=20) for job in jobs]
 
+        def snapshot():
+            rows = self.admin.execute(
+                "SELECT m.provider_key,p.provider_key,s.goals FROM core.player_match_stats s JOIN core.provider_ids m ON m.entity_type='match' AND m.entity_id=s.match_id JOIN core.provider_ids p ON p.entity_type='player' AND p.entity_id=s.player_id ORDER BY 1,2"
+            ).fetchall()
+            revisions = self.admin.execute(
+                "SELECT id,revision FROM core.matches ORDER BY id"
+            ).fetchall()
+            versions = self.admin.execute(
+                "SELECT resource_kind,resource_id,version FROM ops.resource_versions ORDER BY 1,2"
+            ).fetchall()
+            return rows, revisions, versions
+
         self.assertEqual(run_pair(), [True, True])
-        rows = self.admin.execute(
-            "SELECT m.provider_key,p.provider_key,s.goals FROM core.player_match_stats s JOIN core.provider_ids m ON m.entity_type='match' AND m.entity_id=s.match_id JOIN core.provider_ids p ON p.entity_type='player' AND p.entity_id=s.player_id ORDER BY 1,2"
-        ).fetchall()
+        before = snapshot()
         self.assertEqual(
-            rows,
+            before[0],
             [
                 ("m_111111", "p_111111", 1),
                 ("m_111111", "p_222222", 1),
@@ -125,25 +129,8 @@ class ConcurrentPublicationTest(unittest.TestCase):
                 ("m_222222", "p_333333", 1),
             ],
         )
-        revisions = self.admin.execute(
-            "SELECT id,revision FROM core.matches ORDER BY id"
-        ).fetchall()
-        versions = self.admin.execute(
-            "SELECT resource_kind,resource_id,version FROM ops.resource_versions ORDER BY 1,2"
-        ).fetchall()
         self.assertEqual(run_pair(), [False, False])
-        self.assertEqual(
-            self.admin.execute(
-                "SELECT id,revision FROM core.matches ORDER BY id"
-            ).fetchall(),
-            revisions,
-        )
-        self.assertEqual(
-            self.admin.execute(
-                "SELECT resource_kind,resource_id,version FROM ops.resource_versions ORDER BY 1,2"
-            ).fetchall(),
-            versions,
-        )
+        self.assertEqual(snapshot(), before)
         self.assertEqual(
             self.admin.execute(
                 "SELECT count(*) FROM core.player_match_stats"

@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vega import returns
@@ -34,8 +35,7 @@ class StepsTest(unittest.TestCase):
         self.assertEqual([returns.bucket(d) for d in (29, 30, 59, 60, 119, 120, 400)], [None, "30_59", "30_59", "60_119", "60_119", "120_plus", "120_plus"])
 
     def test_the_curve_is_the_minutes_of_each_match_back_beside_the_usual_ones(self):
-        minimum, returns.MIN_RETURNS = returns.MIN_RETURNS, 2
-        try:
+        with patch.object(returns, "MIN_RETURNS", 2):
             players = {
                 1: played(range(8)) + [(WEEK[14], 1, 30), (WEEK[15], 1, 60), (WEEK[16], 1, 90)],
                 2: played(range(8), minutes=80) + [(WEEK[14], 1, 50), (WEEK[15], 1, 70)],
@@ -46,19 +46,14 @@ class StepsTest(unittest.TestCase):
             self.assertEqual(points[("30_59", 2)], (2, 65.0, 85.0))
             self.assertNotIn(("30_59", 3), points)  # one return only reaches a third match: below the minimum
             self.assertEqual({key[0] for key in points}, {"30_59"})
-        finally:
-            returns.MIN_RETURNS = minimum
 
     def test_the_matches_back_stop_at_the_next_absence(self):
-        minimum, returns.MIN_RETURNS = returns.MIN_RETURNS, 1
-        try:
+        with patch.object(returns, "MIN_RETURNS", 1):
             seq = played(range(8)) + played([14, 15], minutes=40) + played([22, 23], minutes=20)
             points = returns.curve({1: seq}, CLUBS)
             # Two returns, each with two matches back: the second return's matches are not the first's third and fourth.
             self.assertEqual([points[("30_59", k)][0] for k in (1, 2)], [2, 2])
             self.assertNotIn(("30_59", 3), points)
-        finally:
-            returns.MIN_RETURNS = minimum
 
     def test_a_player_is_coming_back_while_his_return_is_recent(self):
         seq = played(range(8)) + [(WEEK[14], 1, 30), (WEEK[15], 1, 60)]

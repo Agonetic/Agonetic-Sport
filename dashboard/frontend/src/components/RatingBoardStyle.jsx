@@ -279,7 +279,6 @@ const styles = `
  .rb .power-ranking-table .rb-pick .rb-name{max-width:none}
  .rb .power-ranking-table .rb-pick .rb-number{width:auto;min-width:1.55em}
  .rb .power-ranking-table th{white-space:normal}
- .power-ranking-page .rb .rb-tools input{width:100%}
  .power-ranking-page .rb .rb-tools input::placeholder{font-size:12px}
  .power-ranking-page .rb .rb-tools input:placeholder-shown::-webkit-search-cancel-button{display:none}
 }
@@ -290,7 +289,6 @@ const styles = `
  :root main.power-ranking-page>.power-tabs .power-bar button.home-settings-segment{padding-inline:7px;gap:4px}
  .power-ranking-page .rb .rb-heading{min-height:46px}
  .power-ranking-page .rb .rb-heading h2{font-size:13px;gap:6px}
- .power-ranking-page .rb .rb-tools{flex-wrap:nowrap}
  .power-ranking-page .rb .rb-tools .rb-filter{padding-inline:10px;gap:6px}
  .power-ranking-page .rb .rb-tools .settings-picker .home-settings-segment{max-width:100%;font-size:12px}
  .power-ranking-page .rb .rb-analysis h3{font-size:11.5px}
@@ -300,7 +298,6 @@ const styles = `
 }
 @media(max-width:370px){
  .power-ranking-page .rb .rb-pager{gap:4px;font-size:11px}
- .power-ranking-page .rb .rb-history h3{flex-wrap:wrap}
  .power-ranking-page .rb .rb-banner .rb-photo{width:49px;height:62px}
  .power-ranking-page .rb .rb-tools .rb-filter{padding-inline:7px;gap:4px;flex-basis:128px}
  :root main.power-ranking-page .rb .rb-tools .home-settings-segment{padding-inline:7px;gap:4px}
@@ -310,7 +307,7 @@ const styles = `
 }
  :root .power-ranking-page .rb .power-ranking-table :is(td,th){height:42px;padding-inline:5px;width:auto}
 :root .power-ranking-page .rb .power-ranking-table th{height:32px}
-@media(max-width:400px){:root .power-ranking-page .rb .power-ranking-table :is(td,th){padding-inline:3px}.rb .power-ranking-table .rb-name{max-width:27vw}.rb .power-ranking-table .rb-number{width:1.75em}}
+@media(max-width:400px){:root .power-ranking-page .rb .power-ranking-table :is(td,th){padding-inline:3px}}
 .rb .rb-return svg{transform:rotate(180deg);width:16px;height:16px}
 @media(min-width:931px){.rb button.rb-return,.rb .rb-phone{display:none}}
 @media(max-width:1140px){.rb .rb-extra{display:none}}

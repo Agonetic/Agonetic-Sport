@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { compile } from "./support/render-component.mjs";
 import { tree } from "./support/render-tree.mjs";
 import * as brandMark from "../dashboard/frontend/src/brand-mark.js";
-import * as format from "../dashboard/frontend/src/services/format.js";
+import { loadCard, walkText as text } from "./support/og-card.mjs";
 import { prepareEntityBootstrap } from "../dashboard/frontend/src/server/entity-bootstrap.js";
 import { loadReport } from "../dashboard/frontend/src/server/report-data.js";
 import { clubPowerKey } from "../dashboard/frontend/src/services/club-resources.js";
@@ -79,16 +79,7 @@ async function made({ league, read = clubRead(league), standings = () => table(1
   const page = await prepareEntityBootstrap("club", new URLSearchParams({ id: CLUB, ...(season && { season }) }), api, NOW);
   return { ready: page.entityReady, seo: page.entityReady.seo, asked: asked.filter((url) => url.startsWith("/api/standings")) };
 }
-const text = (node) => {
-  if (node == null || typeof node === "boolean") return "";
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(text).join(" ");
-  return typeof node.type === "function" ? text(node.type(node.props)) : text(node.props?.children);
-};
-const { ogCard } = await compile("server/og-cards.jsx", {
-  "../brand-mark.js": brandMark,
-  "../services/format.js": format,
-});
+const { ogCard } = await loadCard(compile);
 const card = (ready, lang = "fr") => text(ogCard("club", ready, {}, lang)).replace(/\s+/g, " ");
 
 test("a former club key uses the current club's matches, rank and deductions at the old address", async () => {

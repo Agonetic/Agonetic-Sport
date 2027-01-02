@@ -10,33 +10,16 @@ import time
 import unittest
 
 import test_worker as base
-from test_worker import DSN, LIGUE1, details, match, planner
+from test_worker import DSN, LIGUE1, match, planner
+from worker_calendar import CalendarFixture
 
 OLD = timedelta(days=130)
 
 
 @unittest.skipUnless(DSN, "requires dedicated local vega_v2_worker_test DB")
-class MissedMatchesTest(unittest.TestCase):
-    setUpClass = classmethod(base.WorkerTest.setUpClass.__func__)
-    tearDownClass = classmethod(base.WorkerTest.tearDownClass.__func__)
-    drain, jobs, watch, mid, at = base.WorkerTest.drain, base.WorkerTest.jobs, base.WorkerTest.watch, base.WorkerTest.mid, base.WorkerTest.at
-
-    def setUp(self):
-        base.WorkerTest.setUp(self)
-        # The catalogue, then the league's season calendar, as every week.
-        self.at(self.now)
-        self.drain()
-
-    def season_calendar(self, *items, answers=True):
-        """The league's calendar as the source gives it now, written by the worker."""
-        self.api.routes["/leagues/l_aaaaaa/matches"] = {"league": {"id": "l_aaaaaa", "name": LIGUE1["name"]}, "matches": list(items)}
-        for item in items if answers else ():
-            self.api.routes["/matches/" + item["id"]] = item
-            self.api.routes.update(details(item["id"]))
-        edition = self.db.execute("SELECT id FROM core.competition_seasons LIMIT 1").fetchone()[0]
-        self.db.execute("DELETE FROM ops.fetch_jobs WHERE family='league_matches'")
-        base.planner.enqueue(self.db, "reference", "league_matches", competition_season_id=edition, run_after=self.now)
-        self.drain()
+class MissedMatchesTest(CalendarFixture, unittest.TestCase):
+    league = LIGUE1
+    jobs, watch = base.WorkerTest.jobs, base.WorkerTest.watch
 
     def finished(self, key, ago=OLD, **more):
         return match(key, self.now - ago, "finished", (3, 1), **more)

@@ -314,9 +314,7 @@ button.center:active {
 }
 
 /* ----------------------------------------------------------------------- picker */
-/* The window (§ 73.3, piste A « La fenêtre arrondie », hugo 26 Nov 11 h 08): 10 px corners (28 px first, then 20 px, then 10 px at 11 h 23 to match the bubbles), no frame, no line under the
-   title, the competition's logo before its name, the close button a round quiet pill like the arrows. `:root dialog`
-   puts these above the site's square `.modal` whatever the order the sheets load in. */
+/* Keep the picker above the shared .modal rules regardless of stylesheet order. */
 :root dialog.picker {
   width: min(700px, calc(100vw - 32px));
   /* The same height whichever round is shown: the window does not jump between a round of three days and one of one. */
@@ -605,9 +603,7 @@ button.center:active {
   overflow-wrap: anywhere;
 }
 .row .kickoff {
-  color: var(--muted);
   font-size: var(--text-sm);
-  font-weight: 500;
 }
 .row[aria-current="page"] :is(.score, .kickoff, .rowDay) {
   color: var(--pill-ink);
@@ -637,20 +633,6 @@ button.center:active {
   margin: 8px 0;
   color: var(--muted);
   font-size: var(--text-md);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .step,
-  .tile,
-  .center,
-  .round,
-  .roundStep,
-  .row {
-    transition: none;
-  }
-  .tileLive[data-tone="live"] i {
-    animation: none;
-  }
 }
 
 /* Dark-ink leagues (Ligue 1, Premier League, Champions League) invert on dark backgrounds. */
@@ -685,9 +667,6 @@ button.center:active {
   .threadLoading {
     display: none;
   }
-  .kickoff {
-    font-size: var(--text-xs);
-  }
   /* On a phone the window keeps a margin and its corners (§ 73.3). */
   :root dialog.picker {
     width: calc(100vw - 20px);
@@ -695,27 +674,12 @@ button.center:active {
     height: calc(100dvh - 20px);
     max-height: calc(100dvh - 20px);
     margin: 10px;
-    border-radius: var(--match-radius, 22px);
-  }
-  :root dialog.picker[open] {
-    max-height: calc(100dvh - 20px);
   }
   .picker :global(.modal-body) {
     padding: 12px 16px 24px;
   }
   .rounds[data-numbered] {
     grid-template-columns: repeat(9, minmax(0, 44px));
-  }
-  .round,
-  .roundStep {
-    height: var(--pill-h, 36px);
-  }
-  .roundStep {
-    width: var(--pill-h, 36px);
-  }
-  .search .searchInput[type="search"] {
-    height: var(--pill-h, 36px);
-    min-height: var(--pill-h, 36px);
   }
   .row,
   .row[data-day] {

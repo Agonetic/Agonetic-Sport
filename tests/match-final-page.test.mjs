@@ -1,12 +1,13 @@
 // The end of a match on its open page (docs/audits/2026-12-26/FAILURE_MODES_FINAL_WHISTLE.md; the numbers in the names):
 // the real MatchDetail, its state and its reads, on a clock the test holds. What it draws below itself is not drawn: the
 // test reads what each block is given. The feed and the base say what the test makes them say.
+import { replaceGlobal } from "./support/globals.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { compile, React, renderToStaticMarkup, root, src } from "./support/render-component.mjs";
-import { openPage } from "./support/drive-component.mjs";
+import { elements, openPage } from "./support/drive-component.mjs";
 
 const h = React.createElement;
 const KICKOFF = Date.parse("2026-12-26T19:00:00Z"), MINUTE = 60_000;
@@ -156,17 +157,7 @@ async function open(t, { endpoints = false, fallback, minutes = 113, feed = null
     return h(Shown, { key: pageKey(match), match, at: wake });
   };
   await page.place()(h(Page));
-  const all = (test) => {
-    const found = [];
-    const walk = (node) => {
-      if (Array.isArray(node)) return node.forEach(walk);
-      if (!React.isValidElement(node)) return;
-      if (test(node)) found.push(node);
-      walk(node.props.children);
-    };
-    walk(drawn);
-    return found;
-  };
+  const all = (test) => elements(drawn, test);
   const text = (className) => {
     const [node] = all((e) => String(e.props.className || "").startsWith(className));
     return node ? renderToStaticMarkup(node).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() : null;
@@ -461,9 +452,8 @@ test("FW9 the tab hidden at the whistle: no read, one when it is seen again", as
 });
 
 test("FW10 the connection cut at the whistle: no read while offline, one when it is back; a failed read ends nothing", async (t) => {
-  const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  const online = (onLine) => Object.defineProperty(globalThis, "navigator", { value: { onLine }, configurable: true });
-  t.after(() => (before ? Object.defineProperty(globalThis, "navigator", before) : delete globalThis.navigator));
+  const setNavigator = replaceGlobal(t, "navigator");
+  const online = (onLine) => setNavigator({ onLine });
   online(false);
   const page = await open(t, { feed: feedOf("finished", ["score"]), base: baseOf("finished"), shown: baseOf("in_play") });
   await page.wait(1200);
@@ -531,9 +521,7 @@ test("FW2 direct visit with statistics recovers a cached 404 and the probability
 test("FW2 no events, a hidden tab and a disconnected browser never start an unbounded retry", async (t) => {
   const page = await open(t, { endpoints: true, base: baseOf("finished", FULL) });
   await page.say.getEvents();
-  const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  t.after(() => (before ? Object.defineProperty(globalThis, "navigator", before) : delete globalThis.navigator));
-  Object.defineProperty(globalThis, "navigator", { value: { onLine: false }, configurable: true });
+  replaceGlobal(t, "navigator")({ onLine: false });
   document.visibilityState = "hidden";
   await page.wait(90);
   assert.equal(page.say.requests.length, 1);

@@ -25,7 +25,6 @@ import Icon from "../components/Icon.jsx";
 import SelectPill from "../components/SelectPill.jsx";
 import SeasonSelect from "../components/SeasonSelect.jsx";
 import SettingsPicker from "../components/SettingsPicker.jsx";
-import RankingSkeleton from "../components/RankingSkeleton.jsx";
 import { PowerPlayerAnalysis } from "../components/PowerPlayerAnalysis.jsx";
 import { usePlayerPower } from "../services/ballon-dor.js";
 import { NationsRankingView } from "../components/PowerRankingUI.jsx";
@@ -46,6 +45,7 @@ import { Term } from "../components/Hint.jsx";
 import { defaultRankingTab, rankingTabs } from "../services/route-data.js";
 import { powerRankingTarget } from "../services/preference-effects.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 
 function roleLabelFor(id, fallback, t) {
   if (!id) return t("ranking.allPositions");
@@ -228,7 +228,10 @@ function PowerTable({ season, role, players = false, roleFilter }) {
           .join(" · ")}
       </>
     ) : (
-      [r.country, fmt(r.matches, 0) + " " + t("ranking.matches").toLowerCase()]
+      [
+        r.country,
+        t(pluralKey("common.match", r.matches), { count: fmt(r.matches, 0) }),
+      ]
         .filter(Boolean)
         .join(" · ")
     ));
@@ -786,7 +789,6 @@ export default function PowerRankingPage() {
           {bar}
         </div>
       }
-      loader={<RankingSkeleton kind="power" />}
     >
       {tab === "players" ? (
         <PowerTable

@@ -5,17 +5,8 @@ import {
   seasonMetric,
 } from "../dashboard/frontend/src/services/season-player.js";
 import { playerTeamSeasons } from "../dashboard/frontend/src/services/player-team-seasons.js";
+import { playerId as id, appearance as row } from "./support/player-appearance.mjs";
 
-const id = "p_123456";
-const row = (matchId, teamId, leagueId, extra = {}) => ({
-  playerId: id,
-  matchId,
-  teamId,
-  team: teamId,
-  leagueId,
-  minutes: 90,
-  ...extra,
-});
 function entry(season, rows) {
   return {
     season,
@@ -23,11 +14,6 @@ function entry(season, rows) {
       teams: [
         { id: "a", name: "Club A" },
         { id: "b", name: "Spain" },
-      ],
-      competitions: [
-        { id: "l_0ErfuF", country: "ESP" },
-        { id: "cup", country: "ESP" },
-        { id: "l_1XLtP0", country: "INT" },
       ],
     },
     profile: aggregateSeason(rows, id),
@@ -77,4 +63,11 @@ test("preserves native years and stable IDs, excludes ambiguous teams, and does 
     row("1", "a", "l_0ErfuF", { team: "Translated" }),
   ]);
   assert.equal(playerTeamSeasons([translated])[0].key, rows[0].key);
+});
+
+test("a domestic cup outside the featured leagues needs its country to identify a club season", () => {
+  const season = entry("2026/2027", [row("1", "a", "cup")]);
+  assert.equal(playerTeamSeasons([season])[0].kind, "unknown");
+  season.data.competitions = [{ id: "cup", country: "ESP" }];
+  assert.equal(playerTeamSeasons([season])[0].kind, "club");
 });

@@ -17,13 +17,14 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT / "backend" / "tests"))
 
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import fresh, plan_nodes as _walk_plan  # noqa: E402
 
 try:
     import psycopg
@@ -40,12 +41,6 @@ REWIRED_API_RELATIONS = (
     "api.competition_physical_peers",
     "api.player_pass_share",
 )
-
-
-def _walk_plan(node):
-    yield node
-    for child in node.get("Plans") or ():
-        yield from _walk_plan(child)
 
 
 def _max_temp_written(plan):
@@ -338,16 +333,14 @@ class Pg18ScoreVegaRoleReadersTest(unittest.TestCase):
             self.assertNotEqual(digest(), before, "a changed agg.player_level.position must change the facts' digest")
         # 2. actions.pending + actions.refresh
         self.assertEqual(actions.pending(self.db), [2025, 2024])
-        try:
+        with self.db.transaction(force_rollback=True):
             self.assertEqual(actions.refresh(self.db, 2025), (1, 0))
             self.assertEqual(
                 x("SELECT player_id, role FROM agg.player_action_values WHERE season_id = 2025").fetchall(),
                 [(1, "centre_forward")],
             )
             self.assertEqual(actions.pending(self.db), [2024])
-        finally:
-            x("DELETE FROM agg.player_action_values")
-            x("DELETE FROM agg.action_value_runs")
+        self.assertEqual(actions.pending(self.db), [2025, 2024])
         # 3. team_fit._ROLES
         tf_roles = {pid: (pos, univ) for pid, pos, univ in x(team_fit._ROLES, {"season": 2025}).fetchall()}
         self.assertEqual(tf_roles[1], ("centre_forward", "men"))
@@ -367,12 +360,8 @@ class Pg18ScoreVegaRoleReadersTest(unittest.TestCase):
                     SELECT g, 1, 1, 2025, 10, 10, 900, {vals}
                     FROM generate_series(9, 32) g"""
             )
-            saved_min = embedding.MIN_PLAYERS
-            embedding.MIN_PLAYERS = 10
-            try:
+            with patch.object(embedding, "MIN_PLAYERS", 10):
                 placed = embedding.refresh(self.db, 2025)
-            finally:
-                embedding.MIN_PLAYERS = saved_min
             self.assertEqual(placed, 24)
             subs = dict(x("SELECT player_id, subspace FROM agg.player_embeddings WHERE season_id = 2025").fetchall())
             self.assertEqual({p for p, s in subs.items() if s == "goalkeeper"}, set(range(21, 33)))

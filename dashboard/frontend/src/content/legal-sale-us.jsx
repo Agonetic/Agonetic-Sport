@@ -5,25 +5,19 @@
 // the consent, express consent, an acknowledgment, online cancellation, and the renewal, trial and price notices.
 // No arbitration clause and no class action waiver. Written in English: the page marks it lang="en" (LegalPage.jsx).
 import Link from "next/link";
-import {
-  LegalField,
-  LegalPublisher,
-  LegalTable,
-  legalRefs,
-} from "../components/Legal.jsx";
+import { LegalField, legalRefs } from "../components/Legal.jsx";
 import { SITE_URL } from "../brand-config.js";
 import { planChangesEn } from "./legal-plan-changes.js";
+import {
+  Address,
+  Email,
+  EnglishPublisher as Name,
+  PlanPrices,
+  saleSiblings,
+  Withdraw,
+} from "./legal-sale-shared.jsx";
 
 const Ref = legalRefs(() => saleUs.sections);
-const Name = () => <LegalPublisher lang="en" />;
-const Address = () => <LegalField name="publisherAddress" before=", " />;
-const Email = () => <LegalField name="supportEmail" />;
-const Withdraw = () => (
-  <Link prefetch={false} href="/retractation">
-    Withdraw from contract here
-  </Link>
-);
-
 export const saleUs = {
   path: "/conditions-generales-de-vente/etats-unis",
   language: "en",
@@ -33,10 +27,7 @@ export const saleUs = {
   updated: "2026-12-26",
   intro:
     "These terms apply to Agonetic Sport's paid subscriptions, monthly or yearly, if you live in the United States.",
-  siblings: [
-    { path: "/conditions-utilisation/", title: "Conditions d'utilisation" },
-    { path: "/confidentialite/", title: "Confidentialité" },
-  ],
+  siblings: saleSiblings,
   saleFields: true,
   facts: [
     {
@@ -120,31 +111,7 @@ export const saleUs = {
             open at a given time, and what each one includes, are shown on the
             “Offres” (plans) page before you subscribe.
           </p>
-          <LegalTable
-            caption="Plans and prices"
-            columns={["Plan", "What it includes", "Monthly", "Yearly"]}
-            nowrap={[2, 3]}
-            rows={[
-              [
-                "Free",
-                "The statistics, ratings and forecasts open to all, with or without an account.",
-                "€0",
-                "€0",
-              ],
-              [
-                "Plus",
-                "Everything in Free, and the features reserved for Plus.",
-                <LegalField key="pm" name="pricePlusMonthly" lang="en" />,
-                <LegalField key="py" name="pricePlusYearly" lang="en" />,
-              ],
-              [
-                "Pro",
-                "Everything in Plus, and the features reserved for Pro.",
-                <LegalField key="rm" name="priceProMonthly" lang="en" />,
-                <LegalField key="ry" name="priceProYearly" lang="en" />,
-              ],
-            ]}
-          />
+          <PlanPrices />
           <p>
             You pay the price shown on the payment page, in the currency shown
             there, plus any sales tax shown before you pay. If your bank

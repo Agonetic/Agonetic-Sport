@@ -10,7 +10,7 @@
 //     first and last word (« Racing Club De Lens » → RL).
 //  I4 No name, or a name without a letter or digit (« », « — », « ??? »), gives "" : Media then
 //     shows its neutral shell, never « — » or « ? ».
-//  I5 At most two characters, upper case (or a caseless letter), letters or digits only.
+//  I5 A usable name gives one or two upper-case or caseless letters or digits.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mediaInitials } from "../dashboard/frontend/src/services/format.js";
@@ -44,7 +44,7 @@ test("I4 no usable name gives the neutral shell", () => {
     assert.equal(mediaInitials(name), "", String(name));
 });
 
-test("I5 never more than two upper-case letters or digits", () => {
+test("I5 a usable name gives one or two upper-case or caseless letters or digits", () => {
   const names = [
     "a b c d",
     "Ⅻ ⓐ ‘x’",
@@ -59,7 +59,6 @@ test("I5 never more than two upper-case letters or digits", () => {
   for (const name of names)
     for (const person of [false, true]) {
       const value = mediaInitials(name, { person });
-      assert.match(value, /^[\p{Lu}\p{Lt}\p{Lo}\p{N}]{0,2}$/u, `${name} → ${value}`);
-      assert.ok([...value].length <= 2, `${name} → ${value}`);
+      assert.match(value, /^[\p{Lu}\p{Lt}\p{Lo}\p{N}]{1,2}$/u, `${name} → ${value}`);
     }
 });

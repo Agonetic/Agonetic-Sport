@@ -1,9 +1,26 @@
+import { EMPTY_RECORD, recordResult } from "./standings-rules.js";
 import { normalizeText } from "../model.js";
 import { isFinalPool1950 } from "../../../shared/world-cup-1950.js";
 import { parisDay, validDay } from "./fixtures.js";
 import { knockoutStage } from "./knockout-bracket.js";
 // A national match's scorers line (International Results, §57), for the cup lists.
 export { scorerLines } from "./international-scorers.js";
+
+// A shoot-out or a late goal alone says nothing about the score after 90 minutes.
+// The final score excludes the kicks, including when extra time changed nothing.
+export function regulationNote(score, extra, regulation) {
+  if (
+    ![score, extra, regulation].every(
+      (pair) =>
+        Array.isArray(pair) &&
+        pair.length === 2 &&
+        [0, 1].every((i) => Number.isSafeInteger(pair[i]) && pair[i] >= 0),
+    ) ||
+    !extra.every((goals, i) => goals === score[i] && regulation[i] <= goals)
+  )
+    return null;
+  return `90′\u00a0${regulation[0]}\u00a0–\u00a0${regulation[1]}`;
+}
 
 function scoreNumber(value) {
   if (Number.isInteger(value) && value >= 0) return value;
@@ -62,13 +79,7 @@ function tally(matches, winPoints) {
     rows
       .set(name, {
         name,
-        played: 0,
-        wins: 0,
-        draws: 0,
-        losses: 0,
-        goalsFor: 0,
-        goalsAgainst: 0,
-        points: 0,
+        ...EMPTY_RECORD,
       })
       .get(name);
   for (const match of matches || []) {
@@ -76,26 +87,8 @@ function tally(matches, winPoints) {
       away = row(match.away);
     if (match.status !== "finished" || !Array.isArray(match.score)) continue;
     const [hs, as] = match.score;
-    home.played++;
-    away.played++;
-    home.goalsFor += hs;
-    home.goalsAgainst += as;
-    away.goalsFor += as;
-    away.goalsAgainst += hs;
-    if (hs > as) {
-      home.wins++;
-      away.losses++;
-      home.points += winPoints;
-    } else if (hs < as) {
-      away.wins++;
-      home.losses++;
-      away.points += winPoints;
-    } else {
-      home.draws++;
-      away.draws++;
-      home.points++;
-      away.points++;
-    }
+    recordResult(home, hs, as, winPoints);
+    recordResult(away, as, hs, winPoints);
   }
   return [...rows.values()].map((r) => ({
     ...r,
@@ -298,10 +291,16 @@ function ownSides(row) {
   return out;
 }
 
+// Older result tables have no status. When present it must describe a result,
+// even if a stale row still carries scores from a previous publication.
+const isResult = ({ status }) =>
+  !status || status === "finished" || status === "awarded";
+
 export function normalizeSupplementalCup(results, fixtures) {
   const completed = [],
     keys = new Set();
   for (const [index, row] of (results || []).entries()) {
+    if (!isResult(row)) continue;
     const home = String(row.home || "").trim(),
       away = String(row.away || "").trim();
     const score = [scoreNumber(row.ft_home), scoreNumber(row.ft_away)];
@@ -332,6 +331,7 @@ export function normalizeSupplementalCup(results, fixtures) {
       home,
       away,
       score,
+      ...(extra && regulation && { periods: { ft: regulation, et: extra } }),
       ...(penalties && { penalties }),
       ...(notes.length && { notes }),
       roundName,
@@ -371,18 +371,29 @@ export function normalizeSupplementalCup(results, fixtures) {
   return [...completed, ...scheduled];
 }
 
+// A results-v1 row also has a separately published final score. Do not let
+// stale periods replace it or turn an awarded result into a played match.
+function resultPeriods(match) {
+  const score = pair(match.score);
+  if (!score) return;
+  const periods = match.periods;
+  const final = pair(periods?.et ?? periods?.ft);
+  return match.status !== "awarded" && final?.every((n, i) => n === score[i])
+    ? periods
+    : { ft: score };
+}
+
 /** The results-v1 matches of International Results in the open-cups shape normalizeOpenCup reads. */
 export function resultsAsOpenCup(matches) {
   // International Results' scorers (§57) and RDS match ids (GH #376) go through untouched.
-  return (matches || []).map((match) => ({
+  return (matches || []).filter(isResult).map((match) => ({
     ...(match.id && { id: match.id }),
+    ...(match.status === "awarded" && { status: "awarded" }),
     date: match.date,
     team1: match.home,
     team2: match.away,
     round: match.round || "",
-    score:
-      match.periods ??
-      (Array.isArray(match.score) ? { ft: match.score } : undefined),
+    score: resultPeriods(match),
     ...(match.scorers && { scorers: match.scorers }),
   }));
 }
@@ -427,6 +438,7 @@ export function normalizeOpenCup(matches) {
         home,
         away,
         score,
+        ...(extra && regulation && { periods: { ft: regulation, et: extra } }),
         penalties,
         notes,
         roundName: String(match.round || ""),
@@ -483,10 +495,10 @@ const compare = (a, b) => {
 };
 
 /** Each block is ranked ahead of the next one. Teams within a block share the place. */
-function rankBlocks(rows, metrics) {
+export function rankBlocks(rows, metrics, within) {
   const sorted = rows
     .map((row) => ({ row, values: metrics(row) }))
-    .sort((a, b) => compare(a.values, b.values));
+    .sort((a, b) => compare(a.values, b.values) || within?.(a.row, b.row) || 0);
   const blocks = [];
   let previous;
   for (const { row, values } of sorted) {
@@ -501,18 +513,28 @@ const overall = (row) => [row.difference, row.goalsFor];
 const played = (match) =>
   match.status === "finished" && Array.isArray(match.score);
 
-function headToHead(rows, matches, win, reapply) {
-  if (rows.length < 2) return [rows];
+function meetings(rows, matches) {
   const teams = new Set(rows.map((row) => row.name));
-  const games = matches.filter(
+  return matches.filter(
     (m) =>
       played(m) && m.home !== m.away && teams.has(m.home) && teams.has(m.away),
   );
+}
+
+function singleRound(rows, matches) {
+  if (matches.length !== (rows.length * (rows.length - 1)) / 2) return false;
   const pairs = new Set(
-    games.map((m) => JSON.stringify([m.home, m.away].sort())),
+    matches
+      .filter((match) => match.home !== match.away)
+      .map((match) => JSON.stringify([match.home, match.away].sort())),
   );
-  const expected = (rows.length * (rows.length - 1)) / 2;
-  if (games.length !== expected || pairs.size !== expected) return null;
+  return pairs.size === matches.length;
+}
+
+function headToHead(rows, matches, win, reapply) {
+  if (rows.length < 2) return [rows];
+  const games = meetings(rows, matches);
+  if (!singleRound(rows, games)) return null;
   const miniTable = new Map(tally(games, win).map((row) => [row.name, row]));
   const blocks = rankBlocks(rows, ({ name }) => [
     miniTable.get(name).points,
@@ -528,14 +550,7 @@ function headToHead(rows, matches, win, reapply) {
 function breakTie(rows, { matches, playoffs }, { win, tieBreak }) {
   if (rows.length < 2) return [rows];
   if (tieBreak === "playoff" && rows.length === 2) {
-    const teams = new Set(rows.map((row) => row.name));
-    const games = playoffs.filter(
-      (m) =>
-        played(m) &&
-        m.home !== m.away &&
-        teams.has(m.home) &&
-        teams.has(m.away),
-    );
+    const games = meetings(rows, playoffs);
     if (games.length === 1 && games[0].score[0] !== games[0].score[1]) {
       const game = games[0],
         winner = game.score[0] > game.score[1] ? game.home : game.away;
@@ -598,14 +613,8 @@ function standings(group, rules, today) {
     .map((match) => match.date)
     .filter(Boolean)
     .sort();
-  const pairs = new Set(
-    matches
-      .filter((match) => match.home !== match.away)
-      .map((match) => JSON.stringify([match.home, match.away].sort())),
-  );
   const complete =
-    pairs.size === matches.length &&
-    pairs.size === (rows.length * (rows.length - 1)) / 2 &&
+    singleRound(rows, matches) &&
     days.length === allGames.length &&
     allGames.every((match) => played(match) || match.status === "canceled");
   return {

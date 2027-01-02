@@ -32,7 +32,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from urllib.parse import urlparse
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -745,11 +744,12 @@ class LiveSchemaGuardrailsTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_agg_test":
-            raise RuntimeError("dedicated local agg DB required")
-        from template_base import fresh
+        if __package__:
+            from .template_base import fresh, require_local_database
+        else:
+            from template_base import fresh, require_local_database
 
+        require_local_database(DSN, "/vega_v2_agg_test", "dedicated local agg DB required")
         cls.db = fresh(DSN)
         cls.addClassCleanup(cls._drop, cls.db)
 

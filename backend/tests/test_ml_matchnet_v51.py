@@ -13,7 +13,6 @@ Keep every key unique and syntactically valid while swapping two, inventing
 one, or moving one binding a microsecond beyond publication. No CLI may run.
 """
 
-from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
@@ -27,7 +26,6 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from prerequisites import required
 from ml_matchnet_release import BUNDLE_ROOT, UV_RUNNER
-from test_ml_shadow_registry import ReleaseFixture, _gate, _GATES
+from test_ml_shadow_registry import LedgerReleaseFixture, _gate, _GATES
 from vega import ml_archive, ml_grid, ml_ledger, ml_matchnet_inputs, ml_matchnet_v51 as mn, ml_observations, ml_registry, ml_settlement
 
 try:
@@ -499,38 +497,19 @@ class Filtration(unittest.TestCase):
 
 
 @required(DSN and psycopg, "requires disposable local agg DB and psycopg")
-class Postgres(CliFixture, ReleaseFixture):
+class Postgres(CliFixture, LedgerReleaseFixture):
     @classmethod
     def setUpClass(cls):
-        from template_base import fresh
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_agg_test":
-            raise RuntimeError("dedicated local agg DB required")
-        cls.db = fresh(DSN)
-        cls.addClassCleanup(cls.db.close)
-        cls.addClassCleanup(cls.db.execute, "DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
-        cls.secret = os.urandom(32)
-        cls.db.execute("INSERT INTO ml_shadow.receipt_keys(key_id,secret) VALUES ('adapter',%s)", (cls.secret,))
+        cls.open_ledger(DSN, "adapter")
         cls.db.execute("INSERT INTO core.players(id,name) SELECT p,'player'||p FROM generate_series(10100,10210) p")
         cls.db.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,updated_at)
             SELECT 'player','opta',side||lpad(i::text,23,'0'),base+i,now()-interval '30 days'
             FROM (VALUES ('h',10100),('a',10200)) sides(side,base) CROSS JOIN generate_series(0,10) i""")
 
-    @contextmanager
-    def role(self, group):
-        with self.db.transaction():
-            self.db.execute(f"SET LOCAL ROLE vega_ml_{group}")
-            yield self.db
-
     def connection(self, role):
         conn = self.enterContext(psycopg.connect(DSN, autocommit=True))
         conn.execute(f"SET ROLE vega_ml_{role}")
         return conn
-
-    def now(self):
-        from template_base import database_now
-
-        return database_now(self.db)
 
     def setUp(self):
         super().setUp()

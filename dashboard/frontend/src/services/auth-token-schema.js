@@ -5,7 +5,6 @@
  * asks for more than this.
  */
 const string = (value) => typeof value === "string";
-const number = (value) => Number.isFinite(value);
 
 const object = (shape) => ({
   safeParse(value) {
@@ -23,4 +22,4 @@ const object = (shape) => ({
   },
 });
 
-export default { object, string: () => string, number: () => number };
+export default { object, string: () => string, number: () => Number.isFinite };

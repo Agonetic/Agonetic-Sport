@@ -35,6 +35,14 @@ export function comingUntil(match, now) {
     : null;
 }
 
+// Another API pages the clubs' season otherwise: the page reads it as before.
+export function canPreviewClubs(manifest) {
+  return Boolean(
+    manifest.capabilities?.clubPreview &&
+    manifest.capabilities.versionedReads?.club,
+  );
+}
+
 /**
  * The page's resources, under its hooks' keys. A read that is late or refused is left to them. `leftMs`: the page's own
  * time left, past which it would be given up whole.
@@ -45,12 +53,7 @@ export async function comingMatchResources(
   match,
   leftMs = Infinity,
 ) {
-  // Another API pages the clubs' season otherwise: the page reads it as before.
-  if (
-    !manifest.capabilities?.clubPreview ||
-    !manifest.capabilities.versionedReads?.club
-  )
-    return {};
+  if (!canPreviewClubs(manifest)) return {};
   const { id, leagueId, season } = match,
     clubs = [match.home.id, match.away.id];
   const read = (path) => readBeside(fetchJson, path, READ)();

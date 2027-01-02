@@ -39,6 +39,10 @@ def reports():
                 raise ValueError("Inconsistent own goal report")
         if sum(r["final"]) != len(goals):
             raise ValueError("Unknown goal period")
+        penalties = r.get("scored_penalties", [])
+        if (len({tuple(g) for g in penalties}) != len(penalties)
+                or any(p == r["own"] or not any(g[:4] == p for g in goals) for p in penalties)):
+            raise ValueError("A converted penalty must identify one ordinary goal")
         out[key] = r
     return out
 
@@ -62,6 +66,7 @@ class Review(NamedTuple):
     periods: dict
     own: tuple
     other_events: Counter
+    scored_penalties: frozenset = frozenset()
 
     def place(self, rows, evidence):
         """Check all the goals, without relying on sequence or on who scored last."""
@@ -120,9 +125,9 @@ def load(conn, mids, facts, *, incoming=None):
     candidates = conn.execute(
         """SELECT p.provider_key,m.id,m.season_id,m.match_date,cs.competition_id,m.home_team_id,m.away_team_id,
                   m.home_score_ht,m.away_score_ht,m.home_score,m.away_score,m.home_score_90,m.away_score_90,
-                  m.home_score_et,m.away_score_et,m.home_penalty_score,m.away_penalty_score,
+                  m.home_score_et,m.away_score_et,m.home_penalty_score,m.away_penalty_score,cs.cup_key,
                   (m.source='opta' AND m.status='finished' AND m.archive_key IS NULL
-                   AND cs.archive_key IS NULL AND cs.cup_key IS NULL AND m.computed_shootout IS NULL
+                   AND cs.archive_key IS NULL AND m.computed_shootout IS NULL
                    AND NOT EXISTS (SELECT 1 FROM core.provider_ids a WHERE a.entity_type='match'
                                    AND a.provider='pitchapi' AND a.entity_id=m.id)
                    AND NOT EXISTS (SELECT 1 FROM ops.family_provenance f WHERE f.match_id=m.id
@@ -152,10 +157,10 @@ def load(conn, mids, facts, *, incoming=None):
         out[mid] = None
         if incoming is not None and Counter(incoming.get(key, ())) != Counter(tuple(g[:4]) for g in r["goals"]):
             continue
-        scores, allowed = rest[:-1], rest[-1]
+        scores, cup, allowed = rest[:-2], rest[-2], rest[-1]
         before = [*r["regular"], *([None] * 6)]
         after = [*r["final"], *r["regular"], *r["final"], *(r["penalties"] or [None, None])]
-        if (not allowed or day != date.fromisoformat(r["date"]) or sid != int(r["season"][:4])
+        if (not allowed or cup != r.get("cup") or day != date.fromisoformat(r["date"]) or sid != int(r["season"][:4])
                 or scores[:2] != r["half"] or scores[2:] not in (before, after)
                 or f.at_break != tuple(r["half"]) or f.at_90 != tuple(r["regular"])
                 or not f.extra or f.shoot_out != bool(r["penalties"]) or (f.home, f.away) != (home, away)
@@ -168,14 +173,15 @@ def load(conn, mids, facts, *, incoming=None):
 
         own = local(r["own"])
         beneficiary = away if own[0] == home else home
+        penalties = frozenset(local(g) for g in r.get("scored_penalties", ()))
         # A credited goal names the beneficiary. A file with no such flag
         # cannot overturn another decision, even for the very same scorer.
-        if conn.execute(
-            """SELECT 1 FROM core.match_events WHERE season_id=%s AND match_id=%s AND event_type='goal'
-                 AND ((player_id=%s AND minute=%s AND is_penalty)
-                      OR (is_own_goal AND (team_id,player_id,minute) IS DISTINCT FROM (%s,%s,%s)))
-               LIMIT 1""", (sid, mid, own[1], own[2], beneficiary, own[1], own[2]),
-        ).fetchone():
+        if any((penalty and (team, player, minute) not in penalties)
+               or (credited and (team, player, minute) != (beneficiary, own[1], own[2]))
+               for team, player, minute, credited, penalty in conn.execute(
+                   """SELECT team_id,player_id,minute,is_own_goal,is_penalty FROM core.match_events
+                      WHERE season_id=%s::smallint AND match_id=%s AND event_type='goal'
+                        AND (is_own_goal OR is_penalty)""", (sid, mid))):
             continue
         # A reviewed list vouches for the goals only. Neither replacing reader
         # may drop the cards or substitutions that the previous file contained.
@@ -184,5 +190,19 @@ def load(conn, mids, facts, *, incoming=None):
                WHERE season_id=%s AND match_id=%s AND event_type<>'goal'""",
             (sid, mid),
         )) if incoming is not None else Counter()
-        out[mid] = Review({local(g): g[4] for g in r["goals"]}, own, others)
+        # A miss and a rebound are different shots. Never turn the latter into a
+        # penalty, even if a report and a scoring shot use the same minute.
+        periods = {local(g): g[4] for g in r["goals"]}
+        if penalties:
+            kicks = {(team, minute) for team, _, minute in penalties}
+            shots = conn.execute(
+                """SELECT team_id,player_id,minute,situation::text,is_own_goal,period::text FROM core.shots
+                   WHERE season_id=%s::smallint AND match_id=%s AND outcome='goal'
+                     AND period IS DISTINCT FROM 'penalties'""", (sid, mid))
+            if any((team, minute) in kicks and (
+                    (team, player, minute) not in penalties or situation != "penalty" or is_own
+                    or phase not in (None, periods[team, player, minute]))
+                   for team, player, minute, situation, is_own, phase in shots):
+                continue
+        out[mid] = Review(periods, own, others, penalties)
     return out

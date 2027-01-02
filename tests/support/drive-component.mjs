@@ -1,5 +1,6 @@
 // Runs one component on a real React root and keeps what it returns instead of drawing it: its state, effects and
 // handlers are the real ones. A test finds an element in what the component returned and calls its handler.
+import { installGlobals } from "./globals.mjs";
 import { createDomHost } from "./dom-host.mjs";
 import { requireLocal as local } from "./compile.mjs";
 import { React, renderToStaticMarkup } from "./render-component.mjs";
@@ -22,6 +23,8 @@ const walk = function* (node) {
   }
 };
 
+export const elements = (tree, test) => [...walk(tree)].filter(test);
+
 /** The elements that draw `text`. */
 export const says = (text) => (element) => renderToStaticMarkup(element).includes(text);
 
@@ -30,15 +33,17 @@ export const says = (text) => (element) => renderToStaticMarkup(element).include
  * an element that draws nothing: React keeps its state or starts again from its key, as anywhere.
  */
 export function openPage(t) {
-  const page = host(), names = ["window", "document", "IS_REACT_ACT_ENVIRONMENT", "React"];
-  const before = names.map((name) => globalThis[name]);
-  Object.assign(globalThis, { window: page.window, document: page.document, IS_REACT_ACT_ENVIRONMENT: true, React });
-  const { createRoot } = local("react-dom/client");
+  const page = host();
+  const restore = installGlobals({ window: page.window, document: page.document, IS_REACT_ACT_ENVIRONMENT: true, React });
   const roots = [];
   t.after(async () => {
-    for (const one of roots) await React.act(() => one.unmount());
-    names.forEach((name, i) => (globalThis[name] = before[i]));
+    try {
+      for (const one of roots) await React.act(() => one.unmount());
+    } finally {
+      restore();
+    }
   });
+  const { createRoot } = local("react-dom/client");
   const place = () => {
     const renderer = createRoot(page.container());
     roots.push(renderer);
@@ -52,7 +57,7 @@ export function openPage(t) {
       let drawn = null;
       const Probe = (given) => ((drawn = Component(given)), null);
       await render(React.createElement(Probe, props));
-      const all = (test) => [...walk(drawn)].filter(test);
+      const all = (test) => elements(drawn, test);
       return {
         all,
         find: (test) => all(test)[0] ?? null,

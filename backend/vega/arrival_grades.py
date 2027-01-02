@@ -244,7 +244,7 @@ def refresh(conn, now, *, window=WINDOW, limit=LIMIT):
         due = conn.execute(DUE, {"now": now, "window": window, "limit": limit}).fetchall()
         if not due:
             return {"matches": 0, "players": 0}
-        years, cache, grades, arrivals, matches, graded_matches = {}, {}, [], [], 0, []
+        years, cache, grades, arrivals, graded_matches = {}, {}, [], [], []
         rows = {}
         for season, match, award, run, started, stats_at in due:
             if (award, run) not in years:
@@ -258,7 +258,6 @@ def refresh(conn, now, *, window=WINDOW, limit=LIMIT):
             references = years[(award, run)]
             graded = [] if references is None else grade_match(conn, award, match, references, cache, rows=rows[match])
             if references is not None:
-                matches += 1
                 graded_matches.append((season, match))
                 grades += [(*g, award, references[2], run) for g in graded]
             arrivals.append((season, match, stats_at, run, len(graded)))
@@ -328,4 +327,4 @@ def refresh(conn, now, *, window=WINDOW, limit=LIMIT):
             conn.execute("""INSERT INTO ops.resource_versions(resource_kind, resource_id) VALUES (%s, %s)
                             ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version = ops.resource_versions.version + 1, updated_at = now()""",
                          (kind, ident))
-        return {"matches": matches, "players": len(grades)}
+        return {"matches": len(graded_matches), "players": len(grades)}

@@ -400,6 +400,66 @@ function MatchRow({ left, middle, right, color }) {
 
 // Player -----------------------------------------------------------------------
 
+function CoverScore({ label, score, children }) {
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        marginTop: 56,
+        padding: "36px 40px",
+        background: PANEL,
+        borderRadius: 28,
+      }}
+    >
+      <div style={{ display: "flex", fontSize: 28, color: MUTED }}>{label}</div>
+      <div style={{ display: "flex", alignItems: "flex-end", marginTop: 6 }}>
+        <div
+          style={{
+            display: "flex",
+            fontSize: 150,
+            fontWeight: 700,
+            color: ACCENT,
+            lineHeight: 1,
+          }}
+        >
+          {score}
+        </div>
+        <div
+          style={{
+            display: "flex",
+            fontSize: 40,
+            color: MUTED,
+            marginLeft: 12,
+            marginBottom: 18,
+          }}
+        >
+          /100
+        </div>
+      </div>
+      <div style={{ display: "flex", fontSize: 30, marginTop: 14 }}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function CoverStat({ label, value, fontSize }) {
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        width: 220,
+      }}
+    >
+      <div style={{ display: "flex", fontSize, fontWeight: 700 }}>{value}</div>
+      <div style={{ display: "flex", fontSize: 24, color: MUTED }}>{label}</div>
+    </div>
+  );
+}
+
 function playerCard(r, n, images, lang = "fr") {
   const p = r.player,
     s = r.seasonStats,
@@ -455,55 +515,18 @@ function playerCard(r, n, images, lang = "fr") {
             ) : null}
           </div>
         </div>
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            marginTop: 56,
-            padding: "36px 40px",
-            background: PANEL,
-            borderRadius: 28,
-          }}
+        <CoverScore
+          label={copy.seasonVegaScore}
+          score={power?.score != null ? num(power.score, 0) : "—"}
         >
-          <div style={{ display: "flex", fontSize: 28, color: MUTED }}>
-            {copy.seasonVegaScore}
-          </div>
-          <div
-            style={{ display: "flex", alignItems: "flex-end", marginTop: 6 }}
-          >
-            <div
-              style={{
-                display: "flex",
-                fontSize: 150,
-                fontWeight: 700,
-                color: ACCENT,
-                lineHeight: 1,
-              }}
-            >
-              {power?.score != null ? num(power.score, 0) : "—"}
-            </div>
-            <div
-              style={{
-                display: "flex",
-                fontSize: 40,
-                color: MUTED,
-                marginLeft: 12,
-                marginBottom: 18,
-              }}
-            >
-              /100
-            </div>
-          </div>
-          <div style={{ display: "flex", fontSize: 30, marginTop: 14 }}>
-            {power?.rank > 0 && power.roleRank > 0
-              ? cardFormat(copy.rankVegaAndPos, {
-                  rank: cardOrdinal(power.rank, lang),
-                  roleRank: cardOrdinal(power.roleRank, lang),
-                  prov: power.provisional ? copy.provisionalSuffix : "",
-                })
-              : copy.unrankedYet}
-          </div>
-        </div>
+          {power?.rank > 0 && power.roleRank > 0
+            ? cardFormat(copy.rankVegaAndPos, {
+                rank: cardOrdinal(power.rank, lang),
+                roleRank: cardOrdinal(power.roleRank, lang),
+                prov: power.provisional ? copy.provisionalSuffix : "",
+              })
+            : copy.unrankedYet}
+        </CoverScore>
         <div
           style={{
             display: "flex",
@@ -517,22 +540,7 @@ function playerCard(r, n, images, lang = "fr") {
             [copy.goals, num(s.totals.goals)],
             [copy.assists, num(s.totals.assists)],
           ].map(([label, value]) => (
-            <div
-              key={label}
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                width: 220,
-              }}
-            >
-              <div style={{ display: "flex", fontSize: 56, fontWeight: 700 }}>
-                {value}
-              </div>
-              <div style={{ display: "flex", fontSize: 24, color: MUTED }}>
-                {label}
-              </div>
-            </div>
+            <CoverStat key={label} label={label} value={value} fontSize={56} />
           ))}
         </div>
       </Frame>
@@ -969,56 +977,19 @@ function clubCard(r, n, images, lang = "fr") {
             </div>
           </div>
         </div>
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            marginTop: 56,
-            padding: "36px 40px",
-            background: PANEL,
-            borderRadius: 28,
-          }}
+        <CoverScore
+          label={copy.clubVegaScore}
+          score={r.power?.score != null ? num(r.power.score, 0) : "—"}
         >
-          <div style={{ display: "flex", fontSize: 28, color: MUTED }}>
-            {copy.clubVegaScore}
-          </div>
-          <div
-            style={{ display: "flex", alignItems: "flex-end", marginTop: 6 }}
-          >
-            <div
-              style={{
-                display: "flex",
-                fontSize: 150,
-                fontWeight: 700,
-                color: ACCENT,
-                lineHeight: 1,
-              }}
-            >
-              {r.power?.score != null ? num(r.power.score, 0) : "—"}
-            </div>
-            <div
-              style={{
-                display: "flex",
-                fontSize: 40,
-                color: MUTED,
-                marginLeft: 12,
-                marginBottom: 18,
-              }}
-            >
-              /100
-            </div>
-          </div>
-          <div style={{ display: "flex", fontSize: 30, marginTop: 14 }}>
-            {r.power?.rank > 0
-              ? cardFormat(copy.clubPowerLine, {
-                  rank: cardOrdinal(r.power.rank, lang),
-                  ranking: copy.powerRanking,
-                  elo: num(r.power.elo),
-                  delta: `${r.power.eloChange >= 0 ? "+" : ""}${num(r.power.eloChange)}`,
-                })
-              : "—"}
-          </div>
-        </div>
+          {r.power?.rank > 0
+            ? cardFormat(copy.clubPowerLine, {
+                rank: cardOrdinal(r.power.rank, lang),
+                ranking: copy.powerRanking,
+                elo: num(r.power.elo),
+                delta: `${r.power.eloChange >= 0 ? "+" : ""}${num(r.power.eloChange)}`,
+              })
+            : "—"}
+        </CoverScore>
         {/* The league's own figures are the place and the points above. */}
         <div
           style={{
@@ -1043,22 +1014,7 @@ function clubCard(r, n, images, lang = "fr") {
             [copy.goals, `${rec.goalsFor}-${rec.goalsAgainst}`],
             ["xG", `${num(rec.xgFor, 0)}-${num(rec.xgAgainst, 0)}`],
           ].map(([label, value]) => (
-            <div
-              key={label}
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                width: 220,
-              }}
-            >
-              <div style={{ display: "flex", fontSize: 50, fontWeight: 700 }}>
-                {value}
-              </div>
-              <div style={{ display: "flex", fontSize: 24, color: MUTED }}>
-                {label}
-              </div>
-            </div>
+            <CoverStat key={label} label={label} value={value} fontSize={50} />
           ))}
         </div>
       </Frame>

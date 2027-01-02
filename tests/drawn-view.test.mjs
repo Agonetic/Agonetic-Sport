@@ -4,8 +4,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { requireLocal } from "./support/compile.mjs";
-import { compile, defaultI18nStub, React, src } from "./support/render-component.mjs";
-import { tree } from "./support/render-tree.mjs";
+import { compile, defaultI18nStub, nothing, others, React, src } from "./support/render-component.mjs";
+import { renderHost, tree } from "./support/render-tree.mjs";
 
 process.env.NODE_ENV = "development";
 const { createRoot } = requireLocal("react-dom/client");
@@ -19,40 +19,12 @@ async function drawn(address, component, seen, run) {
     "requestAnimationFrame",
     "IS_REACT_ACT_ENVIRONMENT",
   ].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
-  const deaf = { addEventListener() {}, removeEventListener() {} };
-  const doc = { ...deaf, nodeType: 9, activeElement: null };
-  const element = (name) => ({
-    ...deaf,
-    nodeType: 1,
-    nodeName: name.toUpperCase(),
-    tagName: name.toUpperCase(),
-    ownerDocument: doc,
-    namespaceURI: "http://www.w3.org/1999/xhtml",
-    style: {},
-    setAttribute() {},
-    removeAttribute() {},
-    appendChild() {},
-    insertBefore() {},
-    removeChild() {},
-    getRootNode: () => doc,
-  });
-  doc.createElement = element;
-  doc.createTextNode = () => ({ ...element("#text"), nodeType: 3 });
-  doc.documentElement = element("html");
-  doc.body = element("body");
-  const view = {
-    ...deaf,
-    document: doc,
-    HTMLIFrameElement: class {},
-    HTMLElement: class {},
-    location: new URL(address, "https://site.test"),
-    history: {
-      state: null,
-      replaceState: (_state, _title, url) =>
-        (view.location = new URL(url, view.location)),
-    },
+  const { window: view, document: doc, element } = renderHost({ minimal: true });
+  view.location = new URL(address, "https://site.test");
+  view.history = {
+    state: null,
+    replaceState: (_state, _title, url) => (view.location = new URL(url, view.location)),
   };
-  doc.defaultView = view;
   Object.assign(globalThis, {
     window: view,
     document: doc,
@@ -85,21 +57,6 @@ async function drawn(address, component, seen, run) {
   }
 }
 
-const nothing = () => null;
-/** Every import a test does not name: a component that draws nothing, a hook that knows nothing. */
-const others = (named) =>
-  new Proxy(
-    { react: React, ...named },
-    {
-      has: (all, name) => name in all || !/\/i18n\//.test(name),
-      get: (all, name) =>
-        all[name] ??
-        new Proxy(
-          { __esModule: true, default: nothing },
-          { get: (own, key) => own[key] ?? nothing },
-        ),
-    },
-  );
 /** A view that says it is the one drawn. */
 const says = (seen, name) => (props) => {
   React.useLayoutEffect(() => {

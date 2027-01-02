@@ -32,7 +32,6 @@ Documented failure modes tested (RED before implementation):
       recompute) while still refusing incompatible v2 runs; migration 214 is additive & reviewed.
 """
 
-import math
 import os
 from pathlib import Path
 import sys

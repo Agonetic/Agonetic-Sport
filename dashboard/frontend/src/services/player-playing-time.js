@@ -1,7 +1,5 @@
+import { isFinished } from "./fixtures.js";
 import { clubMatchHistory } from "./club-matches.js";
-
-const finished = (match) =>
-  match.status === "finished" || (!match.status && match.finished === true);
 
 /** Use the scoped player rows and the team's recorded calendar. */
 export function playerPlayingTime(
@@ -15,7 +13,7 @@ export function playerPlayingTime(
   const { from, to, league, leagues, competition = "all", matchId } = filters;
   const leagueIds = new Set(leagues);
   const games = clubMatchHistory(
-    (calendar.matches || []).filter(finished),
+    (calendar.matches || []).filter(isFinished),
     calendar.fixtures,
     teamId,
   ).filter(

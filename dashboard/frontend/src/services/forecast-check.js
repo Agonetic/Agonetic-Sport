@@ -44,9 +44,8 @@ function goalFigures(rates, rho, [home, away]) {
  * `past`: the live model's answer for a finished match (/api/forecasts/live). After extra time the
  * forecast is judged on the score of the 90th minute, the one it spoke of. Null without a forecast or a score.
  */
-export function forecastCheck(past, match) {
-  const chart = probabilityLines(past),
-    chances = past?.points?.[0];
+export function forecastCheck(past, match, chart = probabilityLines(past)) {
+  const chances = past?.points?.[0];
   if (!chart || chances?.minute !== 0 || !matchForecast(chances)) return null;
   const at = new Map(past.points.map((p) => [p.minute, p])),
     final = chart.extra
@@ -61,11 +60,16 @@ export function forecastCheck(past, match) {
   const actual =
     final[0] === final[1] ? "draw" : final[0] > final[1] ? "home" : "away";
   const top = Math.max(...SIDES.map((side) => chances[side]));
+  // The model's original minutes govern both the cutoff and the lookup.
   const goals = chart.goals
-    .filter((goal) => goal.minute <= 90)
+    .filter((goal) => (goal.modelMinute ?? goal.minute) <= 90)
     .map((goal) => {
-      const { home, draw, away } = at.get(goal.minute) || {};
-      return { ...goal, after: goal.to === null ? null : { home, draw, away } };
+      const { home, draw, away } =
+        at.get(goal.modelMinute ?? goal.minute) || {};
+      return {
+        ...goal,
+        after: goal.to === null ? null : { home, draw, away },
+      };
     });
   let turning = -1,
     most = 0;

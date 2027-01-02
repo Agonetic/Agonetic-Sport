@@ -467,7 +467,9 @@
   min-height: 0;
 }
 /* A tie's line to the middle of the gap, the upright joining two ties, and the line into the next round's tie. */
-.knockout-column:not(.knockout-last) .knockout-slot::after {
+.knockout-column:not(.knockout-last) .knockout-slot::after,
+.knockout-column:not(.knockout-first) .knockout-match::before,
+.knockout-column.knockout-last .knockout-slot::after {
   content: "";
   position: absolute;
   top: 50%;
@@ -499,13 +501,6 @@
   top: 0;
   bottom: 50%;
 }
-.knockout-column:not(.knockout-first) .knockout-match::before {
-  content: "";
-  position: absolute;
-  top: 50%;
-  width: calc(var(--knockout-gap) / 2);
-  border-top: 1px solid var(--knockout-line);
-}
 .knockout-left .knockout-match::before {
   right: calc(100% + 1px);
 }
@@ -513,11 +508,7 @@
   left: calc(100% + 1px);
 }
 .knockout-column.knockout-last .knockout-slot::after {
-  content: "";
-  position: absolute;
-  top: 50%;
   width: var(--knockout-gap);
-  border-top: 1px solid var(--knockout-line);
 }
 .knockout-centre {
   position: relative;
@@ -1163,10 +1154,12 @@
   font-style: normal;
   line-height: 1;
 }
-.wcm-on {
+.wcm-on,
+.wcm-in {
   color: #4cc38a;
 }
-.wcm-off {
+.wcm-off,
+.wcm-out {
   color: var(--danger);
 }
 .wcm-card {
@@ -1256,12 +1249,6 @@
   font-style: normal;
   font-weight: 700;
   text-align: center;
-}
-.wcm-in {
-  color: #4cc38a;
-}
-.wcm-out {
-  color: var(--danger);
 }
 .wcm-empty {
   color: var(--muted);
@@ -1359,9 +1346,6 @@
   width: 100%;
   min-width: 0;
 }
-.league-race-table tbody th {
-  max-width: 0;
-}
 .league-race-table .power-ranking-name {
   max-width: 100%;
   min-width: 0;
@@ -1378,20 +1362,19 @@
   vertical-align: middle;
 }
 .league-race-table thead th:first-child,
-.league-race-table td.league-race-rank {
+.league-race-table td.league-race-rank,
+.league-race-table :is(th, td):is(:nth-child(3), :nth-child(4)) {
   width: 1%;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .league-race-table tbody th {
+  max-width: 0;
   font-weight: inherit;
   text-align: left;
 }
 .league-race-table :is(th, td):is(:nth-child(3), :nth-child(4)) {
-  width: 1%;
   text-align: right;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
 }
 @media (max-width: 640px) {
   .league-race-table .league-race-minutes {

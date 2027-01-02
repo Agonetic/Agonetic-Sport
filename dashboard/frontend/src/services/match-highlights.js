@@ -13,6 +13,8 @@
  * are filtered out so the embedded player never shows an unplayable regional error.
  */
 
+import { CODE_TO_ISO2 } from "../../../shared/competition-scope.js";
+
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const NON_YT_VIDEO_ID_RE = /^[A-Za-z0-9_.:-]{3,128}$/;
 const ISO2_RE = /^[A-Z]{2}$/;
@@ -37,66 +39,15 @@ const SAFE_EXTERNAL_HOSTS = new Set([
 const SAFE_THUMB_HOST_RE =
   /^(?:i\d*\.ytimg\.com|i\.mycdn\.me|[a-z0-9-]+\.userapi\.com|[a-z0-9-]+\.hdslb\.com)$/;
 
-// Agonetic 3-letter country code -> ISO-2 territory code (including UK home nations -> GB).
-const VEGA_TO_ISO2 = {
-  ARG: "AR",
-  AUS: "AU",
-  AUT: "AT",
-  BEL: "BE",
-  BOL: "BO",
-  BRA: "BR",
-  CAN: "CA",
-  CHI: "CL",
-  CHN: "CN",
-  COL: "CO",
-  CRO: "HR",
-  CYP: "CY",
-  CZE: "CZ",
-  DEN: "DK",
-  ECU: "EC",
-  EGY: "EG",
-  ENG: "GB",
-  ESP: "ES",
-  FIN: "FI",
-  FRA: "FR",
-  GER: "DE",
-  GRE: "GR",
-  IND: "IN",
-  IRL: "IE",
-  IRE: "IE",
-  ISL: "IS",
-  ISR: "IL",
-  ITA: "IT",
-  JPN: "JP",
-  KAZ: "KZ",
-  KOR: "KR",
-  KSA: "SA",
-  LVA: "LV",
-  MEX: "MX",
-  NED: "NL",
-  NOR: "NO",
-  PAR: "PY",
-  PER: "PE",
-  POL: "PL",
-  POR: "PT",
-  QAT: "QA",
-  ROU: "RO",
-  RSA: "ZA",
-  RUS: "RU",
-  SCO: "GB",
-  SRB: "RS",
-  SUI: "CH",
-  SVK: "SK",
-  SVN: "SI",
-  SWE: "SE",
-  THA: "TH",
-  TUR: "TR",
-  UAE: "AE",
-  UKR: "UA",
-  USA: "US",
-  VEN: "VE",
-  WAL: "GB",
-};
+// Playback uses fewer country codes than the catalogue. A new label alone
+// must never make more videos eligible for a visitor's manual preference.
+const HIGHLIGHT_COUNTRIES = new Set(
+  (
+    "ARG AUS AUT BEL BOL BRA CAN CHI CHN COL CRO CYP CZE DEN ECU EGY ESP FIN " +
+    "FRA GER GRE IND IRL IRE ISL ISR ITA JPN KAZ KOR KSA LVA MEX NED NOR PAR " +
+    "PER POL POR QAT ROU RSA RUS SRB SUI SVK SVN SWE THA TUR UAE UKR USA VEN"
+  ).split(" "),
+);
 
 export function normalizeIso2(value) {
   if (typeof value !== "string") return null;
@@ -108,7 +59,8 @@ export function isoFromHomeCountry(code) {
   if (typeof code !== "string" || !code || code === "none") return null;
   const upper = code.trim().toUpperCase();
   if (ISO2_RE.test(upper)) return upper;
-  return VEGA_TO_ISO2[upper] || null;
+  if (upper === "ENG" || upper === "SCO" || upper === "WAL") return "GB";
+  return HIGHLIGHT_COUNTRIES.has(upper) ? CODE_TO_ISO2[upper] || null : null;
 }
 
 export function validVideoId(value) {
@@ -258,25 +210,15 @@ function rankCandidates(
   { prefLang = null, preferLanguage = false } = {},
 ) {
   return [...items].sort((a, b) => {
-    if (preferLanguage) {
-      const lDiff =
-        langRank(a.language, prefLang) - langRank(b.language, prefLang);
-      if (lDiff !== 0) return lDiff;
-      const embDiff =
-        Number(b.embeddable !== false) - Number(a.embeddable !== false);
-      if (embDiff !== 0) return embDiff;
-      const prioDiff = Number(a.priority ?? 50) - Number(b.priority ?? 50);
-      if (prioDiff !== 0) return prioDiff;
-    } else {
-      const prioDiff = Number(a.priority ?? 50) - Number(b.priority ?? 50);
-      if (prioDiff !== 0) return prioDiff;
-      const lDiff =
-        langRank(a.language, prefLang) - langRank(b.language, prefLang);
-      if (lDiff !== 0) return lDiff;
-      const embDiff =
-        Number(b.embeddable !== false) - Number(a.embeddable !== false);
-      if (embDiff !== 0) return embDiff;
-    }
+    const priority = Number(a.priority ?? 50) - Number(b.priority ?? 50);
+    if (!preferLanguage && priority !== 0) return priority;
+    const language =
+      langRank(a.language, prefLang) - langRank(b.language, prefLang);
+    if (language !== 0) return language;
+    const embed =
+      Number(b.embeddable !== false) - Number(a.embeddable !== false);
+    if (embed !== 0) return embed;
+    if (priority !== 0) return priority;
     const durDiff =
       Number(b.duration_seconds ?? 0) - Number(a.duration_seconds ?? 0);
     if (durDiff !== 0) return durDiff;

@@ -7,6 +7,7 @@
  * no live provider is chosen it says so, and nothing here runs.
  */
 
+import { TERMINAL_STATUSES } from "./match-clock.js";
 import { cleanLivePlayerName } from "./live-player-name.js";
 
 const ORIGIN = process.env.NEXT_PUBLIC_API_ORIGIN || "";
@@ -160,7 +161,6 @@ const MATCH = /^m_(?:[A-Za-z0-9]{6}|v\d{7,10})$/;
 const AHEAD = 30 * 60 * 1000,
   SPAN = 4.5 * 60 * 60 * 1000,
   PROVISIONAL_SPAN = 72 * 60 * 60 * 1000;
-const TERMINAL = ["finished", "postponed", "canceled", "abandoned", "awarded"];
 const RETRY_DEFAULT_MS = 1000,
   RETRY_MIN_MS = 250,
   RETRY_MAX_MS = 10_000;
@@ -171,11 +171,19 @@ export const LIVE_SPAN_MS = SPAN;
 /** Maximum DynamoDB retention for an unhanded-over provisional result (matches handoff.py KEEP_AT_MOST = 72 h). */
 export const PROVISIONAL_SPAN_MS = PROVISIONAL_SPAN;
 
+function eligibleKickoff(match) {
+  if (
+    !match ||
+    !MATCH.test(match.id || "") ||
+    TERMINAL_STATUSES.includes(match.status)
+  )
+    return NaN;
+  return Date.parse(match.timeUtc || "");
+}
+
 /** A match worth a live read: not over, kick-off within 30 minutes or under way (4.5 h). */
 export function isLiveWindow(match, now = Date.now()) {
-  if (!match || !MATCH.test(match.id || "")) return false;
-  if (TERMINAL.includes(match.status)) return false;
-  const kickoff = Date.parse(match.timeUtc || "");
+  const kickoff = eligibleKickoff(match);
   return (
     Number.isFinite(kickoff) && now >= kickoff - AHEAD && now <= kickoff + SPAN
   );
@@ -183,9 +191,7 @@ export function isLiveWindow(match, now = Date.now()) {
 
 /** Past the active 4.5 h live window while core is still non-terminal: allows one-shot provisional read on MatchDetail (GH #404). */
 export function isProvisionalFallbackWindow(match, now = Date.now()) {
-  if (!match || !MATCH.test(match.id || "")) return false;
-  if (TERMINAL.includes(match.status)) return false;
-  const kickoff = Date.parse(match.timeUtc || "");
+  const kickoff = eligibleKickoff(match);
   return (
     Number.isFinite(kickoff) &&
     now > kickoff + SPAN &&
@@ -229,7 +235,7 @@ const matchCache = new Map();
 
 /** Compare two live snapshots by (generation, revision): > 0 if `a` is strictly newer than `b`,
  * < 0 if older, 0 if equal. Only compares generation when both carry a finite numeric generation. */
-function compareOrder(a, b) {
+export function compareOrder(a, b) {
   const ga = Number.isFinite(a?.generation) ? a.generation : null;
   const gb = Number.isFinite(b?.generation) ? b.generation : null;
   if (ga !== null && gb !== null && ga !== gb) return ga - gb;

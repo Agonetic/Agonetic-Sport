@@ -5,25 +5,14 @@
 // round, never a match lost from the rounds shown.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { navMatch, navRounds } from "../dashboard/frontend/src/services/match-nav.js";
+import { navMatch, navRounds, navWindow } from "../dashboard/frontend/src/services/match-nav.js";
+import { placed, roundRobin, toNav as nav, truth } from "./support/round-robin.mjs";
 
 const TEAMS = Array.from({ length: 18 }, (_, i) => ({ id: `t_${String(i + 1).padStart(6, "0")}`, name: `Club ${i + 1}` }));
 const DAY = 86400000;
 const START = Date.parse("2026-08-14T19:00:00Z");
 
-/** A double round robin of the 18 clubs (circle method): 34 rounds of 9, round r one week after round r - 1. */
-function season() {
-  const ids = TEAMS.map((_, i) => i), rounds = [];
-  let ring = ids.slice(1);
-  for (let r = 0; r < 17; r++) {
-    const order = [0, ...ring], pairs = [];
-    for (let i = 0; i < 9; i++) pairs.push(r % 2 ? [order[17 - i], order[i]] : [order[i], order[17 - i]]);
-    rounds.push(pairs);
-    ring = [ring.at(-1), ...ring.slice(0, -1)];
-  }
-  const all = [...rounds, ...rounds.map((pairs) => pairs.map(([h, a]) => [a, h]))];
-  return all.flatMap((pairs, r) => pairs.map(([h, a], i) => ({ round: r + 1, h, a, t: START + r * 7 * DAY + Math.floor(i / 3) * DAY + (i % 3) * 7200000 })));
-}
+const season = (clubs = 18, legs = 2) => roundRobin(clubs, START, 3, legs);
 
 /** Only matches in the first eleven rounds have been played and named. */
 function rows({ edit = (x) => x } = {}) {
@@ -36,9 +25,25 @@ function rows({ edit = (x) => x } = {}) {
     };
   });
 }
-const nav = (list) => ({ matches: list.map(navMatch), rounds: Object.fromEntries(list.filter((r) => r.round_name).map((r) => [r.id, { name: r.round_name, playoff: false }])) });
-const truth = (list) => Object.fromEntries(list.map((r) => [r.id, String(r._round)]));
-const placed = (groups) => Object.fromEntries(groups.flatMap((g) => g.matches.map((m) => [m.id, g.name])));
+
+test("the strip crosses round boundaries but the live list includes the whole season", () => {
+  const all = rows().slice(0, 18).map(navMatch);
+  const groups = [{ matches: all.slice(0, 9) }, { matches: all.slice(9) }];
+  const { current, tiles, position, allMatches } = navWindow(groups, all[9].id);
+  assert.equal(current, all[9]);
+  assert.deepEqual(allMatches, all);
+  assert.equal(position.group, groups[1]);
+  assert.equal(position.previous, all[8]);
+  assert.equal(position.next, all[10]);
+  assert.deepEqual(tiles.map(item => item.match), all.slice(3, 16));
+  assert.equal(tiles[0].group, groups[0]);
+  assert.equal(tiles.at(-1).group, groups[1]);
+  const one = navWindow([{ matches: [all[0]] }], all[0].id);
+  assert.equal(one.current, all[0]);
+  assert.equal(one.position, null);
+  assert.equal(one.tiles.length, 1);
+  assert.deepEqual(navWindow(groups, "absent").tiles, []);
+});
 const clubs = (g) => new Set(g.matches.flatMap((m) => [m.home.id, m.away.id]));
 
 test("R46 matches that do not make a round stay out: no round is made up, none of the named rounds loses a match", () => {
@@ -83,4 +88,38 @@ test("R46 R48 a postponed fixture, one midnight kick-off and an untimed round al
   assert.equal(r30.matches.length, 9);
   assert.ok(r30.matches.every((m) => m.timeUtc === null && m.date === day30));
   assert.ok(r29.matches.some((m) => m.timeUtc === real.time_utc));
+});
+
+function thirdLeg(missing, advance = false) {
+  const list = rows({ edit: () => season(12, 3) }).filter(({ _round }) => _round <= 25 && _round !== missing);
+  const last = list.filter(m => m._round === 25);
+  for (const m of list) {
+    if (m._round < 25 || last.indexOf(m) < 4) m.round_name = String(m._round);
+    if (advance && m._round === 25) m.time_utc = new Date(START + (22 * 7 + 1) * DAY).toISOString();
+  }
+  return list;
+}
+
+for (const missing of [23, 24]) {
+  test("a missing third-leg round " + missing + " must not block completing a later named matchday", () => {
+    const list = thirdLeg(missing);
+    assert.deepEqual(placed(navRounds(nav(list))), truth(list));
+  });
+}
+
+test("the unnamed halves of two weekly third-leg rounds do not form a missing round together", () => {
+  const list = rows({ edit: () => season(12, 3) }).filter(({ _round }) => _round <= 26 && _round !== 24);
+  for (const [i, m] of list.entries()) {
+    if (m._round < 25 || i % 6 < 3) m.round_name = String(m._round);
+  }
+  assert.deepEqual(placed(navRounds(nav(list))), truth(list));
+});
+
+test("a third leg does not invent a missing whole round or complete an implausibly early one", () => {
+  const list = thirdLeg(24, true);
+  const known = list.filter(m => m.round_name);
+  assert.deepEqual(placed(navRounds(nav(list))), truth(known));
+  const unnamed = thirdLeg(24);
+  for (const m of unnamed) if (m._round === 25) m.round_name = null;
+  assert.deepEqual(placed(navRounds(nav(unnamed))), truth(unnamed.filter(m => m.round_name)));
 });

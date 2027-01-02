@@ -11,6 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -103,11 +104,20 @@ export function compileSource(source, filename, { jsx = true } = {}) {
 }
 
 /** Reuse the compiled code, but evaluate it with a fresh module and the caller's own imports. */
-export function evaluateSource(filename, resolve, source = readFileSync(filename, "utf8")) {
-  const code = compileSource(source, filename);
+export function evaluateSource(filename, resolve, source = readFileSync(filename, "utf8"), options) {
+  const code = compileSource(source, filename, options);
   const mod = { exports: {} };
   vm.runInThisContext("(function(require,module,exports){" + code + "\n})", { filename })(
     resolve, mod, mod.exports,
   );
   return mod.exports;
+}
+
+export async function loadHook(file, stubs) {
+  const filename = path.join(root, "dashboard/frontend/src", file);
+  const resolve = (name) => {
+    if (!Object.hasOwn(stubs, name)) throw Error("Unexpected import " + name);
+    return stubs[name];
+  };
+  return evaluateSource(filename, resolve, await readFile(filename, "utf8"), { jsx: false });
 }

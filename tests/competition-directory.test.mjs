@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { competitionGroups } from "../dashboard/frontend/src/services/competition-selector.js";
+import { competitionDirectory, competitionGroups } from "../dashboard/frontend/src/services/competition-selector.js";
 
 const catalogue = [
   { id: "championship", name: "Championship", country: "ENG" },
@@ -36,8 +36,7 @@ test("initial limiting preserves the sorted order", () => {
   assert.deepEqual(visible.flatMap((group) => group.competitions.map((item) => item.id)), ["germany1", "germany2", "england1"]);
 });
 
-test("the archive keeps the first country and adds only editions for the corresponding league", async () => {
-  const { competitionDirectory } = await import("../dashboard/frontend/src/services/competition-selector.js");
+test("the archive keeps the first country and adds only editions for the corresponding league", () => {
   const source = [{ id: "a", country: "XX", seasons: ["2025/2026"] }, { id: "b", country: "GB" }];
   const seasons = [{ chunks: [
     { leagueId: "a", competitions: [{ id: "a", country: "FR", seasons: ["2024/2025"] }] },

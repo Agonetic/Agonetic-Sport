@@ -15,16 +15,15 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { DEFAULT_COLUMNS, cleanResearch, cleanSettings } from "../dashboard/frontend/src/services/research-storage.js";
+import { PLAYER_RANKINGS, playerDirectoryRanking, playerLeaderboardHref, playerRankingKey } from "../dashboard/frontend/src/services/player-leaderboard.js";
+import * as adv from "../dashboard/frontend/src/services/advanced-filters.js";
+import { mergeActorPages, playerReadParams } from "../dashboard/frontend/src/services/compact-reads.js";
+import { mergeSeasonData } from "../dashboard/frontend/src/services/scouting-history.js";
+import { clubSquad } from "../dashboard/frontend/src/services/club-analysis.js";
 
-const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const FE = path.join(ROOT, "dashboard/frontend/src");
-
-test("FM-1: DEFAULT_COLUMNS starts with score, cleanSettings preserves score and migrates legacy columns without grade", async () => {
-  const { DEFAULT_COLUMNS, cleanSettings } = await import(
-    path.join(FE, "services/research-storage.js")
-  );
+test("FM-1: DEFAULT_COLUMNS starts with score, cleanSettings preserves score and migrates legacy columns without grade", () => {
+  assert.equal(DEFAULT_COLUMNS[0], "score");
 
   // Preserves explicit score column and strips legacy season grade column
   const cleaned = cleanSettings({
@@ -49,10 +48,7 @@ test("FM-1: DEFAULT_COLUMNS starts with score, cleanSettings preserves score and
   assert.deepEqual(unchecked.columns, ["matches", "goals"]);
 });
 
-test("FM-2 & FM-3: PLAYER_RANKINGS excludes grade; playerDirectoryRanking keeps score across minutes, league & search filters", async () => {
-  const { PLAYER_RANKINGS, playerDirectoryRanking, playerRankingKey } = await import(
-    path.join(FE, "services/player-leaderboard.js")
-  );
+test("FM-2 & FM-3: PLAYER_RANKINGS excludes grade; playerDirectoryRanking keeps score across minutes, league & search filters", () => {
   assert.equal(Object.hasOwn(PLAYER_RANKINGS, "score"), true, "PLAYER_RANKINGS must keep 'score'");
   assert.equal(playerRankingKey("grade"), "", "Legacy ?ranking=grade URLs must safely clear to default");
 
@@ -66,10 +62,7 @@ test("FM-2 & FM-3: PLAYER_RANKINGS excludes grade; playerDirectoryRanking keeps 
   assert.equal(playerDirectoryRanking({ ...base, ranking: "goals" }, true, true), "goals");
 });
 
-test("FM-4: Advanced filters use Score Agonetic minimal (smin 0..100)", async () => {
-  const adv = await import(path.join(FE, "services/advanced-filters.js"));
-  const compact = await import(path.join(FE, "services/compact-reads.js"));
-
+test("FM-4: Advanced filters use Score Agonetic minimal (smin 0..100)", () => {
   const parsed = adv.parseAdvanced(new URLSearchParams("smin=70&pos=A"));
   assert.equal(parsed.minScore, 70);
   assert.equal(adv.advancedQuery(parsed).smin, "70");
@@ -101,22 +94,20 @@ test("FM-4: Advanced filters use Score Agonetic minimal (smin 0..100)", async ()
       advanced: { ...adv.EMPTY_ADVANCED, minScore: 72 },
     },
   };
-  assert.equal(compact.playerReadParams(fakeF, { sort: { key: "score", direction: "desc" } }).smin, "72");
-  assert.equal(compact.playerReadParams(fakeF, { cohort: true }).smin, "");
+  assert.equal(playerReadParams(fakeF, { sort: { key: "score", direction: "desc" } }).smin, "72");
+  assert.equal(playerReadParams(fakeF, { cohort: true }).smin, "");
   const olderF = { ...fakeF, manifest: { storage: "aws-relational", seasons: [], capabilities: {} } };
-  assert.equal("smin" in compact.playerReadParams(olderF, { sort: { key: "score", direction: "desc" } }), false);
+  assert.equal("smin" in playerReadParams(olderF, { sort: { key: "score", direction: "desc" } }), false);
 
   // Saved searches preserve smin through cleanResearch(), and preset/profile jumps clear smin alongside gmin
-  const storage = await import(path.join(FE, "services/research-storage.js"));
-  const cleanedResearch = storage.cleanResearch({
+  const cleanedResearch = cleanResearch({
     version: 1,
     lists: [],
     views: [{ id: "v1", name: "Top 80+", query: "minutes=60&smin=80&unknown=drop" }],
   });
   assert.equal(cleanedResearch.views[0].query, "minutes=60&smin=80");
-  const leaderboard = await import(path.join(FE, "services/player-leaderboard.js"));
   let capturedPatch = null;
-  leaderboard.playerLeaderboardHref(
+  playerLeaderboardHref(
     { season: "2025/2026", href: (_path, patch) => { capturedPatch = patch; return "/joueurs/"; } },
     "goals",
     [],
@@ -124,11 +115,7 @@ test("FM-4: Advanced filters use Score Agonetic minimal (smin 0..100)", async ()
   assert.equal(capturedPatch.smin, "", "playerLeaderboardHref must clear smin when jumping to a leaderboard preset");
 });
 
-test("FM-8: Club playerScores merge across pages and attach in clubSquad", async () => {
-  const { mergeActorPages } = await import(path.join(FE, "services/compact-reads.js"));
-  const { mergeSeasonData } = await import(path.join(FE, "services/scouting-history.js"));
-  const { clubSquad } = await import(path.join(FE, "services/club-analysis.js"));
-
+test("FM-8: Club playerScores merge across pages and attach in clubSquad", () => {
   const mergedActor = mergeActorPages(
     {
       pages: [

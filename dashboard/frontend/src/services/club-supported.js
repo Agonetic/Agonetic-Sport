@@ -4,10 +4,9 @@
  *
  * The service's own fields win when it gives them: VI-23's `pairedFields` (pairedMatches,
  * pairedActualPoints, …, pairedXgDeltaPerMatch) and `coverage` (matches behind each indicator).
- * Without them the same definitions are read on the club's match rows; once those fields reach
- * every club, the row fallbacks can go.
+ * Match rows can supply missing pairs. Only the service can say how many matches support a season mean.
  */
-const finite = (value) => typeof value === "number" && Number.isFinite(value);
+const finite = Number.isFinite;
 const add = (rows, get) => rows.reduce((total, row) => total + get(row), 0);
 
 /** Points and xPts of the matches whose xPts is known; null without any. */
@@ -144,7 +143,3 @@ export function sumKnown(values) {
   }
   return total;
 }
-
-/** « sur 9 des 10 matchs » when a value stands on fewer matches than the season's record. */
-export const partOf = (matches, total) =>
-  matches < total ? `${matches} des ${total} matchs` : null;

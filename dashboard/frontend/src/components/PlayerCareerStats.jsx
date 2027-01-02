@@ -206,12 +206,7 @@ function CareerTable({
   );
 }
 
-export default function PlayerCareerStats({
-  id,
-  routing,
-  season,
-  overview = false,
-}) {
+export default function PlayerCareerStats({ id, season }) {
   const f = useFootballData();
   const { td } = useI18n();
   const params = useSearchParams();
@@ -224,7 +219,7 @@ export default function PlayerCareerStats({
       const cachedSeason = (value) =>
         cachedResource(playerHistoryKey(f.manifest, id, value))?.[0] ||
         currentPlayerSeason(f, id, value);
-      if (overview && season) {
+      if (season) {
         // Reuse the selected-season table before loading the remaining career.
         await primeResource(
           playerHistoryKey(f.manifest, id, season),
@@ -232,7 +227,6 @@ export default function PlayerCareerStats({
             loadPlayerHistory(f.manifest, id, {
               signal: seasonSignal,
               season,
-              routing,
               cachedSeason,
             }),
         );
@@ -240,7 +234,6 @@ export default function PlayerCareerStats({
       }
       return loadPlayerHistory(f.manifest, id, {
         signal,
-        routing,
         cachedSeason,
       });
     },
@@ -256,13 +249,12 @@ export default function PlayerCareerStats({
     [history.value, id],
   );
   const positions = useMemo(
-    () => (overview ? playerPositionSummary(history.value || [], id) : []),
-    [overview, history.value, id],
+    () => playerPositionSummary(history.value || [], id),
+    [history.value, id],
   );
   const matchHref = (group, key) => {
     const query = new URLSearchParams(params.toString());
-    if (overview) query.set("playerView", "overview");
-    else query.delete("playerView");
+    query.set("playerView", "overview");
     query.delete("matchGroup");
     query.delete("matchCompetition");
     query.set("id", id);
@@ -284,9 +276,7 @@ export default function PlayerCareerStats({
       <AsyncState resource={history}>
         {() => (
           <>
-            <div
-              className={`player-career-grid${overview ? " player-career-overview-grid" : ""}`}
-            >
+            <div className="player-career-grid player-career-overview-grid">
               {TABLES.map(([group, titleKey, entityKey, emptyKey]) => (
                 <CareerTable
                   key={group}
@@ -301,7 +291,7 @@ export default function PlayerCareerStats({
                   }
                 />
               ))}
-              {overview && <PlayerPositionPitch positions={positions} />}
+              <PlayerPositionPitch positions={positions} />
             </div>
             <p className="player-history-footnote">
               {td("player.seasonStats.footnote")}

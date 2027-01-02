@@ -14,6 +14,7 @@ import unittest
 import test_worker as base
 from test_worker import DSN, LIGUE1, details, match, planner
 from vega.jobs import DETAIL_FAMILIES, EXPECTED_FAMILIES
+from worker_calendar import CalendarFixture
 
 PATHS = {"advanced": "/advanced", "advanced_players": "/advanced/players", "network": "/advanced/network", "heatmaps": "/heatmaps"}
 HOUR = timedelta(hours=1)
@@ -22,15 +23,8 @@ LATE = PAST.with_name("288_missing_match_data_asked_late.sql")
 
 
 @unittest.skipUnless(DSN, "requires dedicated local vega_v2_worker_test DB")
-class MissingDataTest(unittest.TestCase):
-    setUpClass = classmethod(base.WorkerTest.setUpClass.__func__)
-    tearDownClass = classmethod(base.WorkerTest.tearDownClass.__func__)
-    drain, mid, at = base.WorkerTest.drain, base.WorkerTest.mid, base.WorkerTest.at
-
-    def setUp(self):
-        base.WorkerTest.setUp(self)
-        self.at(self.now)
-        self.drain()
+class MissingDataTest(CalendarFixture, unittest.TestCase):
+    league = LIGUE1
 
     def played(self, key="m_aaaaaa", ago=2 * HOUR):
         """A match read whole at its final whistle, `ago` after its kick-off. The source does not have the four analytics yet."""
@@ -38,11 +32,7 @@ class MissingDataTest(unittest.TestCase):
         self.api.routes["/matches/" + key] = item
         self.api.routes.update(details(key))
         self.refuse(key, *PATHS)
-        self.api.routes["/leagues/l_aaaaaa/matches"] = {"league": {"id": "l_aaaaaa", "name": LIGUE1["name"]}, "matches": [item]}
-        edition = self.db.execute("SELECT id FROM core.competition_seasons LIMIT 1").fetchone()[0]
-        self.db.execute("DELETE FROM ops.fetch_jobs WHERE family='league_matches'")
-        planner.enqueue(self.db, "reference", "league_matches", competition_season_id=edition, run_after=self.now)
-        self.drain()
+        self.season_calendar(item, answers=False)
         planner.enqueue_or_revive(self.db, "score", "summary", entity_type="match", entity_id=self.mid(key), run_after=self.now)
         self.drain()
         self.api.calls.clear()
@@ -87,7 +77,6 @@ class MissingDataTest(unittest.TestCase):
         self.assertEqual(self.round(), sorted(PATHS))
         # The team figures came; the three others answered without a row, which is still missing.
         state = self.missing()
-        self.assertNotIn("advanced", state)
         self.assertEqual(state, dict.fromkeys(("advanced_players", "network", "heatmaps"), ("empty", 2, 10)))
 
     def test_d2_never_ready_three_requests_then_the_row_stays(self):

@@ -6,8 +6,7 @@ const normalized = (value) =>
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim()
-    .replace(/\s+/g, " ");
+    .trim();
 const affixes = new Set(["fc", "cf", "afc", "sc", "ac"]);
 function withoutAffixes(value) {
   const words = normalized(value).split(" ").filter(Boolean);
@@ -27,71 +26,47 @@ const barcaReserve = new Set([
   "barca atletic",
 ]);
 
-function uniqueMatch(teams, predicate) {
-  const matches = (teams || []).filter(
-    (team) => team?.name && predicate(team.name),
-  );
+function matchingClubs(teams, predicate) {
   const unique = new Map();
-  for (const team of matches) {
+  for (const team of teams || []) {
+    if (!team?.name || !predicate(team.name)) continue;
     const key = team.id || `name:${normalized(team.name)}`;
     if (!unique.get(key)) unique.set(key, team.imageUrl || "");
   }
-  return unique.size === 1 ? [...unique.values()][0] : "";
-}
-
-function barcaFallback(teams) {
-  const reserve = (teams || []).filter((team) =>
-    barcaReserve.has(normalized(team?.name)),
-  );
-  if (reserve.length) {
-    const reserveCrest = uniqueMatch(reserve, () => true);
-    if (
-      reserveCrest ||
-      new Set(reserve.map((team) => team.id || normalized(team.name))).size !==
-        1
-    )
-      return reserveCrest;
-  }
-  return uniqueMatch(
-    teams,
-    (teamName) => withoutAffixes(teamName) === "barcelona",
-  );
+  return {
+    count: unique.size,
+    crest: unique.size === 1 ? unique.values().next().value : "",
+  };
 }
 
 /** Return a source URL only when the observed club identity is unambiguous. */
 export function marketClubCrest(name, teams) {
   const key = normalized(name);
   if (!key) return "";
-  const exact = (teams || []).filter((team) => normalized(team?.name) === key);
-  if (exact.length) {
-    const exactCrest = uniqueMatch(exact, () => true);
-    if (
-      exactCrest ||
-      !barcaReserve.has(key) ||
-      new Set(exact.map((team) => team.id || normalized(team.name))).size !== 1
-    )
-      return exactCrest;
-    return barcaFallback(teams);
-  }
-  const core = withoutAffixes(name);
-  const variants = (teams || []).filter(
-    (team) => withoutAffixes(team?.name) === core,
+  let match = matchingClubs(
+    teams,
+    (candidate) => normalized(candidate) === key,
   );
-  if (variants.length) {
-    const variantCrest = uniqueMatch(variants, () => true);
-    if (
-      variantCrest ||
-      !barcaReserve.has(key) ||
-      new Set(variants.map((team) => team.id || normalized(team.name))).size !==
-        1
-    )
-      return variantCrest;
-    return barcaFallback(teams);
+  if (!match.count) {
+    const core = withoutAffixes(name);
+    match = matchingClubs(
+      teams,
+      (candidate) => withoutAffixes(candidate) === core,
+    );
   }
-  if (barcaReserve.has(key)) {
-    return barcaFallback(teams);
-  }
-  return "";
+  if (!barcaReserve.has(key) || match.crest || match.count > 1)
+    return match.crest;
+
+  // Barcelona’s reserves may borrow the parent crest only if no reserve
+  // has one and the search did not return several possible identities.
+  const reserve = matchingClubs(teams, (candidate) =>
+    barcaReserve.has(normalized(candidate)),
+  );
+  if (reserve.crest || reserve.count > 1) return reserve.crest;
+  return matchingClubs(
+    teams,
+    (candidate) => withoutAffixes(candidate) === "barcelona",
+  ).crest;
 }
 
 /** Bounded, independently recoverable reads through Agonetic's own identity search. */

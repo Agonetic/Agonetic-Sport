@@ -1,17 +1,10 @@
-import Page from "../../../../../../src/views/OverviewPage.jsx";
-import Providers from "../../../../../providers.jsx";
 import {
   homeBudget,
   homesAhead,
 } from "../../../../../../src/server/home-ahead.js";
 import { prepareHomeBootstrap } from "../../../../../../src/server/home-bootstrap.js";
-import { homeBootstrapGuardScript } from "../../../../../../src/services/home-bootstrap-preferences.js";
-import { safeJsonLd, websiteJsonLd } from "../../../../../../src/server/seo.js";
-import {
-  DEFAULT_LANGUAGE,
-  normalizeLanguage,
-} from "../../../../../../src/i18n/config.js";
-import { loadMessages, translate } from "../../../../../../src/i18n/engine.js";
+import { renderSeededHome } from "../../../../../../src/server/home-route.jsx";
+import { homeMetadata } from "../../../../../../src/server/home-metadata.js";
 
 // ISR-cached default home shell per (lang, visitor country): zero cookies()/headers() bailout.
 export const dynamic = "force-static";
@@ -24,19 +17,7 @@ export function generateStaticParams({ params }) {
 }
 
 export async function generateMetadata({ params }) {
-  const lang = normalizeLanguage((await params)?.lang) || DEFAULT_LANGUAGE;
-  try {
-    const messages = await loadMessages(lang);
-    return {
-      title: translate(messages, "nav.home", undefined, lang),
-      alternates: { canonical: "/" },
-    };
-  } catch {
-    return {
-      title: "Vue d’ensemble",
-      alternates: { canonical: "/" },
-    };
-  }
+  return homeMetadata(params);
 }
 
 export default async function HomeStaticPage({ params }) {
@@ -53,32 +34,10 @@ export default async function HomeStaticPage({ params }) {
     search.set("focus", rawFocus);
   if (/^\d{4}-\d{4}$/.test(rawSeason))
     search.set("season", rawSeason.replace("-", "/"));
-  let bootstrap = null;
-  try {
-    bootstrap = await prepareHomeBootstrap(search, null, undefined, undefined, {
+  return renderSeededHome(resolved?.lang, () =>
+    prepareHomeBootstrap(search, null, undefined, undefined, {
       country,
       timeoutMs: homeBudget(),
-    });
-  } catch {
-    // Ordinary client reader retains its visible retry/error behavior.
-  }
-  return (
-    <>
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{
-          __html: safeJsonLd(websiteJsonLd(resolved?.lang)),
-        }}
-      />
-      <script
-        id="vega-home-scope"
-        dangerouslySetInnerHTML={{
-          __html: homeBootstrapGuardScript(bootstrap),
-        }}
-      />
-      <Providers home bootstrap={bootstrap}>
-        <Page />
-      </Providers>
-    </>
+    }),
   );
 }

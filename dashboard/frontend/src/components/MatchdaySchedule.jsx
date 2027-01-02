@@ -7,6 +7,7 @@ import { clubLabel } from "./HomeCommon.jsx";
 import { MatchLink } from "./MatchLink.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useLiveScores from "../hooks/useLiveScores.js";
+import { tickLiveClock, wakeForKickoff } from "../hooks/useLiveSettings.js";
 import { json, useResource } from "../services/resources.js";
 import {
   isLiveWindow,
@@ -35,25 +36,21 @@ const listHashes = {
   not_started: "#upcoming",
 };
 
+const liveFixture = (match) => ({
+  id: match.id,
+  status: match.status,
+  timeUtc: match.time_utc || match.timeUtc || null,
+});
+
 /** Whether a match is worth a live read at that time. */
 const liveAt = (match, at) => {
-  const shaped = {
-    id: match.id,
-    status: match.status,
-    timeUtc: match.time_utc || match.timeUtc || null,
-  };
+  const shaped = liveFixture(match);
   return isLiveWindow(shaped, at) || isProvisionalFallbackWindow(shaped, at);
 };
 
-/** What the feed says of a match, for its row: nothing before it began, nor once its live window is over. */
 const liveProps = (match, ld, { now, t, inplayModel }) => {
   if (!ld || ld.status === "scheduled") return {};
-  const shaped = {
-    id: match.id,
-    status: match.status,
-    timeUtc: match.time_utc || match.timeUtc || null,
-  };
-  const inWin = isLiveWindow(shaped, now);
+  const inWin = isLiveWindow(liveFixture(match), now);
   const isTerm = ld.status === "finished" || ld.status === "abandoned";
   if (!inWin && !isTerm && match.status !== "in_play") return {};
   const tick = liveTickState(ld, { isLive: true, kickoffText: "", t, now });
@@ -214,44 +211,19 @@ export default function MatchdaySchedule({
   const liveCandidateIds = useMemo(
     () =>
       visibleMatches
-        .filter((m) => {
-          if (
-            m.status === "finished" ||
-            m.status === "postponed" ||
-            m.status === "canceled" ||
-            m.status === "abandoned" ||
-            m.status === "awarded"
-          ) {
-            return false;
-          }
-          return m.status === "in_play" || liveAt(m, now);
-        })
+        .filter((m) => m.status === "in_play" || liveAt(m, now))
         .map((m) => m.id),
     [visibleMatches, now],
   );
   useEffect(() => {
-    if (liveCandidateIds.length) {
-      const id = window.setInterval(() => setNow(Date.now()), 30_000);
-      return () => window.clearInterval(id);
-    }
-    const curNow = Math.max(now, Date.now());
-    // Under way in the list just opened, or since the computer slept: no wake-up is ahead.
-    if (visibleMatches.some((m) => liveAt(m, curNow))) {
-      setNow(curNow);
-      return undefined;
-    }
-    let nextWake = Infinity;
-    for (const m of visibleMatches) {
-      if (m.status !== "not_started") continue;
-      const ko = Date.parse(m.time_utc || m.timeUtc || "");
-      if (!Number.isFinite(ko)) continue;
-      const openAt = ko - 30 * 60_000;
-      if (openAt > curNow && openAt < nextWake) nextWake = openAt;
-    }
-    if (!Number.isFinite(nextWake)) return undefined;
-    const delay = Math.min(3_600_000, Math.max(1_000, nextWake - curNow));
-    const timer = window.setTimeout(() => setNow(Date.now()), delay);
-    return () => window.clearTimeout(timer);
+    if (liveCandidateIds.length) return tickLiveClock(setNow);
+    return wakeForKickoff(
+      visibleMatches,
+      now,
+      setNow,
+      liveAt,
+      (m) => m.status === "not_started" && liveFixture(m).timeUtc,
+    );
   }, [liveCandidateIds.length, visibleMatches, now]);
   const liveScores = useLiveScores(
     liveCandidateIds,
@@ -262,8 +234,8 @@ export default function MatchdaySchedule({
     setPage(1);
   }
 
-  if (!matches.length) return <Empty>{td("match.noFixturesSeason")}</Empty>;
-  if (!selected) return <Empty>{td("match.noFixturesSeason")}</Empty>;
+  if (!matches.length || !selected)
+    return <Empty>{td("match.noFixturesSeason")}</Empty>;
   // The matchday names answer after the fixtures. Until they do, the calendar would read as one
   // unnamed list (« Journée non renseignée »): the view keeps its loading state instead,
   // unless rounds were already seeded from `initialRounds` or fixture `round_name`.
@@ -291,6 +263,15 @@ export default function MatchdaySchedule({
         />
       </section>
     );
+  const renderRow = (match) => (
+    <ScheduleRow
+      key={match.id}
+      match={match}
+      live={liveScores[match.id] || null}
+      now={now}
+      leagueLayout={leagueLayout}
+    />
+  );
   const schedule = (
     <section
       className="matchday-schedule"
@@ -314,39 +295,18 @@ export default function MatchdaySchedule({
                 {localizeMatchdaySummary(selected, td, locale, timeZone)}
               </small>
             </div>
-            <nav
-              className="matchday-navigation"
-              aria-label={td("match.roundsNavAria")}
-            >
-              <button
-                type="button"
-                className="button button-secondary matchday-arrow"
-                aria-label={td("match.prevRound")}
-                disabled={position <= 0}
-                onClick={() => choose(groups[position - 1].key)}
-              >
-                <Icon name="back" />
-              </button>
-              <SelectPill
-                controlId="matchday-choice"
-                label={td("match.chooseRound")}
-                value={selected.key}
-                options={groups.map((group) => ({
-                  value: group.key,
-                  label: localizeRoundLabel(group.label, td, locale),
-                }))}
-                onChange={choose}
-              />
-              <button
-                type="button"
-                className="button button-secondary matchday-arrow"
-                aria-label={td("match.nextRound")}
-                disabled={position >= groups.length - 1}
-                onClick={() => choose(groups[position + 1].key)}
-              >
-                <Icon name="arrow" />
-              </button>
-            </nav>
+            <MatchdayNavigation
+              position={position}
+              value={selected.key}
+              options={groups.map((group) => ({
+                value: group.key,
+                label: localizeRoundLabel(group.label, td, locale),
+              }))}
+              onChange={choose}
+              onStep={(step) => choose(groups[position + step].key)}
+              previous={<Icon name="back" />}
+              next={<Icon name="arrow" />}
+            />
           </div>
         )}
         {pageMatches.some((match) => match.fixtureIdentityUncertain) && (
@@ -356,15 +316,7 @@ export default function MatchdaySchedule({
           <p className="matchday-note">{td("match.unknownRoundNote")}</p>
         )}
         {!pageMatches.length && <Empty>{td("player.compMatches.empty")}</Empty>}
-        {pageMatches.map((match) => (
-          <ScheduleRow
-            key={match.id}
-            match={match}
-            live={liveScores[match.id] || null}
-            now={now}
-            leagueLayout={leagueLayout}
-          />
-        ))}
+        {pageMatches.map(renderRow)}
         <Pager
           page={current}
           total={pages}
@@ -382,15 +334,7 @@ export default function MatchdaySchedule({
               {localizeMatchdaySummary(following, td, locale, timeZone)}
             </small>
           </div>
-          {following.matches.map((match) => (
-            <ScheduleRow
-              key={match.id}
-              match={match}
-              live={liveScores[match.id] || null}
-              now={now}
-              leagueLayout={leagueLayout}
-            />
-          ))}
+          {following.matches.map(renderRow)}
         </section>
       )}
     </section>
@@ -443,5 +387,46 @@ export default function MatchdaySchedule({
       </div>
       {schedule}
     </>
+  );
+}
+
+export function MatchdayNavigation({
+  position,
+  value,
+  options,
+  onChange,
+  onStep,
+  previous = "←",
+  next = "→",
+}) {
+  const { td } = useI18n();
+  return (
+    <nav className="matchday-navigation" aria-label={td("match.roundsNavAria")}>
+      <button
+        type="button"
+        className="button button-secondary matchday-arrow"
+        aria-label={td("match.prevRound")}
+        disabled={position <= 0}
+        onClick={() => onStep(-1)}
+      >
+        {previous}
+      </button>
+      <SelectPill
+        controlId="matchday-choice"
+        label={td("match.chooseRound")}
+        value={value}
+        options={options}
+        onChange={onChange}
+      />
+      <button
+        type="button"
+        className="button button-secondary matchday-arrow"
+        aria-label={td("match.nextRound")}
+        disabled={position >= options.length - 1}
+        onClick={() => onStep(1)}
+      >
+        {next}
+      </button>
+    </nav>
   );
 }

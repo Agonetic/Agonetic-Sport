@@ -6,15 +6,10 @@ import {
   createWikiSearch,
   currentWikiTerm,
   filterWikiEntries,
+  interpolate,
   normalizeWikiText,
   splitHighlightSegments,
 } from "../services/wiki-search.js";
-
-function interpolate(template, vars = {}) {
-  return String(template || "").replace(/\{([a-zA-Z0-9_]+)\}/g, (_, key) =>
-    vars[key] == null ? "" : String(vars[key]),
-  );
-}
 
 function HighlightedText({ text, query }) {
   const segments = useMemo(
@@ -33,6 +28,20 @@ function HighlightedText({ text, query }) {
   );
 }
 
+function recordTerm(id) {
+  const { pathname, search } = window.location;
+  const params = new URLSearchParams(search);
+  const hash = `#${encodeURIComponent(id)}`;
+  const hasQuery = params.has("q");
+  params.delete("q");
+  const suffix = params.size ? `?${params}` : "";
+  window.history.replaceState(
+    window.history.state,
+    "",
+    hasQuery ? pathname + suffix + hash : hash,
+  );
+}
+
 function WikiRow({
   entry,
   query,
@@ -44,6 +53,7 @@ function WikiRow({
   onCopyLink,
   onJumpToTerm,
 }) {
+  const copyLabel = interpolate(copy.copyLink, { title: entry.title });
   const isCopied = copiedId === entry.id;
   const isTarget = highlightedId === entry.id;
   const relatedEntries = (entry.related || [])
@@ -65,12 +75,8 @@ function WikiRow({
             type="button"
             data-no-early-tap=""
             className={`wiki-anchor-btn${isCopied ? " is-copied" : ""}`}
-            aria-label={interpolate(copy.copyLink, { title: entry.title })}
-            title={
-              isCopied
-                ? copy.copied
-                : interpolate(copy.copyLink, { title: entry.title })
-            }
+            aria-label={copyLabel}
+            title={isCopied ? copy.copied : copyLabel}
             onClick={() => onCopyLink(entry.id)}
           >
             {isCopied ? (
@@ -158,7 +164,6 @@ export default function WikiExplorer({
 
   // Sync optional ?q= or #term-id on mount without breaking SSR hydration.
   useEffect(() => {
-    if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const initialQ = (params.get("q") || "").trim();
     if (initialQ) setQuery(initialQ);
@@ -253,7 +258,7 @@ export default function WikiExplorer({
 
   // Track which category section is currently in view for the desktop rail.
   useEffect(() => {
-    if (hasQuery || activeCategory !== "all" || typeof window === "undefined") {
+    if (hasQuery || activeCategory !== "all") {
       return undefined;
     }
     let frame = 0;
@@ -268,7 +273,7 @@ export default function WikiExplorer({
         }
       }
       if (current) {
-        setVisibleCategory((prev) => (prev === current ? prev : current));
+        setVisibleCategory(current);
       }
     };
     const schedule = () => {
@@ -284,34 +289,17 @@ export default function WikiExplorer({
     };
   }, [categories, hasQuery, activeCategory]);
 
-  const resultLabel = useMemo(() => {
-    const shown = filteredEntries.length;
-    const total = entries.length;
-    if (hasQuery || activeCategory !== "all") {
-      return interpolate(copy.resultsFiltered, { shown, total });
-    }
-    return interpolate(
-      total === 1 ? copy.resultsCountOne : copy.resultsCountOther,
-      { count: total },
-    );
-  }, [filteredEntries.length, entries.length, hasQuery, activeCategory, copy]);
-
   const handleCopyLink = (id) => {
-    const url =
-      typeof window !== "undefined"
-        ? `${window.location.origin}/wiki#${encodeURIComponent(id)}`
-        : `/wiki#${encodeURIComponent(id)}`;
-    if (typeof window !== "undefined") {
-      window.history.replaceState(null, "", `#${encodeURIComponent(id)}`);
-      navigator.clipboard
-        ?.writeText(url)
-        .then(() => {
-          setCopiedId(id);
-          clearTimeout(copyTimerRef.current);
-          copyTimerRef.current = setTimeout(() => setCopiedId(null), 1800);
-        })
-        .catch(() => {});
-    }
+    const url = window.location.origin + "/wiki#" + encodeURIComponent(id);
+    recordTerm(id);
+    navigator.clipboard
+      ?.writeText(url)
+      .then(() => {
+        setCopiedId(id);
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => setCopiedId(null), 1800);
+      })
+      .catch(() => {});
   };
 
   const handleJumpToTerm = (id) => {
@@ -321,9 +309,7 @@ export default function WikiExplorer({
     if (activeCategory !== "all" && activeCategory !== target.category) {
       setActiveCategory("all");
     }
-    if (typeof window !== "undefined") {
-      window.history.replaceState(null, "", `#${encodeURIComponent(id)}`);
-    }
+    recordTerm(id);
     setHighlightedId(id);
     setPendingScrollId(id);
     clearTimeout(highlightTimerRef.current);
@@ -336,15 +322,31 @@ export default function WikiExplorer({
     searchInputRef.current?.focus();
   };
 
-  const handleReset = () => {
-    setQuery("");
-    setActiveCategory("all");
-    searchInputRef.current?.focus();
-  };
-
-  const handleCategoryClick = (categoryId) => {
-    setActiveCategory(categoryId);
-  };
+  const handleReset = () => handleSelectQuick("");
+  const suggestion = (term) => (
+    <button
+      key={term}
+      type="button"
+      className="wiki-quick-pill"
+      onClick={() => handleSelectQuick(term)}
+    >
+      {term}
+    </button>
+  );
+  const entryRow = (entry) => (
+    <WikiRow
+      key={entry.id}
+      entry={entry}
+      query={hasQuery ? query : ""}
+      showCategory={hasQuery}
+      entriesById={entriesById}
+      copy={copy}
+      copiedId={copiedId}
+      highlightedId={highlightedId}
+      onCopyLink={handleCopyLink}
+      onJumpToTerm={handleJumpToTerm}
+    />
+  );
 
   const handleTocClick = (categoryId) => {
     setVisibleCategory(categoryId);
@@ -415,7 +417,10 @@ export default function WikiExplorer({
           </div>
           {(hasQuery || activeCategory !== "all") && (
             <p className="wiki-count" aria-live="polite">
-              {resultLabel}
+              {interpolate(copy.resultsFiltered, {
+                shown: filteredEntries.length,
+                total: entries.length,
+              })}
             </p>
           )}
         </div>
@@ -426,12 +431,10 @@ export default function WikiExplorer({
               type="button"
               className="wiki-pill"
               aria-pressed={activeCategory === "all"}
-              onClick={() => handleCategoryClick("all")}
+              onClick={() => setActiveCategory("all")}
             >
               <span>{copy.allCategories}</span>
-              <span className="wiki-pill-count">
-                {countsByCategory.all ?? 0}
-              </span>
+              <span className="wiki-pill-count">{countsByCategory.all}</span>
             </button>
             {categories.map((cat) => {
               const count = countsByCategory[cat.id] || 0;
@@ -443,7 +446,7 @@ export default function WikiExplorer({
                   className="wiki-pill"
                   aria-pressed={activeCategory === cat.id}
                   disabled={disabled}
-                  onClick={() => handleCategoryClick(cat.id)}
+                  onClick={() => setActiveCategory(cat.id)}
                 >
                   <span>{cat.short}</span>
                   <span className="wiki-pill-count">{count}</span>
@@ -458,18 +461,7 @@ export default function WikiExplorer({
       {!hasQuery && quickQueries.length > 0 && (
         <div className="wiki-quick" aria-label={copy.quickLabel}>
           <span className="wiki-quick-label">{copy.quickLabel}</span>
-          <div className="wiki-quick-list">
-            {quickQueries.map((term) => (
-              <button
-                key={term}
-                type="button"
-                className="wiki-quick-pill"
-                onClick={() => handleSelectQuick(term)}
-              >
-                {term}
-              </button>
-            ))}
-          </div>
+          <div className="wiki-quick-list">{quickQueries.map(suggestion)}</div>
         </div>
       )}
 
@@ -525,16 +517,7 @@ export default function WikiExplorer({
               </button>
               {quickQueries.length > 0 && (
                 <div className="wiki-empty-suggestions">
-                  {quickQueries.slice(0, 6).map((term) => (
-                    <button
-                      key={term}
-                      type="button"
-                      className="wiki-quick-pill"
-                      onClick={() => handleSelectQuick(term)}
-                    >
-                      {term}
-                    </button>
-                  ))}
+                  {quickQueries.slice(0, 6).map(suggestion)}
                 </div>
               )}
             </div>
@@ -557,22 +540,7 @@ export default function WikiExplorer({
                   {copy.resetFilters}
                 </button>
               </header>
-              <div className="wiki-list">
-                {filteredEntries.map((entry) => (
-                  <WikiRow
-                    key={entry.id}
-                    entry={entry}
-                    query={query}
-                    showCategory
-                    entriesById={entriesById}
-                    copy={copy}
-                    copiedId={copiedId}
-                    highlightedId={highlightedId}
-                    onCopyLink={handleCopyLink}
-                    onJumpToTerm={handleJumpToTerm}
-                  />
-                ))}
-              </div>
+              <div className="wiki-list">{filteredEntries.map(entryRow)}</div>
             </section>
           ) : (
             <div className="wiki-sections">
@@ -591,20 +559,7 @@ export default function WikiExplorer({
                   </header>
                   <div className="wiki-panel">
                     <div className="wiki-list">
-                      {section.items.map((entry) => (
-                        <WikiRow
-                          key={entry.id}
-                          entry={entry}
-                          query=""
-                          showCategory={false}
-                          entriesById={entriesById}
-                          copy={copy}
-                          copiedId={copiedId}
-                          highlightedId={highlightedId}
-                          onCopyLink={handleCopyLink}
-                          onJumpToTerm={handleJumpToTerm}
-                        />
-                      ))}
+                      {section.items.map(entryRow)}
                     </div>
                   </div>
                 </section>

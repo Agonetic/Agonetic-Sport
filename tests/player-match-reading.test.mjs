@@ -3,6 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { compile, React, renderToStaticMarkup, src } from "./support/render-component.mjs";
+import { tree } from "./support/render-tree.mjs";
+import { openPage } from "./support/drive-component.mjs";
 import {
   matchReference,
   followActions,
@@ -99,6 +101,41 @@ const actions = [
   action(3),
   action(4, "Other", "shot", 3),
 ];
+test("the selected play keeps padded elapsed times and a missed pass keeps its missing value", async (t) => {
+  const passes = [true, false].map((complete, i) => ({
+    ...action(i, "L. Yamal", "pass"), complete, ok: complete, ex: 80, ey: 52,
+    localValue: complete ? 0.1 : null, at: 59 + 3 * i,
+  }));
+  const loaded = { actions: [...passes, { ...action(2, "Pedri", "shot"), at: 63 }] };
+  const { default: Reading, PlayerPassOrigins } = tree({
+    "hooks/FootballContext.jsx": { useFootball: () => ({}) },
+    "hooks/useAccess.js": { useAccess: () => "open" },
+    "hooks/useMatchSection.js": () => ({ data: loaded, read: { value: loaded } }),
+    "components/UI.jsx": {}, "components/PlanGate.jsx": () => null,
+    "i18n/I18nProvider.jsx": { useI18n: () => ({ td: String, locale: "en" }) },
+  })("components/PlayerMatchReading.jsx");
+  const page = openPage(t);
+  const appearance = row(6, { teamId: "home", passesAccurate: 1 });
+  const props = { row: appearance, rows: [appearance], profile: { rows: [appearance], name: "Lamine Yamal" },
+    match: { status: "finished", home: { id: "home" } }, nameOf: String };
+  const open = async (component, pick) => {
+    const region = (await page.mount(component, props)).find(pick);
+    const panel = await page.mount(region.type, region.props);
+    await panel.fire(el => el.type === "details", "onToggle", { currentTarget: { open: true } });
+    return panel;
+  };
+  const sequence = await open(Reading, el => el.props.player === props.profile.name);
+  await sequence.fire(el => el.type === "button");
+  assert.match(sequence.html(), /<time>00:59<\/time>/);
+  assert.match(sequence.html(), /01:02 L\. Yamal → 01:03 Pedri/);
+  const origins = await open(PlayerPassOrigins, el => el.props.row === appearance);
+  for (const [i, color] of ["var(--ps-blue)", "var(--ps-gold)"].entries()) {
+    const group = origins.find(el => el.type === "g" && el.key === String(i));
+    assert.equal(group.props.fill, color);
+    assert.equal(group.props.children[0].props.stroke, color);
+  }
+  assert.deepEqual(origins.all(el => el.type === "td").map(el => el.props.children), ["—", "—"]);
+});
 test("follow completed dribbles in the same possession for an unambiguous player", () => {
   const result = followActions(actions, "home", "Lamine Yamal", "dribble");
   assert.equal(result.length, 2);

@@ -61,15 +61,13 @@ test("L1 the report's reads and the proxy's share four upstream permits per proc
 
 test("L2 twelve report reads at once: four in flight at most, all answered", () =>
   withNetwork(async ({ waiting, answer }) => {
-    let answered = 0;
-    const reads = Array.from({ length: 12 }, (_, i) => apiGet(`/api/players/p_aaaa${String(i).padStart(2, "0")}`).then((body) => (answered++, body)));
+    const reads = Array.from({ length: 12 }, (_, i) => apiGet(`/api/players/p_aaaa${String(i).padStart(2, "0")}`));
     for (let round = 0; round < 3; round++) {
       await tick();
       assert.equal(waiting.length, 4, `round ${round}: four in flight`);
       for (const w of waiting.splice(0)) answer(w);
     }
     assert.deepEqual(await Promise.all(reads), Array(12).fill({}));
-    assert.equal(answered, 12);
   }));
 
 test("L3 the report's read keeps its edge key and a timeout through the limiter", () =>

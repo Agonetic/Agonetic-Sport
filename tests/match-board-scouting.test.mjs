@@ -412,7 +412,7 @@ test("the passes count covers measured matches only, and selecting a gap never r
   const strip = props(page, "MatchStrip");
   assert.equal(strip.value(strip.games[0]).part, 1);
   assert.equal(strip.value(strip.games[1]).part, null);
-  assert.match(page.html(), /scout.matches 1/);
+  assert.match(page.html(), />1 match</);
   await page.fire(byName("MatchStrip"), "onChoose", match2.id);
   assert.ok(!page.has(byName("PlayerPassing")));
   assert.doesNotMatch(page.html(), /scout.none/);
@@ -432,7 +432,7 @@ test("the scouting totals cover only measured games while the match selector kee
   const page = await scout([fixture, match2], [row, { ...row, matchId: match2.id }]);
   assert.equal(props(page, "MatchStrip").games.length, 2);
   assert.deepEqual(props(page, "Finishing").scope.map((game) => game.id), [match2.id]);
-  assert.match(page.html(), /scout.matches 1/);
+  assert.match(page.html(), />1 match</);
   await page.fire(byName("Segments"), "onChange", "supply");
   assert.deepEqual(props(page, "Supply").scope.map((game) => game.id), [match2.id]);
   await page.fire(byName("MatchStrip"), "onChoose", fixture.id);

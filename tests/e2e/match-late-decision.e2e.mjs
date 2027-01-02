@@ -20,10 +20,11 @@ const reply = (route, json, status = 200) =>
   route.fulfill({ json, status, headers });
 const failed = [];
 try {
-  for (const [status, pens, expected, minutes, card] of [
+  for (const [status, pens, expected, minutes, card, pending] of [
     ["finished", [3, 4], "3–4", 90],
     ["finished", [4, 3], "4–3", 90],
     ["finished", null, "prolongation", 120],
+    ["finished", null, "prolongation", 120, null, true],
     ["finished", null, "", 90],
     ["finished", null, "prolongation", 120, "recorded"],
     ["finished", null, "", 90, "cancelled"],
@@ -61,14 +62,14 @@ try {
       status,
       minute: 120,
       period: "penalties",
-      score: { home: 1, away: 1 },
+      score: { home: pending ? 0 : 1, away: 1 },
       homeTeam: home.id,
       awayTeam: away.id,
       penalties: { home: 4, away: 3 },
       kickoffAt: timeUtc,
       updatedAt: new Date().toISOString(),
       families: {
-        score: status === "finished" ? "core" : "live",
+        score: status === "finished" && !pending ? "core" : "live",
         events: "live",
         stats: "live",
       },
@@ -121,7 +122,9 @@ try {
     await page.route("**/api/rankings/match*", (r) => reply(r, {}, 404));
     await page.route("**/api/matches/" + id + "/**", (route) =>
       new URL(route.request().url()).pathname.endsWith("/summary")
-        ? reply(route, { data: { state: "ready", match: summary } })
+        ? reply(route, {
+            data: { state: pending ? "pending" : "ready", match: summary },
+          })
         : reply(route, {}, 404),
     );
     await page.route("**/live/config*", (r) =>
@@ -159,6 +162,13 @@ try {
     const label = (
       await page.locator(".scoreboard-center").innerText()
     ).toLowerCase();
+    // The pending feed displays a different score. The final curve isn't available yet.
+    if (pending) {
+      assert.match(label, /0\s*–\s*1/);
+      if (label.includes("90′")) failed.push(["different live score", label]);
+      await page.close();
+      continue;
+    }
     const visible = await page.locator("body").innerText();
     const span = await page
       .locator('[data-chart="win-probability"] [data-span]')
@@ -166,6 +176,8 @@ try {
       .getAttribute("data-span", { timeout: 8000 });
     if (Number(span) !== minutes)
       failed.push([status, expected, minutes, Number(span)]);
+    if (/90′\s*1\s*–\s*1/.test(label) !== (summary.extraTime === true))
+      failed.push([status, expected, "regulation", label]);
     if (
       !label.includes(expected) ||
       (!expected && /prolongation|tirs au but/.test(label)) ||

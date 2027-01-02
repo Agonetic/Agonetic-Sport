@@ -101,12 +101,7 @@ class StreamMailbox:
 
     def stop_if_no_frame_received(self, slot):
         """Arbitrate no_first_frame against a first frame queued since take_batch() snapshotted size (PL-39)."""
-        with self._space:
-            if slot.stop.is_set() or slot.received_frames > 0:
-                return False
-            slot.stop.set()
-            self._space.notify_all()
-            return True
+        return self.stop_if_no_frame_since(slot, 0)
 
     def stop_if_no_frame_since(self, slot, frames):
         """Arbitrate a REST demotion against a frame arriving while the confirmation is being applied."""

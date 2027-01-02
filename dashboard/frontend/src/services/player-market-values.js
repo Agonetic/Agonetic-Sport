@@ -29,7 +29,6 @@ export async function loadPlayerMarketValues(id, { signal } = {}) {
         !Number.isNaN(Date.parse(`${row.date}T00:00:00Z`)) &&
         new Date(`${row.date}T00:00:00Z`).toISOString().slice(0, 10) ===
           row.date &&
-        typeof row.valueEur === "number" &&
         Number.isFinite(row.valueEur) &&
         row.valueEur >= 0,
     )

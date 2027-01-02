@@ -18,6 +18,7 @@
   align-content: start;
   gap: 28px;
 }
+.order h2,
 .page h1,
 .plan h2,
 .table :is(thead th:first-child, [scope="rowgroup"]) {
@@ -103,6 +104,7 @@
 .drawing circle[data-in] {
   fill: var(--pill-focus);
 }
+.order h2,
 .plan h2 {
   font-size: 34px;
 }
@@ -177,6 +179,7 @@
   font-size: 13px;
   line-height: 1.5;
 }
+.order a,
 .terms a {
   color: var(--ink-strong);
   text-decoration: underline;
@@ -215,15 +218,6 @@
 .order > div {
   padding: 30px 32px 28px;
 }
-.order h2 {
-  margin: 0;
-  color: var(--ink-strong);
-  font-family: var(--account-serif);
-  font-size: 34px;
-  font-weight: 560;
-  letter-spacing: -0.012em;
-  line-height: 1;
-}
 .due {
   min-height: 48px;
   margin: 14px 0 0;
@@ -243,12 +237,6 @@
   font-size: 14px;
   line-height: 1.45;
 }
-.order a {
-  color: var(--ink-strong);
-  text-decoration: underline;
-  text-decoration-color: var(--border-strong);
-  text-underline-offset: 3px;
-}
 .orderActions {
   display: flex;
   flex-wrap: wrap;
@@ -265,10 +253,6 @@
   white-space: normal;
   background: var(--pill-fill);
   color: var(--pill-ink);
-}
-.order :is(a, button):focus-visible {
-  outline: 2px solid var(--pill-focus);
-  outline-offset: 2px;
 }
 .order [role="status"] {
   margin: 12px 0 0;

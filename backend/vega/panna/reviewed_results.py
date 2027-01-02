@@ -155,17 +155,25 @@ def _same(r, row):
                  or row[9] == r["competition"]))
 
 
+def reviewed_keys():
+    """Include standalone match sheets on replay, never in the score repair's write scope."""
+    from . import reviewed_clocks
+    return reports().keys() | reviewed_clocks.sheets().keys()
+
+
 def _published(conn, rows, stored=None):
+    from . import reviewed_clocks
     book = reports()
+    clocks = reviewed_clocks.sheets()
     accepted, shared = set(), {}
     for row in rows:
-        sheet = book.get(row[0])
+        sheet = book.get(row[0]) or clocks.get(row[0])
         if not _same(sheet, row):
             continue
         scores = stored[row[1]] if stored is not None else tuple(zip(row[10::2], row[11::2]))
         if sheet["result"] != scores:
             continue
-        if "pitch" in sheet or "overlap" in sheet or "international_key" in sheet:
+        if "pitch" in sheet or "overlap" in sheet or "international_key" in sheet or "clocks" in sheet:
             shared[row[0]] = sheet
         else:
             accepted.add(row[1])
@@ -358,7 +366,7 @@ def _plan(conn, book, lock):
     owners = confirmed_owners(conn, clubs | {("match", row[0]) for row in rows}
                               | {("competition", row[9]) for row in rows if row[9]})
     verified = _confirmed_clubs(conn) if clubs - owners.keys() and any(
-        "overlap" not in sheet for sheet in book.values()) else set()
+        "overlap" not in sheet and "clocks" not in sheet for sheet in book.values()) else set()
     linked = _shared_fixtures(conn, rows, book, lock)
     paired = _international_pairs(conn, rows, book, lock)
     counts = Counter(row[0] for row in rows)
@@ -380,15 +388,20 @@ def _plan(conn, book, lock):
         elif (owners.get(("match", key)) != mid
               or ((not (r.get("archive") or r.get("cup")) or "overlap" in r and row[9] is not None)
                   and owners.get(("competition", row[9])) != comp)
-              or any(owners.get(("team", p)) != t and (shared or "overlap" in r or "restart" in r or (p, t) not in verified)
+              or any(owners.get(("team", p)) != t and (shared or "overlap" in r or "restart" in r
+                                                        or "clocks" in r or (p, t) not in verified)
                      for p, t in zip(r["clubs"], (h, a)))):
             held[key] = "identity"
+        elif "clocks" in r and (computed is not None or decider is not None or tuple(r["half"]) != (ht, at)
+                                  or scores != r["result"] or row[9] != r["competition"]
+                                  or row[9] and owners.get(("competition", row[9])) != comp):
+            held[key] = "clock_anchor"
         elif ((ht is None) != (at is None)
               or not consistent((*final, ht, at, *regular, *extra, *penalties))
               or (decider and penalties == _NONE)
               or scores not in (r.get("before"), r["result"]) or (computed is not None and tuple(computed) != scores[3])):
             held[key] = "score"
-        elif scores != r["result"] or computed is not None or not r.get("archive") or "overlap" in r:
+        elif scores != r["result"] or computed is not None or not r.get("archive") or "overlap" in r or "clocks" in r:
             # A later file can replace only the list of goals. Recheck that list even if
             # the result is still right, without publishing an unchanged match.
             # Bind the receipt to the exact prior sheets without changing the report catalogue.
@@ -429,6 +442,20 @@ def disputed_credits(conn, sid, seats):
                 and (mid, family.get(seats[mid].proof)) not in ours)}
 
 
+def _lock_events(conn, sid, mids):
+    # A sequence number can be reused by an updated sheet. Wait for any
+    # such writer before evaluating the evidence and hashing the plan.
+    conn.execute("""SELECT match_id FROM ops.family_provenance WHERE match_id=ANY(%s)
+                    ORDER BY match_id,family FOR SHARE""", (mids,))
+    conn.execute("""SELECT seq FROM core.match_events
+                    WHERE season_id=%s::smallint AND match_id=ANY(%s)
+                    ORDER BY match_id,seq FOR NO KEY UPDATE""", (sid, mids))
+    conn.execute("""SELECT shot_no FROM core.shots WHERE season_id=%s::smallint AND match_id=ANY(%s)
+                    ORDER BY match_id,shot_no FOR SHARE""", (sid, mids))
+    conn.execute("""SELECT player_id FROM ops.opta_goal_figures WHERE season_id=%s::smallint AND match_id=ANY(%s)
+                    ORDER BY match_id,player_id FOR SHARE""", (sid, mids))
+
+
 def _event_plan(conn, changes, *, lock):
     """Run the same event placement as the worker under the proposed result.
 
@@ -443,17 +470,7 @@ def _event_plan(conn, changes, *, lock):
     for sid, scores in sorted(grouped.items()):
         mids = sorted(scores)
         if lock:
-            # A sequence number can be reused by an updated sheet. Wait for any
-            # such writer before evaluating the evidence and hashing the plan.
-            conn.execute("""SELECT match_id FROM ops.family_provenance WHERE match_id=ANY(%s)
-                            ORDER BY match_id,family FOR SHARE""", (mids,))
-            conn.execute("""SELECT seq FROM core.match_events
-                            WHERE season_id=%s::smallint AND match_id=ANY(%s)
-                            ORDER BY match_id,seq FOR NO KEY UPDATE""", (sid, mids))
-            conn.execute("""SELECT shot_no FROM core.shots WHERE season_id=%s::smallint AND match_id=ANY(%s)
-                            ORDER BY match_id,shot_no FOR SHARE""", (sid, mids))
-            conn.execute("""SELECT player_id FROM ops.opta_goal_figures WHERE season_id=%s::smallint AND match_id=ANY(%s)
-                            ORDER BY match_id,player_id FOR SHARE""", (sid, mids))
+            _lock_events(conn, sid, mids)
         facts = halves.facts_of(conn, mids)
         for mid, (final, regular, extra, penalties) in scores.items():
             facts[mid] = facts[mid]._replace(final=final, at_90=final if regular == _NONE else regular,
@@ -529,7 +546,7 @@ def _apply(conn, changes, events):
     store._flush_versions()
 
 
-def repair(conn, *, dry_run, at_most, plan_sha256, key, overlap=False, restarts=False):
+def repair(conn, *, dry_run, at_most, plan_sha256, key, overlap=False, restarts=False, clocks=False):
     """Preview and apply the exact reviewed changes together, including any event corrections."""
     report = dict(status="ok", dry_run=dry_run, matches=0, updated=0)
     if (dry_run and (at_most is not None or plan_sha256 is not None)
@@ -538,27 +555,33 @@ def repair(conn, *, dry_run, at_most, plan_sha256, key, overlap=False, restarts=
         return report | {"status": "invalid_scope"}
     try:
         # The operations share replay checks, never the scope of a write.
-        if restarts:
+        if clocks:
+            from . import reviewed_clocks
+            book = reviewed_clocks.sheets()
+        elif restarts:
             from . import cup_restarts
             book = cup_restarts.sheets()
         else:
             book = {k: r for k, r in reports().items() if ("overlap" in r) == overlap}
     except (ValueError, KeyError, TypeError, AttributeError, OSError):
         return report | {"status": "invalid_evidence"}
-    if (overlap or restarts) and not dry_run and at_most > len(book):
+    if (overlap or restarts or clocks) and not dry_run and at_most > len(book):
         return report | {"status": "invalid_scope"}
     if key is not None:
         if key not in book:
             return report | {"status": "not_found"}
         book = {key: book[key]}
     with conn.transaction():
-        if restarts:
+        if restarts or clocks:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         conn.execute("SET LOCAL lock_timeout='3s'")
         if not conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended('vega_v2_panna_sync',0))").fetchone()[0]:
             return report | {"status": "busy"}
         changes, held, absent = _plan(conn, book, lock=not dry_run)
-        events = _event_plan(conn, changes, lock=not dry_run)
+        if clocks:
+            events = reviewed_clocks.plan(conn, changes, held, lock=not dry_run)
+        else:
+            events = _event_plan(conn, changes, lock=not dry_run)
         if restarts:
             for c in changes:
                 scope = events.get(c.sid, {})
@@ -569,7 +592,7 @@ def repair(conn, *, dry_run, at_most, plan_sha256, key, overlap=False, restarts=
                         del events[c.sid]
         # A coincidentally correct inference must also be adopted as a reported
         # shoot-out. Otherwise a later partial list of attempts could remove it.
-        changes = [c for c in changes if not restarts and (c.before != c.sheet["result"] or c.computed is not None)
+        changes = [c for c in changes if not (restarts or clocks) and (c.before != c.sheet["result"] or c.computed is not None)
                    or c.mid in events.get(c.sid, {})]
         receipt = json.dumps([key, changes, events], sort_keys=True, allow_nan=False).encode()
         report.update(matches=len(changes), held=held, absent=absent, plan=hashlib.sha256(receipt).hexdigest(),

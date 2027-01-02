@@ -295,5 +295,28 @@
     ],
     "sources": ["https://www.fotbal.cz/souteze/mol-cup-olomouc-vyhrala-v-unicove-4-2-po-prodlouzeni/a16951","https://sport.ceskatelevize.cz/clanek/fotbal/cesky-pohar/unicov-v-poharu-trapil-favorita-ale-chytil-v-prodlouzeni-vystrelil-olomouci-postup-25052"],
     "indexed_only": ["Fédération tchèque de football","ČT Sport"]
+  },
+  {
+    "match": "4958tsq5xwguxun05kc5tkhec",
+    "competition": "Scottish_Cup",
+    "season": "2026-2027",
+    "date": "2026-10-24",
+    "clubs": ["4xlzr0un68hwv7loe3p2uehhw","144dcmf9lh8e7sva1bnrz9lzi"],
+    "cup": "open-matchday:SCO_CUP_scottish-cup:2026/2027",
+    "half": [1,2],
+    "regular": [3,3],
+    "final": [4,3],
+    "penalties": null,
+    "own": ["away","3wn2xwvo1r6nzieqgx49ydxt6",91,21],
+    "goals": [
+      ["home","5fbnske89t9ofxtbk3g66hfdg",18,37,"first_half"],
+      ["away","598t2zh6y4azogbdytcofjs9h",23,30,"first_half"],
+      ["away","4yvwiqtkftue0dkrxcfsn0lxw",39,46,"first_half"],
+      ["away","598t2zh6y4azogbdytcofjs9h",48,50,"second_half"],
+      ["home","3rpid8gmqsin9va0bsvj45tsk",54,6,"second_half"],
+      ["away","3wn2xwvo1r6nzieqgx49ydxt6",91,21,"second_half"],
+      ["home","8x9sjvxpxxwm4rp9ofcbkdpzp",94,29,"extra_time"]
+    ],
+    "sources": ["https://www.scottishfa.co.uk/en/matches/match/troon-f-c-v-caledonian-braves-fc-60682976","https://www.skysports.com/football/troon-vs-edusport-academy/live/578681"]
   }
 ]

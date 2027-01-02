@@ -230,9 +230,6 @@ button.nav-button {
     grid-template-columns: 200px auto;
     gap: 10px;
   }
-  .nav-menu-panel.is-wide .nav-menu-list {
-    gap: 4px;
-  }
   .nav-menu-panel.is-tiles {
     display: grid;
     grid-template-columns: repeat(min(var(--tiles, 2), 6), 132px);
@@ -328,7 +325,6 @@ button.nav-button {
     height: auto;
     background: none;
     color: inherit;
-    font-size: 17px;
   }
 }
 
@@ -544,20 +540,6 @@ html[data-theme="dark"]
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .nav-panel-inner {
-    animation: none;
-  }
-  .nav-glide,
-  .topbar,
-  .app-shell::before,
-  .topbar .main-nav,
-  .topbar .global-search .global-search-field,
-  .nav-panel,
-  .nav-panel.is-open,
-  .nav-menu-item,
-  :root main.workspace [data-secondary-nav] {
-    transition: none;
-  }
   .nav-league:hover,
   .nav-tile:hover {
     transform: none;
@@ -575,7 +557,6 @@ html[data-theme="dark"]
   height: 34px;
   padding: 0 14px;
   border: 1px solid transparent;
-  border-radius: var(--radius);
   color: var(--ink);
   font-size: var(--text-sm);
   font-weight: 550;
@@ -600,21 +581,9 @@ html[data-theme="dark"]
   display: none;
 }
 .account-entry-in {
-  justify-content: flex-start;
   padding: 0 10px 0 5px;
-  border-color: var(--border-strong);
-}
-.account-entry-in:hover {
-  border-color: var(--muted-light);
-  background: var(--surface-hover);
-  color: var(--ink-strong);
-}
-.account-entry-in[data-current] {
-  border-color: var(--account-cta);
-  color: var(--ink-strong);
 }
 .account-entry-monogram {
-  display: grid;
   place-items: center;
   flex-shrink: 0;
   width: 24px;
@@ -642,12 +611,6 @@ html[data-theme="dark"]
   .account-entry-out svg {
     display: block;
   }
-  .account-entry-in,
-  .account-entry-in[data-current] {
-    justify-content: center;
-    padding: 0;
-    border-color: transparent;
-  }
   .account-entry-label {
     position: absolute;
     width: 1px;
@@ -662,14 +625,8 @@ html[data-theme="dark"]
     width: 44px;
     height: 44px;
   }
-  .account-entry-monogram {
-    width: 28px;
-    height: 28px;
-    font-size: 20px;
-  }
 }
 
-/* The header's menu (signed in): who, « Mon compte », « Paramètres », « Se déconnecter ». No icon: words only. */
 .account-menu-root {
   position: relative;
   display: flex;
@@ -864,6 +821,7 @@ html[data-theme="dark"]
   }
 
   /* Standalone pill tracks (.match-view-tabs, .research-tabs, .matches-view-switch, .fc-tabs). */
+  :root main.workspace [data-secondary-nav="wrap"],
   :root main.workspace [data-secondary-nav=""] {
     display: flex;
     width: fit-content;
@@ -873,13 +831,9 @@ html[data-theme="dark"]
 
   /* Wrapper bars (.edition-tools, .power-tabs, .account-tabs-wrap): centred track, no wide wall. */
   :root main.workspace [data-secondary-nav="wrap"] {
-    display: flex;
     align-items: center;
     justify-content: center;
     gap: 10px;
-    width: fit-content;
-    max-width: 100%;
-    margin-inline: auto;
   }
 
   /* Side-accessory rows (.players-tabs-row, .report-head): keep empty grid space click-through when stuck. */

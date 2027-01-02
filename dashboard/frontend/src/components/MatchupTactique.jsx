@@ -22,18 +22,15 @@ export default function MatchupTactique({ match, matchup }) {
   const [hoveredLane, setHoveredLane] = useState(null);
   const [pinnedLane, setPinnedLane] = useState(null);
 
-  const available = matchup?.availableMetrics || ["gi"];
-  const activeMetric = available.includes(metric)
-    ? metric
-    : available[0] || "gi";
-
   const model = useMemo(
-    () => computeMatchupModel(matchup, dir, activeMetric),
-    [matchup, dir, activeMetric],
+    () => computeMatchupModel(matchup, dir, metric),
+    [matchup, dir, metric],
   );
 
   if (!model) return null;
 
+  const available = matchup.availableMetrics || ["gi"];
+  const activeMetric = model.metric;
   const attTeam = match[model.attSide];
   const defTeam = match[model.defSide];
   const attName = attTeam?.name || "";

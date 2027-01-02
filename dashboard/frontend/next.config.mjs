@@ -13,6 +13,14 @@ import { RELAY_PATH, relayedOrigin } from "./src/services/relay.js";
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const wrong = paywallProblem();
 if (wrong) throw new Error(wrong);
+function cachePolicy(source, value, has) {
+  return {
+    source,
+    ...(has && { has }),
+    headers: [{ key: "Cache-Control", value }],
+  };
+}
+
 /** @type {import('next').NextConfig} */
 const config = {
   distDir: process.env.NODE_ENV === "development" ? ".next-dev" : ".next",
@@ -128,78 +136,33 @@ const config = {
         source: `${RELAY_PATH}/:kind(api|live)/:path*`,
         headers: [{ key: "x-vercel-enable-rewrite-caching", value: "0" }],
       },
-      {
-        source: "/fonts/:path*",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=31536000, immutable",
-          },
-        ],
-      },
-      {
-        source: "/trophies/:path*",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=2592000, stale-while-revalidate=86400",
-          },
-        ],
-      },
-      {
-        // The logos of every page (agonetic) and the sign-in scene (vega): a new drawing under the same name is seen
-        // within a week.
-        source: "/branding/:path*",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=604800, stale-while-revalidate=86400",
-          },
-        ],
-      },
-      {
-        // The site asks for them with their version. Asked without one, a kept copy lacks the texts added since.
-        source: "/i18n/:path*",
-        headers: [
-          { key: "Cache-Control", value: "public, max-age=0, must-revalidate" },
-        ],
-      },
-      {
-        // The version is a mark of the texts themselves (src/server/texts-version.js): new texts, new address.
-        source: "/i18n/:path*",
-        has: [{ type: "query", key: "v" }],
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=2592000, immutable",
-          },
-        ],
-      },
-      {
-        // Asked at every page opened, for the name and icon of the installed site.
-        source: "/manifest.webmanifest",
-        headers: [{ key: "Cache-Control", value: "public, max-age=86400" }],
-      },
-      {
-        source: "/sitemap.xml",
-        headers: [
-          {
-            key: "Cache-Control",
-            value:
-              "public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400",
-          },
-        ],
-      },
-      {
-        source: "/robots.txt",
-        headers: [
-          {
-            key: "Cache-Control",
-            value:
-              "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400",
-          },
-        ],
-      },
+      cachePolicy("/fonts/:path*", "public, max-age=31536000, immutable"),
+      cachePolicy(
+        "/trophies/:path*",
+        "public, max-age=2592000, stale-while-revalidate=86400",
+      ),
+      // The logos of every page (agonetic) and the sign-in scene (vega): a new drawing under the same name is seen
+      // within a week.
+      cachePolicy(
+        "/branding/:path*",
+        "public, max-age=604800, stale-while-revalidate=86400",
+      ),
+      // The site asks for them with their version. Asked without one, a kept copy lacks the texts added since.
+      cachePolicy("/i18n/:path*", "public, max-age=0, must-revalidate"),
+      // The version is a mark of the texts themselves (src/server/texts-version.js): new texts, new address.
+      cachePolicy("/i18n/:path*", "public, max-age=2592000, immutable", [
+        { type: "query", key: "v" },
+      ]),
+      // Asked at every page opened, for the name and icon of the installed site.
+      cachePolicy("/manifest.webmanifest", "public, max-age=86400"),
+      cachePolicy(
+        "/sitemap.xml",
+        "public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400",
+      ),
+      cachePolicy(
+        "/robots.txt",
+        "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400",
+      ),
     ];
   },
   reactStrictMode: true,
@@ -251,7 +214,7 @@ const config = {
     },
   },
   // The report and Open Graph images read their fonts from disk (app/api/rapport/image, app/api/og),
-  // and SSR RootLayout reads the active non-FR detail dictionary from public/i18n/details/.
+  // and entity pages load non-French details from public/i18n/details/ alongside the layout’s core messages.
   outputFileTracingIncludes: {
     "/*": ["./public/i18n/**"],
     "/api/rapport/image": ["./src/server/fonts/**"],

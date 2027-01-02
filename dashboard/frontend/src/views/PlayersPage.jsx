@@ -435,7 +435,6 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
           (((overview && radarEligible) || profileView === "stats") &&
             comparisonIntent === comparisonKey))
       : false);
-  // Tabs built on the cohort; elsewhere it only feeds the rail's Agonetic index.
   const cohortTab = ["similar", "compare", "advanced", "stats"].includes(
     profileView,
   );
@@ -542,7 +541,6 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
             className={
               id ? "players-page player-page" : "players-page directory-page"
             }
-            loader={<PlayersSkeleton player={Boolean(id)} />}
             performanceComparison={Boolean(id)}
           >
             {id && !overview && cohortTab && needsCohort && cohort.loading && (
@@ -563,7 +561,6 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
                 backHref={f.href("/joueurs/", { id: "", q: "" })}
                 rows={playerRows}
                 summaryProfile={subject}
-                scopeRows={summaryRows}
                 profiles={profiles}
                 comparisonsReady={
                   (overview && !radarEligible) ||
@@ -630,7 +627,7 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
             )}
             {!comparing &&
               (id || directoryView !== "table" || directory.error) && (
-                <ResearchComparisonTray performanceComparison={Boolean(id)} />
+                <ResearchComparisonTray />
               )}
           </Layout>
         </FootballContext.Provider>

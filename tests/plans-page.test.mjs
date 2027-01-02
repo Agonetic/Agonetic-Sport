@@ -123,12 +123,17 @@ test("O3 O6 every paid feature has a lock and each lock describes its plan row",
     .replaceAll("<ClubGate", '<PlanGate feature="clubDepth"');
   const locks = [...code.matchAll(/<Plan(?:Gate|Lock)\b[^>]*?feature="(\w+)"[^]*?>/g)].filter(([tag]) => !/\srow\s/.test(tag));
   assert.ok(locks.length > 15);
+  const rows = [...code.matchAll(/says="(\w+)"/g)].map(([, row]) => row);
   for (const [tag, feature] of locks) {
     const row = /says="(\w+)"/.exec(tag)?.[1];
-    if (row) assert.equal(ROWS[row], feature, tag);
+    if (tag.includes(TITLES.deserved) || tag.includes(TITLES.trends)) {
+      const pair = /says=\{view === "analysis" \? "(\w+)" : "(\w+)"\}/.exec(tag)?.slice(1);
+      assert.deepEqual(pair, ["deserved", "trends"], tag);
+      for (const name of pair) assert.equal(ROWS[name], feature, tag);
+      rows.push(...pair);
+    } else if (row) assert.equal(ROWS[row], feature, tag);
     else assert.match(tag, /says=\{TOPIC_ROWS\[current\] \|\| current\}/, tag);
   }
-  const rows = [...code.matchAll(/says="(\w+)"/g)].map(([, row]) => row);
   const topics = Object.keys(ROWS).filter((row) => ROWS[row] === "matchAnalysis" && row in TITLES);
   for (const lang of SUPPORTED_LANGUAGES) {
     const tools = toolsFor(lang);

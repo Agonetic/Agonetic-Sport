@@ -112,8 +112,6 @@ def _first_names_compatible(fa: str, fb: str) -> bool:
         return True
     if not fa or not fb or fa[0] != fb[0]:
         return False
-    if len(fa) == 1 and len(fb) == 1:
-        return False
     return (len(fa) == 1 and len(fb) >= 2) or (len(fb) == 1 and len(fa) >= 2)
 
 
@@ -990,7 +988,6 @@ def reconcile_teams(
         )
     }
 
-    # Collect metadata & schedule observations per Opta team ID
     team_names: dict[str, Counter] = defaultdict(Counter)
     team_comps: dict[str, set[str]] = defaultdict(set)
     team_schedule: dict[str, list[tuple]] = defaultdict(list)
@@ -1040,7 +1037,6 @@ def reconcile_teams(
     if not unlinked:
         return {**held_back, **linked}, stats
 
-    # Load all active non-merged Agonetic teams + entity_names
     vega_teams = {}
     name_to_teams: dict[str, set[int]] = defaultdict(set)
     core_to_teams: dict[str, list[tuple[int, frozenset[str]]]] = defaultdict(list)
@@ -1520,8 +1516,6 @@ def reconcile_teams(
                 if best_tid not in cands:
                     continue
             scored_links.append((-best_cnt, tr["cup_only"], tr["min_tier"], -tr["n_matches"], opta_tid, best_tid))
-        if not scored_links:
-            break
         scored_links.sort()
         linked_this_pass: set[str] = set()
         for _neg_cnt, _cup, _tier, _neg_m, opta_tid, best_tid in scored_links:
@@ -2401,17 +2395,16 @@ def reconcile_matches(
            WHERE p.entity_type='match' AND p.provider='opta'
            ORDER BY p.is_current DESC, p.updated_at DESC"""
     ):
-        if pkey not in linked:
-            linked[pkey] = (mid, sid)
-            if not is_cur:
-                alias_opta_keys.add(pkey)
+        linked[pkey] = (mid, sid)
+        if not is_cur:
+            alias_opta_keys.add(pkey)
         chtid, catid = _canon_team(htid), _canon_team(atid)
         if mid not in existing_rows:
             existing_rows[mid] = (
                 status, mday, hs, as_, hs_ht, as_ht, vid, rid, att, src, ed_id, sid, chtid, catid,
                 round_id, h90, a90, het, aet, hpen, apen,
             )
-        if is_cur and ed_id and chtid and catid and pkey not in opta_keys_by_ed[ed_id]:
+        if is_cur and ed_id and chtid and catid:
             opta_keys_by_ed[ed_id][pkey] = (
                 pkey, sid, chtid, catid, mday, status, hs, as_,
                 any(v is not None for v in (fin_at, hs_ht, as_ht, h90, a90, het, aet, hpen, apen)),
@@ -2496,7 +2489,6 @@ def reconcile_matches(
         for opta_mid, cands in proposals.items():
             cands.sort(key=lambda x: (x[0], x[1]))
             min_dd = cands[0][0]
-            # Record ALL minimum-distance candidates on the reverse side before quarantining left-ambiguous Opta keys!
             for dd, vmid, esid in cands:
                 if dd == min_dd:
                     by_vega[vmid].append((dd, opta_mid, esid))
@@ -2688,28 +2680,37 @@ def reconcile_matches(
         p2b_ed_ids.add(ed_id)
         if ex[14] is not None:
             p2b_round_ids.add(ex[14])
-    if p2b_raw_cands:
-        p2b_comp_meta = {
-            r[0]: (r[1], r[2])
-            for r in conn.execute(
-                """SELECT cs.id, c.kind::text, c.name
-                   FROM core.competition_seasons cs
-                   JOIN core.competitions c ON c.id = cs.competition_id
-                   WHERE cs.id = ANY(%s)""",
-                (sorted(p2b_ed_ids),),
-            ).fetchall()
-        }
-        p2b_round_meta = (
+
+    def _aet_metadata(ed_ids, round_ids):
+        competitions = (
+            {
+                r[0]: (r[1], r[2])
+                for r in conn.execute(
+                    """SELECT cs.id, c.kind::text, c.name
+                       FROM core.competition_seasons cs
+                       JOIN core.competitions c ON c.id = cs.competition_id
+                       WHERE cs.id = ANY(%s)""",
+                    (sorted(ed_ids),),
+                ).fetchall()
+            }
+            if ed_ids
+            else {}
+        )
+        rounds = (
             {
                 r[0]: (r[1], r[2])
                 for r in conn.execute(
                     "SELECT id, stage::text, name FROM core.rounds WHERE id = ANY(%s)",
-                    (sorted(p2b_round_ids),),
+                    (sorted(round_ids),),
                 ).fetchall()
             }
-            if p2b_round_ids
+            if round_ids
             else {}
         )
+        return competitions, rounds
+
+    if p2b_raw_cands:
+        p2b_comp_meta, p2b_round_meta = _aet_metadata(p2b_ed_ids, p2b_round_ids)
         p2b_proposals: dict[str, list[tuple[int, int, int]]] = {}
         for item, hits in p2b_raw_cands:
             c_kind, c_name = p2b_comp_meta.get(item["ed_id"], (None, None))
@@ -2736,7 +2737,6 @@ def reconcile_matches(
         quarantined_opta_mids.add(key)
 
     # Pass 3 (Tier 5, PN-49): Data-driven edition regularity sweep for long-range unplayed reschedules (> 21 days)
-    tier5_linked_mids: set[int] = set()
     tier5_cand_eds = sorted({
         item["ed_id"]
         for item in prepared
@@ -2787,7 +2787,6 @@ def reconcile_matches(
                 new_links.append((opta_mid, vega_mid))
                 linked[opta_mid] = (vega_mid, existing_sid)
                 opta_linked_mids.add(vega_mid)
-                tier5_linked_mids.add(vega_mid)
                 stats["matched_existing"] += 1
 
     def locked_rows(mids):
@@ -2936,38 +2935,14 @@ def reconcile_matches(
                 aet_replay_eds.add(cur_r[10])
             if cur_r[14] is not None:
                 aet_replay_rids.add(cur_r[14])
-    aet_replay_comp_meta = (
-        {
-            r[0]: (r[1], r[2])
-            for r in conn.execute(
-                """SELECT cs.id, c.kind::text, c.name
-                   FROM core.competition_seasons cs
-                   JOIN core.competitions c ON c.id = cs.competition_id
-                   WHERE cs.id = ANY(%s)""",
-                (sorted(aet_replay_eds),),
-            ).fetchall()
-        }
-        if aet_replay_eds
-        else {}
-    )
-    aet_replay_round_meta = (
-        {
-            r[0]: (r[1], r[2])
-            for r in conn.execute(
-                "SELECT id, stage::text, name FROM core.rounds WHERE id = ANY(%s)",
-                (sorted(aet_replay_rids),),
-            ).fetchall()
-        }
-        if aet_replay_rids
-        else {}
-    )
+    aet_replay_comp_meta, aet_replay_round_meta = _aet_metadata(aet_replay_eds, aet_replay_rids)
 
     rescheduled_watch_updates: list[tuple[date, int]] = []
 
     # A verified match may come back with either its 90-minute or its full score.
     # Inferred results must still yield to a corrected file (PN-153).
     from . import reviewed_results
-    result_keys = reviewed_results.reports().keys() & linked.keys()
+    result_keys = reviewed_results.reviewed_keys() & linked.keys()
     confirmed_results = reviewed_results.applied(conn, [linked[key][0] for key in result_keys])
 
     def summary_metadata(mid, row, preserve_source):
@@ -3358,12 +3333,11 @@ def reconcile_matches(
                     ),
                 )
             dirty_editions.update(e for e, _t in metadata_teams if e)
-            dirty_teams = sorted({t for _e, t in dirty_team_editions | metadata_teams if t})
             ver_pairs = sorted(
                 {("home", 1)}
                 | {("match", m) for m in dirty_matches}
                 | {("competition_season", e) for e in dirty_editions}
-                | {("team", t) for t in dirty_teams}
+                | {("team", t) for _e, t in dirty_team_editions | metadata_teams if t}
             )
             cur.execute(
                 """INSERT INTO ops.resource_versions(resource_kind, resource_id)
@@ -3491,13 +3465,9 @@ def _run_tx_with_retry(
     max_sleep: float = _TX_RETRY_MAX_SLEEP,
     sleep_fn=time.sleep,
 ):
-    """Execute `fn()` inside a fresh `conn.transaction()` with bounded jittered exponential
-    backoff on `(psycopg.errors.DeadlockDetected, psycopg.errors.SerializationFailure)` (PN-85).
-
-    - Each attempt runs inside its own `with conn.transaction():` so psycopg automatically rolls back
-      the transaction/savepoint on failure before retrying (zero partial writes leak).
-    - Non-retryable errors propagate immediately without retry; exhausting `max_attempts` re-raises
-      the final deadlock/serialization error cleanly.
+    """PN-85: roll back each failed transaction or savepoint before retrying with jittered backoff.
+    Retry only DeadlockDetected and SerializationFailure on open connections.
+    Propagate other errors and the final failed attempt.
     """
     attempts = max(1, int(max_attempts))
     for attempt in range(attempts):
@@ -3824,6 +3794,16 @@ def reconcile_players_from_bios_chunked(
     return linked, stats
 
 
+def _locked_player_bio(conn, vega_pid, locked_rows):
+    live = conn.execute(
+        "SELECT name, birth_date, country_code, height_cm FROM core.players WHERE id = %s AND merged_into IS NULL FOR NO KEY UPDATE",
+        (vega_pid,),
+    ).fetchone()
+    if locked_rows is not None and live is not None:
+        locked_rows[vega_pid] = live
+    return live
+
+
 def _enrich_player_bio(
     conn,
     vega_pid,
@@ -3846,12 +3826,7 @@ def _enrich_player_bio(
         if snap is None or _player_bio_needs_core_update(
             snap, name, dob, country, height, skip_name_check=skip_name_check,
         ):
-            live = conn.execute(
-                "SELECT name, birth_date, country_code, height_cm FROM core.players WHERE id = %s AND merged_into IS NULL FOR NO KEY UPDATE",
-                (vega_pid,),
-            ).fetchone()
-            if live is not None:
-                locked_rows[vega_pid] = live
+            live = _locked_player_bio(conn, vega_pid, locked_rows)
         else:
             # Non-mutating path on core.players: verify live values without taking any row lock on core.players
             # if we are about to record a conflict or entity_names spelling; skip DB completely on exact no-op!
@@ -3866,17 +3841,9 @@ def _enrich_player_bio(
             if live is not None and _player_bio_needs_core_update(
                 live, name, dob, country, height, skip_name_check=skip_name_check,
             ):
-                live = conn.execute(
-                    "SELECT name, birth_date, country_code, height_cm FROM core.players WHERE id = %s AND merged_into IS NULL FOR NO KEY UPDATE",
-                    (vega_pid,),
-                ).fetchone()
-                if live is not None:
-                    locked_rows[vega_pid] = live
+                live = _locked_player_bio(conn, vega_pid, locked_rows)
     else:
-        live = conn.execute(
-            "SELECT name, birth_date, country_code, height_cm FROM core.players WHERE id = %s AND merged_into IS NULL FOR NO KEY UPDATE",
-            (vega_pid,),
-        ).fetchone()
+        live = _locked_player_bio(conn, vega_pid, locked_rows)
     if live is None:
         return
     cur_name, cur_dob, cur_country, cur_height = live

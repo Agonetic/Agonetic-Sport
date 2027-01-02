@@ -22,11 +22,7 @@ from template_base import plan_nodes  # noqa: E402
 DSN = os.environ.get("VEGA_V2_SPEED_TEST_DSN")
 
 
-def _skip_no_db():
-    return not (DSN and psycopg)
-
-
-@unittest.skipIf(_skip_no_db(), "requires VEGA_V2_SPEED_TEST_DSN and psycopg")
+@unittest.skipUnless(DSN and psycopg, "requires VEGA_V2_SPEED_TEST_DSN and psycopg")
 class SpeedDbAndWorkerLiveTest(unittest.TestCase):
     """SP-1 / SP-2 / SP-3 live PostgreSQL 18.3 tests against migrated disposable DB."""
 
@@ -38,8 +34,7 @@ class SpeedDbAndWorkerLiveTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        if getattr(cls, "conn", None):
-            cls.conn.close()
+        cls.conn.close()
 
     def test_sp1_matches_revision_index_and_vega_calc_daily_steps_grant(self):
         idx = self.conn.execute(

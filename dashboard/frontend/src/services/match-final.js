@@ -2,17 +2,12 @@
  * The end of a match on its page. The base has the score first, the events and the statistics some minutes later, each on
  * its own: until they are there, the feed's blocks stay (docs/audits/2026-12-26/FAILURE_MODES_FINAL_WHISTLE.md).
  */
+import { TERMINAL_STATUSES } from "./match-clock.js";
 import { isLiveWindow } from "./live-client.js";
 import { liveShootout, liveStatRows } from "./match-live.js";
 import { isFull } from "./remote-match.js";
 
-export const CORE_TERMINAL_STATUSES = new Set([
-  "finished",
-  "abandoned",
-  "postponed",
-  "canceled",
-  "awarded",
-]);
+export const CORE_TERMINAL_STATUSES = new Set(TERMINAL_STATUSES);
 
 /** The edge keeps a 404 up to a minute: what the final page did not get is asked once more after it (ms). */
 export const ABSENT_KEPT = 75_000;

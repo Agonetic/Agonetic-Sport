@@ -1,4 +1,4 @@
-import { matchTimeline } from "./match-gaps.js";
+import { matchTimeline, wentToExtraTime } from "./match-gaps.js";
 import { periodKey, placeOf, restartChange } from "./match-clock.js";
 import { onPitch, shotBlocked } from "./match-shots.js";
 import { withoutCompanionReds } from "../../../shared/player-discipline.js";
@@ -34,16 +34,7 @@ export function boardClock(row, extra = false) {
 
 const CARDS = { yellowcard: "yellow", secondyellow: "red", redcard: "red" };
 
-export function boardExtraTime(review, events, past) {
-  const extra = (row) => END[periodKey(row?.period)] > 90;
-  return Boolean(
-    review?.match?.extraTime ||
-    past?.extraTime ||
-    review?.timeline?.extraTime ||
-    review?.rows?.some(extra) ||
-    events?.some(extra),
-  );
-}
+export const boardExtraTime = wentToExtraTime;
 
 // Use the same settled timeline as the summary when shots are absent or cannot account for the score.
 // Never count a goal in both families, or claim a shot location for a goal from the event log.

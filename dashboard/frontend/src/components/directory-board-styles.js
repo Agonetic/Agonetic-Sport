@@ -240,7 +240,6 @@ ${playersBar}
  .pd-root  .pd-root :is(td,th){padding:0 4px}
 
  .pd-root .pd-comparison .pd-heading{flex-wrap:wrap;padding:6px 0}
- .pd-root .pd-compact{margin-top:0}
  .pd-root .pd-rate{grid-template-columns:1.2fr 1fr 26px}
  .pd-root .pd-banner .pd-bust{width:74px;height:88px}
  .pd-root .pd-banner small{font-size:11px}

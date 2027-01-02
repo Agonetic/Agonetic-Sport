@@ -25,14 +25,8 @@ export function accountSummary(contract) {
   for (const one of list(c.lists)) {
     for (const entry of list(one?.entries)) {
       const kind = entry?.kind;
-      if (
-        !KINDS.includes(kind) ||
-        typeof entry.id !== "string" ||
-        !entry.id ||
-        seen[kind].has(entry.id)
-      )
-        continue;
-      seen[kind].add(entry.id);
+      if (KINDS.includes(kind) && typeof entry.id === "string" && entry.id)
+        seen[kind].add(entry.id);
     }
   }
   return {

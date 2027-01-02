@@ -2108,8 +2108,6 @@ def _preflight_match_merge_pairs(
             blocked_reason = "PROTECTED_ARCHIVE_OR_CUP_EDITION"
         elif d_mid in score_sel:
             blocked_reason = "PROTECTED_MATCH_SCORE_SELECTION"
-        elif rule == "explicit_match_pair" and d_rec[9] is not None and c_rec[9] is not None and d_rec[9] != c_rec[9]:
-            blocked_reason = "CONFLICTING_ROUND_ID"
         elif same_day_blocked is not None:
             blocked_reason = same_day_blocked
         elif fk_conflict is not None:

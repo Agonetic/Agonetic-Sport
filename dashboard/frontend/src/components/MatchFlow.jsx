@@ -39,15 +39,7 @@ export const hasXgLine = (match) =>
   );
 
 /** `live`: the feed's state while it runs the match (drawn by the probability view). */
-export default function MatchFlow({
-  match,
-  live = null,
-  now,
-  minMinute,
-  renderSummary,
-  summaryView,
-  hasVega = false,
-}) {
+export default function MatchFlow({ match, live = null, now, minMinute }) {
   const f = useFootballData();
   const { td } = useI18n();
   const answer = useMatchWinProbability(match.id);
@@ -66,12 +58,8 @@ export default function MatchFlow({
     key,
     td(FLOW_LABEL_KEYS[key]),
   ]);
-  if (renderSummary && hasVega) offered.unshift(["vega", td("match.xgVega")]);
   if (!offered.length) return null;
-  const requested = summaryView ?? choice;
-  const view = offered.some(([key]) => key === requested)
-    ? requested
-    : offered[0][0];
+  const view = offered.some(([key]) => key === choice) ? choice : offered[0][0];
   const alternate =
     view === "probability" ? (
       <MatchWinProbability match={match} chart={chart} bare />
@@ -80,10 +68,8 @@ export default function MatchFlow({
         match={match}
         points={momentum.data?.points}
         events={events.data?.events}
-        bare
       />
     ) : null;
-  if (renderSummary) return renderSummary({ view, offered, alternate });
   return (
     <Card
       title={td("match.flowTitle")}

@@ -23,17 +23,18 @@ export default function PlayerHonours({ name, result, limit = 6 }) {
   const { td } = useI18n();
   const [all, setAll] = useState(false);
   const groups = result.value?.groups || [];
-  const otherAwards = groups
-    .filter(({ group }) => group === "Distinctions individuelles")
-    .flatMap(({ items }) => items.filter((item) => !trophyArt(item)));
-  const trophies = groups.flatMap(({ group, items }) =>
-    items.flatMap((item) => {
+  const trophies = [],
+    otherAwards = [];
+  for (const { group, items } of groups) {
+    for (const item of items) {
       const image = trophyArt(item);
       // Individual awards without art are listed under « Autres distinctions ».
-      if (!image && group === "Distinctions individuelles") return [];
-      return [{ ...item, image, group, key: `${group}:${item.title}` }];
-    }),
-  );
+      if (!image && group === "Distinctions individuelles")
+        otherAwards.push(item);
+      else
+        trophies.push({ ...item, image, group, key: `${group}:${item.title}` });
+    }
+  }
   if (!trophies.length && !otherAwards.length) {
     if (result.loading)
       return (
@@ -89,6 +90,7 @@ export default function PlayerHonours({ name, result, limit = 6 }) {
       {shown.length > 0 && (
         <ul className={st.list} data-cols={cols}>
           {shown.map((item) => {
+            const dims = item.image && trophyArtDimensions(item.image);
             const meta = `${localizeHonourGroup(item.group, td)}${item.years ? ` · ${item.years}` : ""}`;
             return (
               <li key={item.key}>
@@ -99,19 +101,14 @@ export default function PlayerHonours({ name, result, limit = 6 }) {
                   aria-hidden="true"
                 >
                   {item.image ? (
-                    (() => {
-                      const dims = trophyArtDimensions(item.image);
-                      return (
-                        <img
-                          src={item.image}
-                          width={dims?.width}
-                          height={dims?.height}
-                          alt=""
-                          loading="lazy"
-                          decoding="async"
-                        />
-                      );
-                    })()
+                    <img
+                      src={item.image}
+                      width={dims?.width}
+                      height={dims?.height}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                    />
                   ) : (
                     <Icon name="trophy" />
                   )}

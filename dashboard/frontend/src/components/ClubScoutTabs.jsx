@@ -9,6 +9,7 @@ import { BookmarkButton } from "./ResearchUI.jsx";
 import { PhoneFoldToggle, usePhoneFold } from "./PhoneFold.jsx";
 import { useFootball } from "../hooks/FootballContext.jsx";
 import useLiveScores from "../hooks/useLiveScores.js";
+import { tickLiveClock, wakeForKickoff } from "../hooks/useLiveSettings.js";
 import { Term } from "./Hint.jsx";
 import { PointsRaceLines, PointsPerMatch } from "./PointsRace.jsx";
 import { useClubSquad, weightedAge } from "../services/profile-blocks.js";
@@ -26,7 +27,7 @@ import {
 import { liveTickState } from "../services/match-live.js";
 import { matchForecast } from "../services/chances.js";
 import ClubInformation from "./ClubInformation.jsx";
-import TeamHero, { TeamFigures } from "./TeamHero.jsx";
+import TeamHero, { TeamFigures, TeamIdentity } from "./TeamHero.jsx";
 import { TeamFiguresSkeleton } from "./ClubSkeleton.jsx";
 import IfOld from "./IfOld.jsx";
 import {
@@ -129,19 +130,11 @@ function competitionRecords(dossier) {
  */
 export function ClubHeroWho({ club }) {
   return (
-    <div className="team-hero-who">
-      <div className="team-hero-mark">
-        <Crest club={club} className="crest team-hero-crest" priority />
-      </div>
-      <div className="team-hero-words">
-        <h1 className="team-hero-name">{club.name}</h1>
-        {club.league?.name && (
-          <p className="team-hero-sub">
-            <span>{club.league.name}</span>
-          </p>
-        )}
-      </div>
-    </div>
+    <TeamIdentity
+      mark={<Crest club={club} className="crest team-hero-crest" priority />}
+      name={club.name}
+      sub={[club.league?.name]}
+    />
   );
 }
 
@@ -269,21 +262,20 @@ export function ClubHero({ dossier, segments, ranked }) {
   const f = useFootball();
   const { td } = useI18n();
   const figures = useHeroFigures(dossier);
+  const bookmark = {
+    kind: "clubs",
+    id: dossier.id,
+    name: dossier.name,
+    imageUrl: dossier.imageUrl,
+    season: dossier.season,
+  };
+  const report = {
+    href: f.href("/rapport/", { id: dossier.id }),
+    label: td("club.hero.report"),
+  };
   return (
     <>
-      <TopBarDetailActions
-        bookmark={{
-          kind: "clubs",
-          id: dossier.id,
-          name: dossier.name,
-          imageUrl: dossier.imageUrl,
-          season: dossier.season,
-        }}
-        report={{
-          href: f.href("/rapport/", { id: dossier.id }),
-          label: td("club.hero.report"),
-        }}
-      />
+      <TopBarDetailActions bookmark={bookmark} report={report} />
       <TeamHero
         label={td("club.hero.aria")}
         tintOf={dossier}
@@ -300,19 +292,13 @@ export function ClubHero({ dossier, segments, ranked }) {
         segments={segments}
         actions={
           <>
-            <BookmarkButton
-              kind="clubs"
-              id={dossier.id}
-              name={dossier.name}
-              imageUrl={dossier.imageUrl}
-              season={dossier.season}
-            />
+            <BookmarkButton {...bookmark} />
             <Link
               prefetch={false}
               className="button button-secondary team-hero-report"
-              href={f.href("/rapport/", { id: dossier.id })}
+              href={report.href}
             >
-              {td("club.hero.report")}
+              {report.label}
             </Link>
           </>
         }
@@ -487,6 +473,29 @@ export function ExpectedCard({ dossier, base = dossier }) {
       : "";
   const tone = (value, better = 1) =>
     Number.isFinite(value) ? (value * better >= 0 ? c.up : c.down) : undefined;
+  const fact = (pair, term, label, better = 1) => {
+    const isPoints = pair === points;
+    const params = {
+      delta: fmtNum(pair.delta, 1, true, locale),
+      on: on(pair.matches),
+    };
+    return (
+      <div>
+        <dt>
+          <Term label={term}>{label}</Term>
+        </dt>
+        <dd>
+          {fmtNum(isPoints ? pair.actual : pair.goals, 0, false, locale)} ·{" "}
+          {fmtNum(isPoints ? pair.expected : pair.xg, 1, false, locale)}
+        </dd>
+        <small className={tone(pair.delta, better)}>
+          {isPoints
+            ? td("club.expected.ptsDelta", params)
+            : td("club.expected.goalsDelta", params)}
+        </small>
+      </div>
+    );
+  };
   const hasXpts = (self.rows || []).some((row) => row.xpts != null);
   return (
     <Card
@@ -496,65 +505,24 @@ export function ExpectedCard({ dossier, base = dossier }) {
       text={td("club.expected.text", { league: leagueName })}
       action={
         competitions.length > 1 && (
-          <div onClick={(event) => event.stopPropagation()}>
-            <Segments
-              label={td("club.expected.competitionAria")}
-              value={activeCompId}
-              onChange={(id) => setPicked({ scopeKey, id })}
-              items={competitions.map((comp) => [comp.id, comp.name])}
-            />
-          </div>
+          <Segments
+            label={td("club.expected.competitionAria")}
+            value={activeCompId}
+            onChange={(id) => setPicked({ scopeKey, id })}
+            items={competitions.map((comp) => [comp.id, comp.name])}
+          />
         )
       }
     >
       <dl className={`${c.facts} ${s.factsLine}`}>
-        <div>
-          <dt>
-            <Term label="Points · xPts">{td("club.expected.ptsXpts")}</Term>
-          </dt>
-          <dd>
-            {fmtNum(points.actual, 0, false, locale)} ·{" "}
-            {fmtNum(points.expected, 1, false, locale)}
-          </dd>
-          <small className={tone(points.delta)}>
-            {td("club.expected.ptsDelta", {
-              delta: fmtNum(points.delta, 1, true, locale),
-              on: on(points.matches),
-            })}
-          </small>
-        </div>
-        <div>
-          <dt>
-            <Term label="Buts · xG">{td("club.expected.goalsXg")}</Term>
-          </dt>
-          <dd>
-            {fmtNum(goals.for.goals, 0, false, locale)} ·{" "}
-            {fmtNum(goals.for.xg, 1, false, locale)}
-          </dd>
-          <small className={tone(goals.for.delta)}>
-            {td("club.expected.goalsDelta", {
-              delta: fmtNum(goals.for.delta, 1, true, locale),
-              on: on(goals.for.matches),
-            })}
-          </small>
-        </div>
-        <div>
-          <dt>
-            <Term label="Encaissés · xG contre">
-              {td("club.expected.concededXg")}
-            </Term>
-          </dt>
-          <dd>
-            {fmtNum(goals.against.goals, 0, false, locale)} ·{" "}
-            {fmtNum(goals.against.xg, 1, false, locale)}
-          </dd>
-          <small className={tone(goals.against.delta, -1)}>
-            {td("club.expected.goalsDelta", {
-              delta: fmtNum(goals.against.delta, 1, true, locale),
-              on: on(goals.against.matches),
-            })}
-          </small>
-        </div>
+        {fact(points, "Points · xPts", td("club.expected.ptsXpts"))}
+        {fact(goals.for, "Buts · xG", td("club.expected.goalsXg"))}
+        {fact(
+          goals.against,
+          "Encaissés · xG contre",
+          td("club.expected.concededXg"),
+          -1,
+        )}
         <div>
           <dt>
             <Term label="Buts évités par le gardien">
@@ -731,7 +699,10 @@ export function Overview({ dossier, onTab, base = dossier, levels }) {
         )}
         <div className={s.profileTags}>
           <div className={c.tags}>{tagSpans(styleTags(self, td))}</div>
-          <button className={s.railLink} onClick={() => onTab("style")}>
+          <button
+            className={`${s.railLink} phone-hit`}
+            onClick={() => onTab("style")}
+          >
             {td("club.perf.seeStyle")}
           </button>
         </div>
@@ -803,35 +774,17 @@ export function Upcoming({ dossier, limit = 6, known }) {
     .map((m) => m.id);
   const ticking = liveCandidateIds.length > 0;
   useEffect(() => {
-    if (!ticking) return;
-    const id = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(id);
+    if (ticking) return tickLiveClock(setNow);
   }, [ticking]);
   useEffect(() => {
     if (ticking) return;
-    const curNow = Math.max(now, Date.now());
-    // Under way since the computer slept: no wake-up is ahead.
-    if (
-      shown.some(
-        (m) =>
-          isLiveWindow(m, curNow) || isProvisionalFallbackWindow(m, curNow),
-      )
-    ) {
-      setNow(curNow);
-      return undefined;
-    }
-    let nextWake = Infinity;
-    for (const m of shown) {
-      if (m.status !== "not_started") continue;
-      const ko = Date.parse(m.timeUtc || "");
-      if (!Number.isFinite(ko)) continue;
-      const openAt = ko - 30 * 60_000;
-      if (openAt > curNow && openAt < nextWake) nextWake = openAt;
-    }
-    if (!Number.isFinite(nextWake)) return undefined;
-    const delay = Math.min(3_600_000, Math.max(1_000, nextWake - curNow));
-    const timer = window.setTimeout(() => setNow(Date.now()), delay);
-    return () => window.clearTimeout(timer);
+    return wakeForKickoff(
+      shown,
+      now,
+      setNow,
+      (m, at) => isLiveWindow(m, at) || isProvisionalFallbackWindow(m, at),
+      (m) => m.status === "not_started" && m.timeUtc,
+    );
   }, [ticking, shown, now]);
   const liveScores = useLiveScores(liveCandidateIds, ticking);
   const opponentOf = (match) =>
@@ -900,23 +853,23 @@ export function Upcoming({ dossier, limit = 6, known }) {
         const livePenSuffix = liveTick?.penalties
           ? ` (${liveTick.penalties[0]}–${liveTick.penalties[1]} ${t("common.penaltiesShort")})`
           : "";
-        const liveScoreLabel = liveTick
-          ? liveTick.isOver && liveTick.scores
-            ? `${liveTick.scores[0]}–${liveTick.scores[1]}${livePenSuffix}`
-            : liveTick.scores
-              ? `${liveTick.scores[0]}–${liveTick.scores[1]}${livePenSuffix} · ${liveTick.clock}`
-              : liveTick.clock
-          : coreInPlay
-            ? Number.isFinite(match.home?.score) &&
-              Number.isFinite(match.away?.score)
-              ? `${match.home.score}–${match.away.score} · ${t("common.live")}`
-              : t("common.live")
-            : coreSuspended
-              ? Number.isFinite(match.home?.score) &&
-                Number.isFinite(match.away?.score)
-                ? `${match.home.score}–${match.away.score} · ${t("calendar.suspended")}`
-                : t("calendar.suspended")
-              : null;
+        let liveScoreLabel = null;
+        if (liveTick) {
+          const { scores, clock } = liveTick;
+          const score = scores && `${scores[0]}–${scores[1]}${livePenSuffix}`;
+          liveScoreLabel = !scores
+            ? clock
+            : liveTick.isOver
+              ? score
+              : `${score} · ${clock}`;
+        } else if (coreInPlay || coreSuspended) {
+          const label = coreInPlay ? t("common.live") : t("calendar.suspended");
+          liveScoreLabel =
+            Number.isFinite(match.home?.score) &&
+            Number.isFinite(match.away?.score)
+              ? `${match.home.score}–${match.away.score} · ${label}`
+              : label;
+        }
         const opponent = opponentOf(match);
         // A member of the reference keeps its place; a difficulty needs a measured centile
         // (never level 1 by default), and the label says which of the two is missing.
@@ -1092,6 +1045,13 @@ export function Statistics({ dossier, base = dossier }) {
   const self = dossier.self,
     v = self.values,
     total = dossier.clubs.length;
+  const rankedKpi = (key, label, term) => [
+    label,
+    fmtNum(v[key], 2, false, locale),
+    `${ordinal(self.ranks[key], lang)} / ${total}`,
+    undefined,
+    term,
+  ];
   const xgPaired = pairedXg(self);
   const pctSep = lang === "fr" ? " %" : "%";
   const families = Object.keys(FAMILIES).filter(
@@ -1116,13 +1076,7 @@ export function Statistics({ dossier, base = dossier }) {
     ? self.rows.filter((row) => row.ga === 0).length
     : (self.cleanSheetsCount ?? 0);
   const kpis = [
-    [
-      td("club.metric.ppm"),
-      fmtNum(v.ppm, 2, false, locale),
-      `${ordinal(self.ranks.ppm, lang)} / ${total}`,
-      undefined,
-      "Points / match",
-    ],
+    rankedKpi("ppm", td("club.metric.ppm"), "Points / match"),
     [
       td("club.shots.fig.goals"),
       `${self.record.gf}–${self.record.ga}`,
@@ -1133,20 +1087,8 @@ export function Statistics({ dossier, base = dossier }) {
       undefined,
       "Buts",
     ],
-    [
-      td("club.sitTable.xgFor"),
-      fmtNum(v.xg, 2, false, locale),
-      `${ordinal(self.ranks.xg, lang)} / ${total}`,
-      undefined,
-      "xG pour",
-    ],
-    [
-      td("club.sitTable.xgAgainst"),
-      fmtNum(v.xga, 2, false, locale),
-      `${ordinal(self.ranks.xga, lang)} / ${total}`,
-      undefined,
-      "xG contre",
-    ],
+    rankedKpi("xg", td("club.sitTable.xgFor"), "xG pour"),
+    rankedKpi("xga", td("club.sitTable.xgAgainst"), "xG contre"),
     [
       td("club.kpi.diffXgMatch"),
       fmtNum(xgPaired.perMatch, 2, true, locale),

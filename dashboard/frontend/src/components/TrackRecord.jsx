@@ -3,7 +3,7 @@
 // (docs/FAILURE_MODES_TOOLS.md, FR-9 and LK-5).
 import React from "react";
 import Link from "next/link";
-import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
+import { FIVE_IDS } from "../../../shared/competition-scope.js";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { useTools } from "../i18n/tools.js";
 import { siteFile } from "../services/again.js";
@@ -17,7 +17,7 @@ export default function TrackRecord({ match, forecast, onBench }) {
   const f = useFootballData();
   const { td, lang } = useI18n();
   const { tl, ready } = useTools();
-  const known = EUROPE_FOCUS.slice(0, 5).some((l) => l.id === match.leagueId);
+  const known = FIVE_IDS.has(match.leagueId);
   const table = useResource(
     "forecast-track",
     () => siteFile("/data/forecast-track.json"),

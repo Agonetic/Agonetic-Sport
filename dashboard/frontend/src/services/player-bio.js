@@ -3,11 +3,13 @@ import { activeLocale } from "../i18n/engine.js";
 
 const FEET = { left: "Gauche", right: "Droit", both: "Les deux" };
 const text = (value) =>
-  typeof value === "string" && value.trim() ? value.trim() : null;
+  typeof value === "string" ? value.trim() || null : null;
+function textFact(label, raw) {
+  const value = text(raw);
+  return value && { label, value };
+}
 const positive = (value) =>
-  typeof value === "number" && Number.isFinite(value) && value > 0
-    ? value
-    : null;
+  Number.isFinite(value) && value > 0 ? value : null;
 const frenchDate = ({ year, month, day }) =>
   `${String(day).padStart(2, "0")}/${String(month).padStart(2, "0")}/${year}`;
 
@@ -63,10 +65,7 @@ export function playerFacts(record, today = new Date()) {
     FEET[record.dominant_foot] ||
     text(record.preferred_foot);
   const facts = [
-    text(record.full_name) && {
-      label: "Nom complet",
-      value: text(record.full_name),
-    },
+    textFact("Nom complet", record.full_name),
     birth && {
       label: "Âge",
       value: `${ageOn(birth, today)} ans`,
@@ -77,16 +76,10 @@ export function playerFacts(record, today = new Date()) {
       value: `${(height / 100).toLocaleString(activeLocale(), { minimumFractionDigits: 2 })} m`,
     },
     foot && { label: "Pied fort", value: foot },
-    text(record.nationality) && {
-      label: "Nationalité",
-      value: text(record.nationality),
-    },
+    textFact("Nationalité", record.nationality),
     playerContractFact(record),
-    text(record.position_label) && {
-      label: "Poste",
-      value: text(record.position_label),
-    },
-    text(record.agent) && { label: "Agent", value: text(record.agent) },
+    textFact("Poste", record.position_label),
+    textFact("Agent", record.agent),
   ].filter(Boolean);
   return { facts };
 }

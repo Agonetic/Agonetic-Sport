@@ -3,12 +3,10 @@
 import { installGlobals } from "./support/globals.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
 import { requireLocal as local } from "./support/compile.mjs";
-import { compile, React, root } from "./support/render-component.mjs";
+import { compile, React, src as site } from "./support/render-component.mjs";
 
 const { renderToReadableStream } = local("react-dom/server.edge");
-const site = (file) => import(path.join(root, "dashboard/frontend/src", file));
 const h = React.createElement;
 const LANGUAGES = ["fr", "en", "ru"];
 const never = () => null;

@@ -51,6 +51,25 @@ export const TeamFigures = ({ figures }) => (
   </dl>
 );
 
+export function TeamIdentity({ mark, name, sub }) {
+  const parts = sub.filter(Boolean);
+  return (
+    <div className="team-hero-who">
+      <div className="team-hero-mark">{mark}</div>
+      <div className="team-hero-words">
+        <h1 className="team-hero-name">{name}</h1>
+        {parts.length > 0 && (
+          <p className="team-hero-sub">
+            {parts.map((part, i) => (
+              <span key={i}>{part}</span>
+            ))}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** `figures`: as TeamFigures, or what stands in their place. */
 export default function TeamHero({
   mark,
@@ -75,19 +94,7 @@ export default function TeamHero({
             {mark}
           </span>
         )}
-        <div className="team-hero-who">
-          <div className="team-hero-mark">{mark}</div>
-          <div className="team-hero-words">
-            <h1 className="team-hero-name">{name}</h1>
-            {sub.filter(Boolean).length > 0 && (
-              <p className="team-hero-sub">
-                {sub.filter(Boolean).map((part, i) => (
-                  <span key={i}>{part}</span>
-                ))}
-              </p>
-            )}
-          </div>
-        </div>
+        <TeamIdentity mark={mark} name={name} sub={sub} />
         <div className="team-hero-bar">
           {segments && (
             <div className="home-settings team-hero-track">{segments}</div>

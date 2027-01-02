@@ -2,10 +2,9 @@
 // at once: a browser sends the hover and the focus of a tap before its click, and the click toggles.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { React, compile, renderToStaticMarkup, serviceModules } from "./support/render-component.mjs";
+import { React, compile, others, renderToStaticMarkup, serviceModules } from "./support/render-component.mjs";
 import { openPage } from "./support/drive-component.mjs";
 
-const nothing = new Proxy({}, { get: (_, name) => (name === "__esModule" ? true : () => null) });
 const services = await serviceModules("radar-axis", "scouting", "player-replacements");
 const h = React.createElement;
 
@@ -25,10 +24,7 @@ async function radar(file, element) {
       return h(type, props, ...children);
     },
   };
-  const module = await compile(file, new Proxy({ react, ...services }, {
-    has: (own, name) => name in own || !name.startsWith("../i18n/"),
-    get: (own, name) => own[name] ?? nothing,
-  }));
+  const module = await compile(file, others({ react, ...services }));
   const Page = () => element(module, react);
   const draw = () => ((slot = 0), renderToStaticMarkup(h(Page)));
   draw();
@@ -74,10 +70,7 @@ async function replacements(root, { value, searchIdentities } = {}) {
     "../services/player-replacements.js": { ...services["../services/player-replacements.js"], usePlayerReplacements:()=>({enabled: Boolean(value), value}) },
     "../services/global-search-client.js": { searchIdentities },
   };
-  const { default: Replacements } = await compile("components/PlayerReplacements.jsx", new Proxy(stubs, {
-    has: (own,name) => name in own || (name !== "react" && !name.startsWith("../i18n/")),
-    get: (own,name) => own[name] ?? nothing,
-  }));
+  const { default: Replacements } = await compile("components/PlayerReplacements.jsx", others(stubs));
   return root.mount(Replacements, {fallback: value?.reference});
 }
 

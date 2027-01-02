@@ -15,7 +15,6 @@
     .segmented-control button,
     .edition-stepper,
     .edition-stepper > button,
-    .edition-stepper select,
     .competition-highlights-more,
     .phone-fold-toggle,
     select
@@ -43,7 +42,6 @@
     .button,
     .segmented-control button,
     .edition-stepper > button,
-    .edition-stepper select,
     .competition-highlights-more,
     .phone-fold-toggle,
     .match-head-back,
@@ -158,13 +156,6 @@
   height: var(--pill-h);
   padding: 0 12px;
 }
-:root .match-detail .edition-stepper select {
-  height: var(--pill-h);
-  min-height: var(--pill-h);
-  padding: 0 30px 0 14px;
-  font-size: var(--pill-text);
-  background-position: right 10px center;
-}
 :root .match-detail select:not(.edition-stepper select) {
   min-height: var(--pill-h-sm);
   height: var(--pill-h-sm);
@@ -243,11 +234,5 @@
     min-height: 36px;
     padding: 0 14px;
     font-size: 14px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :root .match-detail * {
-    transition: none !important;
   }
 }

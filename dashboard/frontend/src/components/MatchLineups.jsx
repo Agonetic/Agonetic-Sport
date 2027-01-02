@@ -7,7 +7,7 @@
  * Before the kick-off each side shows the provider's line-up (official, or « prévisionnelle »),
  * else our probable XI (outlined markers, its absents in place of the bench); from 90 minutes
  * before the kick-off the line-ups are read again every minute until both are official. */
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { clubLabel } from "./HomeCommon.jsx";
 import { ClubCrest, Empty, Media, Skeleton } from "./UI.jsx";
@@ -18,6 +18,7 @@ import { useFootballData } from "../hooks/FootballContext.jsx";
 import useFantasySquads from "../hooks/useFantasySquads.js";
 import { FantasyBadges } from "./FantasyBadge.jsx";
 import useMatchPlayerStats from "../hooks/useMatchPlayerStats.js";
+import useMediaQuery from "../hooks/useMediaQuery.js";
 import useMatchSection from "../hooks/useMatchSection.js";
 import { settledEvents } from "../services/match-gaps.js";
 import { useMatchGrades } from "../services/match-grades.js";
@@ -147,19 +148,6 @@ function SidesHead({ match, sides, bubble }) {
       })}
     </div>
   );
-}
-
-/** Phones get a standing pitch: home at the foot attacking up, away at the top. */
-function useStanding() {
-  const [standing, setStanding] = useState(false);
-  useEffect(() => {
-    const query = window.matchMedia("(max-width: 760px)");
-    const update = () => setStanding(query.matches);
-    update();
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
-  return standing;
 }
 
 /** A probable starter: how often he started in the basis, whom he replaces. */
@@ -682,7 +670,8 @@ export default function MatchLineups({
   const events = useMatchSection(match, "events", readCoreEvents);
   const players = useMatchPlayerStats(match, readCorePlayerPost);
   const grades = useMatchGrades(match.id, readCorePlayerPost);
-  const standing = useStanding();
+  // Phones get a standing pitch: home at the foot attacking up, away at the top.
+  const standing = useMediaQuery("(max-width: 760px)");
   const bubble = useHoverBubble({
     width: before ? 300 : 280,
     interactive: before,

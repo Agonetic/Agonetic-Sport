@@ -1,3 +1,7 @@
+import { normalizeHonour as normalized } from "./fold-letters.js";
+
+export { normalized };
+
 const TITLES = {
   "FIFA World Cup": "Coupe du monde",
   "UEFA European Championship": "Euro",
@@ -21,13 +25,6 @@ const TITLES = {
   "Supporters' Shield": "Supporters’ Shield",
   "Trophée des Champions": "Trophée des champions",
 };
-export const normalized = (value) =>
-  String(value || "")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
 const TEAM_LABELS = {
   barcelona: "FC Barcelone",
   "paris saint germain": "Paris Saint-Germain",

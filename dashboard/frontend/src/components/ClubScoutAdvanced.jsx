@@ -243,9 +243,11 @@ export function WithoutBall({ dossier }) {
   );
 }
 
+const SET_PIECES = ["corner", "setPiece", "freeKick"];
+const setGoals = (side) =>
+  SET_PIECES.reduce((sum, key) => sum + side[key].goals, 0);
 // Unknown as soon as one category's xG is (a bucket with a shot without xG has none).
-const setXg = (side) =>
-  sumKnown(["corner", "setPiece", "freeKick"].map((k) => side[k].xg));
+const setXg = (side) => sumKnown(SET_PIECES.map((k) => side[k].xg));
 
 export function SetPieces({ dossier, detailState }) {
   const { td, locale } = useI18n();
@@ -271,14 +273,6 @@ export function SetPieces({ dossier, detailState }) {
     )?.name || td("club.squad.allCompsLower");
   const fast = p.for.fastBreak,
     fastAgainst = p.against.fastBreak;
-  const setFor = ["corner", "setPiece", "freeKick"].reduce(
-    (t, k) => t + p.for[k].goals,
-    0,
-  );
-  const setAgainst = ["corner", "setPiece", "freeKick"].reduce(
-    (t, k) => t + p.against[k].goals,
-    0,
-  );
   return (
     <Section>
       {p.matches > 0 && (
@@ -300,7 +294,7 @@ export function SetPieces({ dossier, detailState }) {
             ],
             [
               td("club.adv.setPieceGoalsNoPen"),
-              `${setFor} – ${setAgainst}`,
+              `${setGoals(p.for)} – ${setGoals(p.against)}`,
               td("club.adv.setPieceTypes"),
               undefined,
               "Buts sur CPA (hors penalty)",

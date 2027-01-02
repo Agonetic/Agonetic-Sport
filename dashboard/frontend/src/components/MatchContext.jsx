@@ -18,7 +18,7 @@ import {
 } from "../services/scouting-history.js";
 import { supportsCompactRead } from "../services/compact-reads.js";
 import {
-  beforeMatch,
+  previousMeetings,
   clubMetric,
   clubSquad,
   clubSummary,
@@ -263,19 +263,7 @@ function Content({ match, value, kickoff }) {
       rawAway.name === "Club" && match.away?.name
         ? { ...rawAway, name: match.away.name }
         : rawAway;
-  const h2h = value.fixtures
-    .filter(
-      (m) =>
-        m.status === "finished" &&
-        beforeMatch(m, match) &&
-        [match.home.id, match.away.id].includes(m.home.id) &&
-        [match.home.id, match.away.id].includes(m.away.id) &&
-        isNumber(m.home.score) &&
-        isNumber(m.away.score),
-    )
-    .sort((a, b) =>
-      String(b.timeUtc || b.date).localeCompare(String(a.timeUtc || a.date)),
-    );
+  const h2h = previousMeetings(match, value.fixtures);
   const h2hRecord = { [match.home.id]: 0, [match.away.id]: 0, draws: 0 };
   for (const m of h2h)
     if (m.home.score === m.away.score) h2hRecord.draws++;

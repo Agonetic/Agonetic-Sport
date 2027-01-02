@@ -199,7 +199,6 @@ export const summaryStyles = /* css */ `
 .ms-burst b { color:var(--side); font-weight:600; }
 .ms-burst span { margin-left:auto; color:var(--muted); }
 .ms-reading { padding:0 0 6px; }
-.ms-reading header h2 { font-size:14px; }
 .ms-summary .ms-reading header { min-height:41px; margin-bottom:6px; }
 .ms-clubs,.ms-odds-table { display:grid; }
 .ms-clubs > div,.ms-odds-table > div { display:grid; align-items:center; column-gap:7px; min-height:39px; font-size:13px; }
@@ -215,7 +214,6 @@ export const summaryStyles = /* css */ `
 .ms-summary .ms-network { color:var(--ms-blue); }
 .ms-summary .ms-network:hover,.ms-summary .ms-open-areas:hover { color:var(--ink-strong); }
 .ms-summary .ms-compare header h2 { font-weight:550; }
-.ms-baseline header h2 { gap:4px; }
 .ms-odds-table>div { grid-template-columns:minmax(110px,1.55fr) repeat(3,minmax(0,1fr)); column-gap:12px; font-size:12px; }
 .ms-odds-table>div > *:not(:first-child) { text-align:right; }
 .ms-odds-table b { font-weight:550; }
@@ -270,7 +268,6 @@ export const summaryStyles = /* css */ `
  .ms-clubs .crest { width:16px; height:16px; }
  .ms-clubs .ms-metrics,.ms-odds-table .ms-odds-labels {font-size:10.5px;line-height:1.15;}
  .ms-summary .ms-reading header {margin-bottom:3px; min-height:36px;}
- .ms-summary .ms-event-key {font-size:11px;}
  .ms-story h2 {overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
  .ms-summary .ms-story header {gap:6px;}
  .ms-plot-key span { gap:3px; }
@@ -296,7 +293,6 @@ export const summaryStyles = /* css */ `
 .ms-chart-choice .ms-short-name {display:none;}
 .ms-odds-table [data-scenario=without] > span {color:var(--ink-strong);font-weight:550;}
 .ms-odds-table [data-scenario=start] > span,.ms-odds-table [data-scenario=replay] > span {color:var(--muted);}
-.ms-odds-table [data-scenario=without] b i i {background:var(--side);}
 .ms-clubs>div.ms-metrics>span {text-wrap:balance;}
 .ms-clubs>div.ms-metrics>span:nth-child(3) {line-height:1.15;}
 .ms-summary .ms-open-areas {margin-top:5px;}

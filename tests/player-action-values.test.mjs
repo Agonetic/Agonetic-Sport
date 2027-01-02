@@ -31,7 +31,6 @@ const { default: PlayerActionValues } = await compile("components/PlayerActionVa
   "./Hint.jsx": { Hint: ({ label, text }) => (helps.push([label, text]), null) },
   "./UI.jsx": { Missing: () => null },
   "../i18n/I18nProvider.jsx": { useI18n: () => i18n },
-  "./PlayerScout.module.css": { __esModule: true, default: {} },
 });
 
 test("the help of the VAEP and of the possession value is in the visitor's language", () => {

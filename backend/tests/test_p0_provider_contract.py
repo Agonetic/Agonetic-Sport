@@ -207,7 +207,6 @@ class TestPC4DatabaseProviderContractE2E(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.conn = fresh(DSN)
-        cls.conn.autocommit = True
 
     @classmethod
     def tearDownClass(cls):

@@ -12,6 +12,7 @@ from typing import NamedTuple
 from .. import match_reports
 from . import reviewed_own_goals, shot_boundaries
 from . import shot_clock_proof as clocks
+from ._repair_lock import repair_lock
 from .catalog import normalize_opta_shot_coords, safe_bigint, safe_real, safe_smallint, safe_str
 from .own_goals import Evidence, other_side, own_goals
 from .shot_evidence import (PERIODS, has_review, recheck_taker, reviewed_fixtures, reviewed_goal_keys,
@@ -682,6 +683,7 @@ class KeptHalves:
         self.extra: dict[int, list[tuple]] = defaultdict(list)
         self.evidence: dict[int, Evidence] = {}
         self.reports: dict[int, list] = {}
+        self.clocks = {}
         self.late: dict[int, set] = {}
         self.facts = facts_of(conn, {m for _s, m in pairs})
         self.own_reviews = (reviewed_own_goals.load(conn, self.facts, self.facts, incoming=incoming_goals)
@@ -746,6 +748,8 @@ class KeptHalves:
                             self.game_goals[mid].append((player, minute, period, team, own))
                 continue
             self.evidence.update(_own_goal_evidence(conn, sid, mids))
+            from . import reviewed_clocks
+            self.clocks.update(reviewed_clocks.published(conn, sid, mids, self.facts))
             self.reports.update(match_reports.load(conn, sid, mids))
             self.late.update(_late_candidates(conn, sid, stored, self.facts, self.reports))
             # Losing a file does not erase the confirmed restart or an explicit added minute.
@@ -779,7 +783,7 @@ class KeptHalves:
         return (self._stored(mid, kind, minute, player)
                 or clock_half(Row(kind, minute, second), self._extra(mid, [Row(kind, minute)])))
 
-    def events(self, mid, rows: list[Row]) -> list[tuple] | None:
+    def events(self, mid, rows: list[Row], *, partners=None) -> list[tuple] | None:
         """The half, the side credited and whether it is an own goal, for all the events of a match rewritten whole."""
         there = Counter((row.kind, row.minute) for row in rows)
         rows = [row._replace(period=self._stored(mid, row.kind, row.minute, row.player) or (
@@ -791,6 +795,11 @@ class KeptHalves:
         facts = self.facts.get(mid, Facts())
         flagged = any(row.own for row in rows)
         rows = _with_report(rows, self.reports.get(mid), facts, late=self.late.get(mid, ()), confirmed=mid in self.fixed_duration)
+        if mid in self.clocks:
+            from . import reviewed_clocks
+            rows = reviewed_clocks.place(self.clocks[mid], rows, partners if partners is not None else [None] * len(rows))
+            if rows is None:
+                return None
         extra = self._extra(mid, rows)
         if flagged and mid not in self.own_reviews:  # a file that flags its own goals is believed as it is
             return [(half, row.team, row.own) for half, row in zip(settle(rows, facts, extra), rows)]
@@ -1062,6 +1071,8 @@ def seat_events(conn, sid: int, mids, *, facts=None, appended: bool = True, only
     reports = match_reports.load(conn, sid, events)
     late = _late_candidates(conn, sid, events.keys() - bare, facts, reports)
     reviews = reviewed_own_goals.load(conn, events, facts)
+    from . import reviewed_clocks
+    clocks = reviewed_clocks.published(conn, sid, events, facts)
     out = {}
     for mid, stored in events.items():
         replaceable = {i for i, e in enumerate(stored) if mid in bare and e.period != "penalties"
@@ -1073,6 +1084,11 @@ def seat_events(conn, sid: int, mids, *, facts=None, appended: bool = True, only
         # Without raw actions a stored half was deduced: the report says more (PN-172).
         rows = _with_report(rows, reports.get(mid), facts[mid], late=late.get(mid, ()), confirmed=mid in confirmed,
                             over=replaceable)
+        if mid in clocks:
+            rows = reviewed_clocks.place(clocks[mid], rows, [e.related for e in stored])
+            if rows is None:
+                out[mid] = Match([], "unproven")
+                continue
         extra = any(row.period == "extra_time" for row in rows) or went_to_extra_time(
             [last.get(mid), *(row.minute for row in rows if row.period != "penalties")], facts[mid])
         if mid in confirmed:
@@ -1298,6 +1314,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
     boundaries = shot_boundaries.load(conn, sid, ((m, r[1]) for m, attempts in shots.items() for r in attempts))
     reports = match_reports.load(conn, sid, mids)
     own_reviews = reviewed_own_goals.load(conn, events, facts)
+    from . import reviewed_clocks
+    published_clocks = reviewed_clocks.published(conn, sid, events, facts)
     confirmed = reviewed_results.applied(conn, mids)
     if not reviewed_only and not withdrawal:
         from .extra_time import settle_extra_time
@@ -1375,6 +1393,13 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
                     period = reviewed_goal_period(reviewed[mid], key, shot, raw, anchored=_review)
             taken.append(shot._replace(period=period))
         rows = _with_report(rows, reports.get(mid), facts[mid], late=late_candidates.get(mid, ()), confirmed=mid in confirmed)
+        signed = mid in published_clocks and not withdrawal
+        if signed:
+            # A conflicting partial file must not move either the published
+            # event or its shot. Keep the existing attribution pending review.
+            rows = reviewed_clocks.place(published_clocks[mid], rows, [e.related for e in stored], raw=raw)
+            if rows is None:
+                continue
         # An action file may cover only the opening minutes.
         extra = True if facts[mid].extra or mid in plays_extra else raw.extra
         if extra is None and any(r.period == "extra_time" for r in rows):
@@ -1387,6 +1412,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
         if mid in confirmed:
             extra = facts[mid].extra
         match = _seat_goals(own_reviews, mid, rows, facts[mid], evidence[mid], extra)
+        if signed and (not match or not reviewed_clocks.matches_scores(rows, facts[mid], match)):
+            continue
         changes = []
         if match and not reviewed_only:
             if mid in confirmed:
@@ -1590,10 +1617,9 @@ def repair_opta_halves(conn, paths: list[Path] | None = None, *, events_path: Pa
 
     if scratch_dir is not None:
         Path(scratch_dir).mkdir(parents=True, exist_ok=True)
-    lock = "hashtextextended('vega_v2_panna_sync', 0)"
-    if not conn.execute(f"SELECT pg_try_advisory_lock({lock})").fetchone()[0]:
-        return {"status": "skipped_locked", "dry_run": dry_run}
-    try:
+    with repair_lock(conn) as acquired:
+        if not acquired:
+            return {"status": "skipped_locked", "dry_run": dry_run}
         if _pending(conn, periods_only=True):
             return {"status": "pending_calculations", "dry_run": dry_run}
         match_map = _opta_effective_match_map(conn)
@@ -1638,6 +1664,3 @@ def repair_opta_halves(conn, paths: list[Path] | None = None, *, events_path: Pa
         status = "incomplete" if not dry_run and _pending(conn, periods_only=True) else "ok"
         return {"status": status, "dry_run": dry_run, "matches_read": len(read) + len(rest),
                 "from_stored_actions": sum(map(len, lost.values())), **total}
-    finally:
-        if not conn.closed:
-            conn.execute(f"SELECT pg_advisory_unlock({lock})")

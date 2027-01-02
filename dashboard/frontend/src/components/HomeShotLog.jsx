@@ -40,24 +40,14 @@ export default function ShotLog({
         <div className="home-log-tools">
           <div className="home-log-score">
             <strong>
-              <Media
-                name={home.name}
-                url={home.imageUrl}
-                kind="club"
-                size={30}
-              />
+              <Media name={home.name} url={home.imageUrl} kind="club" />
               {home.name}
             </strong>
             <b>
               {home.score}–{away.score}
             </b>
             <strong>
-              <Media
-                name={away.name}
-                url={away.imageUrl}
-                kind="club"
-                size={30}
-              />
+              <Media name={away.name} url={away.imageUrl} kind="club" />
               {away.name}
             </strong>
           </div>
@@ -107,7 +97,6 @@ export default function ShotLog({
                   name={match[shot.side].name}
                   url={match[shot.side].imageUrl}
                   kind="club"
-                  size={18}
                 />
                 {shot.player || "—"}
               </span>

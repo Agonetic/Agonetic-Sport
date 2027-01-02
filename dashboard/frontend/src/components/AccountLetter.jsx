@@ -4,6 +4,7 @@ import { lazy, Suspense, useRef, useState } from "react";
 import { Check, Pencil } from "lucide-react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeAuthError } from "../i18n/domain.js";
+import { tabKeyIndex } from "../services/tab-start.js";
 import { ACCOUNT_TABS } from "../services/account-page.js";
 import { accountInitial } from "../services/account-summary.js";
 import {
@@ -105,13 +106,7 @@ export default function AccountLetter({ page }) {
   const tabs = useRef({});
 
   function onKeyDown(event, index) {
-    const last = ACCOUNT_TABS.length - 1;
-    const next = {
-      ArrowRight: index === last ? 0 : index + 1,
-      ArrowLeft: index ? index - 1 : last,
-      Home: 0,
-      End: last,
-    }[event.key];
+    const next = tabKeyIndex(event.key, index, ACCOUNT_TABS.length);
     if (next === undefined) return;
     event.preventDefault();
     const { id } = ACCOUNT_TABS[next];

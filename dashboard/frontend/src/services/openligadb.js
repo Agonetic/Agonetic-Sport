@@ -60,6 +60,7 @@ export function normalizeOpenLigaMatches(rows, competition) {
       row.group?.groupName || "",
     ];
     const group = Number(row.group?.groupOrderID);
+    const validGroup = Number.isInteger(group) && group >= 1 && group <= 4;
     const notes = [];
     if (extra) notes.push("après prolongation");
     if (penalties)
@@ -83,16 +84,10 @@ export function normalizeOpenLigaMatches(rows, competition) {
         round:
           competition === "germany-cup"
             ? round[1]
-            : Number.isInteger(group) && group >= 1 && group <= 4
+            : validGroup
               ? "Groupe " + group
               : "",
-        group:
-          competition === "nations-league" &&
-          Number.isInteger(group) &&
-          group >= 1 &&
-          group <= 4
-            ? group
-            : null,
+        group: competition === "nations-league" && validGroup ? group : null,
       },
     ];
   });

@@ -26,7 +26,7 @@ export default function FantasyUpgradeDrawer({
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === "Escape") onClose?.();
+      if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -40,12 +40,10 @@ export default function FantasyUpgradeDrawer({
         return (b.valuePerCost ?? -1) - (a.valuePerCost ?? -1);
       if (sortMode === "own")
         return (a.ownership ?? 101) - (b.ownership ?? 101);
-      return (b.expectedPerMatch ?? -1) - (a.expectedPerMatch ?? -1);
+      return b.expectedPerMatch - a.expectedPerMatch;
     });
     return list;
   }, [upgrades, sortMode]);
-
-  if (!outgoing) return null;
 
   return (
     <tr className="fc-drawer-row">
@@ -218,16 +216,14 @@ export default function FantasyUpgradeDrawer({
                           <td>
                             <span className="fc-heat">
                               {cand.nextFixtures.length > 0 ? (
-                                cand.nextFixtures
-                                  .slice(0, 4)
-                                  .map((fx, i) => (
-                                    <i
-                                      key={i}
-                                      className="fc-pill fc-fdr fc-fdr--xs"
-                                      data-fdr={fx.fdr}
-                                      title={`${fx.opponentName} (${fx.isHome ? "H" : "A"}) · FDR ${fx.fdr}`}
-                                    />
-                                  ))
+                                cand.nextFixtures.map((fx, i) => (
+                                  <i
+                                    key={i}
+                                    className="fc-pill fc-fdr fc-fdr--xs"
+                                    data-fdr={fx.fdr}
+                                    title={`${fx.opponentName} (${fx.isHome ? "H" : "A"}) · FDR ${fx.fdr}`}
+                                  />
+                                ))
                               ) : (
                                 <span className="fc-muted">—</span>
                               )}

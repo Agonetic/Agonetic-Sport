@@ -28,6 +28,7 @@ async function rivals(nation, { nations = { value: { nations: list }, loading: f
   const services = await compile("services/nations.js", {
     "../../../shared/tournament-stages.js": await import("../dashboard/shared/tournament-stages.js"),
     "./national-flags.js": { nationalTeamLabel: () => null },
+    "./resource-cache.js": await import("../dashboard/frontend/src/services/resource-cache.js"),
     "./resources.js": {
       json: async (url) => (asked.push(url), { data: { nations: [] } }),
       useResource: (key, loader, enabled) => (enabled && loader(), key.startsWith("nations:") ? nations : enabled ? lines : { loading: true }),

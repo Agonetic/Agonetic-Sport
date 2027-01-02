@@ -159,10 +159,6 @@
   color: var(--vega-ivory);
 }
 
-.onb-skip.is-night:hover {
-  color: var(--vega-ivory);
-}
-
 .onb-title {
   margin: 0;
   color: var(--ink-strong);
@@ -262,8 +258,7 @@
   color: var(--ink-strong);
 }
 
-.onb-segment button[aria-pressed="true"],
-.onb-segment button[aria-pressed="true"]:hover {
+.onb-segment button[aria-pressed="true"] {
   background: var(--account-cta);
   color: var(--account-cta-ink);
 }
@@ -478,7 +473,6 @@ html[data-theme="light"] .onb-check {
   transform: scale(0.98);
 }
 
-.onb-cta[data-busy],
 .onb-cta:disabled,
 .onb-back:disabled,
 .onb-skip:disabled {
@@ -580,11 +574,6 @@ html[data-theme="light"] .onb-check {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .onb-veil,
-  .onb-card,
-  .onb-step {
-    animation: none;
-  }
   .onb-tile:active,
   .onb-cta:active {
     transform: none;

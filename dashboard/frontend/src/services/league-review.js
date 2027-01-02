@@ -7,6 +7,15 @@ const chronological = (a, b) =>
   String(a.date || "z").localeCompare(String(b.date || "z")) ||
   String(a.time_utc || "").localeCompare(String(b.time_utc || ""));
 
+// A rolling table selects from newest to oldest. At the same kickoff keep the
+// feed's first occurrence, even if a later record supplied the final score.
+function rollingOrder(matches) {
+  const first = new Map();
+  for (const match of matches || [])
+    if (match?.id && !first.has(match.id)) first.set(match.id, first.size);
+  return (a, b) => chronological(a, b) || first.get(a.id) - first.get(b.id);
+}
+
 function perspective(match, id) {
   const home = match.home_team.id === id;
   const gf = home ? match.score_home : match.score_away;
@@ -31,13 +40,16 @@ function perspective(match, id) {
 // Keep official rank and any points adjustments. Venue tables count only
 // matches played on that side. The same validated, deduplicated games feed
 // form and cumulative points.
-export function leagueReview(matches, official = [], split = "all") {
+export function leagueReview(matches, official = [], split = "all", last = 0) {
+  const rolling = last > 0;
   const { rows } = standingsFromFixtures(matches, {
     venue: split,
+    last: rolling ? last : 0,
     keepLog: true,
   });
   const byId = new Map(rows.map((r) => [r.id, r]));
-  const published = split === "all" && official.length > 0;
+  const published = !rolling && split === "all" && official.length > 0;
+  const order = rolling ? rollingOrder(matches) : chronological;
   const clubs =
     published && official.some((r) => !byId.has(r.id))
       ? matchStandingsClubs(official, matches)
@@ -46,11 +58,9 @@ export function leagueReview(matches, official = [], split = "all") {
   return (published ? official : rows).map((team, i) => {
     const id = byId.has(team.id) ? team.id : clubs[i]?.id || team.id;
     const source = byId.get(id);
-    const log = (source?.log || [])
-      .sort(chronological)
-      .map((m) => perspective(m, id));
+    const log = (source?.log || []).sort(order).map((m) => perspective(m, id));
     const upcoming = (source?.upcoming || [])
-      .sort(chronological)
+      .sort(order)
       .map((m) => perspective(m, id));
     return {
       ...source,
@@ -59,7 +69,7 @@ export function leagueReview(matches, official = [], split = "all") {
       position: team.position ?? i + 1,
       log,
       upcoming,
-      deducted: taken.get(team.id) ?? 0,
+      ...(rolling ? {} : { deducted: taken.get(team.id) ?? 0 }),
     };
   });
 }

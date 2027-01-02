@@ -36,13 +36,12 @@ export function StandingsTableSkeleton({
 }
 
 /** Match highlights reserve their column while the calendar loads. */
-export function CompetitionHighlightsSkeleton({ standalone = true } = {}) {
-  const Tag = standalone ? "aside" : "div";
+export function CompetitionHighlightsSkeleton() {
   return (
-    <Tag
+    <aside
       className="competition-skeleton-side"
-      aria-hidden={standalone ? "true" : undefined}
-      data-highlights-loading={standalone ? "" : undefined}
+      aria-hidden="true"
+      data-highlights-loading=""
     >
       {[5, 7].map((rows, i) => (
         <div
@@ -58,7 +57,7 @@ export function CompetitionHighlightsSkeleton({ standalone = true } = {}) {
           ))}
         </div>
       ))}
-    </Tag>
+    </aside>
   );
 }
 

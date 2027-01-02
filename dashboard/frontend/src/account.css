@@ -1110,6 +1110,7 @@ html:not([data-theme="light"]) .account-switch-thumb {
   align-items: center;
   gap: 6px 8px;
 }
+.account-squad-name,
 .account-league-name {
   color: var(--ink-strong);
   font-size: 13.5px;
@@ -1118,6 +1119,7 @@ html:not([data-theme="light"]) .account-switch-thumb {
 .account-league .account-hint {
   font-size: 12.5px;
 }
+.account-builder-actions,
 .account-league-form {
   display: flex;
   align-items: center;
@@ -1154,6 +1156,7 @@ html:not([data-theme="light"]) .account-switch-thumb {
 }
 
 /* Synced squad preview card & player chip strip */
+.account-builder,
 .account-squad-panel {
   display: grid;
   gap: 10px;
@@ -1173,11 +1176,6 @@ html:not([data-theme="light"]) .account-switch-thumb {
   display: grid;
   gap: 4px;
   min-width: 0;
-}
-.account-squad-name {
-  color: var(--ink-strong);
-  font-size: 13.5px;
-  font-weight: 600;
 }
 .account-squad-stats {
   display: flex;
@@ -1304,13 +1302,7 @@ html:not([data-theme="light"]) .account-switch-thumb {
 
 /* Inline Squad Builder & Bulk Paste Importer */
 .account-builder {
-  display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: var(--acc-radius-in);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--acc-line);
 }
 .account-builder-head,
 .account-builder-foot,
@@ -1324,11 +1316,6 @@ html:not([data-theme="light"]) .account-switch-thumb {
 .account-builder-head .account-choice {
   flex: 1;
   min-width: 0;
-}
-.account-builder-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }
 .account-builder-search,
 .account-builder-paste,
@@ -1679,9 +1666,6 @@ html[data-theme="light"] .account-mark-claude {
   color: var(--muted);
   font-size: 11.5px;
   white-space: nowrap;
-}
-.follow-head + ul > li:first-child {
-  border-top: 1px solid var(--rule);
 }
 .follow-player.follow-head span,
 .follow-club.follow-head span:nth-child(n + 4),
@@ -2261,16 +2245,6 @@ html[data-theme="light"] .account-mark-claude {
   }
 }
 
-/* ----------------------------------------------------------------- motion */
-@media (prefers-reduced-motion: reduce) {
-  .account *,
-  .account *::before,
-  .account *::after {
-    animation: none !important;
-    transition: none !important;
-  }
-}
-
 /* ----------------------------------------------------------------- tablet */
 @media (min-width: 1000px) and (max-width: 1140px), (max-width: 900px) {
   .account-league:has(form) {
@@ -2295,28 +2269,19 @@ html[data-theme="light"] .account-mark-claude {
   }
   :root .account .account-erase input {
     flex-basis: 100%;
-    font-size: 16px;
   }
   .account-erase button {
     flex: 1 1 auto;
   }
-  :root .account .account-input {
-    font-size: 16px;
-  }
-  :root .account .account-input-sm {
-    font-size: 15px;
-  }
   .account-choice {
     display: flex;
     width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
   .account-choice button {
     flex: 1 0 auto;
     padding: 0 9px;
-  }
-  .account-choice {
-    overflow-x: auto;
-    scrollbar-width: none;
   }
   .account-choice svg {
     display: none;

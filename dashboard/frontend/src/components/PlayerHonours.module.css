@@ -85,10 +85,6 @@
   padding: 18px 0;
 }
 
-.list[data-cols="1"] li + li {
-  border-top: 1px solid var(--border);
-}
-
 /* A lone trophy keeps its count beside its title, not at the far end of the band. */
 .list[data-cols="1"] li {
   max-width: 560px;
@@ -195,7 +191,6 @@
   margin-inline: auto;
   border: 1px solid var(--border);
   border-radius: 6px;
-  color: var(--muted);
 }
 
 .art :global(.icon) {

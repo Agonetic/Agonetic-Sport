@@ -2,20 +2,15 @@
 // (docs/audits/2026-12-27/FAILURE_MODES_PROFILES.md, CP-1 to CP-7).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compile, src } from "./support/render-component.mjs";
+import { compile, others, serviceModules, stub } from "./support/render-component.mjs";
 
-const nothing = new Proxy({}, { get: (_, name) => (name === "__esModule" ? true : () => null) });
-const services = Object.fromEntries(
-  await Promise.all(
-    ["season-player", "duel-impact", "player-directory", "advanced-filters", "scouting", "research-storage", "scouting-history", "compact-reads", "comparison-peers", "format", "directory-report"].map(
-      async (name) => [`../services/${name}.js`, await src(`services/${name}.js`)],
-    ),
-  ),
+const services = await serviceModules(
+  "season-player", "duel-impact", "player-directory", "advanced-filters", "scouting", "research-storage", "scouting-history", "compact-reads", "comparison-peers", "format", "directory-report",
 );
 services["../../../shared/competition-scope.js"] = await import("../dashboard/shared/competition-scope.js");
 const { comparisonSamples } = await compile(
   "components/PlayerComparison.jsx",
-  new Proxy(services, { has: (own, name) => name in own || !name.startsWith("../i18n/"), get: (own, name) => own[name] ?? nothing }),
+  others({ react: stub(), ...services }),
 );
 const { buildCohorts } = services["../services/scouting.js"];
 

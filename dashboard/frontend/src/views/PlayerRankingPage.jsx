@@ -37,16 +37,9 @@ import {
   useBreakoutResource,
 } from "../services/ballon-dor.js";
 import { ROLE_BY_LABEL, positionLabelFor } from "../services/power-ranking.js";
+import { dayMonthFormatter } from "../i18n/formatters.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
-// The ranking's players and clubs open their own pages, on the ranking's season.
-function useEntryLinks(entry) {
-  const f = useFootballData();
-  return {
-    player: entry?.playerId && f.href("/joueurs/", { id: entry.playerId }),
-    club: entry?.teamId && f.href("/clubs/", { id: entry.teamId }),
-  };
-}
 function Cell({ href, className, children, ...props }) {
   return href ? (
     <Link className={className} href={href} prefetch={false} {...props}>
@@ -193,7 +186,7 @@ function Score({ row, hover }) {
 }
 
 function Identity({ row, board }) {
-  const { player } = useEntryLinks(row);
+  const f = useFootballData();
   const content = (
     <>
       <span className="rb-number">{row.rank}</span>
@@ -206,18 +199,21 @@ function Identity({ row, board }) {
   return board ? (
     <button {...board.pickProps(row)}>{content}</button>
   ) : (
-    <Cell href={player} className="rb-inline">
+    <Cell
+      href={row.playerId && f.href("/joueurs/", { id: row.playerId })}
+      className="rb-inline"
+    >
       {content}
     </Cell>
   );
 }
 
 function Club({ row }) {
-  const { club } = useEntryLinks(row);
+  const f = useFootballData();
   return (
     <Cell
       className="rb-inline"
-      href={club}
+      href={row.teamId && f.href("/clubs/", { id: row.teamId })}
       title={row.team}
       aria-label={row.team}
     >
@@ -1228,33 +1224,31 @@ export default function PlayerRankingPage({ archive }) {
   const season = f.season,
     rows = award.value;
   const hover = useHoverBubble({ width: 310, interactive: true });
-  const past =
-    params.get("awardDate") === archive.method.computedAt.slice(0, 10);
+  const archiveDate = archive.method.computedAt;
+  const archiveDay = archiveDate.slice(0, 10);
+  const past = params.get("awardDate") === archiveDay;
   const published = isPublishedAwardRanking(rows);
   const method = rows?.[0]?.awardMethod;
+  const computedAt = method?.computedAt;
+  const publication =
+    typeof computedAt === "string" ? Date.parse(computedAt) : NaN;
+  const dated = Number.isFinite(publication);
   const hasArchive =
     view !== "breakouts" &&
     published &&
     !settled &&
     season === archive.season &&
     Boolean(method?.version) &&
-    Number.isFinite(Date.parse(method.computedAt)) &&
-    method.computedAt?.slice(0, 10) > archive.method.computedAt.slice(0, 10);
+    dated &&
+    computedAt.slice(0, 10) > archiveDay;
   const differentMethods =
     hasArchive && method.version !== archive.method.version;
   const isPast = hasArchive && past;
   const ranking = isPast ? archive.rows : rows;
   const previous = hasArchive && !differentMethods && !past ? reference : null;
-  const formatter = new Intl.DateTimeFormat(locale, {
-    day: "numeric",
-    month: "short",
-    timeZone: "UTC",
-  });
-  const date =
-    method?.computedAt && Number.isFinite(Date.parse(method.computedAt))
-      ? formatter.format(new Date(method.computedAt))
-      : "";
-  const from = formatter.format(new Date(archive.method.computedAt));
+  const formatter = dayMonthFormatter(locale);
+  const date = dated ? formatter.format(publication) : "";
+  const from = formatter.format(new Date(archiveDate));
   const updateParam = (key, next) => {
     hover.close();
     const url = new URL(window.location.href);
@@ -1267,7 +1261,6 @@ export default function PlayerRankingPage({ archive }) {
       path="/classement-joueurs/"
       title={t("nav.playerRanking")}
       className="ranking-page award-page"
-      loader={<RankingSkeleton kind="ballon" />}
       subnav={
         <div className="award-tabs" data-secondary-nav="wrap">
           <Segments
@@ -1303,12 +1296,7 @@ export default function PlayerRankingPage({ archive }) {
                   ["latest", date],
                 ]}
                 onChange={(v) => {
-                  updateParam(
-                    "awardDate",
-                    v === "past"
-                      ? archive.method.computedAt.slice(0, 10)
-                      : null,
-                  );
+                  updateParam("awardDate", v === "past" ? archiveDay : null);
                 }}
               />
             </div>
@@ -1346,7 +1334,7 @@ export default function PlayerRankingPage({ archive }) {
                 />
               ) : (
                 <Race
-                  archived={isPast && archive.method.computedAt.slice(0, 10)}
+                  archived={isPast && archiveDay}
                   key={season + isPast}
                   {...{ ranking, previous, published, settled, hover, from }}
                   date={isPast ? from : date}

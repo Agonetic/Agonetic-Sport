@@ -12,7 +12,7 @@ Written FIRST (before implementing fixes) per AGENTS.md testing discipline:
     chunked transactions, and bounded jittered-backoff `_run_tx_with_retry` with rollback hygiene
     and live PG 18.3 concurrency proof).
 
-Run against a disposable local PostgreSQL 18.3 DB (`vega_v2_hf_*`, dropped cleanly in finally):
+Run against a disposable local PostgreSQL 18.3 DB (the fixture drops its schemas):
   VEGA_V2_PANNADATA_E2E_DSN=postgresql://postgres:postgres@127.0.0.1:55483/vega_v2_hf_e2e \\
     PYTHONPATH=backend:backend/tests python3 -m unittest -v test_panna_hotfix_pn84_pn85_e2e
 """
@@ -31,16 +31,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-try:
-    import psycopg
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-except ImportError:
-    psycopg = None
-    pa = None
-    pq = None
-
 import test_pannadata_native_e2e as _native_mod
+from test_pannadata_native_e2e import pa, pq, psycopg
 
 DSN = os.environ.get("VEGA_V2_PANNADATA_E2E_DSN")
 
@@ -53,27 +45,10 @@ def _write_parquet(path: Path, columns: dict[str, list]) -> None:
     DSN and psycopg is not None and pa is not None and pq is not None,
     "Set VEGA_V2_PANNADATA_E2E_DSN with psycopg+pyarrow installed to run PN-84/PN-85 PG 18.3 E2E",
 )
-class PannaHotfixPN84PN85E2ETest(unittest.TestCase):
+class PannaHotfixPN84PN85E2ETest(_native_mod.PannaFixture, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from template_base import fresh, is_disposable_local_dsn
-
-        if not is_disposable_local_dsn(DSN):
-            raise RuntimeError("Disposable local test database required")
-        cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        if hasattr(cls, "db"):
-            cls.db.execute("RESET ROLE")
-            for sch in ("api", "ops", "agg", "core"):
-                cls.db.execute(f"DROP SCHEMA IF EXISTS {sch} CASCADE")
-            cls.db.close()
-
-    def _reset_data(self):
-        from template_base import fresh
-
-        type(self).db = fresh(DSN, self.db)
+        cls._use_database(DSN)
 
     def _seed_world(self):
         seed = _native_mod.PannaDataNativeE2ETest._seed_pitchapi_world(self)
@@ -81,17 +56,7 @@ class PannaHotfixPN84PN85E2ETest(unittest.TestCase):
             self.db.execute("INSERT INTO core.countries(code) VALUES (%s) ON CONFLICT DO NOTHING", (code,))
         return seed
 
-    def _seed_xg_model(self) -> int:
-        from vega import xg
-
-        return self.db.execute(
-            """INSERT INTO agg.xg_models(version, shots, goals, penalty, intercept, angle, distance, distance_sq,
-                 angle_distance, header, other_body, from_corner, set_piece, fast_break, free_kick, throw_in,
-                 individual_play, header_distance)
-               VALUES (%s, 25000, 2500, 0.7788, -1.2, 1.1, -0.12, 0.0, 0.0, -0.35, -0.2, 0.0, 0.0, 0.1, -0.2, 0.0, 0.0, 0.0)
-               RETURNING id""",
-            (xg.MODEL_VERSION,),
-        ).fetchone()[0]
+    _seed_xg_model = _native_mod._seed_xg_model
 
     # ------------------------------------------------------------------
     # PN-84a: _map_situation + _map_event_type + ingest & ownership + xg.py

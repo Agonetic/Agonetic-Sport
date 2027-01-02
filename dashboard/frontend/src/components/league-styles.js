@@ -3,9 +3,7 @@ export const leagueStyles = `
 .ls-head,
 .ls-section {
   --ls-blue:var(--club);
-  --ls-gold:var(--chart-other);
   --ls-green:var(--win);
-  --ls-red:var(--danger);
   --ls-line:color-mix(in srgb,var(--ink) 13%,transparent);
   --ls-tint:color-mix(in srgb,var(--ink) 5%,transparent);
   --ls-art:linear-gradient(110deg,color-mix(in srgb,var(--ink) 10%,transparent),color-mix(in srgb,var(--ink) 4%,transparent));

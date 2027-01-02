@@ -653,6 +653,5 @@ const WITHDRAWAL = {
 };
 
 const languageOf = (lang) => normalizeLanguage(lang) || DEFAULT_LANGUAGE;
-export const orderCopy = (lang) => ORDER[languageOf(lang)] || ORDER.fr;
-export const withdrawalCopy = (lang) =>
-  WITHDRAWAL[languageOf(lang)] || WITHDRAWAL.fr;
+export const orderCopy = (lang) => ORDER[languageOf(lang)];
+export const withdrawalCopy = (lang) => WITHDRAWAL[languageOf(lang)];

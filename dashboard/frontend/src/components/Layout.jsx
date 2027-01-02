@@ -32,13 +32,9 @@ export default function Layout({
   const research = useResearch();
   const showComparison =
     performanceComparison &&
-    (f.comparing || f.comparison.length > 0) &&
-    (!(
-      path === "/joueurs/" &&
-      research?.data.comparison.length &&
-      research.comparisonKind === "players"
-    ) ||
-      f.comparing);
+    (f.comparing ||
+      (f.comparison.length > 0 &&
+        !(path === "/joueurs/" && research?.data.comparison.length)));
   return (
     <>
       <NavigationPrefetch />

@@ -575,16 +575,6 @@ html[data-theme="light"]
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .home-settings-panel,
-  .home-settings-pane,
-  .home-settings-veil,
-  .home-country-menu.nav-menu-panel {
-    animation: none;
-    transition: none;
-  }
-}
-
 /* A phone keeps the names: the segments drop their symbol for the room. */
 @media (max-width: 640px) {
   .home-settings-segment > .icon:first-child {

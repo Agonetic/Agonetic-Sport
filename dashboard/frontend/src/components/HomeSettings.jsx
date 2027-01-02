@@ -82,35 +82,31 @@ export default function HomeSettings() {
         role="group"
         aria-label={t("home.settingsAria")}
       >
-        <button
-          type="button"
-          ref={(node) => (segments.current.season = node)}
-          className="home-settings-segment"
-          data-key="season"
-          aria-haspopup="dialog"
-          aria-expanded={open === "season"}
-          aria-label={t("home.seasonAria", { season: f.season })}
-          onClick={() => toggle("season")}
-        >
-          <Icon name="calendar" />
-          <span>{f.season}</span>
-          <Icon name="chevron" className="home-settings-chevron" />
-        </button>
-        <button
-          type="button"
-          ref={(node) => (segments.current.competitions = node)}
-          className="home-settings-segment"
-          data-key="competitions"
-          aria-haspopup="dialog"
-          aria-expanded={open === "competitions"}
-          aria-label={t("home.competitionsAria", { label })}
-          title={label}
-          onClick={() => toggle("competitions")}
-        >
-          <Icon name="filters" />
-          <span>{label}</span>
-          <Icon name="chevron" className="home-settings-chevron" />
-        </button>
+        {KEYS.map((key) => {
+          const season = key === "season";
+          return (
+            <button
+              type="button"
+              key={key}
+              ref={(node) => (segments.current[key] = node)}
+              className="home-settings-segment"
+              data-key={key}
+              aria-haspopup="dialog"
+              aria-expanded={open === key}
+              aria-label={
+                season
+                  ? t("home.seasonAria", { season: f.season })
+                  : t("home.competitionsAria", { label })
+              }
+              title={season ? undefined : label}
+              onClick={() => toggle(key)}
+            >
+              <Icon name={season ? "calendar" : "filters"} />
+              <span>{season ? f.season : label}</span>
+              <Icon name="chevron" className="home-settings-chevron" />
+            </button>
+          );
+        })}
       </div>
       {open && (
         <>

@@ -29,7 +29,6 @@ export function hasFeedbackMessage(message, prefill) {
   const trimmed = String(message || "").trim();
   const base = String(prefill || "").trim();
   if (trimmed.length < 3) return false;
-  if (base && trimmed === base) return false;
   if (base && trimmed.startsWith(base)) {
     return trimmed.slice(base.length).trim().length >= 2;
   }

@@ -12,10 +12,7 @@
   flex-wrap: wrap;
   gap: 8px 18px;
 }
-.card :global(.card-actions) {
-  min-width: 0;
-  max-width: 100%;
-}
+.card :global(.card-actions),
 .actions {
   min-width: 0;
   max-width: 100%;
@@ -305,7 +302,6 @@
 .perspective h3,
 .adviceHeading,
 .measure,
-.pair,
 .advice summary,
 .threat a {
   display: flex;
@@ -451,7 +447,6 @@
 .strength[data-strength="moderate"] {
   --fill: 64%;
 }
-.pair,
 .measure {
   flex-wrap: wrap;
   gap: 3px 14px;
@@ -463,6 +458,8 @@
   color: var(--muted);
   gap: 5px 22px;
   margin-top: 5px;
+  align-items: center;
+  font-size: var(--text-xs);
 }
 .pair > div {
   display: flex;

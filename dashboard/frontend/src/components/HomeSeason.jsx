@@ -30,7 +30,6 @@ export function NextMatches({ highlights, ranks, competitions, now }) {
   const f = useFootballData();
   const { lang, t, locale } = useI18n();
   const timeZone = useVisitorTimeZone();
-  if (!highlights.length) return null;
   const [main] = highlights,
     rest = highlights.slice(1, 5).sort(upcomingDayOrder);
   const competition = (fixture) =>

@@ -50,13 +50,11 @@ export function selectSeasonSnapshot(previous, current, canRetain = true) {
   return { ...current, retained: false };
 }
 
-function publicationToken(manifest) {
-  return (
-    manifest?.publicationVersion ||
-    manifest?.scouting?.sourceDigest ||
-    manifest?.retrievedAt ||
-    ""
-  );
+export const compactGeneration = (manifest) =>
+  manifest?.publicationVersion || manifest?.scouting?.sourceDigest || "";
+
+export function publicationToken(manifest) {
+  return compactGeneration(manifest) || manifest?.retrievedAt || "";
 }
 
 /**
@@ -99,4 +97,26 @@ export function selectMatchManifest(
     };
   }
   return held;
+}
+
+/** Edition pages repeat clubs and fixtures. Keep each row's first position and its latest data.
+ * The club read uses IDs only. Other reads include metrics identified by their keys. */
+export function mergeSeasonPages(pages, { club = false } = {}) {
+  const names = ["matches", "fixtures", "appearances", "teams", "competitions"];
+  if (!club) names.push("metrics");
+  const data = {};
+  for (const name of names) {
+    const rows = pages.flatMap((page) => page[name] || []);
+    data[name] = [
+      ...new Map(
+        rows.map((row) => [club ? row.id : row.id || row.key, row]),
+      ).values(),
+    ];
+  }
+  const playerScores = Object.assign(
+    {},
+    ...pages.map((page) => page.playerScores || {}),
+  );
+  if (!Object.keys(playerScores).length) return data;
+  return club ? { ...data, playerScores } : { playerScores, ...data };
 }

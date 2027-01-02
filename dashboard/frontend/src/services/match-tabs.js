@@ -87,11 +87,7 @@ export function shootersOf(shots, teamId, limit = 3) {
       goals: 0,
     };
     row.shots++;
-    if (row.xg !== null)
-      row.xg =
-        typeof s.xg === "number" && Number.isFinite(s.xg)
-          ? row.xg + s.xg
-          : null;
+    if (row.xg !== null) row.xg = Number.isFinite(s.xg) ? row.xg + s.xg : null;
     if (s.isGoal) row.goals++;
     by.set(key, row);
   }
@@ -499,14 +495,9 @@ export function sortRows(rows, { key, direction }) {
   return [...rows].sort((a, b) => {
     const x = a[key],
       y = b[key];
-    if (x == null && y == null)
-      return (
-        (b.grade ?? -1) - (a.grade ?? -1) || a.name.localeCompare(b.name, "fr")
-      );
-    if (x == null) return 1;
-    if (y == null) return -1;
+    if ((x == null) !== (y == null)) return x == null ? 1 : -1;
     return (
-      sign * (x - y) ||
+      (x == null ? 0 : sign * (x - y)) ||
       (b.grade ?? -1) - (a.grade ?? -1) ||
       a.name.localeCompare(b.name, "fr")
     );

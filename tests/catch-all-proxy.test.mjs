@@ -9,7 +9,8 @@
 //     of its own that exports that method. A new sender fails this test until it is added here with its route.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
+import { sources } from "./support/source-paths.mjs";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -38,16 +39,6 @@ const SENDERS = {
   "src/services/reserved-analysis.js": [["app/api/analyses/[kind]/route.js", "POST"]],
 };
 const SENDING = /method:\s*["'](?:POST|PUT|PATCH|DELETE)["']|\bcall\(\s*["'](?:POST|PUT|PATCH|DELETE)["']|sendBeacon\(/;
-
-async function sources(dir) {
-  const out = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...(await sources(path)));
-    else if (/\.(m?js|jsx)$/.test(entry.name)) out.push(path);
-  }
-  return out;
-}
 
 test("C2 every request the site sends with another method has a route of its own", async () => {
   // The server's own requests (src/server) go to other services, never through the site's /api.

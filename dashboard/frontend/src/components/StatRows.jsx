@@ -5,14 +5,14 @@ import { isNumber } from "../services/format.js";
 import { statPercentage, statValue } from "../services/match-data.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeMatchStatLabel } from "../i18n/details-client.js";
-/** Two-team comparison rows shared by the match overview and its context. */
-const SHARE_KEYS = new Set(["BallPossesion"]);
+
 function matchTerm({ key, label }) {
   if (key === "player_throws") return "Remises en touche";
   if (key === "shots_inside_box") return "Tirs du match dans la surface";
   return key?.startsWith("physical_metrics_") ? "Suivi de la période" : label;
 }
 
+/** Two-team comparison rows shared by the match overview and its context. */
 export function StatRow({ match, stat: s }) {
   const { t, td } = useI18n();
   const home = s.home ?? s.homeValue,
@@ -24,7 +24,7 @@ export function StatRow({ match, stat: s }) {
     home >= 0 &&
     away >= 0 &&
     home + away > 0;
-  const share = SHARE_KEYS.has(s.key),
+  const share = s.key === "BallPossesion",
     max = Math.max(home, away),
     better = s.lowerIsBetter ? (a, b) => a < b : (a, b) => a > b,
     lead = !valid
@@ -34,20 +34,21 @@ export function StatRow({ match, stat: s }) {
         : better(away, home)
           ? "away"
           : "both";
-  const value = (side) => (
-    <dd
-      className={`stat-value ${side}${lead === side || lead === "both" ? " is-lead" : ""}`}
-      aria-label={`${match[side].name} : ${statValue(s, side)}${statPercentage(s, side) ? ` (${statPercentage(s, side)})` : ""}`}
-    >
-      {side === "away" && statPercentage(s, side) && (
-        <small>{statPercentage(s, side)}</small>
-      )}
-      {statValue(s, side)}
-      {side === "home" && statPercentage(s, side) && (
-        <small>{statPercentage(s, side)}</small>
-      )}
-    </dd>
-  );
+  const value = (side) => {
+    const text = statValue(s, side);
+    const percent = statPercentage(s, side);
+    const detail = percent && <small>{percent}</small>;
+    return (
+      <dd
+        className={`stat-value ${side}${lead === side || lead === "both" ? " is-lead" : ""}`}
+        aria-label={`${match[side].name} : ${text}${percent ? ` (${percent})` : ""}`}
+      >
+        {side === "away" && detail}
+        {text}
+        {side === "home" && detail}
+      </dd>
+    );
+  };
   return (
     <div className={`stat-row${share ? " is-share" : ""}`}>
       <dt>
@@ -94,6 +95,16 @@ export function StatRow({ match, stat: s }) {
     </div>
   );
 }
+export function StatList({ match, rows }) {
+  return (
+    <dl className="stat-rows">
+      {rows.map((s, i) => (
+        <StatRow key={`${s.key}:${i}`} match={match} stat={s} />
+      ))}
+    </dl>
+  );
+}
+
 export function StatRows({
   match,
   stats,
@@ -102,32 +113,11 @@ export function StatRows({
   wide = false,
 }) {
   const { td } = useI18n();
-  if (!groups) {
-    return (
-      <div className="comparison-stats">
-        <div className="comparison-teams">
-          <span>
-            <i className="team-dot home" />
-            {match.home.name}
-          </span>
-          <span>
-            <i className="team-dot away" />
-            {match.away.name}
-          </span>
-        </div>
-        <dl className="stat-rows">
-          {stats.map((s, i) => (
-            <StatRow key={`${s.key}:${i}`} match={match} stat={s} />
-          ))}
-        </dl>
-      </div>
-    );
-  }
-  const multiCol = wide && groups.length > 1;
+  const multiCol = wide && groups?.length > 1;
   return (
     <div
       className={`comparison-stats${multiCol ? " is-wide" : ""}`}
-      data-stats-layout={multiCol ? "two-col" : "single"}
+      data-stats-layout={!groups ? undefined : multiCol ? "two-col" : "single"}
     >
       <div className="comparison-teams">
         <span>
@@ -139,23 +129,20 @@ export function StatRows({
           {match.away.name}
         </span>
       </div>
-      {possession && (
+      {!groups && <StatList match={match} rows={stats} />}
+      {groups && possession && (
         <dl className="stat-rows live-stats-possession">
           <StatRow match={match} stat={possession} />
         </dl>
       )}
-      {groups.length > 0 && (
+      {groups?.length > 0 && (
         <div className={`live-stats-groups${multiCol ? " is-two-col" : ""}`}>
           {groups.map((group) => (
             <section className="live-stats-group" key={group.key}>
               {groups.length > 1 && (
                 <h3 className="live-stats-group-title">{td(group.titleKey)}</h3>
               )}
-              <dl className="stat-rows">
-                {group.rows.map((s, i) => (
-                  <StatRow key={`${s.key}:${i}`} match={match} stat={s} />
-                ))}
-              </dl>
+              <StatList match={match} rows={group.rows} />
             </section>
           ))}
         </div>

@@ -100,12 +100,9 @@ test("P2-P3 real positions are left alone", () => {
 });
 
 test("P4 a formation that does not count the eleven gives way to the position codes", () => {
-  for (const formation of [null, "", "442", "4-2-3-1-1", "x"])
+  for (const formation of [null, "", "44", "4-2-3-1-1", "x"])
     assert.deepEqual(
-      lines(
-        placeStarters(eleven(DILA), formation === "442" ? "44" : formation)
-          .starters,
-      ),
+      lines(placeStarters(eleven(DILA), formation).starters),
       [1, 4, 2, 3, 1],
     );
   // Codes of a usual line (2: midfielder) take the places the formation leaves them.

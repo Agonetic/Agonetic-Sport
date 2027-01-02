@@ -11,6 +11,9 @@ export const EUROPE_FOCUS = [
   { id: "l_38d9HA", name: "Europa League", country: "UEFA" },
   { id: "l_2WZ2tt", name: "Conference League", country: "UEFA" },
 ];
+/** These five first divisions also define the league indices in the saved forecast record. */
+export const FIVE = EUROPE_FOCUS.slice(0, 5);
+export const FIVE_IDS = new Set(FIVE.map((l) => l.id));
 export const EUROPE_FOCUS_IDS = new Set(EUROPE_FOCUS.map((c) => c.id));
 /** The seven countries whose top-flight leagues lead the selection. */
 export const EUROPE_FOCUS_COUNTRIES = new Set(

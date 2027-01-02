@@ -163,26 +163,21 @@ export function PlayerDialog() {
   );
   if (!row && f.player && f.deferredPerformance) {
     const state = f.deferredPerformance;
-    if (state.loading)
-      return (
-        <Modal
-          title={td("player.dialog.title")}
-          onClose={() => f.setPlayer(null)}
-        >
-          <Skeleton label={td("player.dialog.loading")} lines={2} />
-        </Modal>
-      );
     return (
       <Modal
         title={td("player.dialog.title")}
         onClose={() => f.setPlayer(null)}
       >
-        <div role="alert">
-          {state.error || td("player.dialog.unavailable")}
-          {state.error && (
-            <button onClick={state.retry}>{t("errors.retry")}</button>
-          )}
-        </div>
+        {state.loading ? (
+          <Skeleton label={td("player.dialog.loading")} lines={2} />
+        ) : (
+          <div role="alert">
+            {state.error || td("player.dialog.unavailable")}
+            {state.error && (
+              <button onClick={state.retry}>{t("errors.retry")}</button>
+            )}
+          </div>
+        )}
       </Modal>
     );
   }

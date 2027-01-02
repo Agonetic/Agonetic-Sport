@@ -1,12 +1,8 @@
 // Tools that open slowly (docs/FAILURE_MODES_TOOLS.md, SP-1 to SP-9), written before the code.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import { compile } from "./support/render-component.mjs";
+import { compileProxy, makeReq } from "./support/proxy.mjs";
 import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
 import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
 import * as accountSwitch from "../dashboard/frontend/src/services/account-switch.js";
@@ -20,16 +16,14 @@ import * as stylesList from "../dashboard/frontend/src/services/styles-list.js";
 import { EUROPE_FOCUS } from "../dashboard/shared/competition-scope.js";
 import { levelOfRead } from "../dashboard/shared/plan-access.js";
 import { PROFILES, rate } from "../dashboard/frontend/src/services/finds.js";
-import { compileSource } from "./support/compile.mjs";
+import { tree } from "./support/render-tree.mjs";
 
-const root = fileURLToPath(new URL("../", import.meta.url)),
-  site = path.join(root, "dashboard/frontend");
+const { eligible, pack, unpack, readFinds, asksFor } = findsList;
+const { styleEntries, packStyles, unpackStyles, STYLE_KEYS } = stylesList;
 const SITE = "https://app.agonetic.com";
 
 async function loadProxy() {
-  const answer = (headers, status = 200) => ({ status, headers: new Headers(headers), cookies: { set: () => {} } });
-  const { proxy } = await compile("../proxy.js", {
-    "next/server": { NextResponse: { next: () => answer({}), redirect: (url, status = 307) => answer({ location: String(url) }, status), rewrite: (url) => answer({ "x-middleware-rewrite": String(url) }) } },
+  return compileProxy({
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/account-switch.js": accountSwitch,
@@ -39,15 +33,16 @@ async function loadProxy() {
     "./src/services/relay.js": relay,
     "./src/services/view-pages.js": viewPages,
     "./src/services/visitor-offer.js": visitorOffer,
-  });
-  return proxy;
+  }, { nextStatus: 200 });
 }
 const request = (address, headers = {}) => {
   const url = new URL(address);
-  const all = new Headers({ "x-vercel-ip-country": "FR", ...headers });
-  const nextUrl = new URL(url);
-  nextUrl.clone = () => new URL(url);
-  return { url: url.href, nextUrl, headers: all, cookies: { get: (name) => (name === "vega.lang" ? { value: "fr" } : undefined) } };
+  const req = makeReq(url.href, {
+    headers: { "x-vercel-ip-country": "FR", ...headers },
+    cookies: { "vega.lang": "fr" },
+  });
+  req.nextUrl.clone = () => new URL(url);
+  return req;
 };
 const served = (proxy, address, headers) => {
   const to = proxy(request(SITE + address, headers)).headers.get("x-middleware-rewrite");
@@ -111,9 +106,7 @@ test("SP-3 the internal address never shows", async () => {
 
 /** club-scout.js with its real code; the reads answer when the test says so. */
 function clubScout(readCompactPages) {
-  const requireLocal = createRequire(path.join(root, "dashboard/package.json"));
   const stubs = {
-    react: requireLocal("react"),
     "../hooks/FootballContext.jsx": { useFootball: () => null },
     "../data-url.js": { apiUrl: (p) => p },
     "./public-api-fetch.js": { publicApiFetch: async () => assert.fail("no other read") },
@@ -122,17 +115,7 @@ function clubScout(readCompactPages) {
       readCompact: async () => assert.fail("no single read"), readCompactPages,
     },
   };
-  const cache = new Map();
-  const load = (file) => {
-    if (cache.has(file)) return cache.get(file).exports;
-    const mod = { exports: {} };
-    cache.set(file, mod);
-    const code = compileSource(fs.readFileSync(file, "utf8"), file);
-    const local = (name) => stubs[name] || (name.startsWith(".") ? load(path.resolve(path.dirname(file), name)) : requireLocal(name));
-    vm.runInThisContext(`(function(require,module,exports){${code}\n})`, { filename: file })(local, mod, mod.exports);
-    return mod.exports;
-  };
-  return load(path.join(site, "src/services/club-scout.js"));
+  return tree(stubs)("services/club-scout.js");
 }
 const LEAGUES = ["l_aaaaa1", "l_aaaaa2", "l_aaaaa3", "l_aaaaa4", "l_aaaaa5"].map((id) => ({ id, name: id }));
 const turn = () => new Promise((done) => setTimeout(done, 5));
@@ -178,8 +161,7 @@ const PLAYERS = Array.from({ length: 60 }, (_, i) => {
   };
 });
 
-test("SP-7 the light list ranks, scores and names as the whole one", async () => {
-  const { eligible, pack, unpack } = await import("../dashboard/frontend/src/services/finds-list.js");
+test("SP-7 the light list ranks, scores and names as the whole one", () => {
   const whole = eligible(PLAYERS);
   assert.ok(whole.length < PLAYERS.length && whole.every((p) => p.minutes >= 90));
   for (const role of Object.keys(PROFILES)) {
@@ -194,7 +176,6 @@ test("SP-7 the light list ranks, scores and names as the whole one", async () =>
 });
 
 test("SP-8 an outage is never a list", async () => {
-  const { pack, unpack, readFinds } = await import("../dashboard/frontend/src/services/finds-list.js");
   for (const body of [null, undefined, {}, { players: null }, { players: [] }, [], "x"]) assert.throws(() => unpack(body), /./);
   assert.throws(() => pack(null, "O"), /./);
   assert.throws(() => pack([], "O"), /./);
@@ -213,8 +194,7 @@ test("SP-8 an outage is never a list", async () => {
   await assert.rejects(readFinds("2026/2027", "O", { site: async () => ({ players: null }), api: async () => { throw new Error("HTTP 503"); } }), /503/);
 });
 
-test("SP-9 only a season and one of the three roles are read", async () => {
-  const { asksFor } = await import("../dashboard/frontend/src/services/finds-list.js");
+test("SP-9 only a season and one of the three roles are read", () => {
   assert.deepEqual(asksFor("2026-2027", "O"), { season: "2026/2027", role: "O" });
   for (const [season, role] of [["2026-2027", "G"], ["2026-2027", "constructor"], ["2026/2027", "O"], ["2026-2029", "O"], ["2027-2026", "O"], ["1", "O"], ["", "O"], [undefined, "O"], ["constructor", "O"], ["2026-2027&x=1", "O"]])
     assert.equal(asksFor(season, role), null, `${season} ${role}`);
@@ -236,7 +216,6 @@ const COHORTS = LEAGUES.map((league, l) => {
 });
 
 test("SP-10 the light map places, matches and rates the clubs as the whole read", async () => {
-  const { styleEntries, packStyles, unpackStyles, STYLE_KEYS } = await import("../dashboard/frontend/src/services/styles-list.js");
   const { atlas } = await import("../dashboard/frontend/src/services/style-atlas.js");
   assert.deepEqual(STYLE_KEYS, clubScout(() => {}).STYLE_AXES.map((axis) => axis.key));
   const whole = styleEntries(COHORTS), wire = JSON.stringify(packStyles(COHORTS, LEAGUES)), light = unpackStyles(JSON.parse(wire));
@@ -249,8 +228,7 @@ test("SP-10 the light map places, matches and rates the clubs as the whole read"
   assert.ok(wire.length < JSON.stringify(COHORTS).length / 4);
 });
 
-test("SP-10 a league missing makes no map; the browser then reads the leagues itself", async () => {
-  const { packStyles, unpackStyles } = await import("../dashboard/frontend/src/services/styles-list.js");
+test("SP-10 a league missing makes no map; the browser then reads the leagues itself", () => {
   assert.throws(() => packStyles(COHORTS.slice(1), LEAGUES), /./);
   assert.throws(() => packStyles(COHORTS.map((c, i) => (i ? c : { ...c, clubs: [] })), LEAGUES), /./);
   assert.throws(() => packStyles(null, LEAGUES), /./);

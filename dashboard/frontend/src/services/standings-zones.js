@@ -13,6 +13,7 @@
  * Cup-winner places are not shown: they depend on the cup, not on the table.
  */
 
+import { isEuropeanZone } from "./standings-rules.js";
 import leagueRules from "../../../shared/league-rules.json" with { type: "json" };
 
 const LEAGUE_RULES = leagueRules.leagues || {};
@@ -126,8 +127,6 @@ export const projectionZones = (competitionId, teams) =>
     ? leaguePhaseZones(teams.length)
     : leagueZones(competitionId, teams.length);
 
-const EUROPEAN = new Set(["cl", "cl-q", "el", "el-q", "ecl"]);
-
 /**
  * A table's zones: the league's recorded rules where they fit the table (with the European
  * places of the association ranking), else, for a finished season, what became of each
@@ -143,20 +142,15 @@ export function standingZones(
   const league = leagueZones(competitionId, count);
   if (!league.some(Boolean) && fates)
     return { zones: rows.map((row) => fates[row.id] || null), observed: true };
-  if (
-    !european.length &&
-    fates &&
-    rows.some((row) => EUROPEAN.has(fates[row.id]))
-  ) {
-    const observed = rows.map((row) =>
-      EUROPEAN.has(fates[row.id]) ? fates[row.id] : null,
+  if (!european.length && fates) {
+    const observed = rows.map(({ id }) =>
+      isEuropeanZone(fates[id]) ? fates[id] : null,
     );
-    return {
-      zones: tableZones(count, { european: [], league }).map(
-        (zone, i) => zone || observed[i],
-      ),
-      observed: true,
-    };
+    if (observed.some(Boolean))
+      return {
+        zones: league.map((zone, i) => zone || observed[i]),
+        observed: true,
+      };
   }
   return { zones: tableZones(count, { european, league }), observed: false };
 }

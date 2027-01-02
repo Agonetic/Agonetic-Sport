@@ -72,12 +72,13 @@ export function runsByTournament(runs) {
     const tone = runTone(run);
     if (Object.hasOwn(group.medals, tone)) group.medals[tone]++;
   }
-  const rank = (key) =>
-    ORDER.includes(key) ? ORDER.indexOf(key) : ORDER.length;
-  return [...groups.values()]
-    .map((group) => ({
-      ...group,
-      runs: [...group.runs].sort((a, b) => a.year - b.year),
-    }))
-    .sort((a, b) => rank(a.tournament) - rank(b.tournament));
+  const rank = (key) => {
+    const index = ORDER.indexOf(key);
+    return index < 0 ? ORDER.length : index;
+  };
+  for (const group of groups.values())
+    group.runs.sort((a, b) => a.year - b.year);
+  return [...groups.values()].sort(
+    (a, b) => rank(a.tournament) - rank(b.tournament),
+  );
 }

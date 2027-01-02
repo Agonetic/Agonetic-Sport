@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { openPage } from "./support/drive-component.mjs";
-import { React, compile, src } from "./support/render-component.mjs";
+import { React, compile, others, serviceModules, src } from "./support/render-component.mjs";
 
 const scouting = await src("services/scouting.js");
 
@@ -51,10 +51,7 @@ async function comparison(t, samples) {
         return scouting.median(values);
       },
     },
-    "../services/format.js": await src("services/format.js"),
-    "../services/research-storage.js": await src(
-      "services/research-storage.js",
-    ),
+    ...(await serviceModules("format", "research-storage", "public-half")),
     "../services/resources.js": { useResource: () => ({}) },
     "../hooks/FootballContext.jsx": {
       useFootball: () => ({
@@ -64,19 +61,11 @@ async function comparison(t, samples) {
       }),
     },
     "./UI.jsx": { AsyncState },
-    "../services/public-half.js": await src("services/public-half.js"),
     "../hooks/useAccess.js": { useAccess: () => "open", useDepth: () => ({ open: true, depth: "" }) },
   };
-  const nothing = new Proxy(
-    {},
-    { get: (_, key) => (key === "__esModule" ? true : () => null) },
-  );
   const { default: Comparison } = await compile(
     "components/PlayerComparison.jsx",
-    new Proxy(stubs, {
-      has: (own, name) => name in own || !name.startsWith("../i18n/"),
-      get: (own, name) => own[name] ?? nothing,
-    }),
+    others(stubs),
   );
   const parent = await page.mount(Comparison, {
     ids: samples.map((s) => s.id),

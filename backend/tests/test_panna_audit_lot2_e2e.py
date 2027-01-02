@@ -29,7 +29,6 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = ROOT.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
@@ -45,6 +44,11 @@ except ImportError:
     pa = None
     pq = None
 
+if __package__:
+    from .test_reep_audit_lot3_e2e import seed_player
+else:
+    from test_reep_audit_lot3_e2e import seed_player
+
 from cli_signals import run_cli  # noqa: E402
 from template_base import fresh, is_disposable_local_dsn  # noqa: E402
 
@@ -58,7 +62,7 @@ def _write_parquet(path: Path, columns: dict) -> Path:
 
 
 class Lot2StaticContractTest(unittest.TestCase):
-    """Non-DB contract checks for PN-94 (_map_event_type), PN-96 (lazy calc_conn), PN-97 (deploy/ci), PN-98 (OP-04)."""
+    """Check event mapping (PN-94), lazy calculation connections (PN-96), and match transitions (PN-98)."""
 
     def test_pn94_map_event_type_second_yellow(self):
         from vega.panna.ingest import _map_event_type
@@ -295,17 +299,7 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
         return cid, ed, th, ta, mid
 
     def _mk_player(self, name, okey=None, pitch_key=None, tm_key=None, dob=date(1998, 5, 10), country="FRA"):
-        pid = self.db.execute(
-            "INSERT INTO core.players(name, birth_date, country_code) VALUES (%s, %s, %s) RETURNING id",
-            (name, dob, country),
-        ).fetchone()[0]
-        for prov, key in (("opta", okey), ("pitchapi", pitch_key), ("transfermarkt", tm_key)):
-            if key:
-                self.db.execute(
-                    "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('player',%s,%s,%s,true)",
-                    (prov, key, pid),
-                )
-        return pid
+        return seed_player(self.db, name, okey, pitch_key, tm_key, dob, country)
 
     def test_pn94_load_events_polarity_second_yellow_et_period_and_repair_backfill(self):
         """PN-94: load_events & repair_opta_events store player_id=off, related_player_id=on, goal related=None, second_yellow, ET/NULL period, and PN-92B flips subbed-on starter."""
@@ -359,6 +353,8 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                    FROM core.match_events WHERE season_id=2025 AND match_id=%s ORDER BY seq""",
                 (mid,),
             ).fetchall()
+            # PN-127 orders an event without a minute first. The mapping below loses order and duplicates.
+            self.assertEqual([row[0] for row in rows], ["yellow_card", "goal", "substitution", "second_yellow"])
             by_type = {r[0]: r for r in rows}
             # 1) Goal: related_player_id MUST be NULL (assist_player_id never leaks as sub_in_player!)
             self.assertEqual(by_type["goal"], ("goal", 30, "first_half", starters[1], None))

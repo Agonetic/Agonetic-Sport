@@ -6,7 +6,7 @@ import {
   withoutResult,
   zonedDay,
 } from "../services/fixtures.js";
-import { DEFAULT_LANGUAGE, normalizeLanguage } from "./config.js";
+import { DEFAULT_LANGUAGE, interpolate, normalizeLanguage } from "./config.js";
 import { formatOrdinal, pluralKey } from "./engine.js";
 import { localizeAbsenceReason } from "./absence-reason.js";
 import { localizeCountry } from "./countries.js";
@@ -23,17 +23,11 @@ import {
 } from "./details-registry.js";
 import {
   DEFAULT_TIME_ZONE,
-  normalizeSpaces,
   formatNumberCached,
   formatLocalizedNumber,
-  formatClock,
   formatLocalizedDate,
   formatShortDate,
   formatShortIsoDate,
-  formatDayMonthIso,
-  localizeResultLetter,
-  visitorTimeZone,
-  useVisitorTimeZone,
 } from "./formatters.js";
 
 export { localizeAbsenceReason };
@@ -49,7 +43,7 @@ export {
   localizeResultLetter,
   visitorTimeZone,
   useVisitorTimeZone,
-};
+} from "./formatters.js";
 
 registerFallbackDetails(detailsFr);
 
@@ -64,11 +58,7 @@ export async function loadDetails(lang) {
 export function translateDetail(details, key, vars) {
   const raw = details?.[key] ?? detailsFr[key] ?? key;
   if (!vars || typeof raw !== "string") return raw;
-  return raw.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, name) =>
-    vars[name] === undefined || vars[name] === null
-      ? match
-      : String(vars[name]),
-  );
+  return interpolate(raw, vars);
 }
 
 // Lookup maps from canonical French service labels to t() or td() keys.
@@ -425,29 +415,26 @@ export function localizeMatchdaySummary(
 
 export function localizeLiveStatus(status, t, td) {
   if (!status) return null;
-  const labelMap = {
-    "Résultat provisoire": td("match.live.provisionalResult"),
-    "Match arrêté": td("match.live.matchAbandoned"),
+  const common = {
     Reporté: t("calendar.postponed"),
     Annulé: t("calendar.canceled"),
     Forfait: t("calendar.awarded"),
     Interrompu: t("calendar.suspended"),
     Terminé: t("common.finished"),
     "Mi-temps": td("match.live.halfTime"),
-    "En direct · Tirs au but": td("match.live.liveShootout"),
     "En direct": t("common.live"),
+  };
+  const labelMap = {
+    ...common,
+    "Résultat provisoire": td("match.live.provisionalResult"),
+    "Match arrêté": td("match.live.matchAbandoned"),
+    "En direct · Tirs au but": td("match.live.liveShootout"),
     "Fil en pause": td("match.live.feedPaused"),
   };
   const clockMap = {
-    Terminé: t("common.finished"),
+    ...common,
     Arrêté: td("match.live.abandoned"),
-    Reporté: t("calendar.postponed"),
-    Annulé: t("calendar.canceled"),
-    Forfait: t("calendar.awarded"),
-    Interrompu: t("calendar.suspended"),
-    "Mi-temps": td("match.live.halfTime"),
     "Tirs au but": td("match.shootoutTitle"),
-    "En direct": t("common.live"),
   };
   const clock = clockMap[status.clock] || status.clock;
   let label = labelMap[status.label] || status.label;
@@ -578,21 +565,16 @@ export function localizeHeadToHeadNote(note, td) {
 }
 
 export function localizeElevenWords(words, td) {
-  switch (words) {
+  switch (typeof words === "string" ? words.replace("’", "'") : words) {
     case "proche de l'habituel":
-    case "proche de l’habituel":
       return td("match.preview.elevenSame");
     case "plus fort que l'habituel":
-    case "plus fort que l’habituel":
       return td("match.preview.elevenUp");
     case "nettement plus fort que l'habituel":
-    case "nettement plus fort que l’habituel":
       return td("match.preview.elevenStrongUp");
     case "moins fort que l'habituel":
-    case "moins fort que l’habituel":
       return td("match.preview.elevenDown");
     case "nettement moins fort que l'habituel":
-    case "nettement moins fort que l’habituel":
       return td("match.preview.elevenStrongDown");
     default:
       return words;
@@ -713,12 +695,15 @@ const CLUB_METRIC_INFO_KEYS = new Set([
   "defActions",
 ]);
 
+function detailOr(td, key, fallback) {
+  const value = td(key);
+  return value && value !== key ? value : fallback;
+}
+
 export function localizeClubMetricLabel(key, td, fallback) {
   if (!key) return fallback || "";
   if (!td) return fallback || key;
-  const msgKey = `club.metric.${key}`;
-  const value = td(msgKey);
-  return value && value !== msgKey ? value : fallback || key;
+  return detailOr(td, `club.metric.${key}`, fallback || key);
 }
 
 export function localizeClubMetricShortLabel(key, td, fallback) {
@@ -732,23 +717,17 @@ export function localizeClubMetricShortLabel(key, td, fallback) {
 
 export function localizeClubMetricInfo(key, td, fallback) {
   if (!key || !CLUB_METRIC_INFO_KEYS.has(key) || !td) return fallback;
-  const msgKey = `club.metricInfo.${key}`;
-  const value = td(msgKey);
-  return value && value !== msgKey ? value : fallback;
+  return detailOr(td, `club.metricInfo.${key}`, fallback);
 }
 
 export function localizeClubFamily(key, td, fallback) {
   if (!key || !td) return fallback || key || "";
-  const msgKey = `club.family.${key}`;
-  const value = td(msgKey);
-  return value && value !== msgKey ? value : fallback || key;
+  return detailOr(td, `club.family.${key}`, fallback || key);
 }
 
 export function localizeClubPhase(key, td, fallback) {
   if (!key || !td) return fallback || key || "";
-  const msgKey = `club.phase.${key}`;
-  const value = td(msgKey);
-  return value && value !== msgKey ? value : fallback || key;
+  return detailOr(td, `club.phase.${key}`, fallback || key);
 }
 
 export function localizeReferentialLabel(label, td, t) {
@@ -786,16 +765,12 @@ const FRENCH_SITUATION_TO_KEY = Object.freeze({
 
 export function localizeSituationKey(key, td, fallback) {
   if (!key || !td) return fallback || key || "";
-  const msgKey = `club.situation.${key}`;
-  const value = td(msgKey);
-  return value && value !== msgKey ? value : fallback || key;
+  return detailOr(td, `club.situation.${key}`, fallback || key);
 }
 
 export function localizeShotSituation(raw, td) {
   if (!raw || raw === "—") return raw || "—";
-  const key =
-    FRENCH_SITUATION_TO_KEY[raw] ||
-    (raw in FRENCH_SITUATION_TO_KEY ? raw : null);
+  const key = FRENCH_SITUATION_TO_KEY[raw];
   return key ? localizeSituationKey(key, td, raw) : raw;
 }
 
@@ -1153,9 +1128,7 @@ export function localizePlayerMetricShort(key, t, td, fallback) {
 
 export function localizePlayerStyleTag(key, td, fallback) {
   if (!key || !td) return fallback || "";
-  const msgKey = `player.styleTag.${key}`;
-  const value = td(msgKey);
-  return value && value !== msgKey ? value : fallback || "";
+  return detailOr(td, `player.styleTag.${key}`, fallback || "");
 }
 
 const FOOT_TD_KEYS = Object.freeze({
@@ -1182,6 +1155,18 @@ const BIO_LABEL_KEYS = Object.freeze({
 function parseFrenchDmy(raw) {
   const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(raw || "").trim());
   return m ? `${m[3]}-${m[2]}-${m[1]}` : null;
+}
+
+function contractValue(value, td, locale) {
+  const iso = parseFrenchDmy(value);
+  if (iso) return formatShortIsoDate(iso, locale);
+  const season = /^Saison\s+(.+)\s+(\d{4})$/.exec(String(value || "").trim());
+  return season
+    ? td("player.bio.contractSeason", {
+        competition: season[1],
+        season: season[2],
+      })
+    : value;
 }
 
 export function localizeBioFact(
@@ -1226,29 +1211,15 @@ export function localizeBioFact(
   } else if (termLabel === "Poste" && t) {
     displayValue = localizePositionBucket(item.value, t);
   } else if (termLabel === "Fin de contrat") {
-    const isoVal = parseFrenchDmy(item.value);
-    if (isoVal) {
-      displayValue = formatShortIsoDate(isoVal, locale);
-    } else {
-      const seasonM = /^Saison\s+(.+)\s+(\d{4})$/.exec(
-        String(item.value || "").trim(),
-      );
-      if (seasonM) {
-        displayValue = td("player.bio.contractSeason", {
-          competition: seasonM[1],
-          season: seasonM[2],
-        });
-      }
-    }
+    displayValue = contractValue(item.value, td, locale);
     if (typeof displayNote === "string") {
       const obsM = /^(.+?)\s*·\s*Relevé du\s+(\d{2}\/\d{2}\/\d{4})$/.exec(
         displayNote,
       );
       if (obsM) {
-        const obsIso = parseFrenchDmy(obsM[2]);
         displayNote = td("player.bio.contractObserved", {
           club: obsM[1],
-          date: obsIso ? formatShortIsoDate(obsIso, locale) : obsM[2],
+          date: formatShortIsoDate(parseFrenchDmy(obsM[2]), locale),
         });
       }
     }
@@ -1261,24 +1232,14 @@ export function localizeContractSummary(contract, td, locale = "fr-FR") {
   if (!contract?.summary || !td) return contract?.summary || "—";
   const parts = String(contract.summary).split(" · ");
   const out = parts.map((part) => {
-    const iso = parseFrenchDmy(part);
-    if (iso) return formatShortIsoDate(iso, locale);
-    const seasonM = /^Saison\s+(.+)\s+(\d{4})$/.exec(part.trim());
-    if (seasonM) {
-      return td("player.bio.contractSeason", {
-        competition: seasonM[1],
-        season: seasonM[2],
-      });
-    }
     const obsM = /^Relevé du\s+(\d{2}\/\d{2}\/\d{4})$/.exec(part.trim());
     if (obsM) {
-      const obsIso = parseFrenchDmy(obsM[1]);
       return td("player.bio.contractObserved", {
         club: "",
-        date: obsIso ? formatShortIsoDate(obsIso, locale) : obsM[1],
+        date: formatShortIsoDate(parseFrenchDmy(obsM[1]), locale),
       }).replace(/^\s*·\s*/, "");
     }
-    return part;
+    return contractValue(part, td, locale);
   });
   return out.join(" · ");
 }
@@ -1433,7 +1394,7 @@ const zoneShares = (counts) => {
 };
 
 export function localizeStyleReadings(styleValue, td, locale = "fr-FR") {
-  if (!styleValue || !td) return { lines: [], passes: null };
+  if (!styleValue || !td) return { lines: [] };
   const lines = [];
   const zones = styleValue.zones;
   if (zones?.actions && zones.matches >= 5) {
@@ -1512,32 +1473,7 @@ export function localizeStyleReadings(styleValue, td, locale = "fr-FR") {
       });
     }
   }
-  const p = styleValue.passes;
-  const passes = p
-    ? {
-        text: td("player.style.passText", {
-          share: formatLocalizedNumber(p.share, 1, locale),
-        }),
-        rank:
-          p.percentile == null
-            ? null
-            : p.percentile >= 50
-              ? td("player.style.passMore", {
-                  pct: formatLocalizedNumber(p.percentile, 0, locale),
-                  cohort: localizePeerGroup(p.cohort?.label, td),
-                  comp: p.competition,
-                })
-              : td("player.style.passLess", {
-                  pct: formatLocalizedNumber(100 - p.percentile, 0, locale),
-                  cohort: localizePeerGroup(p.cohort?.label, td),
-                  comp: p.competition,
-                }),
-        note: td("player.style.passNote", {
-          count: formatLocalizedNumber(p.networks, 0, locale),
-        }),
-      }
-    : null;
-  return { lines, passes };
+  return { lines };
 }
 
 const PHYSICAL_UNIT_KEYS = Object.freeze({
@@ -1770,9 +1706,7 @@ export function localizeFacedSummary(
 /** Localized caption for one of the report slides (/rapport). */
 export function localizeReportSlideTitle(kind, index, td, fallback = "") {
   if (!td || !kind) return fallback;
-  const key = `report.slide.${kind}.${index}`;
-  const value = td(key);
-  return value && value !== key ? value : fallback;
+  return detailOr(td, `report.slide.${kind}.${index}`, fallback);
 }
 
 /** The text that goes with a report's images on X, in the page's language: a few facts, then the site's address. */

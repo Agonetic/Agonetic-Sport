@@ -42,12 +42,7 @@
   :root main.workspace .team-hero-figs .team-fig:nth-child(n + 4) {
     border-bottom: 0;
   }
-  :root main.workspace .team-hero-figs .team-fig dt {
-    font-size: 11px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+  :root main.workspace .team-hero-figs .team-fig dt,
   :root main.workspace .team-hero-figs .team-fig small {
     font-size: 11px;
     white-space: nowrap;
@@ -200,8 +195,6 @@
   :root main.home-page .phone-fold-toggle {
     height: 36px;
   }
-
-  /* ---------- The players' table, as a list: the player and the chosen metric ---------- */
 
   /* ---------- The match's scoreboard: full-bleed grand header with subtle team tint + 1-row KPIs (GH #457) ---------- */
   :root main.workspace .match-scoreboard {

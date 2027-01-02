@@ -2,16 +2,10 @@
  * What the archives page reads, for the browser (components/Archive.jsx) and for the page's HTML
  * (server/directory-bootstrap.js): the same address under the same key, or the list would be read again.
  */
-export const ARCHIVE_PAGE_SIZE = 50;
+import { compactQuery as archiveQuery } from "./compact-reads.js";
 
-export const archiveQuery = (params) =>
-  new URLSearchParams(
-    Object.entries(params)
-      .filter(
-        ([, value]) => value !== undefined && value !== null && value !== "",
-      )
-      .sort(([a], [b]) => a.localeCompare(b)),
-  ).toString();
+export { archiveQuery };
+export const ARCHIVE_PAGE_SIZE = 50;
 
 export const archiveReadKey = (generation, query) =>
   `archive:read:${generation}:${query}`;

@@ -68,11 +68,7 @@ export default function PlayerPositionPitch({ positions = [] }) {
                   </strong>
                 </div>
               ))}
-              {!mapped.length && (
-                <p className={styles.pitchEmpty}>
-                  {td("player.posPitch.pitchEmpty")}
-                </p>
-              )}
+              {!mapped.length && <p>{td("player.posPitch.pitchEmpty")}</p>}
             </div>
           </div>
           <div className={styles.list}>

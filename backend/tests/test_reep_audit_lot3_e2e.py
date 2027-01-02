@@ -15,9 +15,8 @@ Written FIRST (RED before implementation) per AGENTS.md testing discipline:
     `quarantine()` into `ops.reep_links`, clears stale quarantined club in `move_changes()`, and Mode C clears stale
     Transfermarkt `birth_date_source_url` & `preferred_foot` / `preferred_foot_source_url`.
 
-Run against disposable PG 18.3:
-  VEGA_V2_PANNADATA_E2E_DSN=postgresql://postgres:postgres@127.0.0.1:55483/vega_v2_reep_lot3_test \\
-    PYTHONPATH=backend:backend/tests python3 -m unittest -v test_reep_audit_lot3_e2e
+Run on a disposable local PostgreSQL 18 database with
+  python3 backend/ci/run_suites.py test_reep_audit_lot3_e2e
 """
 
 from contextlib import redirect_stdout
@@ -259,6 +258,20 @@ class Lot3StaticAndCacheTest(unittest.TestCase):
         reep.clear_reep_index_cache()
 
 
+def seed_player(db, name, okey, pitch_key, tm_key, dob, country, wd_key=None):
+    pid = db.execute(
+        "INSERT INTO core.players(name, birth_date, country_code) VALUES (%s, %s, %s) RETURNING id",
+        (name, dob, country),
+    ).fetchone()[0]
+    for prov, key in (("opta", okey), ("pitchapi", pitch_key), ("transfermarkt", tm_key), ("wikidata", wd_key)):
+        if key:
+            db.execute(
+                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('player',%s,%s,%s,true)",
+                (prov, key, pid),
+            )
+    return pid
+
+
 @unittest.skipUnless(
     DSN and psycopg is not None and pa is not None,
     "Set VEGA_V2_PANNADATA_E2E_DSN with psycopg+pyarrow installed to run Lot 3 PG 18.3 E2E",
@@ -300,17 +313,7 @@ class Lot3ReepPostgresE2ETest(unittest.TestCase):
         self.db.execute("SELECT core.ensure_season_partitions(2025)")
 
     def _mk_player(self, name, *, okey=None, pitch_key=None, tm_key=None, wd_key=None, dob=date(1998, 5, 10), country="FRA"):
-        pid = self.db.execute(
-            "INSERT INTO core.players(name, birth_date, country_code) VALUES (%s, %s, %s) RETURNING id",
-            (name, dob, country),
-        ).fetchone()[0]
-        for prov, key in (("opta", okey), ("pitchapi", pitch_key), ("transfermarkt", tm_key), ("wikidata", wd_key)):
-            if key:
-                self.db.execute(
-                    "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('player',%s,%s,%s,true)",
-                    (prov, key, pid),
-                )
-        return pid
+        return seed_player(self.db, name, okey, pitch_key, tm_key, dob, country, wd_key)
 
     def test_pn99_stub_merge_ledger_f08_exclusion_and_entity_circularity_dissent_gender_guards(self):
         """PN-99: merge_reep_zero_fact_stubs writes ops.reep_links (excluded by F08 audit), and blocks entity-quarantine, PN-57 circularity, multi-anchor dissent, and gender mismatch."""
@@ -566,14 +569,12 @@ class Lot3ReepPostgresE2ETest(unittest.TestCase):
         self.assertEqual(rl_q, ("quarantined", "birth_date_differs"), f"PN-103: quarantine() must mirror into ops.reep_links: {rl_q}")
 
         # 3) write_profile calls player_of at most ONCE per key (no duplicate lookup in observe)
-        pof_calls = []
-        orig_pof = reader.player_of
-        with patch.object(reader, "player_of", side_effect=lambda k: (pof_calls.append(k), orig_pof(k))[1]):
+        with patch.object(reader, "player_of", wraps=reader.player_of) as lookup:
             reader.write_profile(
                 [("90001", 1)],
                 [{"id": "90001", "name": "TM Test Player", "dateOfBirth": "1998-05-10", "position": "Attack", "foot": "right", "height": 180}],
             )
-        self.assertEqual(pof_calls.count("90001"), 1, f"PN-103: write_profile must call player_of once per key, got {pof_calls}")
+        lookup.assert_called_once_with("90001")
 
         # 4) move_changes clears stale team_id when club is quarantined
         t_old = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Old Club', 'FRA') RETURNING id").fetchone()[0]

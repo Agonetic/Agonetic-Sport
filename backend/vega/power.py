@@ -2853,28 +2853,27 @@ def read_grade_references(conn, season):
     return {"roles": roles, "spreads": spreads, "quantiles": dict(quantiles)}
 
 
+def _elo_settings(indent):
+    return f"""SELECT n.version, n.national_teams, n.national_teams_md5,
+{indent}       c.version AS club_version, c.margin_lam AS club_lam, c.margin_a AS club_a,
+{indent}       c.margin_b AS club_b, c.pooled_home_prior AS club_home_prior
+{indent}FROM agg.power_runs e
+{indent}LEFT JOIN agg.nation_elo_runs n ON n.run_id = e.id
+{indent}LEFT JOIN agg.club_elo_runs c ON c.run_id = e.id"""
+
+
 # The years whose published ranking has players and read another national Elo than the one in service (§56). The Elo
 # run a ranking read is the last one, published or superseded, finished at or before the ranking's start (refresh_players
 # takes that time before its read); what a run was is its row of agg.nation_elo_runs (§53, §55): the national method and the
 # national teams it read. No row, or no national set, is a value of its own (a run from before 168, from before 170).
 # Without a published Elo run there is nothing to compare.
-NATION_STALE = """
-WITH served AS (SELECT n.version, n.national_teams, n.national_teams_md5,
-                       c.version AS club_version, c.margin_lam AS club_lam, c.margin_a AS club_a,
-                       c.margin_b AS club_b, c.pooled_home_prior AS club_home_prior
-                FROM agg.power_runs e
-                LEFT JOIN agg.nation_elo_runs n ON n.run_id = e.id
-                LEFT JOIN agg.club_elo_runs c ON c.run_id = e.id
+NATION_STALE = f"""
+WITH served AS ({_elo_settings(' ' * 16)}
                 WHERE e.kind = 'elo' AND e.status = 'published' ORDER BY e.id DESC LIMIT 1)
 SELECT p.season_id
 FROM agg.power_runs p
 CROSS JOIN served s
-LEFT JOIN LATERAL (SELECT n.version, n.national_teams, n.national_teams_md5,
-                          c.version AS club_version, c.margin_lam AS club_lam, c.margin_a AS club_a,
-                          c.margin_b AS club_b, c.pooled_home_prior AS club_home_prior
-                   FROM agg.power_runs e
-                   LEFT JOIN agg.nation_elo_runs n ON n.run_id = e.id
-                   LEFT JOIN agg.club_elo_runs c ON c.run_id = e.id
+LEFT JOIN LATERAL ({_elo_settings(' ' * 19)}
                    WHERE e.kind = 'elo' AND e.status IN ('published', 'superseded') AND e.finished_at <= p.started_at
                    ORDER BY e.finished_at DESC, e.id DESC LIMIT 1) r ON true
 WHERE p.kind = 'players' AND p.status = 'published' AND p.players > 0

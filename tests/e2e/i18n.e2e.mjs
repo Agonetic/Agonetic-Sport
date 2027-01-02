@@ -143,7 +143,7 @@ async function attachErrorTracking(page, label) {
     if (msg.type() !== "error") return;
     const text = msg.text();
     const url = msg.location()?.url || "";
-    // Optional player return-from-injury endpoint intentionally returns HTTP 404 when the player is not returning from an absence (player-return.js:42).
+    // Optional player return-from-injury endpoint intentionally returns HTTP 404 when the player is not returning from an absence.
     if (/Failed to load resource:.*404/.test(text) && /\/api\/players\/[^/]+\/return(?:\?|$)/.test(url)) return;
     consoleErrors.push({ label, text, url });
   });

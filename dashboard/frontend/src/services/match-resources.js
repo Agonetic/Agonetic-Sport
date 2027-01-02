@@ -1,3 +1,4 @@
+import { publicationToken } from "./season-version.js";
 import { createResourceCache } from "./resource-cache.js";
 
 const unknownPublications = new WeakMap();
@@ -14,10 +15,7 @@ export function validateMatchPublication(manifest) {
 function publication(manifest) {
   if (!manifest || typeof manifest !== "object") return ["unavailable"];
   const storage = manifest?.storage || "legacy";
-  const version =
-    manifest?.publicationVersion ||
-    manifest?.scouting?.sourceDigest ||
-    manifest?.retrievedAt;
+  const version = publicationToken(manifest);
   if (version) return [storage, String(version)];
   // A source without a publication token cannot share responses across newly
   // fetched manifests. Keep those reads scoped to the source object itself.

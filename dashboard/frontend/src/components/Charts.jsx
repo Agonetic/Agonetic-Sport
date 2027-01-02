@@ -14,47 +14,45 @@ const colors = [
   "var(--chart-away, light-dark(#53687f, #9cc7ff))",
 ];
 const OUTCOMES = {
-  Goal: ["chart.shot.goal", "But"],
-  OwnGoal: ["chart.shot.ownGoal", "But contre son camp"],
-  Miss: ["chart.shot.miss", "Tir non cadré"],
-  Post: ["chart.shot.post", "Poteau"],
+  Goal: "chart.shot.goal",
+  OwnGoal: "chart.shot.ownGoal",
+  Miss: "chart.shot.miss",
+  Post: "chart.shot.post",
 };
 const BODY_PARTS = {
-  RightFoot: ["chart.body.rightFoot", "Pied droit"],
-  LeftFoot: ["chart.body.leftFoot", "Pied gauche"],
-  Header: ["chart.body.header", "Tête"],
-  OtherBodyParts: ["chart.body.other", "Autre"],
+  RightFoot: "chart.body.rightFoot",
+  LeftFoot: "chart.body.leftFoot",
+  Header: "chart.body.header",
+  OtherBodyParts: "chart.body.other",
 };
 const SITUATIONS = {
-  RegularPlay: ["chart.sit.regularPlay", "Jeu placé"],
-  FromCorner: ["chart.sit.corner", "Corner"],
-  SetPiece: ["chart.sit.setPiece", "Coup de pied arrêté"],
-  FastBreak: ["chart.sit.fastBreak", "Contre-attaque"],
-  FreeKick: ["chart.sit.freeKick", "Coup franc"],
-  ThrowInSetPiece: ["chart.sit.throwIn", "Touche"],
-  Penalty: ["chart.sit.penalty", "Penalty"],
-  IndividualPlay: ["chart.sit.individual", "Action individuelle"],
+  RegularPlay: "chart.sit.regularPlay",
+  FromCorner: "chart.sit.corner",
+  SetPiece: "chart.sit.setPiece",
+  FastBreak: "chart.sit.fastBreak",
+  FreeKick: "chart.sit.freeKick",
+  ThrowInSetPiece: "chart.sit.throwIn",
+  Penalty: "chart.sit.penalty",
+  IndividualPlay: "chart.sit.individual",
 };
-const resolvePair = (fn, pair) => (fn ? fn(pair[0]) : pair[1]);
 /** But, poteau, tir contré, cadré or non cadré, from the fields a shot row carries. */
 function shotOutcome(s, td) {
-  if (s.isOwnGoal) return resolvePair(td, OUTCOMES.OwnGoal);
-  if (s.isGoal) return resolvePair(td, OUTCOMES.Goal);
-  if (s.isBlocked) return td ? td("chart.shot.blocked") : "Tir contré";
-  if (OUTCOMES[s.type]) return resolvePair(td, OUTCOMES[s.type]);
+  if (s.isOwnGoal) return td(OUTCOMES.OwnGoal);
+  if (s.isGoal) return td(OUTCOMES.Goal);
+  if (s.isBlocked) return td("chart.shot.blocked");
+  if (OUTCOMES[s.type]) return td(OUTCOMES[s.type]);
   if (s.type === "AttemptSaved" || s.isOnTarget === true)
-    return td ? td("chart.shot.onTarget") : "Tir cadré";
-  if (s.isOnTarget === false) return resolvePair(td, OUTCOMES.Miss);
-  return td ? td("chart.shot.shot") : "Tir";
+    return td("chart.shot.onTarget");
+  if (s.isOnTarget === false) return td(OUTCOMES.Miss);
+  return td("chart.shot.shot");
 }
 const shotMinute = (s) => {
   const minute = minuteOf(s);
   return minute == null ? "—" : `${minute}′`;
 };
-const xgText = (v, t) =>
-  isNumber(v) ? number(v, 2) : t ? t("metrics.missing") : "Non renseigné";
+const xgText = (v, t) => (isNumber(v) ? number(v, 2) : t("metrics.missing"));
 export const shotText = (s, t, td) =>
-  `${s.playerName || (td ? td("chart.unknownPlayer") : "Joueur inconnu")} · ${shotMinute(s)} · ${shotOutcome(s, td)} · xG : ${xgText(s.xg, t)}`;
+  `${s.playerName || td("chart.unknownPlayer")} · ${shotMinute(s)} · ${shotOutcome(s, td)} · xG : ${xgText(s.xg, t)}`;
 export const eventId = (match, s) =>
   s.playerId ? `${match.id}:${s.playerId}` : undefined;
 /** The bubble of a shot: who, when, for whom, its xG and how it ended. */
@@ -72,11 +70,11 @@ export function ShotCard({ match, shot }) {
     [td("chart.outcomeLabel"), shotOutcome(shot, td)],
     BODY_PARTS[shot.bodyPart] && [
       td("chart.bodyPartLabel"),
-      resolvePair(td, BODY_PARTS[shot.bodyPart]),
+      td(BODY_PARTS[shot.bodyPart]),
     ],
     SITUATIONS[shot.situation] && [
       td("chart.situationLabel"),
-      resolvePair(td, SITUATIONS[shot.situation]),
+      td(SITUATIONS[shot.situation]),
     ],
     trajectoryTags.length > 0 && [
       t("home.shotTrajectoryLabel"),
@@ -107,12 +105,12 @@ export function ShotCard({ match, shot }) {
     </div>
   );
 }
-function Point({ match, shot, x, y, onPlayer, showGoalBall = false, bubble }) {
+function Point({ match, shot, x, y, onPlayer, bubble }) {
   const { t, td } = useI18n();
   const id = eventId(match, shot);
   const label = shotText(shot, t, td);
   const teamColor = colors[shot.teamId === match.home.id ? 0 : 1];
-  const ball = showGoalBall && shot.isGoal;
+  const ball = shot.isGoal;
   const show = (event) =>
     bubble?.show(event.currentTarget, <ShotCard match={match} shot={shot} />);
   const point = (
@@ -121,8 +119,8 @@ function Point({ match, shot, x, y, onPlayer, showGoalBall = false, bubble }) {
       data-open-player={id}
       cx={x}
       cy={y}
-      r={ball ? 8 : shot.isGoal ? 6 : 4}
-      fill={ball ? "#f8fafc" : shot.isGoal ? teamColor : "transparent"}
+      r={ball ? 8 : 4}
+      fill={ball ? "#f8fafc" : "transparent"}
       stroke={teamColor}
       role={id ? "button" : "img"}
       tabIndex={0}
@@ -226,20 +224,11 @@ export function XgTimeline({
         events: valid
           .filter((s) => s.teamId === match[side].id)
           .map((s) => ({ shot: s, total: (total += s.xg) })),
-        get total() {
-          return total;
-        },
+        total,
       };
     }),
     rawMax = Math.max(1, ...series.map((s) => s.total)) * 1.1,
-    step =
-      rawMax <= 1
-        ? 0.25
-        : rawMax <= 3
-          ? 0.5
-          : rawMax <= 6
-            ? 1
-            : Math.ceil(rawMax / 4),
+    step = rawMax <= 3 ? 0.5 : rawMax <= 6 ? 1 : Math.ceil(rawMax / 4),
     max = Math.ceil(rawMax / step) * step,
     ticks = Array.from(
       { length: Math.round(max / step) + 1 },
@@ -354,7 +343,6 @@ export function XgTimeline({
                 x={x(e.shot.minute)}
                 y={245 - (e.total / max) * 220}
                 onPlayer={onPlayer}
-                showGoalBall
                 bubble={bubble}
               />
             ))}

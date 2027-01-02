@@ -24,7 +24,7 @@ import { shortCompetition } from "../services/home-insights.js";
 function useLeaderboard(leaders, choices) {
   const [picked, onChange] = useState(null);
   const items = choices.filter(([key]) => leaders[key]?.length);
-  const value = leaders[picked]?.length ? picked : items[0]?.[0];
+  const value = leaders[picked]?.length ? picked : items[0][0];
   return { items, value, onChange };
 }
 
@@ -49,7 +49,6 @@ function Finishing({ leaders, scopeIds, favourites = null }) {
       ["wasteful", t("home.finishingWasteful")],
     ]);
   const mode = choice.value;
-  if (!mode) return null;
   const heading = choice.items.find(([key]) => key === mode)[1];
   const list = leaders[mode];
   const max = Math.max(1, ...list.map((p) => Math.max(p.goals, p.xg))) * 1.08;
@@ -143,7 +142,6 @@ function SeasonScorers({ leaders, scopeIds, favourites = null }) {
       ["assists", t("home.assistersTab")],
     ]);
   const mode = choice.value;
-  if (!mode) return null;
   const list = leaders[mode];
   const goals = mode === "goals";
   const heading = goals

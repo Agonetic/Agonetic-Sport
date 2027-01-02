@@ -1360,6 +1360,19 @@ class Lot3PerfAndParityTest(unittest.TestCase):
                     self.assertEqual(x(f"({legacy_az}) EXCEPT ALL ({new_az_select})", args).fetchall(), [])
                     self.assertEqual(x(f"({new_cbp_select}) EXCEPT ALL ({legacy_cbp})", args).fetchall(), [])
                     self.assertEqual(x(f"({legacy_cbp}) EXCEPT ALL ({new_cbp_select})", args).fetchall(), [])
+                    for query in (new_az_select, new_cbp_select):
+                        plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
+                        self.assertEqual(plan["Temp Written Blocks"], 0)
+                        self.assertLess(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"], 10000)
+                        for node in _walk_plan(plan):
+                            table = node.get("Relation Name") or node.get("Index Name")
+                            if not table or not node["Actual Loops"]:
+                                continue
+                            if year := re.search(r"_s(\d{4})(?:_|$)", table):
+                                self.assertEqual(int(year[1]), args["sid"], table)
+                            if args["cs"] == 20:
+                                self.assertNotIn("opta_lineup_details", table)
+
 
             # Verify team 701 is 'mixed', team 703 has NO row (zero-final-third heatmap suppressed actions!), and CB goals on 701 == 1 (no slot_map double-count!).
             preview_insights.refresh_competition_season(self.db, 1, 2025)
@@ -1378,16 +1391,6 @@ class Lot3PerfAndParityTest(unittest.TestCase):
             before = snapshot()
             preview_insights.refresh_competition_season(self.db, 1, 2025)
             self.assertEqual(snapshot(), before)
-
-            # PitchAPI-only edition cs=20 must scan ZERO rows from core.opta_lineup_details.
-            plan = x(
-                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + new_cbp_select,
-                {"cs": 20, "sid": 2025, "all": True, "teams": []},
-            ).fetchone()[0][0]["Plan"]
-            nodes = list(_walk_plan(plan))
-            opta_nodes = [n for n in nodes if "opta_lineup_details" in str(n.get("Relation Name") or n.get("Index Name") or "")]
-            opta_rows = sum(n.get("Actual Rows", 0) * n.get("Actual Loops", 1) for n in opta_nodes)
-            self.assertEqual(opta_rows, 0, f"PitchAPI-only CONCEDED_BY_POSITION_SQL read {opta_rows} opta_lineup_details rows")
 
             # Negative player figures must not subtract from valid teammates in the same slot.
             x("""UPDATE core.player_match_stats

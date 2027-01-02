@@ -9,6 +9,10 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { crestTarget, loadCrestColours } from "../dashboard/frontend/src/services/crest-loader.js";
+import {
+  createSessionTokenCoalescer, evictSessionForAuthRequest, sessionCookieKey, shouldEvictAuthRequest,
+} from "../dashboard/frontend/src/server/session-jwt-cache.js";
 import { handleAccountRequest } from "../dashboard/frontend/src/server/account-proxy.js";
 import {
   HOME_STATE_COOKIE,
@@ -101,12 +105,13 @@ function makeFakeImageClass({ behavior }) {
   return { FakeImage, created };
 }
 
+const loadedImage = () => makeFakeImageClass({ behavior: (image) => image.onload?.() });
+
 // ============================================================================
 // Pillar 1 — Direct CloudFront CORS Crest Extraction (FM-W2.1..W2.3)
 // ============================================================================
 
-test("FM-W2.1: crestTarget resolves CloudFront direct URL + /api/crest fallback and useCrestColours delegates to it", async () => {
-  const { crestTarget } = await import("../dashboard/frontend/src/services/crest-loader.js");
+test("FM-W2.1: crestTarget resolves CloudFront direct URL + /api/crest fallback and useCrestColours delegates to it", () => {
   assert.deepEqual(crestTarget(CLOUDFRONT_CREST), {
     direct: CLOUDFRONT_CREST,
     fallback: CREST_FALLBACK,
@@ -124,11 +129,8 @@ test("FM-W2.1: crestTarget resolves CloudFront direct URL + /api/crest fallback 
 });
 
 test("FM-W2.1: direct CloudFront CORS image sets crossOrigin before src and makes zero /api/crest or fetch calls", async () => {
-  const { loadCrestColours } = await import("../dashboard/frontend/src/services/crest-loader.js");
   const red = makeSolidRgba(200, 16, 46);
-  const { FakeImage, created } = makeFakeImageClass({
-    behavior: (img) => img.onload?.(),
-  });
+  const { FakeImage, created } = loadedImage();
   const fetches = [];
   const doc = makeFakeDocument({ onGetImageData: () => red });
 
@@ -151,11 +153,8 @@ test("FM-W2.1: direct CloudFront CORS image sets crossOrigin before src and make
 });
 
 test("FM-W2.1: readable monochrome crest returns [] without triggering CORS fetch or /api/crest fallback", async () => {
-  const { loadCrestColours } = await import("../dashboard/frontend/src/services/crest-loader.js");
   const white = makeSolidRgba(255, 255, 255);
-  const { FakeImage, created } = makeFakeImageClass({
-    behavior: (img) => img.onload?.(),
-  });
+  const { FakeImage, created } = loadedImage();
   let fetchCalls = 0;
   const doc = makeFakeDocument({ onGetImageData: () => white });
 
@@ -174,7 +173,6 @@ test("FM-W2.1: readable monochrome crest returns [] without triggering CORS fetc
 });
 
 test("FM-W2.2: onerror on direct Image retries once via cache-safe CORS fetch + createImageBitmap and closes bitmap", async () => {
-  const { loadCrestColours } = await import("../dashboard/frontend/src/services/crest-loader.js");
   const blue = makeSolidRgba(0, 65, 150);
   const { FakeImage, created } = makeFakeImageClass({
     behavior: (img) => img.onerror?.(),
@@ -217,11 +215,8 @@ test("FM-W2.2: onerror on direct Image retries once via cache-safe CORS fetch + 
 });
 
 test("FM-W2.2: canvas SecurityError retries via CORS fetch + blob URL fallback and always revokes object URL", async () => {
-  const { loadCrestColours } = await import("../dashboard/frontend/src/services/crest-loader.js");
   const red = makeSolidRgba(200, 16, 46);
-  const { FakeImage, created } = makeFakeImageClass({
-    behavior: (img) => img.onload?.(),
-  });
+  const { FakeImage, created } = loadedImage();
   const revoked = [];
   const doc = makeFakeDocument({
     onGetImageData: (drawn) => {
@@ -257,7 +252,6 @@ test("FM-W2.2: canvas SecurityError retries via CORS fetch + blob URL fallback a
 });
 
 test("FM-W2.3: falls back to same-origin /api/crest when direct Image and CORS fetch fail, and returns [] if all fail", async () => {
-  const { loadCrestColours } = await import("../dashboard/frontend/src/services/crest-loader.js");
   const orange = makeSolidRgba(240, 120, 20);
   const { FakeImage, created } = makeFakeImageClass({
     behavior: (img) => {
@@ -298,8 +292,7 @@ test("FM-W2.3: falls back to same-origin /api/crest when direct Image and CORS f
 // Pillar 2 — Zero-TTL Read-Only Per-Session Singleflight (FM-W2.4..W2.7)
 // ============================================================================
 
-test("FM-W2.4: sessionCookieKey hashes only Neon session cookies via SHA-256 and returns null when absent", async () => {
-  const { sessionCookieKey } = await import("../dashboard/frontend/src/server/session-jwt-cache.js");
+test("FM-W2.4: sessionCookieKey hashes only Neon session cookies via SHA-256 and returns null when absent", () => {
   assert.equal(sessionCookieKey(null), null);
   assert.equal(sessionCookieKey(""), null);
   assert.equal(sessionCookieKey("vega.lang=fr; vega.home.v1=abc"), null);
@@ -332,10 +325,13 @@ test("FM-W2.4: sessionCookieKey hashes only Neon session cookies via SHA-256 and
   }
 });
 
+const accountOptions = (coalescer) => ({
+  features: { auth: true, sync: true },
+  upstream: UPSTREAM,
+  tokenCoalescer: coalescer,
+});
+
 test("FM-W2.5: zero post-settlement retention guarantees immediate cross-instance session revocation", async () => {
-  const { createSessionTokenCoalescer } = await import(
-    "../dashboard/frontend/src/server/session-jwt-cache.js"
-  );
   const coalescer = createSessionTokenCoalescer();
   const cookieA = "__Secure-neon-auth.session_token=cross-instance-user-A";
   const validJwt = makeJwt({ sub: "user-A", exp: Math.floor(Date.now() / 1000) + 3600 });
@@ -348,19 +344,14 @@ test("FM-W2.5: zero post-settlement retention guarantees immediate cross-instanc
     handleAccountRequest(
       new Request(`${SITE}/api/account/preferences`, { method: "GET", headers: { cookie: cookieA } }),
       {
-        features: { auth: true, sync: true },
-        upstream: UPSTREAM,
-        tokenCoalescer: coalescer,
+        ...accountOptions(coalescer),
         getToken: async () => {
           tokenCalls++;
           return sessionRevokedOnAnotherInstance ? { error: "missing" } : { token: validJwt };
         },
         fetch: async () => {
           upstreamCalls++;
-          return new Response(JSON.stringify({ ok: true }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          });
+          return Response.json({ ok: true });
         },
       },
     );
@@ -387,9 +378,6 @@ test("FM-W2.5: zero post-settlement retention guarantees immediate cross-instanc
 });
 
 test("FM-W2.6: mutations (POST/PUT/DELETE) always bypass singleflight coalescing even while a GET is in flight", async () => {
-  const { createSessionTokenCoalescer } = await import(
-    "../dashboard/frontend/src/server/session-jwt-cache.js"
-  );
   const coalescer = createSessionTokenCoalescer();
   const cookieA = "__Secure-neon-auth.session_token=mutation-bypass-user-A";
   const jwtGet = makeJwt({ sub: "user-A", kind: "get", exp: Math.floor(Date.now() / 1000) + 600 });
@@ -398,25 +386,21 @@ test("FM-W2.6: mutations (POST/PUT/DELETE) always bypass singleflight coalescing
   const { promise: getGate, resolve: releaseGet } = Promise.withResolvers();
   let tokenCalls = 0;
   const sentTokens = [];
+  const recordRequest = async (_url, init) => {
+    sentTokens.push({ method: init.method, token: new Headers(init.headers).get("x-vega-session") });
+    return Response.json({ ok: true });
+  };
 
   const getReq = handleAccountRequest(
     new Request(`${SITE}/api/account/preferences`, { method: "GET", headers: { cookie: cookieA } }),
     {
-      features: { auth: true, sync: true },
-      upstream: UPSTREAM,
-      tokenCoalescer: coalescer,
+      ...accountOptions(coalescer),
       getToken: async () => {
         tokenCalls++;
         await getGate;
         return { token: jwtGet };
       },
-      fetch: async (_url, init) => {
-        sentTokens.push({ method: init.method, token: new Headers(init.headers).get("x-vega-session") });
-        return new Response(JSON.stringify({ ok: true }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      },
+      fetch: recordRequest,
     },
   );
 
@@ -433,20 +417,12 @@ test("FM-W2.6: mutations (POST/PUT/DELETE) always bypass singleflight coalescing
         body,
       }),
       {
-        features: { auth: true, sync: true },
-        upstream: UPSTREAM,
-        tokenCoalescer: coalescer,
+        ...accountOptions(coalescer),
         getToken: async () => {
           tokenCalls++;
           return { token: jwtMut };
         },
-        fetch: async (_url, init) => {
-          sentTokens.push({ method: init.method, token: new Headers(init.headers).get("x-vega-session") });
-          return new Response(JSON.stringify({ ok: true }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          });
-        },
+        fetch: recordRequest,
       },
     );
 
@@ -468,11 +444,6 @@ test("FM-W2.6: mutations (POST/PUT/DELETE) always bypass singleflight coalescing
 });
 
 test("FM-W2.7: concurrent same-session GETs coalesce onto 1 flight, isolate users/no-cookie, enforce cap, and detach on evict", async () => {
-  const {
-    createSessionTokenCoalescer,
-    evictSessionForAuthRequest,
-    shouldEvictAuthRequest,
-  } = await import("../dashboard/frontend/src/server/session-jwt-cache.js");
   const coalescer = createSessionTokenCoalescer({ maxInflight: 2 });
   const cookieA = "__Secure-neon-auth.session_token=flight-user-A";
   const cookieB = "__Secure-neon-auth.session_token=flight-user-B";
@@ -492,15 +463,10 @@ test("FM-W2.7: concurrent same-session GETs coalesce onto 1 flight, isolate user
     handleAccountRequest(
       new Request(`${SITE}${pathname}`, { method: "GET", headers: cookie ? { cookie } : {} }),
       {
-        features: { auth: true, sync: true },
-        upstream: UPSTREAM,
-        tokenCoalescer: coalescer,
+        ...accountOptions(coalescer),
         getToken: onToken,
         fetch: async (_url, init) =>
-          new Response(JSON.stringify({ sent: new Headers(init.headers).get("x-vega-session") }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          }),
+          Response.json({ sent: new Headers(init.headers).get("x-vega-session") }),
       },
     );
 
@@ -524,16 +490,13 @@ test("FM-W2.7: concurrent same-session GETs coalesce onto 1 flight, isolate user
     return { token: jwtC };
   });
   // No session cookie -> never coalesces
-  const pNone1 = makeGet("/api/account/preferences", null, async () => {
+  const withoutCookie = () => makeGet("/api/account/preferences", null, async () => {
     callsNoCookie++;
     await gate;
     return { token: jwtA1 };
   });
-  const pNone2 = makeGet("/api/account/preferences", null, async () => {
-    callsNoCookie++;
-    await gate;
-    return { token: jwtA1 };
-  });
+  const pNone1 = withoutCookie();
+  const pNone2 = withoutCookie();
 
   await Promise.resolve();
   assert.equal(coalescer.inflightSize, 2, "inflight map must stay strictly bounded by maxInflight");
@@ -607,15 +570,9 @@ test("FM-W2.7: concurrent same-session GETs coalesce onto 1 flight, isolate user
       headers: { ...SAME_ORIGIN, cookie: cookieA },
     }),
     {
-      features: { auth: true, sync: true },
-      upstream: UPSTREAM,
-      tokenCoalescer: coalescer,
+      ...accountOptions(coalescer),
       getToken: async () => ({ token: jwtA2 }),
-      fetch: async () =>
-        new Response(JSON.stringify({ ok: true }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        }),
+      fetch: async () => Response.json({ ok: true }),
     },
   );
   assert.equal(delRes.status, 200);
@@ -638,21 +595,13 @@ test("FM-W2.7: concurrent same-session GETs coalesce onto 1 flight, isolate user
 
 test("FM-W2.9: proxy.js routes default-state vega.home.v1 and Header Logo focus=europe to shared ISR home segment", async () => {
   const { compile } = await import("./support/render-component.mjs");
+  const { routeResponses, makeReq, defaultHome } = await import("./support/proxy.mjs");
   const i18nConfig = await import("../dashboard/frontend/src/i18n/config.js");
   const homePrefs = await import("../dashboard/frontend/src/services/home-bootstrap-preferences.js");
   const accountSwitch = await import("../dashboard/frontend/src/services/account-switch.js");
   const NextResponseMock = {
-    next: () => ({ headers: new Headers(), cookies: { set: () => {} } }),
-    redirect: (url, status = 307) => ({
-      status,
-      headers: new Headers({ location: String(url) }),
-      cookies: { set: () => {} },
-    }),
-    rewrite: (url) => ({
-      status: 200,
-      headers: new Headers({ "x-middleware-rewrite": String(url) }),
-      cookies: { set: () => {} },
-    }),
+    next: () => ({ headers: new Headers(), cookies: { set() {} } }),
+    ...routeResponses(),
   };
   const { proxy } = await compile("../proxy.js", {
     "next/server": { NextResponse: NextResponseMock },
@@ -667,101 +616,36 @@ test("FM-W2.9: proxy.js routes default-state vega.home.v1 and Header Logo focus=
     "./src/services/visitor-offer.js": await import("../dashboard/frontend/src/services/visitor-offer.js"),
   });
 
-  const makeReq = (rawUrl, { headers = {}, cookies = {} } = {}) => {
-    const nextUrl = new URL(rawUrl);
-    nextUrl.clone = () => new URL(nextUrl.href);
-    return {
-      url: rawUrl,
-      nextUrl,
-      headers: new Headers(headers),
-      cookies: { get: (k) => (cookies[k] ? { value: cookies[k] } : undefined) },
-    };
-  };
-
-  const defaultCookie = encodeHomeState({
-    preferences: {
-      focus: "europe",
-      defaultSeason: "",
-      favoriteLeagueIds: [],
-      onboardingComplete: false,
-      homeCountry: "",
-    },
-    season: "2026/2027",
-    personalTeams: [],
-    personalPlayers: [],
-  });
+  const defaultCookie = encodeHomeState(defaultHome());
+  function target(path, cookie, soft = false) {
+    const response = proxy(makeReq(`${SITE}${path}`, {
+      headers: { "x-vercel-ip-country": "FR", ...(soft && { rsc: "1" }) },
+      cookies: { [HOME_STATE_COOKIE]: cookie, "vega.lang": "fr" },
+    }));
+    return new URL(response.headers.get("x-middleware-rewrite")).pathname;
+  }
 
   // Warm `/` reload with default vega.home.v1 cookie hits ISR (NOT home-dynamic!)
-  const warmHome = proxy(
-    makeReq(`${SITE}/`, {
-      headers: { "x-vercel-ip-country": "FR" },
-      cookies: { [HOME_STATE_COOKIE]: defaultCookie, "vega.lang": "fr" },
-    }),
-  );
-  const warmTarget = new URL(warmHome.headers.get("x-middleware-rewrite")).pathname;
+  const warmTarget = target("/", defaultCookie);
   assert.equal(warmTarget, "/loc/fr/home/FR~_~2026-2027");
 
   // Cold document load of `/?season=2026%2F2027&focus=europe` with default cookie shares the EXACT SAME ISR key
-  const logoWithCookie = proxy(
-    makeReq(`${SITE}/?season=2026%2F2027&focus=europe`, {
-      headers: { "x-vercel-ip-country": "FR" },
-      cookies: { [HOME_STATE_COOKIE]: defaultCookie, "vega.lang": "fr" },
-    }),
-  );
-  const logoTarget = new URL(logoWithCookie.headers.get("x-middleware-rewrite")).pathname;
-  assert.equal(logoTarget, warmTarget);
+  const logo = "/?season=2026%2F2027&focus=europe";
+  assert.equal(target(logo, defaultCookie), warmTarget);
 
-  // Client soft-navigation (RSC: 1) routes to the static home-shell for instant navigation without cle1 blocking
-  const softNavLogo = proxy(
-    makeReq(`${SITE}/?season=2026%2F2027&focus=europe`, {
-      headers: { "x-vercel-ip-country": "FR", rsc: "1" },
-      cookies: { [HOME_STATE_COOKIE]: defaultCookie, "vega.lang": "fr" },
-    }),
-  );
-  assert.equal(
-    new URL(softNavLogo.headers.get("x-middleware-rewrite")).pathname,
-    "/loc/fr/home-shell",
-  );
+  // RSC requests use the static shell.
+  assert.equal(target(logo, defaultCookie, true), "/loc/fr/home-shell");
 
   // Onboarded visitor with default European focus and no favourites STILL shares the ISR home key
   const onboardedDefaultCookie = encodeHomeState({
     preferences: { focus: "europe", onboardingComplete: true },
     season: "2026/2027",
   });
-  const onboardedWarmHome = proxy(
-    makeReq(`${SITE}/`, {
-      headers: { "x-vercel-ip-country": "FR" },
-      cookies: { [HOME_STATE_COOKIE]: onboardedDefaultCookie, "vega.lang": "fr" },
-    }),
-  );
-  assert.equal(
-    new URL(onboardedWarmHome.headers.get("x-middleware-rewrite")).pathname,
-    warmTarget,
-  );
+  assert.equal(target("/", onboardedDefaultCookie), warmTarget);
 
-  // Explicit URL ?season overrides cookie season on ISR
-  const explicitSeason = proxy(
-    makeReq(`${SITE}/?season=2025%2F2026&focus=europe`, {
-      headers: { "x-vercel-ip-country": "FR" },
-      cookies: { [HOME_STATE_COOKIE]: defaultCookie, "vega.lang": "fr" },
-    }),
-  );
-  assert.equal(
-    new URL(explicitSeason.headers.get("x-middleware-rewrite")).pathname,
-    "/loc/fr/home/FR~_~2025-2026",
-  );
-
-  // Explicit ?focus=all keeps all in ISR segment
-  const explicitAll = proxy(
-    makeReq(`${SITE}/?season=2026%2F2027&focus=all`, {
-      headers: { "x-vercel-ip-country": "FR" },
-      cookies: { [HOME_STATE_COOKIE]: defaultCookie, "vega.lang": "fr" },
-    }),
-  );
-  assert.equal(
-    new URL(explicitAll.headers.get("x-middleware-rewrite")).pathname,
-    "/loc/fr/home/FR~all~2026-2027",
-  );
+  // An explicit season or focus overrides the corresponding cookie value.
+  assert.equal(target("/?season=2025%2F2026&focus=europe", defaultCookie), "/loc/fr/home/FR~_~2025-2026");
+  assert.equal(target("/?season=2026%2F2027&focus=all", defaultCookie), "/loc/fr/home/FR~all~2026-2027");
 
   // Any real personalization MUST stay on /home-dynamic
   const personalizedCases = [
@@ -778,14 +662,8 @@ test("FM-W2.9: proxy.js routes default-state vega.home.v1 and Header Logo focus=
     "%malformed-cookie",
   ];
   for (const rawCookie of personalizedCases) {
-    const res = proxy(
-      makeReq(`${SITE}/`, {
-        headers: { "x-vercel-ip-country": "FR" },
-        cookies: { [HOME_STATE_COOKIE]: rawCookie, "vega.lang": "fr" },
-      }),
-    );
     assert.equal(
-      new URL(res.headers.get("x-middleware-rewrite")).pathname,
+      target("/", rawCookie),
       "/loc/fr/home-dynamic",
       `personalized cookie must stay dynamic: ${rawCookie}`,
     );

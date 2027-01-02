@@ -34,3 +34,10 @@ export function holdStart(panelId, start) {
   const top = panel.getBoundingClientRect().top - start;
   if (Math.abs(top) >= 0.5) jump(top);
 }
+
+export function tabKeyIndex(key, index, length) {
+  if (key === "ArrowRight") return (index + 1) % length;
+  if (key === "ArrowLeft") return (index + length - 1) % length;
+  if (key === "Home") return 0;
+  if (key === "End") return length - 1;
+}

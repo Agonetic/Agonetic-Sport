@@ -3,6 +3,7 @@
 from collections import defaultdict
 from pathlib import Path
 
+from ._repair_lock import repair_lock
 from .catalog import safe_smallint, safe_str
 
 _COPY = """COPY _figures(season_id, match_id, player_id, team_id, goals, own_goals) FROM STDIN"""
@@ -128,10 +129,9 @@ def refresh_goal_figures(conn, path=None, *, scratch_dir=None, dry_run: bool = F
 
     if scratch_dir is not None:
         Path(scratch_dir).mkdir(parents=True, exist_ok=True)
-    lock = "hashtextextended('vega_v2_panna_sync', 0)"
-    if not conn.execute(f"SELECT pg_try_advisory_lock({lock})").fetchone()[0]:
-        return {"status": "skipped_locked", "dry_run": dry_run}
-    try:
+    with repair_lock(conn) as acquired:
+        if not acquired:
+            return {"status": "skipped_locked", "dry_run": dry_run}
         with TemporaryDirectory(prefix="vega_goal_figures_", dir=scratch_dir) as folder:
             if path is None:
                 asset = next((a for a in discover_github_assets(releases=("opta-latest",))
@@ -141,6 +141,3 @@ def refresh_goal_figures(conn, path=None, *, scratch_dir=None, dry_run: bool = F
                 path = _materialize_ephemeral(asset, Path(folder))[0]
             counts, _changed = load_goal_figures(conn, Path(path), dry_run=dry_run)
         return {"status": "ok", "dry_run": dry_run, **counts}
-    finally:
-        if not conn.closed:
-            conn.execute(f"SELECT pg_advisory_unlock({lock})")

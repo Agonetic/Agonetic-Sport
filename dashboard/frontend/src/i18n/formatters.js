@@ -62,6 +62,9 @@ export function getDateFormatter(locale, options) {
   return fmt;
 }
 
+export const dayMonthFormatter = (locale) =>
+  getDateFormatter(locale, { day: "numeric", month: "short", timeZone: "UTC" });
+
 let cachedVisitorTz = null;
 export function visitorTimeZone() {
   if (typeof window === "undefined") return DEFAULT_TIME_ZONE;

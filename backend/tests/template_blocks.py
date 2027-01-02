@@ -19,3 +19,7 @@ def one(pattern, text, what, *, flags=re.S):
 
 def block(name):
     return one(rf"\n  {name}:\n((?:    .*\n|\n)+?)(?=  \S)", api_template(), name, flags=0)
+
+
+def worker_block(text, name):
+    return one(rf"\n  {re.escape(name)}:\n((?:    [^\n]*\n|\n)+)", text, name, flags=0)

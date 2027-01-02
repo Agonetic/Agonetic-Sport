@@ -25,7 +25,6 @@ import Icon from "../components/Icon.jsx";
 import SelectPill from "../components/SelectPill.jsx";
 import SeasonSelect from "../components/SeasonSelect.jsx";
 import SettingsPicker from "../components/SettingsPicker.jsx";
-import RankingSkeleton from "../components/RankingSkeleton.jsx";
 import { PowerPlayerAnalysis } from "../components/PowerPlayerAnalysis.jsx";
 import { usePlayerPower } from "../services/ballon-dor.js";
 import { NationsRankingView } from "../components/PowerRankingUI.jsx";
@@ -790,7 +789,6 @@ export default function PowerRankingPage() {
           {bar}
         </div>
       }
-      loader={<RankingSkeleton kind="power" />}
     >
       {tab === "players" ? (
         <PowerTable

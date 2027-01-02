@@ -1295,8 +1295,10 @@ class StoreTest(FreshEmpty, unittest.TestCase):
                 x("UPDATE core.players SET shirt_number=NULL WHERE id=%s", (ids[6],))
                 opta("player", ids[15], "o_15")                                   # Opta's, nothing new but a spelling
                 x("UPDATE core.provider_ids SET is_current=false WHERE provider_key IN ('p_000007','p_000016')")   # retired
-                x("UPDATE core.players SET merged_into=%s WHERE id=%s", (ids[1], ids[8]))         # merged player
+                merged = x("UPDATE core.players SET merged_into=%s WHERE id=%s RETURNING id, merged_into, merged_at",
+                           (ids[1], ids[8])).fetchone()
                 entity("coach", "Same Coach", {"name": "Same Coach"})
+                return merged
 
         def told():
             player = lambda n, **more: ("player", f"p_{n:06d}", None, {"name": f"Player {n}", "shirt_number": n, "image_url": pic(n), **more})
@@ -1329,7 +1331,8 @@ class StoreTest(FreshEmpty, unittest.TestCase):
             ]
 
         def outcome(one_by_one):
-            prepare()
+            merged = prepare()
+            self.assertIsNotNone(merged[2])
             batch = SimpleNamespace(references=[
                 SimpleNamespace(entity_type=kind, provider_key=key, natural_name=name, fields=fields)
                 for kind, key, name, fields in told()])
@@ -1340,8 +1343,11 @@ class StoreTest(FreshEmpty, unittest.TestCase):
                 x("SET LOCAL ROLE vega_collect")
                 self.store.references(batch)
                 caches = {name: dict(frame[name]) for name in ("resolve", "key_current", "opta", "player_spellings")}
+            # The two fresh databases stamp the same redirect at different times. Neither read may restamp it.
+            self.assertEqual(x("SELECT id, merged_into, merged_at FROM core.players WHERE merged_at IS NOT NULL").fetchall(),
+                             [merged])
             # A picture's number is left out: each repeated INSERT ... DO NOTHING used one up.
-            rows = {table: sorted(map(repr, x(f"SELECT to_jsonb(t) - 'updated_at' - 'photo_asset_id' - 'crest_asset_id' "
+            rows = {table: sorted(map(repr, x(f"SELECT to_jsonb(t) - 'updated_at' - 'merged_at' - 'photo_asset_id' - 'crest_asset_id' "
                                              f"- 'logo_asset_id'{' - ' + repr('id') if table == 'core.assets' else ''} FROM {table} t").fetchall()))
                     for table in ("core.competitions", "core.teams", "core.players", "core.coaches", "core.venues",
                                   "core.provider_ids", "core.entity_names", "core.assets", "core.countries")}

@@ -15,13 +15,8 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-/**
- * Verifies exact 1-to-1 parity between JS source dictionaries (`src/i18n/messages-{core,extra}/*.js`)
- * and their mirrored static JSON files (`public/i18n/{core,extra}/*.json`).
- *
- * When a split pack exists in either location, both directories must exist, cover the exact
- * `SUPPORTED_LANGUAGES` set with zero orphan files, and carry identical keys and values.
- */
+// The site serves these files separately. Each server module must return
+// the same messages as the browser fetches for that language.
 async function assertSplitPackParity(frontendDir, languages = SUPPORTED_LANGUAGES) {
   const expectedLangs = [...languages].sort();
   const expectedJs = expectedLangs.map((lang) => `${lang}.js`);
@@ -30,16 +25,6 @@ async function assertSplitPackParity(frontendDir, languages = SUPPORTED_LANGUAGE
   for (const pack of SPLIT_PACKS) {
     const jsDir = path.join(frontendDir, "src/i18n", `messages-${pack}`);
     const jsonDir = path.join(frontendDir, "public/i18n", pack);
-    const hasJs = existsSync(jsDir);
-    const hasJson = existsSync(jsonDir);
-
-    assert.equal(
-      hasJs,
-      hasJson,
-      `Asymmetric i18n "${pack}" split pack: src/i18n/messages-${pack} (${hasJs}) vs public/i18n/${pack} (${hasJson})`,
-    );
-    if (!hasJs && !hasJson) continue;
-
     const actualJs = readdirSync(jsDir)
       .filter((name) => name.endsWith(".js"))
       .sort();
@@ -76,7 +61,7 @@ async function assertSplitPackParity(frontendDir, languages = SUPPORTED_LANGUAGE
   }
 }
 
-test("I18N-PARITY-1: public/i18n JSON packs mirror JS sources with exact parity", async () => {
+test("I18N-PARITY-1: server and public packs agree for every language", async () => {
   await assertSplitPackParity(FRONTEND, SUPPORTED_LANGUAGES);
 
   // Also lock parity for existing public/i18n/details/fr.json <-> src/i18n/details-fr.js

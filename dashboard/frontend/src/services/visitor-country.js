@@ -11,16 +11,11 @@ function waitWithSignal(promise, signal) {
   return new Promise((resolve) => {
     const onAbort = () => resolve(null);
     signal.addEventListener?.("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener?.("abort", onAbort);
-        resolve(value);
-      },
-      () => {
-        signal.removeEventListener?.("abort", onAbort);
-        resolve(null);
-      },
-    );
+    const finish = (country) => {
+      signal.removeEventListener?.("abort", onAbort);
+      resolve(country);
+    };
+    promise.then(finish, () => finish(null));
   });
 }
 
@@ -51,7 +46,7 @@ export function fetchVisitorCountry({
 } = {}) {
   if (signal?.aborted) return Promise.resolve(null);
   const cached = readCachedVisitorCountry();
-  if (cached.country && cached.fresh) return Promise.resolve(cached.country);
+  if (cached.fresh) return Promise.resolve(cached.country);
   let run = inflightByFetcher.get(fetcher);
   if (!run) {
     const controller = new AbortController();

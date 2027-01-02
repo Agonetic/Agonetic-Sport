@@ -5,24 +5,20 @@
  */
 import { useSeasonRead } from "./season-read.js";
 
-const names = (group) =>
-  (group?.players || []).map((player) => player.name).filter(Boolean);
+function passingFact(group, size, label) {
+  const names = (group?.players || [])
+    .map((player) => player.name)
+    .filter(Boolean);
+  return names.length === size
+    ? { label, passes: group.passes, players: names.join(" · ") }
+    : null;
+}
 
-/** The card's two figures, or null without a pair. */
+/** Show each complete group, or null if neither is available. */
 export function passingFacts(answer) {
   const facts = [
-    answer?.triangle &&
-      names(answer.triangle).length === 3 && {
-        label: "Triangle le plus utilisé",
-        passes: answer.triangle.passes,
-        players: names(answer.triangle).join(" · "),
-      },
-    answer?.pair &&
-      names(answer.pair).length === 2 && {
-        label: "Duo le plus lié",
-        passes: answer.pair.passes,
-        players: names(answer.pair).join(" · "),
-      },
+    passingFact(answer?.triangle, 3, "Triangle le plus utilisé"),
+    passingFact(answer?.pair, 2, "Duo le plus lié"),
   ].filter(Boolean);
   return facts.length ? facts : null;
 }

@@ -1,22 +1,13 @@
+import { fixtureSides, isFinished } from "./fixtures.js";
+
 function normalizedMatch(match) {
   if (match.home && match.away) return match;
-  const home = match.home_team || {};
-  const away = match.away_team || {};
   return {
     ...match,
     leagueId: match.league?.id || match.leagueId,
     league:
       typeof match.league === "string" ? match.league : match.league?.name,
-    home: {
-      ...home,
-      imageUrl: home.image_url || home.imageUrl,
-      score: match.score_home,
-    },
-    away: {
-      ...away,
-      imageUrl: away.image_url || away.imageUrl,
-      score: match.score_away,
-    },
+    ...fixtureSides(match, true),
     timeUtc: match.time_utc || match.timeUtc,
   };
 }
@@ -29,12 +20,6 @@ function timeOf(match) {
 
 function belongsTo(match, clubId) {
   return match.home?.id === clubId || match.away?.id === clubId;
-}
-
-function isFinished(match) {
-  return (
-    match.status === "finished" || (!match.status && match.finished === true)
-  );
 }
 
 /** Use all recorded results, including fixtures without a detailed match file. */

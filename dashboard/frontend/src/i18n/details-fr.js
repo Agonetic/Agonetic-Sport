@@ -3163,7 +3163,7 @@ const detailsFr = {
   "match.preview.colXgi90": "xGI/90",
   "match.preview.colMins": "Mins %",
   "match.preview.colRotation": "Rotation",
-  "match.preview.colVsOpp": "vs Adv.",
+  "match.preview.colVsOpp": "xGI/90 vs Adv.",
   "match.preview.colProfile": "Fiche",
   "match.preview.last5GradesTip":
     "Notes sur les cinq derniers matchs de l’équipe au maximum (— sans note) : {grades}",
@@ -3171,7 +3171,7 @@ const detailsFr = {
   "match.preview.rotation.medium": "Moyenne",
   "match.preview.rotation.high": "Élevée",
   "match.preview.vsOppTooltip":
-    "{matches} matchs contre cet adversaire ({goals} buts, {assists} passes déc.)",
+    "xG + xA pour 90 minutes avec données. Totaux contre cet adversaire · Matchs {matches} · Buts {goals} · Passes décisives {assists}",
   "match.preview.vsOppNone": "Aucune confrontation récente couverte",
   "match.preview.playersShown": "{shown} joueurs affichés sur {total}",
   "match.preview.morePlayersCount_one": "{count} autre joueur",

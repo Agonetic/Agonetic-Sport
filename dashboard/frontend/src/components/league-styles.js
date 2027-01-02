@@ -128,7 +128,6 @@ export const leagueStyles = `
   .ls-section .matchday-current .matchday-navigation .settings-picker {flex:0 0 auto}
   :root .competitions-page .ls-section .matchday-current .matchday-navigation .home-settings-segment {min-width:0;padding:0 9px}
   :root .competitions-page .ls-section .matchday-summary {font-size:10px}
-  :root .competitions-page .ls-section .matchday-navigation .filter-input-wrap {width:auto;min-width:0}
   :root .competitions-page .ls-section .matchday-navigation .select-pill {min-width:0}
   :root .competitions-page .ls-section .matchday-schedule .match-row {padding:5px 1px}
   :root .competitions-page .ls-section .match-row .score {min-width:42px}

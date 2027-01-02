@@ -1,19 +1,20 @@
 // Parse the OpenFootball cup archives without conflating shootouts with goals.
 const MONTHS = {
-  Jan: 1,
-  Feb: 2,
-  Mar: 3,
-  Apr: 4,
-  May: 5,
-  Jun: 6,
-  Jul: 7,
-  Aug: 8,
-  Sep: 9,
-  Oct: 10,
-  Nov: 11,
-  Dec: 12,
+  jan: 1,
+  feb: 2,
+  mar: 3,
+  apr: 4,
+  may: 5,
+  jun: 6,
+  jul: 7,
+  aug: 8,
+  sep: 9,
+  oct: 10,
+  nov: 11,
+  dec: 12,
 };
-const DATE =
+export const monthOf = (abbreviation) => MONTHS[abbreviation.toLowerCase()];
+export const DATE =
   /^\s*(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})(?:\s+(\d{4}))?/i;
 const MATCH =
   /^\s*(?:(\d{1,2}:\d{2})\s+)?(.+?)\s+v\s+(.+?)\s{2,}(\d+)\s*[-–]\s*(\d+)(.*)$/i;
@@ -32,8 +33,7 @@ export function parseOpenCupText(
     throw new Error("Invalid cup archive");
   let day = "",
     round = "",
-    slot = "",
-    candidates = 0;
+    slot = "";
   const matches = [];
   for (const line of text.split(/\r?\n/)) {
     const stage = line.match(/^\s*▪\s*(.+?)\s*$/);
@@ -45,10 +45,7 @@ export function parseOpenCupText(
     const foundDate = line.match(DATE);
     if (foundDate) {
       slot = "";
-      const month =
-        MONTHS[
-          foundDate[1][0].toUpperCase() + foundDate[1].slice(1).toLowerCase()
-        ];
+      const month = monthOf(foundDate[1]);
       const year = foundDate[3]
         ? Number(foundDate[3])
         : startYear + (!calendar && month < 7 ? 1 : 0);
@@ -63,7 +60,6 @@ export function parseOpenCupText(
       continue;
     }
     if (!/\s+v\s+/.test(line)) continue;
-    candidates++;
     const row = line.match(MATCH);
     if (!day) throw new Error("Unrecognized cup match");
     if (!row) {
@@ -128,11 +124,7 @@ export function parseOpenCupText(
     });
   }
   const declared = text.match(/#\s*Matches\s+(\d+)/i);
-  if (
-    !declared ||
-    matches.length !== candidates ||
-    matches.length !== Number(declared[1])
-  )
+  if (!declared || matches.length !== Number(declared[1]))
     throw new Error("Incomplete cup archive");
   return matches;
 }

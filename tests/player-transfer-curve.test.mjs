@@ -252,7 +252,7 @@ const flat = [{ x: 0, y: 100 }, { x: 200, y: 100 }];
 
 test("a badge floats above the line, clear of a slope under its own width", () => {
   assert.deepEqual(placeBadges(flat, [{ x: 50 }], { radius: 10, gap: 6 }), [{ x: 50, y: 84, footY: 100 }]);
-  // Rising to the right: the line is 20 higher at the badge's right edge than at its date.
+  // Rising to the right: the line is 10 higher at the badge's right edge than at its date.
   const slope = [{ x: 0, y: 200 }, { x: 100, y: 100 }, { x: 200, y: 100 }];
   const [badge] = placeBadges(slope, [{ x: 50 }], { radius: 10, gap: 6, margin: 0 });
   assert.deepEqual(badge, { x: 50, y: 150 - 10 - 6 - 10, footY: 150 });

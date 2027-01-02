@@ -5,9 +5,8 @@ import assert from "node:assert/strict";
 import { chooseUpcoming, favouriteOrder } from "../dashboard/frontend/src/services/home-upcoming.js";
 
 const H = 3_600_000;
-const at = (iso) => Date.parse(iso);
 const match = (id, iso, { weight, europe = false, favourites } = {}) => ({
-  fixture: { id }, time: at(iso), europe, ...(weight != null && { weight }), ...(favourites && { favourites }),
+  fixture: { id }, time: Date.parse(iso), europe, ...(weight != null && { weight }), ...(favourites && { favourites }),
 });
 const ids = (list) => list.map((m) => m.fixture.id);
 // PSG followed (strength 1); Mbappé followed: Real, his club (2), and France (3).
@@ -18,7 +17,7 @@ const FAVOURITES = [
 ];
 
 test("a normal week: PSG – Lens big, Barcelone – Real, PSG – Inter, then the two biggest matches", () => {
-  const now = at("2026-11-13T12:00:00Z"); // Friday
+  const now = Date.parse("2026-11-13T12:00:00Z"); // Friday
   const matches = [
     match("psg-lens", "2026-11-14T20:00:00Z", { favourites: ["t_psg"] }),
     match("barca-real", "2026-11-15T20:00:00Z", { favourites: ["t_real"] }),
@@ -37,7 +36,7 @@ test("a normal week: PSG – Lens big, Barcelone – Real, PSG – Inter, then t
 });
 
 test("four followed clubs: one match for each of the three playing first, the two biggest matches stay", () => {
-  const now = at("2026-11-13T12:00:00Z");
+  const now = Date.parse("2026-11-13T12:00:00Z");
   const favourites = ["a", "b", "c", "d"].map((t) => ({ teamId: t, strength: 1 }));
   const matches = [
     match("a1", "2026-11-14T15:00:00Z", { favourites: ["a"] }), match("b1", "2026-11-14T18:00:00Z", { favourites: ["b"] }),
@@ -49,7 +48,7 @@ test("four followed clubs: one match for each of the three playing first, the tw
 });
 
 test("an international break: France – Allemagne big, PSG at 10 days, Real at 11, then France – Espagne", () => {
-  const now = at("2026-11-11T12:00:00Z"); // Wednesday
+  const now = Date.parse("2026-11-11T12:00:00Z"); // Wednesday
   const matches = [
     match("fra-ger", "2026-11-12T19:45:00Z", { favourites: ["t_fra"] }),
     match("fra-esp", "2026-11-15T19:45:00Z", { favourites: ["t_fra"] }),
@@ -72,7 +71,7 @@ test("a match between two favourites counts once; ties: the closest, then a Euro
 });
 
 test("the big card: the heaviest match when no favourite plays within 48 h; a match leaves at kick-off", () => {
-  const now = at("2026-11-13T12:00:00Z");
+  const now = Date.parse("2026-11-13T12:00:00Z");
   const matches = [match("psg-far", "2026-11-17T20:00:00Z", { favourites: ["t_psg"] }), match("psg-gone", "2026-11-13T11:00:00Z", { favourites: ["t_psg"] })];
   const editorial = [match("small", "2026-11-14T12:00:00Z", { weight: 1 }), match("big", "2026-11-15T12:00:00Z", { weight: 9 })];
   const five = chooseUpcoming({ editorial, favourites: FAVOURITES, matches, now, rules: { places: 5, favouritePlaces: 3, bigCardHours: 48 } });
@@ -107,11 +106,11 @@ test("the big card: the heaviest match when no favourite plays within 48 h; a ma
 //     follows it); today's picks do not.
 //  A8 Everything in the billboard has kicked off (finished or in play) → today's choice from `highlights`.
 const entry = (id, iso, weight, status = "not_started", extra = {}) => ({
-  fixture: { id, status }, time: at(iso), day: iso.slice(0, 10), weight, ...extra,
+  fixture: { id, status }, time: Date.parse(iso), day: iso.slice(0, 10), weight, ...extra,
 });
 
 test("A3–A4 billboard: the favourites keep their places and the card within 48 h", () => {
-  const now = at("2026-11-24T07:00:00Z");
+  const now = Date.parse("2026-11-24T07:00:00Z");
   const billboard = [
     entry("ars-bvb", "2026-11-24T20:00:00Z", 6.9),
     entry("psg-rom", "2026-11-25T20:00:00Z", 6.4),
@@ -139,7 +138,7 @@ test("A3–A4 billboard: the favourites keep their places and the card within 48
 });
 
 test("A5–A8 without a usable billboard, today's choice from highlights", () => {
-  const now = at("2026-11-24T07:00:00Z");
+  const now = Date.parse("2026-11-24T07:00:00Z");
   const editorial = [match("big", "2026-11-25T20:00:00Z", { weight: 9 }), match("small", "2026-11-26T20:00:00Z", { weight: 2 })];
   const today = chooseUpcoming({ editorial, now });
   assert.deepEqual(ids(chooseUpcoming({ editorial, now, billboard: [] })), ids(today));
@@ -166,7 +165,7 @@ test("favourites cannot mask the highlights fallback when no common or local mat
 });
 
 test("a missing or cancelled common card cannot lend an old weight to a future favourite", () => {
-  const now = at("2026-11-24T07:00:00Z");
+  const now = Date.parse("2026-11-24T07:00:00Z");
   const other = entry("other", "2026-11-25T10:00:00Z", 2);
   const past = entry("psg", "2026-11-24T04:00:00Z", 8, "canceled");
   const favourite = match("psg", "2026-11-26T11:00:00Z", { favourites: ["t_psg"] });

@@ -141,32 +141,21 @@ export function countAdvanced(advanced = EMPTY_ADVANCED) {
   return advancedChips(advanced).length;
 }
 
+const POSITION_LINES = new Map(
+  [...POSITIONS, ["AM", "Milieu offensif"]].flatMap(([code, label]) => [
+    [code, code],
+    [label, code],
+  ]),
+);
 /** Canonical 5-line code ("G" | "D" | "M" | "AM" | "A") independent of display language (#111 Lot 0). */
 export function canonicalPositionLine(value) {
   const raw =
     typeof value === "object" && value !== null
       ? value.code || value.label
       : value;
-  if (typeof raw !== "string") return null;
-  switch (raw.trim()) {
-    case "G":
-    case "Gardien":
-      return "G";
-    case "D":
-    case "Défenseur":
-      return "D";
-    case "M":
-    case "Milieu":
-      return "M";
-    case "AM":
-    case "Milieu offensif":
-      return "AM";
-    case "A":
-    case "Attaquant":
-      return "A";
-    default:
-      return null;
-  }
+  return typeof raw === "string"
+    ? (POSITION_LINES.get(raw.trim()) ?? null)
+    : null;
 }
 
 /** Canonical 4-line filter code ("G" | "D" | "M" | "A"), collapsing "AM" into "M" (#111 Lot 0). */
@@ -242,24 +231,18 @@ export function advancedChips(advanced) {
       label: advanced.positions.map((p) => labelOf(POSITIONS, p)).join(", "),
       clear: (a) => ({ ...a, positions: [] }),
     });
-  if (advanced.role !== "all")
+  for (const [key, list] of [
+    ["role", ROLES],
+    ["venue", VENUES],
+    ["result", RESULTS],
+  ]) {
+    if (advanced[key] === "all") continue;
     chips.push({
-      key: "role",
-      label: labelOf(ROLES, advanced.role),
-      clear: (a) => ({ ...a, role: "all" }),
+      key,
+      label: labelOf(list, advanced[key]),
+      clear: (a) => ({ ...a, [key]: "all" }),
     });
-  if (advanced.venue !== "all")
-    chips.push({
-      key: "venue",
-      label: labelOf(VENUES, advanced.venue),
-      clear: (a) => ({ ...a, venue: "all" }),
-    });
-  if (advanced.result !== "all")
-    chips.push({
-      key: "result",
-      label: labelOf(RESULTS, advanced.result),
-      clear: (a) => ({ ...a, result: "all" }),
-    });
+  }
   if (isNumber(advanced.minScore))
     chips.push({
       key: "smin",

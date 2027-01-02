@@ -71,10 +71,8 @@ test("I18N-1a: the language keeps its storage names; a language code is read in 
   assert.equal(normalizeLanguage("ja"), null);
 });
 
-test("I18N-1b: priority order Cookie -> IP country -> EN fallback (FR when no IP header)", () => {
-  // Priority 1: Cookie beats IP even when traveling to Russia
+test("I18N-1b: a saved choice wins and country supplies the fallback without a browser language", () => {
   assert.equal(resolveLanguage({ cookieLanguage: "fr", ipCountry: "RU", acceptLanguage: "ru-RU" }), "fr");
-  // Priority 2: First visit (no cookie) maps IP country -> language
   assert.equal(resolveLanguage({ ipCountry: "AR" }), "es");
   assert.equal(resolveLanguage({ ipCountry: "MX" }), "es");
   assert.equal(resolveLanguage({ ipCountry: "ES" }), "es");

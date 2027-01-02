@@ -53,7 +53,6 @@ const coming = (day, home, away, forecast) => ({
 const odds = (home, draw, away) => ({ home, draw, away });
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} ≠ ${b}`);
 
-// a beats b, draws at c. b beats c. Then six fixtures, a at home on odd days.
 const results = [
   played(1, "a", "b", 2, 0, 1.8, 0.4),
   played(2, "c", "a", 1, 1, 0.3, 1.6),

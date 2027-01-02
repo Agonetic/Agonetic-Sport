@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { tree } from "./support/render-tree.mjs";
-import { defaultI18nStub } from "./support/render-component.mjs";
+import { React, defaultI18nStub } from "./support/render-component.mjs";
 import { lateReads, openPage, says } from "./support/drive-component.mjs";
 import { translate } from "../dashboard/frontend/src/i18n/engine.js";
 import english from "../dashboard/frontend/src/i18n/messages-core/en.js";
@@ -29,6 +29,7 @@ const choose = (id) => ({
 async function account(t, initial = {}) {
   const page = openPage(t),
     sync = lateReads(),
+    search = lateReads(),
     roster = lateReads();
   const saved = [],
     f = { season: "2026/2027", preferences: {}, href: String };
@@ -64,6 +65,10 @@ async function account(t, initial = {}) {
     "services/fantasy-client.js": {
       syncFantasyProvider: sync.read,
       resolveFantasyRoster: roster.read,
+      searchCartolaTeams: (q, { signal }) => search.read({ q, signal }),
+    },
+    "services/global-search-client.js": {
+      searchIdentities: (q, season, { signal }) => search.read({ q, signal, season }),
     },
     "i18n/I18nProvider.jsx": defaultI18nStub,
     "components/UI.jsx": {},
@@ -103,6 +108,7 @@ async function account(t, initial = {}) {
     section,
     row,
     sync,
+    search,
     roster,
     saved,
     links: () => links,
@@ -235,6 +241,40 @@ test("a pending bookmarklet cannot reconnect a team that was removed", async (t)
     false,
   );
 });
+
+for (const [provider, list, delay] of [["mpg", "players", 240], ["cartola", "teams", 260]]) {
+  test(`late ${list} cannot replace the results of a newer fantasy search`, async (t) => {
+    const a = await account(t, { [provider]: "mine" });
+    const row = await a.row(provider);
+    let panel = row;
+    if (provider === "cartola") {
+      await row.fire((e) => e.props.className === "account-help-trigger");
+    } else {
+      await row.fire(button("squadAction"));
+      const builder = row.find((e) => e.props.onSave);
+      panel = await a.page.mount(builder.type, builder.props);
+    }
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const wait = (ms) => React.act(() => t.mock.timers.tick(ms));
+    const type = (value) => panel.fire((e) => e.type === "input" && e.props.type === "search", "onChange", { target: { value } });
+    await type(" first ");
+    await wait(delay - 1);
+    assert.equal(a.search.asked.length, 0);
+    await wait(1);
+    const { q, signal, season } = a.search.asked[0].params;
+    assert.equal(q, "first");
+    assert.equal(season, provider === "cartola" ? undefined : "2026/2027");
+    assert.equal(signal.aborted, false);
+    await type("second");
+    assert.equal(signal.aborted, true);
+    await wait(delay);
+    const answer = (n, name) => a.search.answer(n, { [list]: [{ name, id: name, slug: name }] });
+    await answer(1, "New");
+    await answer(0, "Old");
+    assert.ok(panel.has((e) => e.type === "strong" && e.props.children === "New"));
+    assert.equal(panel.has((e) => e.type === "strong" && e.props.children === "Old"), false);
+  });
+}
 
 test("a builder lookup cannot save over a changed team", async (t) => {
   const a = await account(t, { mpg: "mine" });

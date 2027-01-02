@@ -19,11 +19,9 @@ import {
   preferredCompetition,
 } from "./competition-standings.js";
 
-const EMPTY = Object.freeze({ clubs: [], players: [] });
-
 /** The favourites of the research lists: { clubs: Set, players: Set, order: { clubs: [...], players: [...] } }. */
 export function favouriteSets(lists) {
-  const order = Array.isArray(lists) ? favouritesOf({ lists }) : { ...EMPTY };
+  const order = favouritesOf({ lists });
   return {
     clubs: new Set(order.clubs),
     players: new Set(order.players),
@@ -66,11 +64,12 @@ export function preferenceOrder({
 
 /** Favourites first, the rest in their order (stable). */
 export function favouritesFirst(items, isFavourite) {
-  const list = items || [];
-  return [
-    ...list.filter((x) => isFavourite(x)),
-    ...list.filter((x) => !isFavourite(x)),
-  ];
+  const favourites = [],
+    rest = [];
+  (items || []).forEach((item) =>
+    (isFavourite(item) ? favourites : rest).push(item),
+  );
+  return favourites.concat(rest);
 }
 
 /** Effect 7 (and 3): within each run of consecutive items of equal `keyOf`, favourites first; runs keep their order. */

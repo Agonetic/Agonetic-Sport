@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 
 const src = (file) => import(new URL("../dashboard/frontend/src/" + file, import.meta.url));
 
-/* ------------------------------------------------------------------ FE-2 */
 test("FE-2 europeanPlaces inserts EPS direct CL slot before CL-Q for rank 5+", async () => {
   const { europeanPlaces } = await src("services/standings-zones.js");
   assert.deepEqual(europeanPlaces(5, { eps: true }), ["cl", "cl", "cl", "cl", "cl-q", "el", "ecl"]);
@@ -13,7 +12,6 @@ test("FE-2 europeanPlaces inserts EPS direct CL slot before CL-Q for rank 5+", a
   assert.deepEqual(europeanPlaces(1, { eps: true }), ["cl", "cl", "cl", "cl", "cl", "el", "ecl"]);
 });
 
-/* ------------------------------------------------------------------ FE-5 */
 test("FE-5 PlayerSeasonProfile inverts lowerIsBetter percentiles to match PlayerScoutOverview", async () => {
   const scouting = await src("services/scouting.js");
   assert.equal(scouting.displayMetricPercentile("fouls", 10), 90);
@@ -22,7 +20,6 @@ test("FE-5 PlayerSeasonProfile inverts lowerIsBetter percentiles to match Player
   assert.equal(scouting.displayMetricPercentile("fouls", null), null);
 });
 
-/* ------------------------------------------------------------------ FE-6 */
 test("FE-6 ClubScoutProfile Gaps & Comparison never coerce missing centiles to 0", async () => {
   const { compareGaps } = await src("services/club-supported.js");
   const keys = ["xg", "xga", "ppda", "shots", "shotsAgainst", "possession"];
@@ -42,7 +39,6 @@ test("FE-6 ClubScoutProfile Gaps & Comparison never coerce missing centiles to 0
   assert.equal(gaps.find((g) => g.key === "xg").diff, 10);
 });
 
-/* ------------------------------------------------------------------ FE-7 */
 test("FE-7 goalsBesideXg excludes known own goals on both sides", async () => {
   const { goalsBesideXg } = await src("services/club-supported.js");
   const club = {
@@ -67,7 +63,6 @@ test("FE-7 goalsBesideXg excludes known own goals on both sides", async () => {
   assert.ok(Math.abs(out.against.delta - 0.1) < 1e-9);
 });
 
-/* ------------------------------------------------------------------ FE-8 */
 test("FE-8 club-game-states excludes shoot-outs, fixes Opta 1H/2H stoppage order, and respects 120' ET", async () => {
   const { gameStates } = await src("services/club-game-states.js");
   const CLUB = "t_c", OPP = "t_o";
@@ -117,7 +112,6 @@ test("FE-8 club-game-states excludes shoot-outs, fixes Opta 1H/2H stoppage order
   assert.equal(stoppage2h.minutes.lead, 1);
 });
 
-/* ------------------------------------------------------------------ FE-9 */
 test("FE-9 match-tabs deduplicates secondyellow + redcard", async () => {
   const { cardsOf, cardCount } = await src("services/match-tabs.js");
   const match = { home: { id: "t_h" }, away: { id: "t_a" } };
@@ -132,7 +126,6 @@ test("FE-9 match-tabs deduplicates secondyellow + redcard", async () => {
   assert.deepEqual(cardCount(cards), { home: { yellow: 1, red: 1 }, away: { yellow: 0, red: 1 } });
 });
 
-/* ------------------------------------------------------------------ FE-11 */
 test("FE-11 availability merges overlapping absences and never double-counts days", async () => {
   const { availability, injuryRows } = await src("services/player-availability.js");
   const today = new Date("2026-12-05T12:00:00Z");

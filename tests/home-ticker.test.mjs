@@ -32,36 +32,23 @@
 //  S1 The strip opens at the wrong place → it starts two ticks before the anchor (or at their day's label when the
 //     first of them opens its day), fewer when the anchor would not fit in the strip's width; at 0 when the anchor is
 //     first; the value set is recorded on the element (not an attribute: no hydration mismatch).
-//  R1 A match to come is drawn as a result (« Terminé », a score, is-lost) or links elsewhere than « À l'affiche »
-//     → its top line = short competition + kick-off (Paris, kickoffFormatter, as NextMatches) and opens the match as
-//     NextMatches does (fixtureHref); each team opens its club; no score, never is-lost; an empty foot link to the
-//     match; the anchored tick carries data-ticker-anchor; one inline script right after the nav; the nav says
-//     « Résultats et matchs à venir … ».
-//  R2 A match in play → « En direct » (the site's live label) in place of the time; never a score (the owner,
-//     24 Nov 2026: « ne met pas les scores »), even when the record carries fixture.score_home / score_away; never
-//     is-lost.
-// The pre-match forecast in the foot (the owner, 24 Nov 2026: « dans le bandeau du haut il me faut les prédictions de
-// victoire etc mais ne met pas les scores »):
-//  F1 A tick to come or in play whose record has a forecast (the billboard's and the country's records: `forecast`
-//     {home, draw, away}; else the fixture's own `forecast`) shows nothing, or percentages that do not add up, or
-//     colours of its own → a three-part bar (home, draw, away; data-side as MatchForecastBar, the list forecast's
-//     colours) and a caption of three whole percentages that sum to 100 (largest remainder), in the place of a
-//     result's xG bar and caption; the foot's accessible name « Pronostic d’avant-match : <home> N %, nul N %,
-//     <away> N % ».
-//  F2 A record without a forecast (the favourites' read carries none), or a malformed one (a share missing, out of
-//     [0, 1], a sum far from 1) → the empty foot of before, « Voir <home> – <away> »; no placeholder, no invented value.
-//  F3 A score slips in → no score of any kind on a tick not finished: no team score (<b>), no predicted score, no
-//     expected goals, even when the forecast object carries them.
-//  F4 The results move → a result tick's markup is the one of before, in a strip with matches to come too; the
-//     results-only strip stays byte for byte (B1).
+//  R1 Upcoming opens fixtureHref with the visitor's kickoff time. Clubs keep their own links. The anchor
+//     and the script after the nav position the strip (S1, live-first.test.mjs).
+//  R2 Live opens matchHref. The clock and score follow the live read, with a pause for a suspended fixture.
+// The owner, 24 Nov 2026: « dans le bandeau du haut il me faut les prédictions de victoire etc mais ne met pas
+// les scores ». Live scores were added in #386 (home-ticker-live.test.mjs).
+//  F1 The home and away win shares sit beside each team and the draw beside the competition. The three
+//     percentages sum to 100 by largest remainder.
+//  F2 A missing or malformed forecast leaves the percentages out.
+//  F3 A forecast supplies no score. The live script can replace the kickoff and forecast with a score.
+//  F4 The finished matches keep their scores and measured xG alongside the new ticks.
 //  N1 A national side shows its French name in the seven other languages → its name in the visitor's.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { React, compile, renderToStaticMarkup, src } from "./support/render-component.mjs";
 import { weekTicker, scoreboardTicker, tickForecast } from "../dashboard/frontend/src/services/home-insights.js";
 
-const at = (iso) => Date.parse(iso);
-const NOW = at("2026-11-24T07:00:00Z"); // Tuesday 24, 08:00 in Paris
+const NOW = Date.parse("2026-11-24T07:00:00Z"); // Tuesday 24, 08:00 in Paris
 const WINDOW = { start: "2026-11-23", end: "2026-11-27" };
 const UCL = "l_0bfbkO", L1 = "l_3FJFUl", PL = "l_4WFCIZ";
 const parisDay = (ms) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris" }).format(new Date(ms));
@@ -80,7 +67,7 @@ const entry = (id, timeUtc, { league = UCL, weight = 1, status = "not_started", 
     league: { id: league, name: league === UCL ? "UEFA Champions League" : "League" },
     score_home: score ? score[0] : null, score_away: score ? score[1] : null,
   },
-  time: at(timeUtc), day: parisDay(at(timeUtc)), weight, forecast,
+  time: Date.parse(timeUtc), day: parisDay(Date.parse(timeUtc)), weight, forecast,
 });
 
 // The week so far: Sunday 22 and Monday 23.
@@ -104,7 +91,7 @@ test("B1 nothing to come or in play: the strip of before, no anchor", () => {
 });
 
 test("C1 chronological days; today = finished, in play, to come", () => {
-  const now = at("2026-11-24T19:30:00Z"); // Tuesday 20:30 in Paris
+  const now = Date.parse("2026-11-24T19:30:00Z"); // Tuesday 20:30 in Paris
   const results = [...RESULTS, result("tue1", "2026-11-24T15:00:00Z"), result("tue2", "2026-11-24T15:00:00Z", UCL)];
   const billboard = [
     entry("tue2", "2026-11-24T15:00:00Z", { status: "finished", score: [2, 1], weight: 9 }),
@@ -178,7 +165,7 @@ test("D1 one record per fixture; a result keeps its results record", () => {
 test("K1 a match leaves « to come » at kick-off, then in play for the live window", () => {
   const kick = "2026-11-24T19:00:00Z";
   const state = (now, status = "not_started") => {
-    const strip = scoreboardTicker([], [], new Map(), { upcoming: { billboard: [entry("m", kick, { status })], window: WINDOW }, now: at(now) });
+    const strip = scoreboardTicker([], [], new Map(), { upcoming: { billboard: [entry("m", kick, { status })], window: WINDOW }, now: Date.parse(now) });
     return strip.days.flatMap((d) => d.matches).find((m) => m.id === "m")?.tick ?? null;
   };
   assert.equal(state("2026-11-24T18:59:00Z"), "upcoming");
@@ -197,7 +184,7 @@ test("A1 the anchor: the first tick that is not finished", () => {
   const morning = scoreboardTicker(RESULTS, [], new Map(), { upcoming: { billboard: [entry("b", "2026-11-24T20:00:00Z"), entry("a", "2026-11-24T17:45:00Z")], window: WINDOW }, now: NOW });
   assert.equal(morning.anchor, "a");
   const evening = scoreboardTicker(RESULTS, [], new Map(), {
-    upcoming: { billboard: [entry("b", "2026-11-24T20:00:00Z"), entry("a", "2026-11-24T17:45:00Z", { status: "in_play" })], window: WINDOW }, now: at("2026-11-24T19:00:00Z"),
+    upcoming: { billboard: [entry("b", "2026-11-24T20:00:00Z"), entry("a", "2026-11-24T17:45:00Z", { status: "in_play" })], window: WINDOW }, now: Date.parse("2026-11-24T19:00:00Z"),
   });
   assert.equal(evening.anchor, "a");
   assert.equal(scoreboardTicker(RESULTS, [], new Map(), { now: NOW }).anchor, null);
@@ -254,16 +241,17 @@ test("F2 no forecast, or a malformed one: tickForecast returns null", () => {
   assert.equal(tickForecast({ fixture: {} }), null);
 });
 
-const { anchorTicker } = await compile("components/HomeMatchday.jsx", {
+let i18n;
+const { anchorTicker, HomeTicker } = await compile("components/HomeMatchday.jsx", {
   "next/link": {},
-  "./Icon.jsx": {},
+  "./Icon.jsx": { __esModule: true, default: () => null },
   "./PhoneFold.jsx": {},
   "./UI.jsx": {},
-  "./NationalFlag.jsx": {},
-  "../services/national-flags.js": {},
+  "./NationalFlag.jsx": { __esModule: true, default: () => null },
+  "../services/national-flags.js": await src("services/national-flags.js"),
   "./Hint.jsx": {},
-  "./LiveFirst.jsx": {},
-  "../hooks/FootballContext.jsx": {},
+  "./LiveFirst.jsx": { LiveFirstScript: () => null },
+  "../hooks/FootballContext.jsx": { useFootballData: () => ({}) },
   "../hooks/useCrestColours.js": {},
   "../hooks/useLiveMatch.js": {},
   "../services/match-live.js": {},
@@ -271,10 +259,10 @@ const { anchorTicker } = await compile("components/HomeMatchday.jsx", {
   "../services/resources.js": {},
   "../services/format.js": {},
   "../services/grades.js": {},
-  "../services/fixtures.js": {},
   "../services/match-shots.js": {},
-  "../services/home-insights.js": {},
-  "./HomeCommon.jsx": {},
+  "../services/home-insights.js": await src("services/home-insights.js"),
+  "./HomeCommon.jsx": { shortDay: String },
+  "../i18n/I18nProvider.jsx": { useI18n: () => i18n },
 });
 
 test("S1 where the strip opens", () => {
@@ -318,31 +306,7 @@ test("S1 where the strip opens", () => {
   assert.equal(none.scrollLeft, 50);
 });
 
-test("N1 a national side of the strip is named in the visitor's language", async () => {
-  let i18n;
-  const { HomeTicker } = await compile("components/HomeMatchday.jsx", {
-    "next/link": {},
-    "./Icon.jsx": { __esModule: true, default: () => null },
-    "./PhoneFold.jsx": {},
-    "./UI.jsx": {},
-    "./NationalFlag.jsx": { __esModule: true, default: () => null },
-    "../services/national-flags.js": await src("services/national-flags.js"),
-    "./Hint.jsx": {},
-    "./LiveFirst.jsx": { LiveFirstScript: () => null },
-    "../hooks/FootballContext.jsx": { useFootballData: () => ({}) },
-    "../hooks/useCrestColours.js": {},
-    "../hooks/useLiveMatch.js": {},
-    "../services/match-live.js": {},
-    "../services/forecasts.js": {},
-    "../services/resources.js": {},
-    "../services/format.js": {},
-    "../services/grades.js": {},
-    "../services/fixtures.js": {},
-    "../services/match-shots.js": {},
-    "../services/home-insights.js": await src("services/home-insights.js"),
-    "./HomeCommon.jsx": { shortDay: String },
-    "../i18n/I18nProvider.jsx": { useI18n: () => i18n },
-  });
+test("N1 a national side of the strip is named in the visitor's language", () => {
   const internationals = [{ id: "n1", date: "2026-11-17", tournament: "Friendly", home: { id: null, name: "Korea Republic", score: 1 }, away: { id: null, name: "Cameroon", score: 0 } }];
   const names = (lang) => {
     i18n = { lang, t: (key) => key };

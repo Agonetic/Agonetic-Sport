@@ -1,5 +1,4 @@
-/* Phone layout (640px and under): the pieces every page shares. Loaded last,
-   so these rules win over a page's own at equal weight. */
+/* Phone layout (640px and under): the pieces every page shares. */
 
 /* A group of filters. On a wide screen the group is transparent: its children
    lay out as they did. On a phone it is one row of pills that scrolls

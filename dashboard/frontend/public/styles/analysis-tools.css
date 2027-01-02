@@ -206,7 +206,6 @@
   gap: 14px;
   padding-top: 4px;
 }
-/* Which team the advice is for: its crest, then its name. */
 :root .tool-teams .segmented-control button {
   display: inline-flex;
   align-items: center;
@@ -218,7 +217,6 @@
   width: 20px;
   height: 20px;
 }
-/* A setting with two answers: its name, then the answers at the end of the line. */
 :root .tool-choice {
   display: flex;
   align-items: center;
@@ -447,7 +445,6 @@
 :root main:has(.skeleton, [aria-busy="true"]) {
   min-height: 100svh;
 }
-/* A tool whose reads failed: what happened, then the way to ask again. */
 .tool-failed {
   display: flex;
   flex-wrap: wrap;

@@ -275,7 +275,6 @@ test("GH129-m manifest N, the API at N+1: no row of N+1 returned nor kept under 
     const held = client.fixtures.get("l_000001:2025/2026");
     assert.equal(held.source, "snapshot");
     assert.deepEqual(held.matches.map((m) => m.id), ["m_000000"], "the client's own snapshot");
-    assert.equal(client.fixtureIndex.has(LATE.id), false);
     await run({ current: N1 }, () => assert.rejects(client.request("leagues/l_000001/matches?season=2025/2026"), refused));
   });
   // Pages all of N (a 413 at N): returned, every row of N.

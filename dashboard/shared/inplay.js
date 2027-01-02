@@ -84,14 +84,14 @@ export function remaining(profile, minute, added = 0) {
 export const extraRemaining = (minute) =>
   (EXTRA_SHARE * (120 - Math.min(120, Math.max(90, minute)))) / 30;
 
-/** (home win, draw, away win) from the present state. */
 /** The share of a match's goals still to come after STATE_FROM (the present minute once past it). */
 export const lateShare = (profile, minute, added = 0) =>
   minute >= STATE_FROM
     ? remaining(profile, minute, added)
     : remaining(profile, STATE_FROM, 0);
 
-/** `late`: lateShare(...), the part of `share` the score changes the rates of (all of it when not given). */
+/** Home win, draw and away win from the present state. Only the late
+ * share of the remaining goals responds to the score (all of them by default). */
 export function outcome(
   rateHome,
   rateAway,
@@ -157,15 +157,6 @@ function chances(loss, draw, win) {
     : [1 / 3, 1 / 3, 1 / 3];
 }
 
-/**
- * The three probabilities at each minute from 0 to `last`. `events`: [{minute, added, kind,
- * side}] with kind "goal" or "red"; an event of minute m counts from minute m on (an event
- * past `last` at `last`). `extra`: the match went to extra time (the caller knows it: the
- * base's extra-time or shoot-out score, the live feed's period), `last` then up to 120. Its
- * minutes 0..90 are the same; after the 90th the three are a win in extra time, level at the
- * 120th (a shoot-out, outside the model) and a loss in extra time, the goals still to come
- * all "late" and without the low-score correction.
- */
 export const STOPPAGE_MIX = [
   [2, 0.15],
   [4, 0.35],

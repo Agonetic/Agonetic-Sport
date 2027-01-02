@@ -9,3 +9,17 @@ export function dialogOpener() {
   held.blur();
   return null;
 }
+
+export function closeOnBackdrop(close) {
+  return (event) => {
+    if (event.target !== event.currentTarget) return;
+    const box = event.currentTarget.getBoundingClientRect();
+    if (
+      event.clientX < box.left ||
+      event.clientX > box.right ||
+      event.clientY < box.top ||
+      event.clientY > box.bottom
+    )
+      close();
+  };
+}

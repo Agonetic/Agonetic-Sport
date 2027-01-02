@@ -50,13 +50,11 @@ export function selectSeasonSnapshot(previous, current, canRetain = true) {
   return { ...current, retained: false };
 }
 
-function publicationToken(manifest) {
-  return (
-    manifest?.publicationVersion ||
-    manifest?.scouting?.sourceDigest ||
-    manifest?.retrievedAt ||
-    ""
-  );
+export const compactGeneration = (manifest) =>
+  manifest?.publicationVersion || manifest?.scouting?.sourceDigest || "";
+
+export function publicationToken(manifest) {
+  return compactGeneration(manifest) || manifest?.retrievedAt || "";
 }
 
 /**

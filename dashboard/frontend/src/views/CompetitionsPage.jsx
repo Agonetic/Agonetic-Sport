@@ -65,14 +65,9 @@ const VIEW_OF_PARAM = {
   joueurs: "players",
   projection: "projection",
 };
-const PARAM_OF_VIEW = {
-  bracket: "tableau",
-  groups: "groupes",
-  standings: "classement",
-  matches: "matchs",
-  players: "joueurs",
-  projection: "projection",
-};
+const PARAM_OF_VIEW = Object.fromEntries(
+  Object.entries(VIEW_OF_PARAM).map(([param, view]) => [view, param]),
+);
 
 function availableView(id, edition, view) {
   if (!view) return "";
@@ -126,9 +121,7 @@ export default function CompetitionsPage() {
     });
     if (cached.country && cached.fresh) return undefined;
     // The hosting's country is kept for the next visit: what is shown now never changes.
-    const controller = new AbortController();
-    fetchVisitorCountry({ signal: controller.signal });
-    return () => controller.abort();
+    void fetchVisitorCountry();
   }, []);
   const cupIndex = useResource("supplemental-cup-index", () =>
     loadCupIndex("supplemental"),
@@ -454,27 +447,24 @@ export default function CompetitionsPage() {
         ) : (!id && !choice.ready) ||
           (awaitsCupIndex(id) && cupIndex.loading) ? (
           <CompetitionSkeleton detail />
-        ) : awaitsCupIndex(id) && cupIndex.error ? (
-          <>
-            <div className="home-settings edition-bar competition-fallback-bar">
-              {bar}
-            </div>
-            <div className="notice" role="alert">
-              {t("competitions.domesticCupsUnavailable")}{" "}
-              <button
-                className="button button-secondary"
-                onClick={cupIndex.retry}
-              >
-                {t("errors.retry")}
-              </button>
-            </div>
-          </>
         ) : (
           <>
             <div className="home-settings edition-bar competition-fallback-bar">
               {bar}
             </div>
-            <Empty>{t("competitions.unknownOrUnavailable")}</Empty>
+            {awaitsCupIndex(id) && cupIndex.error ? (
+              <div className="notice" role="alert">
+                {t("competitions.domesticCupsUnavailable")}{" "}
+                <button
+                  className="button button-secondary"
+                  onClick={cupIndex.retry}
+                >
+                  {t("errors.retry")}
+                </button>
+              </div>
+            ) : (
+              <Empty>{t("competitions.unknownOrUnavailable")}</Empty>
+            )}
           </>
         )}
       </EditionPageProvider>

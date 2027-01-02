@@ -1,5 +1,6 @@
 "use client";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import useMediaQuery from "../hooks/useMediaQuery.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizePassCount } from "../i18n/details-client.js";
 import { pluralKey } from "../i18n/engine.js";
@@ -269,20 +270,9 @@ function Pitch({
 }) {
   const { td } = useI18n();
   // Keep the labels upright on a portrait pitch. Both teams stay horizontal in comparison mode.
-  const [portrait, setPortrait] = useState(false);
-  useEffect(() => {
-    if (!rotateOnMobile) {
-      setPortrait(false);
-      return;
-    }
-    const narrow = window.matchMedia(
-      "(max-width:640px) and (orientation:portrait)",
-    );
-    const apply = () => setPortrait(narrow.matches);
-    apply();
-    narrow.addEventListener("change", apply);
-    return () => narrow.removeEventListener("change", apply);
-  }, [rotateOnMobile]);
+  const portrait = useMediaQuery(
+    rotateOnMobile ? "(max-width:640px) and (orientation:portrait)" : null,
+  );
   const at = useMemo(() => layout(graph, portrait), [graph, portrait]);
   const [hover, setHover] = useState(null);
   const overview = linksFor(graph, links, []);

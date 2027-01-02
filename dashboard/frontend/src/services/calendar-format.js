@@ -29,3 +29,19 @@ export function calendarDayText(date, lang, weekday) {
 export function weekRangeText(start, end, lang) {
   return plainSpaces(formatter(lang, "range").formatRange(start, end));
 }
+
+// The French calendar and archive keep these labels outside the translated calendar.
+export const MONTHS = [
+  "janvier",
+  "février",
+  "mars",
+  "avril",
+  "mai",
+  "juin",
+  "juillet",
+  "août",
+  "septembre",
+  "octobre",
+  "novembre",
+  "décembre",
+];

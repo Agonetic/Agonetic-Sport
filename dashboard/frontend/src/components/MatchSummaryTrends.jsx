@@ -665,7 +665,6 @@ export function MatchStory({
                 match={match}
                 events={events.data?.events}
                 points={momentum.data?.points}
-                bare
               />
             ) : (
               <MatchWinProbability chart={chart} match={match} bare />

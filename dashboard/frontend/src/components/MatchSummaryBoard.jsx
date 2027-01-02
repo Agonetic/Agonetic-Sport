@@ -28,7 +28,7 @@ const show = (n, d = 0) => (Number.isFinite(n) ? number(n, d) : "—");
 
 // The prematch forecast and a replay conditioned on the recorded shots
 // answer different questions. Do not present them as successive live updates.
-function Chances({ match, replay, start, onNetwork, without, active }) {
+function Chances({ match, replay, start, action, without, active }) {
   const { td, t } = useI18n();
   const scenarios = [];
   if (start?.minute === 0)
@@ -58,11 +58,7 @@ function Chances({ match, replay, start, onNetwork, without, active }) {
             />
           )}
         </h2>
-        {onNetwork && (
-          <button type="button" className="ms-network" onClick={onNetwork}>
-            {td("match.review.open")} <Icon name="arrow" />
-          </button>
-        )}
+        {action}
       </header>
       <div className="ms-odds-table">
         <div className="ms-odds-labels">
@@ -108,20 +104,20 @@ export function MatchReading({ review, chart, onNetwork, onStats, active }) {
     [stats.data],
   );
   const measured = useMemo(() => shotTotals(review, counts), [review, counts]);
+  const reliableCounts = teamStatsFlagged(match) ? null : counts;
   const replay = useMemo(
     () =>
-      measured && !teamStatsFlagged(match) ? replayShots(review, counts) : null,
-    [measured, review, counts, match],
+      measured && reliableCounts ? replayShots(review, reliableCounts) : null,
+    [measured, review, reliableCounts],
   );
   const without = useMemo(
-    () => replay && replayWithoutMinute(review, counts, active),
-    [replay, review, counts, active],
+    () => replay && replayWithoutMinute(review, reliableCounts, active),
+    [replay, review, reliableCounts, active],
   );
   // The team figure needs no complete list of shots, as the replay does.
   const fromShots = teamXg(match) ? null : measured;
   const total = matchXg(review, fromShots);
-  const reported = (side) =>
-    replay?.counts[side] ?? (!teamStatsFlagged(match) ? counts?.[side] : null);
+  const reported = (side) => reliableCounts?.[side];
   const comparison = creationComparison(replay, total);
   const data = Object.fromEntries(
     sides.map((side) => [
@@ -173,6 +169,11 @@ export function MatchReading({ review, chart, onNetwork, onStats, active }) {
   // Without a shot or a figure there is nothing to analyse either: no link to an empty tab.
   const analyse = review.bare && !fields.length && !cells ? null : onNetwork;
   if (!fields.length && !showOdds && !analyse) return null;
+  const action = analyse && (
+    <button type="button" className="ms-network" onClick={analyse}>
+      {td("match.review.open")} <Icon name="arrow" />
+    </button>
+  );
   const headline = comparison
     ? xgName(
         fromShots && review,
@@ -264,14 +265,10 @@ export function MatchReading({ review, chart, onNetwork, onStats, active }) {
           without={without}
           replay={replay}
           start={chart?.start}
-          onNetwork={analyse}
+          action={action}
         />
       ) : (
-        analyse && (
-          <button type="button" className="ms-network" onClick={analyse}>
-            {td("match.review.open")} <Icon name="arrow" />
-          </button>
-        )
+        action
       )}
     </div>
   );

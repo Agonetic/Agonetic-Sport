@@ -14,6 +14,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import useMediaQuery from "../hooks/useMediaQuery.js";
 import { useEntryState } from "../hooks/useEntryState.js";
 import BackLink from "./BackLink.jsx";
 import NationSkeleton from "./NationSkeleton.jsx";
@@ -1377,14 +1378,7 @@ function NationHero({ nation, last }) {
 /** The Elo after each ranked match: the recent window, or the whole history. */
 function EloCard({ nation, wide, directory }) {
   const { td, locale, lang } = useI18n();
-  const [compact, setCompact] = useState(false);
-  useEffect(() => {
-    const phone = window.matchMedia("(max-width: 500px)");
-    const update = () => setCompact(phone.matches);
-    update();
-    phone.addEventListener("change", update);
-    return () => phone.removeEventListener("change", update);
-  }, []);
+  const compact = useMediaQuery("(max-width: 500px)");
   const last = nation.elo.at(-1);
   const [period, setPeriod] = useState("recent");
   const points =

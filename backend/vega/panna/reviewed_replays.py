@@ -30,6 +30,7 @@ class Replays:
         picked = {mid: (sid, key) for sid, mid, key, *_ in keys}
         applied = reviewed_results.applied(conn, [m for m, (_, k) in picked.items() if k in self.book])
         signed = {m for m in picked if own_reviews.get(m)}
+        documented = {m for m, (_, k) in picked.items() if k in reviewed_own_goals.reports()}
         # A newly attached Opta key cannot reproduce the printed name, added time
         # or running score of a league report. Apply this to regular and repair reads.
         sources = conn.execute(
@@ -38,13 +39,17 @@ class Replays:
             (sorted(picked),)).fetchall()
         archives = {mid for mid, archive, _ in sources if archive}
         reports = published_goal_keys(conn, [mid for mid, _, own in sources if own])
-        mids = sorted(applied | signed | archives)
+        mids = sorted(applied | signed | archives | documented)
         if not mids:
             return dict.fromkeys(reports)
         actors = {mid: self.actors.get(picked[mid][1], ()) for mid in mids}
         names = {("player", key) for items in actors.values() for key, _ in items}
         owners = reviewed_own_goals.confirmed_owners(conn, names)
         held = {mid for mid, items in actors.items() if any(owners.get(("player", k)) != p for k, p in items)}
+        conversions = {m: picked[m][1] for m in signed if own_reviews[m].scored_penalties}
+        if conversions:
+            from . import reviewed_clocks
+            held.update(reviewed_clocks.held_conversions(conn, conversions, lock=lock))
         # A reviewed score gives no authority over another provider's events.
         held.update(mid for mid, in conn.execute(
             """SELECT match_id FROM ops.family_provenance WHERE match_id=ANY(%s)
@@ -63,13 +68,16 @@ class Replays:
                           coalesce(is_own_goal,false),coalesce(is_penalty,false)
                    FROM core.match_events WHERE season_id=%s AND match_id=ANY(%s)
                    ORDER BY match_id,seq""" + (" FOR NO KEY UPDATE" if lock else ""), (sid, ids)):
-                if enriched and mid in archives:
-                    # The consolidated Opta file cannot reproduce the original
-                    # minute or running score. Keep the complete archive list.
+                if enriched and (mid in archives or mid in documented):
+                    # The consolidated file cannot reproduce printed details.
                     sheets[mid] = None
-                elif sheets[mid] is not None and (mid not in signed or event[1] != "goal"):
+                elif mid in documented and mid not in signed and event[1] == "goal" and any(event[-2:]):
+                    # A provisional score may not yet qualify for the complete
+                    # report. Never erase a credit already on the match.
+                    sheets[mid] = None
+                elif sheets[mid] is not None and (mid not in signed or event[1] != "goal" or event[-1]):
                     sheets[mid].events[tuple(event)] += 1
-        for mid in archives - applied - signed:
+        for mid in (archives | documented) - applied - signed:
             if sheets[mid] is not None:
                 del sheets[mid]
         return sheets | dict.fromkeys(reports)
@@ -110,7 +118,7 @@ def permits(sheets, mid, events, facts):
     if sheet.result and not within_scores(((e[2], e[5], e[4]) for e in events if e[3] == "goal"), facts):
         return False
     stored = sheet.events
-    incoming = Counter(e[2:10] for e in events if not sheet.signed_goals or e[3] != "goal")
+    incoming = Counter(e[2:10] for e in events if not sheet.signed_goals or e[3] != "goal" or e[9])
     # Sequence numbers are reassigned by the file. Match exact occurrences first
     # so a named actor cannot also fill an anonymous goal at the same minute.
     additions = incoming - stored

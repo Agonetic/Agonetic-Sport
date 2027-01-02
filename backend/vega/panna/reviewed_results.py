@@ -499,7 +499,7 @@ def _write_scores(conn, changes):
         raise RuntimeError("The reviewed result scope changed")
 
 
-def _apply(conn, changes, events):
+def _apply(conn, changes, events, penalties):
     store = Store(conn)
     if shared := [c for c in changes if "pitch" in c.sheet]:
         # Only replace the duration and retire any inference about it. Keep the final score and kicks.
@@ -531,10 +531,14 @@ def _apply(conn, changes, events):
         scopes = [(None, c.home), (None, c.away)]
         facts = halves.Facts(home=c.home, away=c.away)
         moves = events.get(c.sid, {}).get(c.mid, ())
+        if c.mid in penalties:
+            from . import reviewed_clocks
+            reviewed_clocks.mark_penalties(conn, c.sid, c.mid, penalties[c.mid])
+            scopes.extend((p.player, p.team) for p in penalties[c.mid])
         for old, new in moves:
             for event in (old, new):
                 scopes.extend((p, event.scorer(facts)) for p in (event.player, event.related) if p)
-        if c.mid in event_only and not any(old.kind == "goal" for old, _ in moves):
+        if c.mid in event_only and c.mid not in penalties and not any(old.kind == "goal" for old, _ in moves):
             store._dirty(c.mid, c.edition, scopes, edition_wide=False, kinds=())
             continue
         # An edition-wide replay of an external table can discard its imported standings.
@@ -578,8 +582,9 @@ def repair(conn, *, dry_run, at_most, plan_sha256, key, overlap=False, restarts=
         if not conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended('vega_v2_panna_sync',0))").fetchone()[0]:
             return report | {"status": "busy"}
         changes, held, absent = _plan(conn, book, lock=not dry_run)
+        penalties = {}
         if clocks:
-            events = reviewed_clocks.plan(conn, changes, held, lock=not dry_run)
+            events, penalties = reviewed_clocks.plan(conn, changes, held, lock=not dry_run)
         else:
             events = _event_plan(conn, changes, lock=not dry_run)
         if restarts:
@@ -594,9 +599,14 @@ def repair(conn, *, dry_run, at_most, plan_sha256, key, overlap=False, restarts=
         # shoot-out. Otherwise a later partial list of attempts could remove it.
         changes = [c for c in changes if not (restarts or clocks) and (c.before != c.sheet["result"] or c.computed is not None)
                    or c.mid in events.get(c.sid, {})]
-        receipt = json.dumps([key, changes, events], sort_keys=True, allow_nan=False).encode()
+        payload = [key, changes, events]
+        if penalties:
+            payload.append(penalties)
+        receipt = json.dumps(payload, sort_keys=True, allow_nan=False).encode()
+        touched = {(mid, old.seq) for group in events.values() for mid, pairs in group.items() for old, _ in pairs}
+        touched.update((mid, p.original) for mid, items in penalties.items() for p in items)
         report.update(matches=len(changes), held=held, absent=absent, plan=hashlib.sha256(receipt).hexdigest(),
-                      events=sum(len(pairs) for group in events.values() for pairs in group.values()),
+                      events=len(touched),
                       phases={name: sum(c.before[i] != c.sheet["result"][i] for c in changes)
                               for i, name in enumerate(("final", "regular", "extra", "penalties"))})
         if dry_run:
@@ -605,7 +615,7 @@ def repair(conn, *, dry_run, at_most, plan_sha256, key, overlap=False, restarts=
             return report | {"status": "over_limit"}
         if report["plan"] != plan_sha256 or not changes:
             return report | {"status": "changed"}
-        _apply(conn, changes, events)
+        _apply(conn, changes, events, penalties)
         paired = {c.key: c for c in changes if "international_key" in c.sheet}
         if paired:
             after, withheld, missing = _plan(conn, {k: book[k] for k in paired}, False)

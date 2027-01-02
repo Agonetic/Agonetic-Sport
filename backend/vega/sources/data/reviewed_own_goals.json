@@ -52,6 +52,7 @@
     "final": [4,2],
     "penalties": null,
     "own": ["away","90w5y3rd3d28v55ejwbwgkkid",111,0],
+    "scored_penalties": [["away","1hl8uzf3ghjlzvstzigjjpdrd",35,0],["home","a2k88vz6cwyqcrmesq8jdtt9m",90,0],["home","a2k88vz6cwyqcrmesq8jdtt9m",96,0]],
     "goals": [
       ["away","1hl8uzf3ghjlzvstzigjjpdrd",35,0,"first_half"],
       ["home","a2k88vz6cwyqcrmesq8jdtt9m",90,0,"second_half"],
@@ -185,6 +186,7 @@
     "final": [4,2],
     "penalties": null,
     "own": ["away","7uc5k0gd0165dwedudp7k42l0",28,0],
+    "scored_penalties": [["away","8m7vq0i4pd9hgujg9wpexu6ms",94,0]],
     "goals": [
       ["home","4ppfaovaj6btw5o6e7uhr74oa",26,0,"first_half"],
       ["away","7uc5k0gd0165dwedudp7k42l0",28,0,"first_half"],
@@ -285,6 +287,7 @@
     "final": [2,4],
     "penalties": null,
     "own": ["home","7kxk3qe8n93s8so10yxokhdxx",80,0],
+    "scored_penalties": [["away","cxnlzyy9fxaca1u53y4soqk89",50,0],["home","7cv256lh2drfe4qavrfrev1sl",62,0]],
     "goals": [
       ["home","6xmvupzpi2hgtnqhhzjpptsyd",30,0,"first_half"],
       ["away","cxnlzyy9fxaca1u53y4soqk89",50,0,"second_half"],
@@ -350,6 +353,7 @@
     "final": [4,4],
     "penalties": [4,2],
     "own": ["away","4k6q76mgnuplycboirg98tzh1",112,0],
+    "scored_penalties": [["away","bhkhtg8t4nguiqfkr5un61rrp",41,0]],
     "goals": [
       ["away","8fgscsdgytvhw5y6mlthxtrdh",21,0,"first_half"],
       ["away","bhkhtg8t4nguiqfkr5un61rrp",41,0,"first_half"],

@@ -335,25 +335,6 @@ export function HomeTicker({
   );
 }
 
-function tickClub(f, team, url, deferImages, imagesLater) {
-  return (
-    <Link
-      className="home-tick-club"
-      href={f.href("/clubs/", { id: team.id })}
-      prefetch={false}
-    >
-      <Media
-        defer={deferImages}
-        afterCode={imagesLater && "phone"}
-        name={team.name}
-        url={url}
-        className="crest home-crest-xs"
-      />
-      <span title={team.name}>{clubLabel(team.name)}</span>
-    </Link>
-  );
-}
-
 /**
  * A match to come or in play, in a result's box: the competition, the draw probability when known, and either the
  * kick-off (the visitor's hour, as the calendar) or the live clock / status from `useLiveMatch` when `m.tick === "live"`.
@@ -510,7 +491,20 @@ function ComingTick({
                 penScore < penOther));
         return (
           <div key={i} className={`home-tick-team${lost ? " is-lost" : ""}`}>
-            {tickClub(f, team, team.image_url, deferImages, imagesLater)}
+            <Link
+              className="home-tick-club"
+              href={f.href("/clubs/", { id: team.id })}
+              prefetch={false}
+            >
+              <Media
+                defer={deferImages}
+                afterCode={imagesLater && "phone"}
+                name={team.name}
+                url={team.image_url}
+                className="crest home-crest-xs"
+              />
+              <span title={team.name}>{clubLabel(team.name)}</span>
+            </Link>
             {prob !== null && (
               <small
                 className="home-tick-prob"
@@ -613,7 +607,20 @@ function ClubTick({ match: m, competitions, f, deferImages, imagesLater }) {
             key={i}
             className={`home-tick-team${team.score < other.score ? " is-lost" : ""}`}
           >
-            {tickClub(f, team, team.imageUrl, deferImages, imagesLater)}
+            <Link
+              className="home-tick-club"
+              href={f.href("/clubs/", { id: team.id })}
+              prefetch={false}
+            >
+              <Media
+                defer={deferImages}
+                afterCode={imagesLater && "phone"}
+                name={team.name}
+                url={team.imageUrl}
+                className="crest home-crest-xs"
+              />
+              <span title={team.name}>{clubLabel(team.name)}</span>
+            </Link>
             {hasXg && (
               <small className="home-tick-xg">{number(xg, 2)} xG</small>
             )}

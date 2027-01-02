@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { setImmediate as nextTurn, setTimeout as wait } from "node:timers/promises";
+import { renderHost } from "./render-tree.mjs";
 import { React, requireLocal } from "./render-component.mjs";
 
 process.env.NODE_ENV = "development";
@@ -8,20 +9,8 @@ const h = React.createElement;
 
 /** The little of a browser that React needs to draw. */
 function browser() {
-  const deaf = { addEventListener() {}, removeEventListener() {} };
-  const doc = { ...deaf, nodeType: 9, activeElement: null };
-  const element = (name) => ({
-    ...deaf, nodeType: 1, nodeName: name, tagName: name, ownerDocument: doc, namespaceURI: "http://www.w3.org/1999/xhtml",
-    style: { setProperty() {} }, setAttribute() {}, removeAttribute() {}, appendChild() {}, insertBefore() {}, removeChild() {},
-    getRootNode: () => doc,
-  });
-  doc.createElement = element;
-  doc.createTextNode = () => ({ ...element("#text"), nodeType: 3 });
-  doc.documentElement = element("HTML");
-  doc.body = element("BODY");
-  const view = { ...deaf, document: doc, HTMLIFrameElement: class {}, location: new URL("https://site.test/") };
-  doc.defaultView = view;
-  Object.assign(globalThis, { window: view, document: doc });
+  const { window, document, element } = renderHost({ concurrent: true });
+  Object.assign(globalThis, { window, document });
   return element("DIV");
 }
 

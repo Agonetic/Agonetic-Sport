@@ -1,10 +1,7 @@
 import { replaceGlobal } from "./support/globals.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { compile } from "./support/render-component.mjs";
+import { compileProxy, makeReq, defaultHome } from "./support/proxy.mjs";
 import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
 import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
 import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
@@ -19,25 +16,10 @@ import {
 } from "../dashboard/frontend/src/services/navigation-prefetch.js";
 import { publicPathname } from "../dashboard/frontend/src/services/route-data.js";
 
-const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const SITE = "https://app.agonetic.com";
 
 async function loadProxy() {
-  const NextResponseMock = {
-    next: () => ({ headers: new Headers(), cookies: { set: () => {} } }),
-    redirect: (url, status = 307) => ({
-      status,
-      headers: new Headers({ location: String(url) }),
-      cookies: { set: () => {} },
-    }),
-    rewrite: (url) => ({
-      status: 200,
-      headers: new Headers({ "x-middleware-rewrite": String(url) }),
-      cookies: { set: () => {} },
-    }),
-  };
-  const { proxy } = await compile("../proxy.js", {
-    "next/server": { NextResponse: NextResponseMock },
+  return compileProxy({
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/player-matches-page.js": playerMatchesPage,
@@ -45,19 +27,7 @@ async function loadProxy() {
     "./src/services/view-pages.js": viewPages,
     "./src/services/visitor-offer.js": visitorOffer,
   });
-  return proxy;
 }
-
-const makeReq = (rawUrl, { headers = {}, cookies = {} } = {}) => {
-  const nextUrl = new URL(rawUrl);
-  nextUrl.clone = () => new URL(nextUrl.href);
-  return {
-    url: rawUrl,
-    nextUrl,
-    headers: new Headers(headers),
-    cookies: { get: (k) => (cookies[k] ? { value: cookies[k] } : undefined) },
-  };
-};
 
 test("PERF-NAV-1: proxy routes RSC soft-nav to static shells while keeping cold HTML on full SSR/ISR", async () => {
   const proxy = await loadProxy();
@@ -69,27 +39,22 @@ test("PERF-NAV-1: proxy routes RSC soft-nav to static shells while keeping cold 
     ["/matchs?id=m_0SaNeC", "/loc/fr/matchs/s", "/loc/fr/matchs/e/m_0SaNeC"],
   ];
 
+  function target(path, soft) {
+    const response = proxy(makeReq(`${SITE}${path}`, {
+      headers: { "x-vercel-ip-country": "FR", ...(soft && { rsc: "1" }) },
+      cookies: { "vega.lang": "fr" },
+    }));
+    return new URL(response.headers.get("x-middleware-rewrite")).pathname;
+  }
   for (const [urlPath, expectedRsc, expectedCold] of cases) {
-    const rscRes = proxy(
-      makeReq(`${SITE}${urlPath}`, {
-        headers: { "x-vercel-ip-country": "FR", rsc: "1" },
-        cookies: { "vega.lang": "fr" },
-      }),
-    );
     assert.equal(
-      new URL(rscRes.headers.get("x-middleware-rewrite")).pathname,
+      target(urlPath, true),
       expectedRsc,
       `RSC soft-nav for ${urlPath} must hit static shell ${expectedRsc}`,
     );
 
-    const coldRes = proxy(
-      makeReq(`${SITE}${urlPath}`, {
-        headers: { "x-vercel-ip-country": "FR" },
-        cookies: { "vega.lang": "fr" },
-      }),
-    );
     assert.equal(
-      new URL(coldRes.headers.get("x-middleware-rewrite")).pathname,
+      target(urlPath, false),
       expectedCold,
       `Cold HTML for ${urlPath} must stay on SSR/ISR ${expectedCold}`,
     );
@@ -113,27 +78,15 @@ test("PERF-NAV-1: proxy routes RSC soft-nav to static shells while keeping cold 
 
 test("PERF-NAV-2: browserHomeBootstrapMatches treats onboarded default-europe users as compatible with shared ISR bootstrap", (t) => {
   const store = new Map();
-  const sStore = new Map();
   const browser = {
     window: { location: { search: "" } },
     localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null) },
-    sessionStorage: { getItem: (k) => (sStore.has(k) ? sStore.get(k) : null) },
+    sessionStorage: { getItem: () => null },
   };
   for (const [name, value] of Object.entries(browser)) replaceGlobal(t, name, { writable: true })(value);
 
   const manifest = { defaultSeason: "2026/2027" };
-  const bootstrap = {
-    season: "2026/2027",
-    preferences: {
-      focus: "europe",
-      defaultSeason: "",
-      favoriteLeagueIds: [],
-      onboardingComplete: false,
-      homeCountry: "",
-    },
-    personalTeams: [],
-    personalPlayers: [],
-  };
+  const bootstrap = defaultHome();
 
   store.set(
     "orion.preferences.v1",

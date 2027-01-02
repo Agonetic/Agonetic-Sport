@@ -18,7 +18,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { compile, React } from "./support/render-component.mjs";
+import { compile } from "./support/render-component.mjs";
+import { insightImports, matchImports } from "./support/match-hooks.mjs";
 import { matchReadsAhead, readsAheadScript } from "../dashboard/frontend/src/server/match-reads-ahead.js";
 import { headToHeadFixtures, loadClubSeasonDetail } from "../dashboard/frontend/src/services/scouting-history.js";
 import { matchResourceKey } from "../dashboard/frontend/src/services/match-resources.js";
@@ -52,11 +53,8 @@ test("U1 the addresses are those of the page's own reads", async () => {
     const useResource = (key, loader, enabled = true) => (enabled && loader({}), { loading: enabled });
     // The two hooks, their shared cache replaced by one that reads at once.
     const hooks = async (file, ...others) => {
-      const stubs = { react: { ...React, useMemo: (make) => make() }, "./resources.js": { json, useResource } };
-      stubs["../hooks/useHalves.js"] = await compile("hooks/useHalves.js", { react: stubs.react, "../services/resources.js": stubs["./resources.js"] });
-      for (const name of ["./resource-cache.js", ...others])
-        stubs[name] = await import(new URL(name, new URL("../dashboard/frontend/src/services/", import.meta.url)));
-      return compile(`services/${file}`, stubs);
+      const imports = await matchImports({ json, useResource });
+      return compile(`services/${file}`, await imports(...others));
     };
     const forecasts = await hooks(
       "forecasts.js",
@@ -64,7 +62,7 @@ test("U1 the addresses are those of the page's own reads", async () => {
     );
     forecasts.useMatchForecast(MATCH.id);
     const insights = await hooks(
-      "match-preview-insights.js", "./public-half.js", "./club-analysis.js", "./match-preview.js", "./format.js", "./grades.js",
+      "match-preview-insights.js", ...insightImports,
     );
     insights.useMatchPreviewInsights(MATCH.id);
     await headToHeadFixtures(MATCH.home.id, MATCH.away.id).catch(() => {});

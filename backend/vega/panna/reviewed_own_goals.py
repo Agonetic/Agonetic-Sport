@@ -39,6 +39,10 @@ def reports():
                 raise ValueError("Inconsistent own goal report")
         if sum(r["final"]) != len(goals):
             raise ValueError("Unknown goal period")
+        penalties = r.get("scored_penalties", [])
+        if (len({tuple(g) for g in penalties}) != len(penalties)
+                or any(p == r["own"] or not any(g[:4] == p for g in goals) for p in penalties)):
+            raise ValueError("A converted penalty must identify one ordinary goal")
         out[key] = r
     return out
 
@@ -62,6 +66,7 @@ class Review(NamedTuple):
     periods: dict
     own: tuple
     other_events: Counter
+    scored_penalties: frozenset = frozenset()
 
     def place(self, rows, evidence):
         """Check all the goals, without relying on sequence or on who scored last."""
@@ -184,5 +189,16 @@ def load(conn, mids, facts, *, incoming=None):
                WHERE season_id=%s AND match_id=%s AND event_type<>'goal'""",
             (sid, mid),
         )) if incoming is not None else Counter()
-        out[mid] = Review({local(g): g[4] for g in r["goals"]}, own, others)
+        penalties = frozenset(local(g) for g in r.get("scored_penalties", ()))
+        # A miss and a rebound are different shots. Never turn the latter into a
+        # penalty, even if a report and a scoring shot use the same minute.
+        if penalties and any(
+            (team, player, minute) in penalties and (situation != "penalty" or is_own)
+            for team, player, minute, situation, is_own in conn.execute(
+                """SELECT team_id,player_id,minute,situation::text,is_own_goal FROM core.shots
+                   WHERE season_id=%s::smallint AND match_id=%s AND outcome='goal'
+                     AND period IS DISTINCT FROM 'penalties'""", (sid, mid))
+        ):
+            continue
+        out[mid] = Review({local(g): g[4] for g in r["goals"]}, own, others, penalties)
     return out

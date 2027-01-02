@@ -124,13 +124,22 @@ def matches_scores(rows, facts, settled=None):
     return len(goals) == sum(facts.final)
 
 
+class Penalty(NamedTuple):
+    original: int
+    seq: int
+    team: int
+    player: int
+    minute: int
+    before: bool | None
+
+
 def plan(conn, changes, held, *, lock):
     """The published result must already be exact, including the half-time split."""
     lookup = _bind(conn, changes)
     grouped = defaultdict(dict)
     for c in changes:
         grouped[c.sid][c.mid] = c
-    events = {}
+    events, penalties = {}, {}
     for sid, games in sorted(grouped.items()):
         mids = sorted(games)
         if lock:
@@ -140,6 +149,11 @@ def plan(conn, changes, held, *, lock):
         facts = halves.facts_of(conn, mids)
         reviews = reviewed_own_goals.load(conn, mids, facts)
         evidence = halves._own_goal_evidence(conn, sid, mids) if reviews else {}
+        marked = [m for m, r in reviews.items() if r and r.scored_penalties]
+        flags = {(mid, seq): value for mid, seq, value in conn.execute(
+            """SELECT match_id,seq,is_penalty FROM core.match_events
+               WHERE season_id=%s::smallint AND match_id=ANY(%s) AND event_type='goal'""",
+            (sid, marked))} if marked else {}
         raw = halves._stored_actions(conn, sid, mids, lock=lock)
         shots = defaultdict(list)
         for mid, *shot in conn.execute(
@@ -177,9 +191,31 @@ def plan(conn, changes, held, *, lock):
                                      [halves.other_side(r.team, game) if r.own else r.team for r in assigned],
                                      {i for i, r in enumerate(assigned) if r.own}, None)
             pairs = halves._seat(original, settled, appended=False)
-            if pairs:
+            if mid in marked:
+                # The goal may change place in the same transaction. The preview
+                # must commit to its original place and its new one.
+                moved = {old.seq: new.seq for old, new in pairs}
+                conversions = reviews[mid].scored_penalties
+                pending = [Penalty(v.seq, moved.get(v.seq, v.seq), v.team, v.player, v.minute, flags[mid, v.seq])
+                           for v in original if v.kind == "goal" and (v.team, v.player, v.minute) in conversions
+                           and flags[mid, v.seq] is not True]
+                if pending:
+                    penalties[mid] = pending
+            if pairs or mid in penalties:
                 events.setdefault(sid, {})[mid] = pairs
-    return events
+    return events, penalties
+
+
+def mark_penalties(conn, sid, mid, pending):
+    for p in pending:
+        updated = conn.execute(
+            """UPDATE core.match_events SET is_penalty=true,updated_at=now()
+               WHERE season_id=%s::smallint AND match_id=%s AND seq=%s AND event_type='goal'
+                 AND team_id=%s AND player_id=%s AND minute=%s AND NOT coalesce(is_own_goal,false)
+                 AND is_penalty IS NOT DISTINCT FROM %s AND is_penalty IS NOT TRUE""",
+            (sid, mid, p.seq, p.team, p.player, p.minute, p.before))
+        if updated.rowcount != 1:
+            raise RuntimeError("The reviewed penalty changed")
 
 
 def published(conn, sid, mids, facts):

@@ -17,8 +17,8 @@ import { CONVERSATION_COMMANDS, conversationCommands, conversationsExportOf } fr
 import { ALERT_COMMANDS, alertCommands, alertsExportOf } from "./alert-store.mjs";
 import { DOSSIER_COMMANDS, dossierCommands } from "./dossier-store.mjs";
 import { MATCH_ID } from "./pass.mjs";
+import { ACCOUNT_ID } from "./json-segment.mjs";
 
-const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const CUSTOMER_ID = /^cus_[A-Za-z0-9]{1,64}$/;
 const isEdition = ({ edition }) => typeof edition === "string" && /^[a-f0-9]{64}$/.test(edition);
 const DATE_OID = 1082;
@@ -85,6 +85,7 @@ const refuse = (code, message, details = {}) => ({ ok: false, code, message, ...
 const lost = (error) =>
   error.code === "57P05" || (!error.severity && (["ECONNRESET", "EPIPE", "ETIMEDOUT"].includes(error.code) || /Connection terminated|connection.*(closed|ended)/i.test(error.message || "")));
 const iso = (value) => (value instanceof Date ? value.toISOString() : value);
+const onboardingOf = (row) => ({ isOnboarded: row.is_onboarded, onboardedAt: iso(row.onboarded_at) });
 
 /** The command if it is one, else null. */
 function checked(command) {
@@ -237,10 +238,7 @@ const GET_BILLING_SQL = `SELECT
        EXISTS (SELECT 1 FROM account.erasures WHERE account_id = $1) AS is_erased,
        greatest(1, account.level_of($1))::smallint AS level,
        EXISTS (SELECT 1 FROM account.stripe_customers WHERE account_id = $1) AS has_stripe_customer,
-       EXISTS (
-         SELECT 1 FROM account.subscriptions
-         WHERE account_id = $1 AND ${IS_LIVE}
-       ) AS has_active_subscription,
+       coalesce(s.is_live, false) AS has_active_subscription,
        g.level AS grant_level,
        g.reason AS grant_reason,
        g.granted_at AS grant_at,
@@ -254,11 +252,11 @@ const GET_BILLING_SQL = `SELECT
 FROM (SELECT $1::text AS account_id) q
 LEFT JOIN account.grants g ON g.account_id = q.account_id
 LEFT JOIN LATERAL (
-  SELECT *
+  SELECT *, ${IS_LIVE} AS is_live
   FROM account.subscriptions
   WHERE account_id = q.account_id
   ORDER BY
-    (${IS_LIVE}) DESC,
+    is_live DESC,
     level DESC,
     current_period_end DESC,
     updated_at DESC
@@ -307,7 +305,6 @@ export function createStore({ pool, hooks = {}, limits = null }) {
       } catch (error) {
         if (!lost(error)) await client.query("ROLLBACK").catch(() => {});
         if (error instanceof Refusal) return refuse(error.code, error.message, error.details);
-        if (error instanceof ContractError) return refuse(error.code, error.message);
         // A string jsonb cannot hold, should one pass the document's check (C5).
         if (error.code === "22P05") return refuse("CONTRACT_INVALID", "the preferences hold text the base cannot store");
         throw error;
@@ -365,10 +362,7 @@ export function createStore({ pool, hooks = {}, limits = null }) {
           "INSERT INTO account.accounts (account_id, is_onboarded, onboarded_at) VALUES ($1, true, now()) ON CONFLICT DO NOTHING RETURNING is_onboarded, onboarded_at",
           [id],
         );
-        if (inserted.rowCount) {
-          const row = inserted.rows[0];
-          return { isOnboarded: row.is_onboarded, onboardedAt: iso(row.onboarded_at) };
-        }
+        if (inserted.rowCount) return onboardingOf(inserted.rows[0]);
         // Idempotent: no row write when already onboarded (D16).
         const updated = await client.query(
           "UPDATE account.accounts SET is_onboarded = true, onboarded_at = coalesce(onboarded_at, now()) WHERE account_id = $1 AND NOT is_onboarded RETURNING is_onboarded, onboarded_at",
@@ -377,7 +371,7 @@ export function createStore({ pool, hooks = {}, limits = null }) {
         const row = updated.rowCount
           ? updated.rows[0]
           : (await client.query("SELECT is_onboarded, onboarded_at FROM account.accounts WHERE account_id = $1", [id])).rows[0];
-        return { isOnboarded: row.is_onboarded, onboardedAt: iso(row.onboarded_at) };
+        return onboardingOf(row);
       }, { write: true }),
     // Single read-only statement (PERF-ACC-2: 4 -> 1 SQL round-trip, no BEGIN/COMMIT overhead).
     getBilling: (id) =>

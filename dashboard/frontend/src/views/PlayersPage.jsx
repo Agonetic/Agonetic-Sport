@@ -435,7 +435,6 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
           (((overview && radarEligible) || profileView === "stats") &&
             comparisonIntent === comparisonKey))
       : false);
-  // Tabs built on the cohort; elsewhere it only feeds the rail's Agonetic index.
   const cohortTab = ["similar", "compare", "advanced", "stats"].includes(
     profileView,
   );

@@ -23,6 +23,21 @@ export function usePlayerInjuries(id) {
   return useResource(...playerInjuriesResource(id), Boolean(id));
 }
 
+/** A player's return in progress: null without one, undefined while it loads. */
+export function usePlayerReturn(id) {
+  const enabled = /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(id || "");
+  const resource = useResource(
+    `player-return:${id || "none"}`,
+    ({ signal } = {}) =>
+      json(`/api/players/${encodeURIComponent(id)}/return`, { signal })
+        .then((body) => body.data || null)
+        .catch(nullOn404),
+    enabled,
+  );
+  if (!enabled || resource.error) return null;
+  return resource.value;
+}
+
 export function usePowerHistory(id) {
   return useResource(
     `power-history:${id || "none"}`,

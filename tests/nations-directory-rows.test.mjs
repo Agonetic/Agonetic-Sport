@@ -67,6 +67,7 @@ const { NationIndex } = await compile("components/NationPages.jsx", {
   "../hooks/FootballContext.jsx": context,
   "../hooks/ResearchContext.jsx": { useResearch: () => null },
   "../hooks/useTabParam.js": {},
+  "../hooks/useMediaQuery.js": (await src("hooks/useMediaQuery.js")).default,
   "../services/format.js": format,
   ...Object.fromEntries([
     "fixtures", "reports", "team-absences", "cup-catalog",

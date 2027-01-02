@@ -50,11 +50,16 @@ import { useLeagueFates } from "../services/league-fates.js";
 import { StandingsHead } from "./StandingsHead.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { formatOrdinal, pluralKey } from "../i18n/engine.js";
-export const zoneLabel = (zone, t) => {
+function translatedZone(zone, t, fallback) {
   const key = `competitions.zone.${zone}`;
   const translated = t(key);
-  return translated === key ? ZONES[zone]?.label || zone : translated;
-};
+  return translated === key ? ZONES[zone]?.label || fallback : translated;
+}
+
+export const zoneLabel = (zone, t) => translatedZone(zone, t, zone);
+export const zoneTitle = (zone, t) =>
+  zone ? translatedZone(zone, t) : undefined;
+
 const teamKey = (name) => normalizeText(name).replace(/[^\p{L}\p{N}]/gu, "");
 const isMatchTeam = (row, club, teams) =>
   teams.some((team) => {

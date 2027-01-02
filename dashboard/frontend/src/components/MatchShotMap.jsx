@@ -24,6 +24,8 @@ import { localizePeriodLabel } from "../i18n/details-client.js";
 const SIDE_COLOR = { home: "var(--home)", away: "var(--away)" };
 const sideOf = (match, shot) =>
   shot.teamId === match.away.id ? "away" : "home";
+const pitchPosition = (side, x, y) =>
+  onPitch(side === "home" ? 105 - x : x, side === "home" ? y : 68 - y);
 const LINE = "light-dark(#d0d0d2, #3d3d3f)";
 
 // The pitch at 6 units a metre (105 × 68 m), a margin around it.
@@ -145,15 +147,11 @@ function ShotPitch({ match, shots, onPlayer }) {
   if (!located.length)
     return <Empty>{td("match.shotCoordsUnavailable")}</Empty>;
   // Goals last, so a goal is never hidden under a miss.
-  const order = [...located].sort(
+  const order = located.sort(
     (a, b) => Number(a.isGoal) - Number(b.isGoal) || (b.xg ?? 0) - (a.xg ?? 0),
   );
   const activeSide = activeShot ? sideOf(match, activeShot) : null;
-  const activeFlip = (x, y) =>
-    onPitch(
-      activeSide === "home" ? 105 - x : x,
-      activeSide === "home" ? y : 68 - y,
-    );
+  const activeFlip = (x, y) => pitchPosition(activeSide, x, y);
   const activeGeom = activeShot
     ? shotTrajectoryPath(activeShot, { flip: activeFlip })
     : null;
@@ -193,10 +191,7 @@ function ShotPitch({ match, shots, onPlayer }) {
         )}
         {order.map((s, i) => {
           const side = sideOf(match, s);
-          const [x, y] = onPitch(
-            side === "home" ? 105 - s.x : s.x,
-            side === "home" ? s.y : 68 - s.y,
-          );
+          const [x, y] = pitchPosition(side, s.x, s.y);
           return (
             <Shot
               key={s.id || i}
@@ -336,7 +331,6 @@ export default function MatchShotMap({ match, initialPeriod = "all" }) {
     : shotsOf(match.shots, current).sort(
         (a, b) => (a.minute ?? Infinity) - (b.minute ?? Infinity),
       );
-  const openPlayer = (id) => f.setPlayer(id);
   return (
     <Card
       title={t("home.shotMap")}
@@ -378,9 +372,9 @@ export default function MatchShotMap({ match, initialPeriod = "all" }) {
         </div>
       )}
       {shootout ? (
-        <GoalMouth match={match} kicks={shown} onPlayer={openPlayer} />
+        <GoalMouth match={match} kicks={shown} onPlayer={f.setPlayer} />
       ) : (
-        <ShotPitch match={match} shots={shown} onPlayer={openPlayer} />
+        <ShotPitch match={match} shots={shown} onPlayer={f.setPlayer} />
       )}
       <div className="match-shot-legend">
         {shootout ? (

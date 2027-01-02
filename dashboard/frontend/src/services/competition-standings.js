@@ -1,3 +1,5 @@
+import { EMPTY_RECORD, recordResult } from "./standings-rules.js";
+import { compactGeneration } from "./season-version.js";
 import { historicalTables } from "./historical-matches.js";
 import {
   ARMENIAN_PREMIER,
@@ -178,13 +180,7 @@ export function standingsFromFixtures(
         id: team.id,
         name: team.name,
         imageUrl: team.image_url || team.imageUrl || "",
-        played: 0,
-        wins: 0,
-        draws: 0,
-        losses: 0,
-        goalsFor: 0,
-        goalsAgainst: 0,
-        points: 0,
+        ...EMPTY_RECORD,
       });
     return teams.get(team.id);
   }
@@ -197,20 +193,6 @@ export function standingsFromFixtures(
           String(b.id).localeCompare(String(a.id)),
       )
     : matches.values();
-  function record(row, scored, conceded) {
-    row.played++;
-    row.goalsFor += scored;
-    row.goalsAgainst += conceded;
-    if (scored > conceded) {
-      row.wins++;
-      row.points += 3;
-    } else if (scored < conceded) {
-      row.losses++;
-    } else {
-      row.draws++;
-      row.points++;
-    }
-  }
   for (const match of ordered) {
     const home = match.home_team,
       away = match.away_team;
@@ -239,8 +221,8 @@ export function standingsFromFixtures(
     const countHome = venue !== "away" && (!last || h.played < last);
     const countAway = venue !== "home" && (!last || a.played < last);
     if (!countHome && !countAway) continue;
-    if (countHome) record(h, hs, as);
-    if (countAway) record(a, as, hs);
+    if (countHome) recordResult(h, hs, as);
+    if (countAway) recordResult(a, as, hs);
     if (keepLog) {
       if (countHome) (h.log ??= []).push(match);
       if (countAway) (a.log ??= []).push(match);
@@ -341,7 +323,7 @@ export function standingsOfSeason(body, season) {
 
 /** A season's served table in the browser's cache, which the server fills too: a new publication asks for it again. */
 export const standingsKey = (id, season, manifest) =>
-  `sportscore-standings:${id}:${season}:${manifest?.publicationVersion || manifest?.scouting?.sourceDigest || ""}`;
+  `sportscore-standings:${id}:${season}:${compactGeneration(manifest)}`;
 
 /** A table the base computed from the results, as the standings read marks it. */
 export const resultDerived = (body) => body?.source === "Vega";

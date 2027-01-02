@@ -1,5 +1,6 @@
 // One row per club, from its results to its projected finish. The table, the
 // scatter plot and the club panel all read these rows.
+import { isEuropeanZone, zoneFamily } from "./standings-rules.js";
 import { outlookRows } from "./league-outlook.js";
 import { forecastTable } from "./league-review.js";
 
@@ -139,19 +140,9 @@ export function swings(row, count = 4) {
     .slice(0, count);
 }
 
-const FAMILY = {
-  cl: "cl",
-  "cl-q": "cl",
-  el: "europe",
-  "el-q": "europe",
-  ecl: "europe",
-  "relegation-po": "relegation",
-};
-const EUROPE = new Set(["cl", "cl-q", "el", "el-q", "ecl"]);
-
 /** Indexes where the stakes change, for a wider gap between places. */
 export function placeBreaks(zones) {
-  const family = zones.map((zone) => FAMILY[zone] ?? zone ?? null);
+  const family = zones.map(zoneFamily);
   return new Set(
     family.flatMap((zone, i) => (i && zone !== family[i - 1] ? [i] : [])),
   );
@@ -161,19 +152,18 @@ export function placeBreaks(zones) {
 export function outcomes(places, zones = []) {
   if (!places) return [];
   const over = (test) => sum(places.filter((_, i) => test(zones[i])));
-  const has = (key) => zones.includes(key);
   const list = [{ key: "title", share: places[0] }];
-  if (has("promotion"))
+  if (zones.includes("promotion"))
     list.push({ key: "promotion", share: over((z) => z === "promotion") });
   else list.push({ key: "top4", share: sum(places.slice(0, 4)) });
-  if (has("promotion-po"))
+  if (zones.includes("promotion-po"))
     list.push({
       key: "promotion-po",
       share: over((z) => z === "promotion-po"),
     });
-  if (zones.some((z) => EUROPE.has(z)))
-    list.push({ key: "europe", share: over((z) => EUROPE.has(z)) });
-  if (has("relegation"))
+  if (zones.some(isEuropeanZone))
+    list.push({ key: "europe", share: over(isEuropeanZone) });
+  if (zones.includes("relegation"))
     list.push({ key: "relegation", share: over((z) => z === "relegation") });
   return list;
 }

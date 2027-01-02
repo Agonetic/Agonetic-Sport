@@ -1267,7 +1267,6 @@ export default function PlayerRankingPage({ archive }) {
       path="/classement-joueurs/"
       title={t("nav.playerRanking")}
       className="ranking-page award-page"
-      loader={<RankingSkeleton kind="ballon" />}
       subnav={
         <div className="award-tabs" data-secondary-nav="wrap">
           <Segments

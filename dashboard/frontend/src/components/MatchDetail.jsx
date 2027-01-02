@@ -147,6 +147,7 @@ import {
 } from "../services/match-live.js";
 import { unsetTime } from "../services/match-nav.js";
 import useLeagueSeason from "../hooks/useLeagueSeason.js";
+import { tabKeyIndex } from "../services/tab-start.js";
 import { useTabStart } from "../hooks/useTabStart.js";
 import {
   LINEUPS_WATCH,
@@ -446,12 +447,7 @@ function MatchViewTabs({ view, onChange, panelId, views }) {
           key={key}
           onClick={() => choose(key)}
           onKeyDown={(e) => {
-            let next;
-            if (e.key === "ArrowRight") next = (i + 1) % views.length;
-            if (e.key === "ArrowLeft")
-              next = (i + views.length - 1) % views.length;
-            if (e.key === "Home") next = 0;
-            if (e.key === "End") next = views.length - 1;
+            const next = tabKeyIndex(e.key, i, views.length);
             if (next !== undefined) {
               e.preventDefault();
               choose(views[next][0]);

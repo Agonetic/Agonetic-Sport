@@ -5,12 +5,15 @@ import { number } from "../services/format.js";
 import { clubLabel } from "../services/club-names.js";
 import { knockoutRows, projectionRows, share } from "../services/forecasts.js";
 import {
-  ZONES,
   leaguePhaseZones,
   leagueZones,
   tableZones,
 } from "../services/standings-zones.js";
-import { useEuropeanPlaces, ZoneLegend } from "./CompetitionStandings.jsx";
+import {
+  useEuropeanPlaces,
+  ZoneLegend,
+  zoneTitle,
+} from "./CompetitionStandings.jsx";
 import { Term } from "./Hint.jsx";
 import PlanGate from "./PlanGate.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
@@ -220,12 +223,6 @@ function LeagueProjection({ projection, competition, season }) {
       : key === "out"
         ? td("comp.proj.outLabel")
         : fallback;
-  const zoneTitle = (zoneKey) => {
-    if (!zoneKey) return undefined;
-    const trKey = `competitions.zone.${zoneKey}`;
-    const localized = t(trKey);
-    return localized !== trKey ? localized : ZONES[zoneKey]?.label;
-  };
   return (
     <div className="season-projection-view">
       <div
@@ -308,7 +305,7 @@ function LeagueProjection({ projection, competition, season }) {
               <tr
                 key={row.id}
                 data-zone={zones[index] || undefined}
-                title={zoneTitle(zones[index])}
+                title={zoneTitle(zones[index], t)}
               >
                 <td>{index + 1}</td>
                 <th scope="row">

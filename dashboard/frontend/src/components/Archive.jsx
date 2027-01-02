@@ -20,7 +20,6 @@ import {
   useStaticQuery,
 } from "../hooks/useStaticRender.js";
 import { archiveSeasons, goalSide } from "../services/archive.js";
-import { date } from "../services/format.js";
 import { useResource } from "../services/resources.js";
 import { orderedCompetitions } from "../services/competition-selector.js";
 import { publicPathname } from "../services/route-data.js";
@@ -59,9 +58,7 @@ export function ArchiveResults({
       <div className="archive-days archive-results">
         {days.map((day, index) => (
           <section key={`${day.date}:${index}`} className="archive-day">
-            <h2 className="archive-day-date">
-              {formatDate ? formatDate(day.date) : date(day.date)}
-            </h2>
+            <h2 className="archive-day-date">{formatDate(day.date)}</h2>
             <div className="archive-day-rows">
               {day.matches.map((match) => {
                 const open = Boolean(
@@ -159,7 +156,7 @@ export function ArchiveMatchDetail({ match, backHref }) {
         <span className="archive-match-title">
           <span>{match.competition}</span>
           <small>
-            {formatDate ? formatDate(match.date) : date(match.date)}
+            {formatDate(match.date)}
             {match.round ? ` · ${match.round}` : ""}
           </small>
         </span>

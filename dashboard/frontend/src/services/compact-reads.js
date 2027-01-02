@@ -1,3 +1,4 @@
+import { compactGeneration } from "./season-version.js";
 import { publicApiFetch, wasPublicApiThrottle } from "./public-api-fetch.js";
 import {
   isExplicitPublication,
@@ -18,8 +19,7 @@ export function supportsCompactRead(manifest, kind, { ranking } = {}) {
   );
 }
 
-export const compactGeneration = (manifest) =>
-  manifest?.publicationVersion || manifest?.scouting?.sourceDigest || "";
+export { compactGeneration };
 
 /** Catalogue identities keep the selected edition's counts without its rows. */
 export function compactCatalogue(manifest, season) {

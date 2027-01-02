@@ -88,7 +88,7 @@ test("account settings need no whole-account read on mount, sync changes or the 
   const f = await fixture(t);
   await f.show();
   const scans = f.count.mock.callCount();
-  await f.act(() => f.research.setComparisonKind("clubs"));
+  await f.act(() => f.research.setMessage("notice"));
   for (const state of ["syncing", "failed", "synced"]) {
     f.account.sync = { state };
     await f.show();

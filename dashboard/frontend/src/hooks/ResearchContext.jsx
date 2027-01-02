@@ -114,7 +114,6 @@ export function ResearchProvider({ children, initialState }) {
   const levelRef = useRef(level);
   levelRef.current = paywallMode() ? level : null;
   const [comparing, setComparing] = useState(false);
-  const [comparisonKind, setComparisonKind] = useState("players");
   const explainLimit = useCallback((kind) => {
     setMessage(
       tRef.current(
@@ -220,7 +219,6 @@ export function ResearchProvider({ children, initialState }) {
           setMessage(tRef.current("research.compareMax4"));
           return previous;
         }
-        setComparisonKind("players");
         return { ...previous, comparison };
       });
     },
@@ -258,8 +256,6 @@ export function ResearchProvider({ children, initialState }) {
       toggleComparison,
       comparing,
       setComparing,
-      comparisonKind,
-      setComparisonKind,
       message,
       setMessage,
       setSettings,
@@ -274,7 +270,6 @@ export function ResearchProvider({ children, initialState }) {
       toggleFavorite,
       toggleComparison,
       comparing,
-      comparisonKind,
       message,
       setSettings,
       isFavorite,

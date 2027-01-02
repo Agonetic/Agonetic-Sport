@@ -5,11 +5,11 @@
 // without the server's own key, under the API's limit, with the pass of the account that asked for what a plan opens.
 import { PHASE_PRODUCTION_BUILD } from "next/constants";
 import { API_ORIGIN } from "../api-origin.js";
-import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
 import { publicationOf, readLeagueCohort } from "../services/club-scout.js";
 import {
   asksFor,
   EXAMPLE,
+  FIVE as LEAGUES,
   exampleOf,
   findsQuery,
   pack,
@@ -22,7 +22,6 @@ import { packStyles } from "../services/styles-list.js";
 const origin = process.env.NEXT_PUBLIC_API_ORIGIN || API_ORIGIN;
 const BUDGET_MS = 9000,
   PAUSE_MS = 60_000;
-const LEAGUES = EUROPE_FOCUS.slice(0, 5);
 
 const reader = (pass) => {
   const signal = AbortSignal.timeout(BUDGET_MS);

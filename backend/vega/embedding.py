@@ -7,8 +7,8 @@ first DIMENSIONS of them. Two players close in that space have the same kind of 
 across every statistic at once, not on a hand-picked list of them
 (docs/calculs/05-joueurs/04-similarite-radar-et-traits.md).
 
-Nothing here knows a player's position: that neighbours share it is the check of the
-method, not one of its inputs.
+Goalkeepers and outfield players are fitted separately. Finer positions are used
+to check whether neighbours have similar roles.
 
 A player is placed only when the source measured at least MIN_KNOWN of the statistics kept
 (VI-23 B8, calculation audit of 16 November 2026, finding 13d): a statistic not measured
@@ -342,9 +342,8 @@ def refresh(conn, season):
                 row = rows[global_i]
                 placed.append((row[0], row[1], bool(row[2]), sub_name, vec))
                 n_placed += 1
-        if n_placed > 0:
-            weighted_share += n_placed * kept_share
-            max_kept = max(max_kept, len(kept))
+        weighted_share += n_placed * kept_share
+        max_kept = max(max_kept, len(kept))
     with conn.transaction():
         conn.execute("DELETE FROM agg.player_embeddings WHERE season_id = %s", (season,))
         conn.execute("DELETE FROM agg.embedding_models WHERE season_id = %s", (season,))

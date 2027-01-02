@@ -9,14 +9,13 @@ import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT / "backend" / "tests"))
 
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemasSeparately, FreshAggregate, aggregate_test_dsn  # noqa: E402
 from vega import award, elo_v2, level, power, unified_engine as ue  # noqa: E402
 
 try:
@@ -25,13 +24,6 @@ except ImportError:
     psycopg = None
 
 DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN") or os.environ.get("VEGA_V2_TEST_DSN")
-
-
-def _local_allowed(dsn):
-    if not dsn:
-        return False
-    u = urlparse(dsn)
-    return u.hostname in ("127.0.0.1", "localhost", "::1") and u.path.startswith("/vega_v2_")
 
 
 class ScoringMathematicalCoherenceTest(unittest.TestCase):
@@ -294,21 +286,12 @@ class ScoringMathematicalCoherenceTest(unittest.TestCase):
         self.assertAlmostEqual(res[3]["individual"], 0.0, places=9)
         self.assertAlmostEqual(res[5]["individual"] / res[1]["individual"], ue.league_translation(1521.0), places=6)
 
-@required(psycopg is not None and _local_allowed(DSN), "requires local disposable PostgreSQL 18 DSN and psycopg")
-class ScoringCoherencePgE2ETest(unittest.TestCase):
+@required(psycopg is not None and aggregate_test_dsn(DSN), "requires local disposable PostgreSQL 18 DSN and psycopg")
+class ScoringCoherencePgE2ETest(DropSchemasSeparately, FreshAggregate, unittest.TestCase):
     """Live PG 18 verification of agg.club_elo_runs invalidation, award SQL parity,
     GRADE_UPSERT engine-tag healing & xmin idempotence, and agg.level_cells_digest invalidation."""
 
-    @classmethod
-    def setUpClass(cls):
-        cls.db = fresh(DSN)
-        cls.x = cls.db.execute
-
-    @classmethod
-    def tearDownClass(cls):
-        for schema in ("api", "ops", "agg", "core"):
-            cls.db.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
-        cls.db.close()
+    dsn = DSN
 
     def national_match(self):
         from vega.store import Store

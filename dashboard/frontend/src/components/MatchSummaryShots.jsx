@@ -218,7 +218,6 @@ export function Moment({
   imageUrl,
 }) {
   const { td, t } = useI18n();
-  if (!active) return null;
   const { rows, vega } = windowed;
   const i = rows.indexOf(active);
   const team = review.match[active.side];

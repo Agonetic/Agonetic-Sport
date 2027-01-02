@@ -1,3 +1,4 @@
+import { EMPTY_RECORD, recordResult } from "./standings-rules.js";
 import { normalizeText } from "../model.js";
 import { isFinalPool1950 } from "../../../shared/world-cup-1950.js";
 import { parisDay, validDay } from "./fixtures.js";
@@ -62,13 +63,7 @@ function tally(matches, winPoints) {
     rows
       .set(name, {
         name,
-        played: 0,
-        wins: 0,
-        draws: 0,
-        losses: 0,
-        goalsFor: 0,
-        goalsAgainst: 0,
-        points: 0,
+        ...EMPTY_RECORD,
       })
       .get(name);
   for (const match of matches || []) {
@@ -76,26 +71,8 @@ function tally(matches, winPoints) {
       away = row(match.away);
     if (match.status !== "finished" || !Array.isArray(match.score)) continue;
     const [hs, as] = match.score;
-    home.played++;
-    away.played++;
-    home.goalsFor += hs;
-    home.goalsAgainst += as;
-    away.goalsFor += as;
-    away.goalsAgainst += hs;
-    if (hs > as) {
-      home.wins++;
-      away.losses++;
-      home.points += winPoints;
-    } else if (hs < as) {
-      away.wins++;
-      home.losses++;
-      away.points += winPoints;
-    } else {
-      home.draws++;
-      away.draws++;
-      home.points++;
-      away.points++;
-    }
+    recordResult(home, hs, as, winPoints);
+    recordResult(away, as, hs, winPoints);
   }
   return [...rows.values()].map((r) => ({
     ...r,

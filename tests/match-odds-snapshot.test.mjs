@@ -3,7 +3,7 @@ import test from "node:test";
 import { setImmediate as turn } from "node:timers/promises";
 import { React } from "./support/render-component.mjs";
 import { drawn } from "./support/react-draw.mjs";
-import { isUpcomingForOdds, useMatchOdds } from "../dashboard/frontend/src/services/forecasts.js";
+import { useMatchOdds } from "../dashboard/frontend/src/services/forecasts.js";
 
 const fixture = (id) => ({
   id, status: "not_started", timeUtc: new Date(Date.now() + 3600000).toISOString(),
@@ -22,7 +22,7 @@ function preview(t, first, answer) {
     return Response.json(answer(reads.length));
   });
   function Preview({ match }) {
-    const odds = useMatchOdds(match, isUpcomingForOdds(match));
+    const odds = useMatchOdds(match);
     draws.push([match, odds?.bookmakers[0]?.home ?? null]);
     return null;
   }

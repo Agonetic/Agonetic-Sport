@@ -194,6 +194,38 @@ def rollback_database(case, dsn, expected, error, *extra):
     return db
 
 
+def aggregate_test_dsn(dsn):
+    """Gate aggregate test discovery. fresh() separately enforces disposable database names."""
+    if not dsn:
+        return False
+    u = urlparse(dsn)
+    return u.hostname in ("127.0.0.1", "localhost", "::1") and u.path.startswith("/vega_v2_")
+
+
+class FreshAggregate:
+    @classmethod
+    def setUpClass(cls):
+        cls.db = fresh(cls.dsn)
+        cls.x = cls.db.execute
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            cls.db.execute("DROP SCHEMA IF EXISTS api, ops, agg, core CASCADE")
+        finally:
+            cls.db.close()
+
+
+class DropSchemasSeparately:
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            for schema in ("api", "ops", "agg", "core"):
+                cls.db.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        finally:
+            cls.db.close()
+
+
 class DropSchemas:
     _drop = "DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE"
 

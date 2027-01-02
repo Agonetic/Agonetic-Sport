@@ -6,10 +6,11 @@ import { existsSync, mkdtempDisposableSync, readFileSync, renameSync, writeFileS
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { FIVE_IDS } from "../shared/competition-scope.js";
 import { readRecord, trackTable } from "../frontend/src/services/forecast-record.js";
 
 const API = "https://dngp6kh9jx2bl.cloudfront.net";
-const LEAGUES = ["l_4WFCIZ", "l_0ErfuF", "l_1Isor4", "l_0ALvwF", "l_3FJFUl"];
+const LEAGUES = [...FIVE_IDS];
 const OUT = fileURLToPath(new URL("../frontend/public/data/", import.meta.url));
 const held = process.argv[2] ? JSON.parse(readFileSync(process.argv[2], "utf8")) : {};
 const now = new Date();

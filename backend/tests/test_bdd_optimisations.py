@@ -7,17 +7,15 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 import sys
-import tempfile
 import threading
 import time
 import unittest
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from template_base import fresh  # noqa: E402
+from template_base import FreshAggregate, aggregate_test_dsn  # noqa: E402
 from prerequisites import required  # noqa: E402
 
 try:
@@ -28,24 +26,9 @@ except ImportError:
 DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN") or os.environ.get("VEGA_V2_TEST_DSN")
 
 
-def _local_allowed(dsn):
-    if not dsn:
-        return False
-    u = urlparse(dsn)
-    return u.hostname in ("127.0.0.1", "localhost", "::1") and u.path.startswith("/vega_v2_")
-
-
-@required(psycopg is not None and _local_allowed(DSN), "requires local disposable PostgreSQL 18 DSN and psycopg")
-class BddOptimisationsTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.db = fresh(DSN)
-        cls.x = cls.db.execute
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api, ops, agg, core CASCADE")
-        cls.db.close()
+@required(psycopg is not None and aggregate_test_dsn(DSN), "requires local disposable PostgreSQL 18 DSN and psycopg")
+class BddOptimisationsTest(FreshAggregate, unittest.TestCase):
+    dsn = DSN
 
     def test_no_index_opens_another_one(self):
         """266: a plain index whose keys, in the same order and with the same condition, open another index is written for nothing."""
@@ -343,22 +326,19 @@ class BddOptimisationsTest(unittest.TestCase):
         from vega import store
 
         # Verify store.migrate() sets lock_timeout inside migration transactions (check behavior against a real lock).
-        with tempfile.TemporaryDirectory() as tmp:
-            # Create a fake blocked migration in a fresh cloned DB? Simpler: check lock_timeout during a held lock
-            # on ops.schema_migrations using a separate connection.
-            blocker = psycopg.connect(DSN)
-            self.addCleanup(blocker.close)
-            blocker.execute("LOCK TABLE ops.schema_migrations IN ACCESS EXCLUSIVE MODE")
-            try:
-                self.db.execute("SET statement_timeout = '10s'")
-                started = time.monotonic()
-                with self.assertRaises(psycopg.errors.LockNotAvailable):
-                    store.migrate(self.db)
-                elapsed = time.monotonic() - started
-                self.assertLess(elapsed, 8.0, f"migrate should fail fast on lock_timeout=3s, took {elapsed:.1f}s")
-            finally:
-                self.db.execute("RESET statement_timeout")
-                blocker.rollback()
+        blocker = psycopg.connect(DSN)
+        self.addCleanup(blocker.close)
+        blocker.execute("LOCK TABLE ops.schema_migrations IN ACCESS EXCLUSIVE MODE")
+        try:
+            self.db.execute("SET statement_timeout = '10s'")
+            started = time.monotonic()
+            with self.assertRaises(psycopg.errors.LockNotAvailable):
+                store.migrate(self.db)
+            elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 8.0, f"migrate should fail fast on lock_timeout=3s, took {elapsed:.1f}s")
+        finally:
+            self.db.execute("RESET statement_timeout")
+            blocker.rollback()
 
     def test_GH184_archive_seasons_function_prunes_non_archive_match_events(self):
         # Codex P1 on PR #302: agg.refresh_archive_seasons() must dynamically prune to actual archive seasons

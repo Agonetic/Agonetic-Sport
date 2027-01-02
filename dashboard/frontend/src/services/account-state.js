@@ -519,12 +519,15 @@ export async function signOut({ force = false } = {}) {
       if (!ok) return { ok: false, unsaved: true };
     }
   }
-  const synced = accountSyncOn();
+  return finishSignOut(accountId, accountSyncOn());
+}
+
+async function finishSignOut(accountId, clearLocal) {
   leaving = true;
   try {
     detach();
     clearHint(storage()); // before the stores: the other tabs stop saving at it
-    if (synced && accountId && clearPreferences())
+    if (clearLocal && accountId && clearPreferences())
       forgetMerged(storage(), accountId);
     try {
       const client = await authClient();
@@ -608,18 +611,5 @@ export async function eraseAccount() {
     if (error?.code === "SUBSCRIPTION_ACTIVE") refreshLevel();
     return { ok: false, error };
   }
-  leaving = true;
-  try {
-    detach();
-    clearHint(storage());
-    if (accountId && clearPreferences()) forgetMerged(storage(), accountId);
-    try {
-      const client = await authClient();
-      await client.signOut();
-    } catch {}
-    signedOut();
-  } finally {
-    leaving = false;
-  }
-  return { ok: true };
+  return finishSignOut(accountId, true);
 }

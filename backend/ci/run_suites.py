@@ -361,8 +361,7 @@ def execute(command, folder, env, output, stop):
         process.stdin.close()
 
 
-def run(target, output, stop):
-    chosen, commands = plan(target)
+def run(target, chosen, commands, output, stop):
     with place(target, stop), workspace() as folder:
         env = {k: v for k, v in os.environ.items() if k not in test_databases.SUITES}
         env["PYTHONPATH"] = os.pathsep.join(str(p) for p in (ROOT / "backend", ROOT / "backend/tests", Path(target).resolve().parent))
@@ -381,10 +380,9 @@ def main(argv):
         return 0
     if not argv or any(a.startswith("-") for a in argv):
         sys.exit("usage: run_suites.py --check | <part, module or test file>...")
-    for target in argv:
-        plan(target)
+    plans = {target: plan(target) for target in dict.fromkeys(argv)}
     machine_places()
-    if any(plan(target)[0] for target in argv):
+    if any(chosen for chosen, _ in plans.values()):
         provider()
     if not (ROOT / "backend/api/node_modules").is_dir():
         say("backend/api/node_modules is missing: the tests that read through the API cannot run (npm ci --prefix backend/api)")
@@ -398,7 +396,7 @@ def main(argv):
             if len(argv) > 1:  # several at once: each one's output whole, when it ends
                 output = open(HOME / f"output-{secrets.token_hex(6)}", "w+")
                 os.unlink(output.name)
-            failed = run(target, output, stop)
+            failed = run(target, *plans[target], output, stop)
             state = "FAILED" if failed else "ok"
             if not failed:
                 passed.add(target)
@@ -417,7 +415,7 @@ def main(argv):
 
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
-    workers = [threading.Thread(target=one, args=(target,)) for target in dict.fromkeys(argv)]
+    workers = [threading.Thread(target=one, args=(target,)) for target in plans]
     for worker in workers:
         worker.start()
     for worker in workers:

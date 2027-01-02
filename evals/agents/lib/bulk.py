@@ -1,6 +1,6 @@
 """Gives the small copy of the repository the size a real one has: 42 more tables of the site with their service, test, texts and notes.
-bulk.py [backend]: with `backend`, also the older migrations, worker modules and their tests. Runs in the repository, before its first commit."""
-import json, re, sys
+Run in the fixture repository before amending its first commit."""
+import json, re
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -146,6 +146,3 @@ for lang, new in texts.items():
     p = F / f"public/i18n/core/{lang}.json"; p.write_text(json.dumps({**json.loads(p.read_text()), **new}, ensure_ascii=False, separators=(",", ":")) + "\n")
 p = Path("WORKLOG.md"); p.write_text(p.read_text().rstrip("\n") + "\n\n" + "\n".join(notes))
 p = Path("docs/FAILURE_MODES_SITE.md"); p.write_text("\n".join(reversed(modes)) + "\n" + p.read_text())
-
-if "backend" in sys.argv:
-    exec((Path(__file__).with_name("bulk_backend.py")).read_text())

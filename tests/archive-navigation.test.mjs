@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as catalog from "../dashboard/frontend/src/services/catalog-client.js";
 import * as archiveRead from "../dashboard/frontend/src/services/archive-read.js";
-import * as regulationScore from "../dashboard/frontend/src/services/regulation-score.js";
+import * as cupMatches from "../dashboard/frontend/src/services/cup-matches.js";
 import * as archive from "../dashboard/frontend/src/services/archive.js";
 import * as format from "../dashboard/frontend/src/services/format.js";
 import * as selector from "../dashboard/frontend/src/services/competition-selector.js";
@@ -260,7 +260,7 @@ function archiveFixture({
       default: (value) => settled ?? value,
     },
     "../services/archive-read.js": archiveRead,
-    "../services/regulation-score.js": regulationScore,
+    "../services/cup-matches.js": cupMatches,
     "../hooks/useStaticRender.js": {
       useHydrated: () => true,
       useStaticHydration: () => false,

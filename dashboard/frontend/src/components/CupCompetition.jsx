@@ -2,7 +2,6 @@
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import Icon from "./Icon.jsx";
-import { regulationNote } from "../services/regulation-score.js";
 import {
   Card,
   Media,
@@ -30,6 +29,7 @@ import {
   numberedCupRounds,
   groupTables,
   scorerLines,
+  regulationNote,
   cupMatchHref,
 } from "../services/cup-matches.js";
 import { combineCupLegs, knockoutStage } from "../services/knockout-bracket.js";

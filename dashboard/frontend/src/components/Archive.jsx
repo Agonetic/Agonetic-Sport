@@ -20,7 +20,7 @@ import {
   useStaticQuery,
 } from "../hooks/useStaticRender.js";
 import { archiveSeasons, goalSide } from "../services/archive.js";
-import { regulationNote } from "../services/regulation-score.js";
+import { regulationNote } from "../services/cup-matches.js";
 import { useResource } from "../services/resources.js";
 import { orderedCompetitions } from "../services/competition-selector.js";
 import { publicPathname } from "../services/route-data.js";

@@ -2,7 +2,7 @@ import { historicalFixture } from "../services/historical-matches.js";
 import "../match-pills.css";
 import "../competitions-pills.css";
 import { nationalFlagCode } from "../services/national-flags.js";
-import { regulationNote } from "../services/regulation-score.js";
+import { regulationNote } from "../services/cup-matches.js";
 import {
   readSheets,
   reviewedCandidate,

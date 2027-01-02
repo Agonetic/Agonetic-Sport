@@ -13,6 +13,7 @@ import {
   profileValue,
   advancedMetric,
 } from "../services/scouting.js";
+import { alignedGames } from "../services/duel-profile.js";
 import { technicalRates } from "../services/duel-technical.js";
 import { seasonMetric } from "../services/season-player.js";
 import { pairedFinishing } from "../services/directory-report.js";
@@ -314,6 +315,18 @@ export default function PlayerDuelBoard({
   const { t, td, locale } = useI18n();
   const { tl } = useTools();
   const everyFigure = useAccess("playerStats") === "open";
+  const logs = React.useMemo(
+    () =>
+      everyFigure
+        ? samples.map((sample, i) =>
+            alignedGames(
+              sample.profile,
+              sample.gameRows || gameLogs.value?.[i],
+            ),
+          )
+        : null,
+    [everyFigure, samples, gameLogs.value],
+  );
   const names = samples.map(({ name }) => name);
   const shortNames = names.map((n) => n.split(" ").at(-1));
   const distinct = shortNames[0] !== shortNames[1];
@@ -387,6 +400,7 @@ export default function PlayerDuelBoard({
         ]}
       >
         <DuelScouting
+          rows={logs}
           samples={samples}
           gameLogs={gameLogs}
           cohorts={cohorts}
@@ -395,7 +409,7 @@ export default function PlayerDuelBoard({
         <DuelImpact
           key={samples.map((s) => s.id + s.season).join("|")}
           samples={samples}
-          gameLogs={gameLogs}
+          logs={logs}
           cohorts={cohorts}
           withMedian={withMedian}
         />

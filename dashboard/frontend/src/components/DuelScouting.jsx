@@ -6,17 +6,14 @@ import {
   supportsCompactRead,
 } from "../services/compact-reads.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { dayMonthFormatter } from "../i18n/formatters.js";
 import {
   formatLocalizedNumber as fmt,
   localizeRoleProfile,
 } from "../i18n/details-client.js";
 import { localizeMetricLabel, localizePositionBucket } from "../i18n/domain.js";
 import { SCOUT_METRICS } from "../services/scouting.js";
-import {
-  alignedGames,
-  duelProfile,
-  signalValue,
-} from "../services/duel-profile.js";
+import { duelProfile, signalValue } from "../services/duel-profile.js";
 import { duelZones, duelLane } from "../services/duel-zones.js";
 import { duelTrend } from "../services/duel-trend.js";
 import { usePlayerActions, actionRows } from "../services/player-actions.js";
@@ -303,11 +300,7 @@ function FormGraph({ sample, points, keys, max, loading }) {
     localizeMetricLabel(k, t, SCOUT_METRICS[k].label);
   const date = (v) =>
     v && Number.isFinite(Date.parse(v))
-      ? new Intl.DateTimeFormat(locale, {
-          day: "numeric",
-          month: "short",
-          timeZone: "UTC",
-        }).format(new Date(v))
+      ? dayMonthFormatter(locale).format(new Date(v))
       : "—";
   const title = keys.map(label).join(" + ");
   return (
@@ -476,6 +469,7 @@ function Models({ sample }) {
 export default function DuelScouting({
   samples,
   gameLogs,
+  rows,
   cohorts,
   withMedian,
 }) {
@@ -483,9 +477,6 @@ export default function DuelScouting({
   const f = useFootball();
   const [mode, setMode] = useState("zones");
   const [lane, setLane] = useState(null);
-  const rows = samples.map((sample, i) =>
-    alignedGames(sample.profile, sample.gameRows || gameLogs.value?.[i]),
-  );
   const left = useZones(samples[0], rows[0]),
     right = useZones(samples[1], rows[1]);
   const peak = Math.max(

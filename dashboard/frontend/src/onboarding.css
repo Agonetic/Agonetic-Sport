@@ -574,11 +574,6 @@ html[data-theme="light"] .onb-check {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .onb-veil,
-  .onb-card,
-  .onb-step {
-    animation: none;
-  }
   .onb-tile:active,
   .onb-cta:active {
     transform: none;

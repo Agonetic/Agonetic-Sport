@@ -269,22 +269,6 @@
   }
 }
 
-/* Phones: a 44px tap area around the control, which keeps its look. */
-@media (max-width: 640px) {
-  .railLink {
-    position: relative;
-  }
-  .railLink::after {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: max(100%, 44px);
-    height: max(100%, 44px);
-    transform: translate(-50%, -50%);
-  }
-}
-
 /* « Résultats et attendus »: the four figures on one line above the chart and the table. */
 dl.factsLine {
   grid-template-columns: repeat(4, minmax(0, 1fr));

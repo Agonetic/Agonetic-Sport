@@ -228,9 +228,6 @@ html[data-theme="light"] {
       inset 0 0 0 1px var(--glass-lo),
       var(--glass-lift-shadow);
   }
-  .tabbar-lens.is-squishing {
-    animation: tabbar-squish 0.5s cubic-bezier(0.3, 1.2, 0.5, 1);
-  }
   .tabbar.is-mini .tabbar-lens,
   .tabbar.is-expanding .tabbar-lens {
     opacity: 0;
@@ -489,20 +486,9 @@ html[data-theme="light"] {
   }
 }
 
-@media (max-width: 640px) and (prefers-reduced-motion: reduce) {
-  .tabbar,
-  .tabbar-item,
-  .tabbar-item .nav-icon,
-  .tabbar-label,
-  .tabbar-lens,
-  .tabbar-lens.is-dragging,
-  .topbar::before,
-  .topbar-title,
-  .section-segments a {
-    transition: none;
-  }
+@media (max-width: 640px) and (prefers-reduced-motion: no-preference) {
   .tabbar-lens.is-squishing {
-    animation: none;
+    animation: tabbar-squish 0.5s cubic-bezier(0.3, 1.2, 0.5, 1);
   }
 }
 /* Without transparency (asked for, or not drawn by the browser): plain surfaces. */

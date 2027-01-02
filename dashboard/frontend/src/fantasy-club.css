@@ -1588,9 +1588,3 @@ tr.fc-drawer-row > td {
     opacity: 0;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  :is(.fc-root, .fs-root) :is(*, *::before) {
-    animation: none !important;
-    transition: none !important;
-  }
-}

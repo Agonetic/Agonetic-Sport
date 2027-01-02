@@ -8,6 +8,31 @@ import {
 } from "../services/live-client.js";
 
 export const REFRESH_MS = 30_000;
+/** An active list ticks until its scores no longer need a live read. */
+export function tickLiveClock(setNow) {
+  const id = window.setInterval(() => setNow(Date.now()), REFRESH_MS);
+  return () => window.clearInterval(id);
+}
+
+/** An idle list may already be live after sleep. Otherwise wake half an hour before
+ * the next eligible kickoff, checking again in an hour for later matches. */
+export function wakeForKickoff(matches, now, setNow, liveAt, kickoff) {
+  const current = Math.max(now, Date.now());
+  if (matches.some((match) => liveAt(match, current))) {
+    setNow(current);
+    return;
+  }
+  let next = Infinity;
+  for (const match of matches) {
+    const open = Date.parse(kickoff(match) || "") - 30 * 60_000;
+    if (open > current && open < next) next = open;
+  }
+  if (!Number.isFinite(next)) return;
+  const delay = Math.min(3_600_000, Math.max(1_000, next - current));
+  const timer = window.setTimeout(() => setNow(Date.now()), delay);
+  return () => window.clearTimeout(timer);
+}
+
 export const visible = () =>
   typeof document === "undefined" || document.visibilityState !== "hidden";
 

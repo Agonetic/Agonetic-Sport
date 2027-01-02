@@ -135,6 +135,19 @@ export function Chart({
   );
 }
 
+export const GapBar = ({ gap, position }) => (
+  <span className="an-axis" aria-hidden="true">
+    <u style={{ left: "50%" }} />
+    <i
+      data-down={gap < 0}
+      style={{
+        left: `${Math.min(50, position)}%`,
+        width: `${Math.abs(position - 50)}%`,
+      }}
+    />
+  </span>
+);
+
 export const scale = (from, to, start, end) => (v) =>
   start + ((v - from) / (to - from || 1)) * (end - start);
 export function ticks(from, to, count = 5) {

@@ -68,7 +68,6 @@ export default function NotFoundGame() {
     setShot({ ...takePenalty(target), index: results.length });
   }
   function restart() {
-    setShot(null);
     setResults([]);
   }
   function pointed(event) {

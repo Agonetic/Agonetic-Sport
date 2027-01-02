@@ -218,11 +218,7 @@ export function MetricInfo({ metric }) {
             </div>
             <div>
               <dt>{t("research.percentiles")}</dt>
-              <dd>
-                {definition.rankable
-                  ? t("research.percentilesRankable")
-                  : t("research.percentilesUnrankable")}
-              </dd>
+              <dd>{t("research.percentilesRankable")}</dd>
             </div>
           </dl>
         </Modal>

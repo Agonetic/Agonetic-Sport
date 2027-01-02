@@ -6,15 +6,10 @@ import {
   createWikiSearch,
   currentWikiTerm,
   filterWikiEntries,
+  interpolate,
   normalizeWikiText,
   splitHighlightSegments,
 } from "../services/wiki-search.js";
-
-function interpolate(template, vars = {}) {
-  return String(template || "").replace(/\{([a-zA-Z0-9_]+)\}/g, (_, key) =>
-    vars[key] == null ? "" : String(vars[key]),
-  );
-}
 
 function HighlightedText({ text, query }) {
   const segments = useMemo(

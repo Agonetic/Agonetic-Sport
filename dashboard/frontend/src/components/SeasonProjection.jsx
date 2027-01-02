@@ -40,6 +40,18 @@ const ROUNDS = [
   ["win", "Vainqueur", "comp.round.winner", "comp.proj.winTitle"],
 ];
 
+const CUP_COLUMNS = [PHASE, ROUNDS].flatMap((group) =>
+  group.map(([key, canonical, text, title, tone], i) => ({
+    key,
+    canonical,
+    title,
+    first: i === 0,
+    tone: tone || "round",
+    range: group === PHASE && text,
+    label: group === ROUNDS && text,
+  })),
+);
+
 /** A share as a cell shaded by its size. */
 export function Heat({ value, tone, first }) {
   return (
@@ -251,33 +263,22 @@ function LeagueProjection({ projection, competition, season }) {
               {half ? (
                 <th scope="col">{td("comp.proj.likeliestPlace")}</th>
               ) : cup ? (
-                <>
-                  {PHASE.map(([key, canonical, rangeKey, titleKey], i) => (
+                CUP_COLUMNS.map(
+                  ({ key, canonical, title, first, range, label }) => (
                     <th
                       key={key}
                       scope="col"
-                      title={td(titleKey)}
+                      title={td(title)}
                       className="projection-group"
-                      data-first={i === 0 || undefined}
+                      data-first={first || undefined}
                     >
                       <Term label={canonical}>
-                        {phaseLabel(key, canonical)}
+                        {label ? td(label) : phaseLabel(key, canonical)}
                       </Term>
-                      {rangeKey && <small>{td(rangeKey)}</small>}
+                      {range && <small>{td(range)}</small>}
                     </th>
-                  ))}
-                  {ROUNDS.map(([key, canonical, labelKey, titleKey], i) => (
-                    <th
-                      key={key}
-                      scope="col"
-                      title={td(titleKey)}
-                      className="projection-group"
-                      data-first={i === 0 || undefined}
-                    >
-                      <Term label={canonical}>{td(labelKey)}</Term>
-                    </th>
-                  ))}
-                </>
+                  ),
+                )
               ) : (
                 <>
                   <th scope="col" title={td("comp.proj.titleColTitle")}>
@@ -320,24 +321,14 @@ function LeagueProjection({ projection, competition, season }) {
                 {half ? (
                   <td>{row.place ? formatOrdinal(row.place, lang) : "—"}</td>
                 ) : cup ? (
-                  <>
-                    {PHASE.map(([key, , , , tone], i) => (
-                      <Heat
-                        key={key}
-                        value={row.stages[key]}
-                        tone={tone}
-                        first={i === 0}
-                      />
-                    ))}
-                    {ROUNDS.map(([key], i) => (
-                      <Heat
-                        key={key}
-                        value={row.stages[key]}
-                        tone="round"
-                        first={i === 0}
-                      />
-                    ))}
-                  </>
+                  CUP_COLUMNS.map(({ key, tone, first }) => (
+                    <Heat
+                      key={key}
+                      value={row.stages[key]}
+                      tone={tone}
+                      first={first}
+                    />
+                  ))
                 ) : (
                   <>
                     <Share value={row.title} />

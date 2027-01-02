@@ -1540,10 +1540,8 @@ input[type="date"] {
     height: 54px;
     border-radius: 0;
   }
-  /* 16px: a smaller field makes iOS zoom the page on focus. */
   .global-search.is-sheet .global-search-field input[type="search"] {
     padding: 0 52px 0 46px;
-    font-size: 16px;
   }
   .global-search.is-sheet .global-search-field > .icon:first-child {
     left: 18px;
@@ -1583,12 +1581,6 @@ input[type="date"] {
       transform: translateY(-10px) scale(0.98);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .search-sheet,
-    .global-search.is-sheet {
-      animation: none;
-    }
-  }
   /* The comparison tray sits above the tab bar. */
   .compare-tray {
     bottom: calc(var(--tabbar-space) + 10px);
@@ -1619,6 +1611,7 @@ input[type="date"] {
     padding-top: 0;
     padding-bottom: 0;
   }
+  button.phone-hit,
   :where(
     .inline-link,
     .metric-info,
@@ -1631,6 +1624,7 @@ input[type="date"] {
     position: relative;
   }
   :is(
+    .phone-hit,
     .inline-link,
     .metric-info,
     .icon-button,
@@ -2170,11 +2164,6 @@ input[type="date"] {
 }
 .skeleton-inline .skeleton-line {
   height: 0.7em;
-}
-@media (prefers-reduced-motion: reduce) {
-  .skeleton-line {
-    animation: none;
-  }
 }
 /* A club page while it loads (ClubSkeleton): identity column beside the tabs and figures. */
 .club-skeleton-shapes {

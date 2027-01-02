@@ -146,28 +146,29 @@ def _deletable(conn, table):
     return conn.execute("SELECT has_table_privilege(%s, 'DELETE')", (table,)).fetchone()[0]
 
 
+def _children(conn, table, where, depth, skip=()):
+    if depth > 5:
+        raise RuntimeError("PURGE_TOO_DEEP")
+    for child, columns, parents in _referrers(conn, table):
+        if child.split(".", 1)[0] not in skip:
+            yield child, f"({', '.join(columns)}) IN (SELECT {', '.join(parents)} FROM {table} WHERE {where})"
+
+
 def _delete(conn, table, where, params, skip=(), depth=0):
     """Delete the rows of `table` matching `where`, the rows that block it first (but in the
     schemas `skip` names: those are cleared before, by the role that writes them). A table this
     role may not delete from is left alone: _protected found no row of it (FAILURE_MODES.md §35)."""
-    if depth > 5:
-        raise RuntimeError("PURGE_TOO_DEEP")
-    for child, columns, parents in _referrers(conn, table):
-        if child.split(".", 1)[0] not in skip and _deletable(conn, child):
-            _delete(conn, child, f"({', '.join(columns)}) IN (SELECT {', '.join(parents)} FROM {table} WHERE {where})", params, skip, depth + 1)
+    for child, nested in _children(conn, table, where, depth, skip):
+        if _deletable(conn, child):
+            _delete(conn, child, nested, params, skip, depth + 1)
     return conn.execute(f"DELETE FROM {table} WHERE {where}", params).rowcount
 
 
 def _protected(conn, table, where, params, skip=(), depth=0):
     """The tables holding rows that block deleting the rows of `table` matching `where` and that this role may not
     delete from: the reviewed proofs (142, 143, 146) give the collection role SELECT and INSERT only."""
-    if depth > 5:
-        raise RuntimeError("PURGE_TOO_DEEP")
     found = []
-    for child, columns, parents in _referrers(conn, table):
-        if child.split(".", 1)[0] in skip:
-            continue
-        nested = f"({', '.join(columns)}) IN (SELECT {', '.join(parents)} FROM {table} WHERE {where})"
+    for child, nested in _children(conn, table, where, depth, skip):
         if not _deletable(conn, child):
             if conn.execute(f"SELECT EXISTS (SELECT 1 FROM {child} WHERE {nested})", params).fetchone()[0]:
                 found.append(child)
@@ -178,10 +179,7 @@ def _protected(conn, table, where, params, skip=(), depth=0):
 
 def _clear(calc, table, where, params, depth=0):
     """Delete, in agg, the rows that would block deleting the rows of `table` matching `where`."""
-    if depth > 5:
-        raise RuntimeError("PURGE_TOO_DEEP")
-    for child, columns, parents in _referrers(calc, table):
-        nested = f"({', '.join(columns)}) IN (SELECT {', '.join(parents)} FROM {table} WHERE {where})"
+    for child, nested in _children(calc, table, where, depth):
         if child.startswith("agg."):
             _delete(calc, child, nested, params, depth=depth + 1)
         else:

@@ -82,16 +82,12 @@ def pair(m, row, now, kickoff):
     values = [(m.get("forecast") or {}).get(k) for k in ("home", "draw", "away")]
     if not valid(values):
         return None
-    rates = [(m.get("rates") or {}).get(k) for k in ("home", "away")]
-    if not all(type(v) in (int, float) and 0 < v < 100 for v in rates):
-        rates = None
     return dict(
         at=now.isoformat(),
         key=row["key"],
         issued=row["issued"],
         source=row["source"],
         release=row["release"],
-        rates=rates,
         current=[x / sum(values) for x in values],
         matchnet=row["wdl"],
         matchnet_rates=matchnet_rates(row),

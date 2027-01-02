@@ -643,24 +643,28 @@ function PowerTable({ season, role, players = false, roleFilter }) {
                 </>
               )}
             </Panel>
-            <Nearby
-              rows={players ? source.filter((v) => v.role === r.role) : source}
-              selected={r}
-              limit={Math.max(5, board.size - (players ? 9 : 8))}
-              title={l.near}
-              scoreLabel={score}
-              context={
-                players
-                  ? [td("player.scompare.samePosition"), range].join(" · ")
-                  : td("club.backAllClubs")
-              }
-              subject={entity}
-              render={(item) => (
-                <Link className="rb-inline" prefetch={false} href={route(item)}>
-                  {name(item)}
-                </Link>
-              )}
-            />
+            {players && (
+              <Nearby
+                rows={source.filter((v) => v.role === r.role)}
+                selected={r}
+                limit={Math.max(5, board.size - 9)}
+                title={l.near}
+                scoreLabel={score}
+                context={[td("player.scompare.samePosition"), range].join(
+                  " · ",
+                )}
+                subject={entity}
+                render={(item) => (
+                  <Link
+                    className="rb-inline"
+                    prefetch={false}
+                    href={route(item)}
+                  >
+                    {name(item)}
+                  </Link>
+                )}
+              />
+            )}
             <nav className="rb-nav">
               <Link
                 href={f.href(players ? "/joueurs/" : "/clubs/")}

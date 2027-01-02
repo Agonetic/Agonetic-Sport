@@ -270,6 +270,23 @@ const styles = `
 .rb .rb-balance meter::-webkit-meter-optimum-value{background:var(--fill);border-radius:0 3px 3px 0}
 .rb .rb-balance meter::-moz-meter-bar{background:var(--fill);border-radius:0 3px 3px 0}
 @media(max-width:1140px) and (min-width:931px){.rb .power-ranking-table .rb-position{display:none}}
+/* A club's profile is one line above the table: beside it, its four figures left half a column empty. Its height is
+   held while the ranking is read. */
+@media(min-width:931px){
+ :root .power-ranking-page .rb[data-kind=clubs]{--profile:84px}
+ :root .power-ranking-page .rb[data-kind=clubs] .rb-columns{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr;row-gap:10px}
+ .power-ranking-page .rb[data-kind=clubs][data-expanded=false] .rb-columns{grid-template-rows:1fr;padding-top:calc(var(--profile) + 10px)}
+ .power-ranking-page .rb[data-kind=clubs] .rb-detail{order:-1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:28px;height:var(--profile)}
+ .power-ranking-page .rb[data-kind=clubs] .rb-detail>.rb-panel{display:grid;grid-template-columns:1.1fr .95fr 1.25fr .95fr;gap:28px;align-items:center;border-top:0}
+ .power-ranking-page .rb[data-kind=clubs] .rb-detail .rb-heading{display:none}
+ .power-ranking-page .rb[data-kind=clubs] .rb-detail :is(.rb-facts,.rb-balance,.rb-nav){margin:0}
+ .power-ranking-page .rb[data-kind=clubs] .rb-detail .rb-nav{flex-direction:column;justify-content:center;align-items:flex-end;padding:0}
+}
+@media(min-width:931px) and (max-width:1250px){
+ .power-ranking-page .rb[data-kind=clubs] .rb-detail{gap:18px}
+ .power-ranking-page .rb[data-kind=clubs] .rb-detail>.rb-panel{grid-template-columns:1fr 1fr 1.3fr;gap:18px}
+ .power-ranking-page .rb[data-kind=clubs] .rb-detail .rb-small{display:none}
+}
 @media(max-width:930px){
  .power-ranking-page .rb .power-ranking-table{table-layout:fixed;width:100%}
  :root .power-ranking-page .rb .power-ranking-table tr>.rb-score-head{width:26%}

@@ -10,7 +10,6 @@ A tool starts from a question the site's models can answer, shows how sure the a
 | « Styles de jeu » | clubs, `clubsView=styles` |
 | « Recruter » | a club, « Analyse », `clubView=signing` |
 | « Précision » | calendar, `tab=record` |
-| « Attaquer ou défendre » | a coming match, `preview=bench`; a finished one, « Analyses », `#bench` |
 | « Prévu et réel » | a finished match, « Analyses », `#models` |
 | « Agonetic face aux bookmakers » | a coming match with odds, « Pronostic » |
 
@@ -18,17 +17,9 @@ A tool starts from a question the site's models can answer, shows how sure the a
 
 Used by « Fiabilité », « Comparer » and « Pépites »: `docs/FAILURE_MODES_RELIABILITY.md`.
 
-## 2. « Attaquer ou défendre »: when to open the game up (`services/bench.js`, `tests/bench.test.mjs`)
+## 2. « Attaquer ou défendre »: taken out
 
-At each minute and score a side can close the game, play its game or open it up. Each plan multiplies both sides' goal rates; the reader sets by how much. The best plan is found backwards from the final whistle, minute by minute, with the site's live model (`inplay-v3`): the same hazards, the same stoppage time.
-
-- **BT-1. A second live model.** With the usual plan all along, the chances are those of `ctmcOutcome`, to 1e-9.
-- **BT-2. A best plan that is not.** From any minute and score, following the plan is worth at least as much as any single plan kept to the end.
-- **BT-3. Attack for its own sake.** A plan that changes nothing is never advised: at equal value the usual game stays.
-- **BT-4. Points and a knockout tie confused.** In a league a draw is worth 1 of 3; in a tie it is worth half, for extra time.
-- **BT-5. A side sent down to nine.** Dismissals change the rates as in the live model.
-- **BT-6. Chances past 100 %.** The three chances add up to 1 for every plan.
-- **BT-7. Advice nobody understands.** Seen by the owner on 29 December 2026, when the tool was called « Banc de touche »: three figures without a subject, « Fermer » and « Ouvrir » unexplained, settings before the answer. The page now opens with the moment, the advice and what it is worth; the settings follow. The minute it gives for a change of advice is the first where the best plan is another one.
+The tool said when a side should open the game up. 86 % of its squares gave the same advice, attack when behind and defend when ahead, and at 0–0 the advice turned with the starting setting (17 matches worked out again on 2 January 2027). It is gone from the coming match and from the analyses of a finished one. Do not bring it back without an advice that a reader could not guess.
 
 ## 3. « Précision »: can our percentages be believed? (`services/forecast-record.js`, `tests/forecast-record.test.mjs`)
 
@@ -40,8 +31,6 @@ The page compares kick-off probabilities with outcomes for five leagues since Au
 - **FR-4. A certain result.** A chance of 0 or 100 % does not give an infinite loss.
 - **FR-5. Clubs that « defy » the model.** With 96 clubs, about five are past two standard errors by chance. The page gives that number beside its own.
 - **FR-6. A game against the model that cheats.** The quiz hides teams' results until the answer, scores both sides with the same rule, and three percentages that add up to 100.
-- **FR-7. Bolder chances that are no longer chances.** The three still add up to 1 and keep their order; a boldness of 1 changes nothing; a chance of 0 stays finite.
-- **FR-8. A tuning that wins by luck.** The reader can make the model bolder and watch its error. The page says « better » or « worse » only when the 95 % range of the gain, match by match, leaves zero out. Measured on 24 December 2026: the best boldness (1.09) gains 0.06 % on a season it was not fitted on, range [−0.11; +0.21] %. Nothing is proven, and the model is left as it is.
 - **FR-9. A percentage with no record.** On a match page, « when we say 41 % » counts the cases within five points. Under 100 cases, or outside the five leagues of the record, the line is not shown.
 
 ## 4. « Atlas »: which styles exist (`services/style-atlas.js`, `tests/style-atlas.test.mjs`)
@@ -84,17 +73,13 @@ Seven style axes, the club page's own, standardised within each league, on the t
 - **LK-7. A link that names nobody.** Seen on 24 December 2026: pressed before the squad was read, « Recruter » asked for the player « null ». The way in waits for the player.
 - **LK-6. Settings left behind.** Leaving a tool for another view of the same page takes its own parameters out of the address, and only those.
 
-## 8. Tools on their pages (`components/navigation.js`, `services/duel.js`, `services/bench.js`, `tests/tool-places.test.mjs`)
+## 8. Tools on their pages (`components/navigation.js`, `services/duel.js`, `tests/tool-places.test.mjs`)
 
 - **PL-1. A tool nobody finds.** Seen on 24 December 2026: the comparison opened only from a tray, with two players already in it. Every tool is a tab of its page; those of the players and clubs pages are in the header's menus too.
 - **PL-2. Two pages lit in a menu.** « Tous les joueurs » and « Pépites » share an address: only the view on show is marked, and « Tous les joueurs » leaves the others.
 - **PL-3. A comparison with one player.** `duel` with one player opens « Comparer » with him in place, not the directory. The same player twice, or an id that is not one, is left out.
 - **PL-4. The wrong player taken out.** Changing one side of a comparison keeps the other where it is.
 - **PL-10. An empty comparison.** With no player, the page offers pairs of the same position that follow each other in the ranking within two points, each player once; with one, those nearest to him by score. A provisional rank is never offered, nor is he offered to himself.
-- **PL-5. A score that did not happen.** On a finished match the bench follows the real score, minute by minute, from the side chosen: the last step is the final score, seen from the other side it is the opposite.
-- **PL-6. Minutes counted with hindsight.** « Minutes to attack » counts those where the best plan at the real score was to open up. It says nothing of what the coach did.
-- **PL-9. A dismissal forgotten.** On a finished match the map uses, at each minute, the players still on the pitch at that minute.
-- **PL-7. A match the model did not follow.** Without goal rates there is no bench tab. After extra time neither: the model stops at 90 minutes.
 - **PL-8. A club nobody can estimate.** « Recruter » says that no estimate exists instead of waiting.
 
 ## 9. Found while walking the site (`services/nations.js` `sameScale`, `tests/nation-elo-scale.test.mjs`)
@@ -108,7 +93,7 @@ Seven style axes, the club page's own, standardised within each league, on the t
 ## 10. No holes (`tests/e2e/layout-gaps.e2e.mjs`)
 
 - **GP-1. A column that stops short.** Seen on 24 December 2026: 333 px of nothing under the « Pépites » chart, 522 px beside the comparison's nineteen rows, 317 px beside the match video. In a row of columns the shorter one is filled: its chart grows (`fill` on `Chart`), its rows share the height, or it receives content of its own. The journey measures every page and fails over 60 px.
-- **GP-2. A hole filled with air.** Rows are stretched only while they stay readable; further, the column gets something to read: the ranking beside the impact cloud, the six busiest pass links, both sides' costliest absences, the four analyses beside the video.
+- **GP-2. A hole filled with air.** Rows are stretched only while they stay readable; further, the column gets something to read: the six busiest pass links, both sides' costliest absences, the four analyses beside the video.
 - **GP-3. A second table that repeats the first.** Without odds, « Agonetic et le marché » showed the forecast a second time beside empty columns. That block is gone: section 13.
 - **GP-4. A chart that chases its own height.** A chart that fills is taken out of the flow: its height comes from the block beside it, never from its own drawing.
 

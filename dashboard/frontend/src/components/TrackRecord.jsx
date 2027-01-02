@@ -1,6 +1,5 @@
 "use client";
-// Under a forecast: what became of the times the site said as much, and the bench of this match
-// (docs/FAILURE_MODES_TOOLS.md, FR-9 and LK-5).
+// Under a forecast: what became of the times the site said as much (docs/FAILURE_MODES_TOOLS.md, FR-9).
 import React from "react";
 import Link from "next/link";
 import { FIVE_IDS } from "../../../shared/competition-scope.js";
@@ -11,11 +10,10 @@ import { track } from "../services/forecast-track.js";
 import { above99, previewChances } from "../services/chances.js";
 import { useResource } from "../services/resources.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { ToolButton } from "./ToolLink.jsx";
 
-export default function TrackRecord({ match, forecast, onBench }) {
+export default function TrackRecord({ match, forecast }) {
   const f = useFootballData();
-  const { td, lang } = useI18n();
+  const { lang } = useI18n();
   const { tl, ready } = useTools();
   const known = FIVE_IDS.has(match.leagueId);
   const table = useResource(
@@ -54,14 +52,6 @@ export default function TrackRecord({ match, forecast, onBench }) {
             <small>
               {tl("track.cases", { count: past.count.toLocaleString(lang) })}
             </small>
-          </dd>
-        </div>
-      )}
-      {onBench && (
-        <div data-bench-link="">
-          <dt>{tl("link.bench")}</dt>
-          <dd>
-            <ToolButton onClick={onBench}>{td("match.bench")}</ToolButton>
           </dd>
         </div>
       )}

@@ -62,31 +62,7 @@ await onToolScreens(root, out, only, async ({ page, $, tap, open, name, phone, l
       await tap(".tool-go");
     }
     await $(".tool-quiz .an-big b").waitFor();
-    await slide(".tool-bold input", 160);
-    await $("[data-bold='-1']").waitFor();
-    await slide(".tool-bold input", 109);
-    await $("[data-bold='0']").waitFor();
     await whole("precision");
-    // Banc de touche, before the match
-    await open(`/matchs?${Q}&id=m_38RvUl&competition=l_4WFCIZ&preview=bench&minute=70&ecart=-1`, ".tool-plans .an-row");
-    assert.match(await $(".tool-verdict").innerText(), /70/);
-    assert.equal(await $("[data-real-score]").count(), 0);
-    const worth = (await $(".tool-plans output").allInnerTexts()).map(number);
-    assert.ok(worth[0] >= Math.max(...worth.slice(1)), `${name}: ${worth}`);
-    await slide(".tool-form input >> nth=0", 80);
-    await page.waitForFunction(() => /minute=80/.test(location.search) && /ecart=-1/.test(location.search) && /preview=bench/.test(location.search));
-    await tap(".tool-reds button");
-    await $(".tool-reds button[aria-pressed=true]").waitFor();
-    await whole("banc");
-    // Once it is played: Arsenal 2-4 Real Madrid, 1-2 after 12 minutes, 2-4 at the end (PL-5).
-    await open(`/matchs?${Q}&id=m_2ATpSk&competition=l_0bfbkO&view=analyses#bench`, "[data-real-score]");
-    const state = () => $(".tool-form .tool-range b").allInnerTexts().then((all) => number(all[1]));
-    assert.equal(await state(), -2);
-    await slide(".tool-form input >> nth=0", 13);
-    assert.equal(await state(), -1, `${name}: the real score at the 13th minute`);
-    await tap(".tool-bar .segmented-control button >> nth=1");
-    assert.equal(await state(), 1, `${name}: the same moment from the other side`);
-    await whole("banc-joue");
   };
   /** From a page to the tool, from a tool to the next page. */
   const ways = async () => {
@@ -150,13 +126,10 @@ await onToolScreens(root, out, only, async ({ page, $, tap, open, name, phone, l
     await tap("#player-swap a[href*=signing]");
     await $(".tool-signings button").first().waitFor();
     assert.match(await $(".tool-bar").innerText(), /Mbapp/);
-    // A forecast → its record in the same league, and its bench.
+    // A forecast → its record in the same league.
     await open(`/matchs?${Q}&id=m_38RvUl&competition=l_4WFCIZ`, "[data-track-record]");
     assert.match(await $("[data-track-record]").innerText(), /\d+\s?%[\s\S]*\d+\s?%/);
     await whole("avant-match");
-    await tap("[data-bench-link] button");
-    await $(".tool-plans .an-row").first().waitFor();
-    assert.equal(await asked("preview"), "bench");
     await open(`/competitions?${Q}&id=l_3FJFUl`, ".sb-note a[href*=record]");
     await tap(".sb-note a[href*=record]");
     await $(".tool-wild a").first().waitFor();

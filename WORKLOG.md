@@ -1,3 +1,16 @@
+# Repeated or useless charts taken out (2 January 2027, `claude/rangement-graphiques`)
+
+The owner said yes to the list « to take out » of the review of every chart. On the beta first; he looks at it before the public site. The site's code only: no Deploy.
+
+- **Out, said elsewhere or not telling anything:** « what if the model dared more? » (Accuracy), the form tab of a match to come (the same curves are under the forecast), « attack or defend » (86 % of its cells say « defend when ahead, attack otherwise », and at 0-0 the advice turns with the starting setting), the 3D zones of the Board, « from threat to goal » and the cloud of style and impact, a player's grade by the strength of the opponent, a player's projection, a club's advanced statistics, « close scores » of the clubs' ranking and of the national teams.
+- **Kept from the advanced statistics:** three cards (goals against xG, chances, both boxes), now under a club's Statistics. The old address opens that tab.
+- **The wheel of percentiles stays.** The owner refused to lose it: it is not on this list.
+- **Holes closed.** Taking a block out left half columns empty. A club's profile in the Power Ranking is now one line above a full-width table; a national team's matches sit beside the table and its curve runs under both; the Accuracy page's chart is shorter.
+- Offers, words in eight languages, guides and tests follow: the feature `fit` no longer exists.
+- Trap: a text whose key is built at run time (`match.vx.${…}`) looks unused to a search. One had been taken out and put back.
+- Trap: the browser tests measure the footer with the cookie banner open unless the choice is stored first.
+- Next list of the review: the charts to merge.
+
 # The title race to its end, and a match that says its story (2 January 2027, `claude/trois-blocs`)
 
 After the review of every chart, the owner tried three blocks on the beta and kept two. No Deploy.

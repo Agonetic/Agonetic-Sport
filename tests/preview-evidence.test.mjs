@@ -133,7 +133,7 @@ async function child(page, screen, test) {
   return page.mount(element.type, element.props);
 }
 
-for (const tab of ["analysis", "bench"]) {
+for (const tab of ["analysis"]) {
   test(
     "a failed club read leaves a forecast until retry opens " + tab,
     async (t) => {

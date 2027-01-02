@@ -2428,12 +2428,11 @@ def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) ->
         if tbl not in existing_cols or col not in existing_cols[tbl]:
             continue
         pk_cols = agg_pks.get(tbl) or ()
-        if col in pk_cols:
-            other_pk = [k for k in pk_cols if k != col]
 
-            def _do_rekey_pk(t_name=tbl, c_name=col, opk=other_pk):
-                with agg_target.transaction():
-                    del_cnt = 0
+        def _do_rekey(t_name=tbl, c_name=col, pk=pk_cols):
+            with agg_target.transaction():
+                del_cnt = 0
+                if c_name in pk:
                     if t_name == "player_list_teams":
                         agg_target.execute(
                             """UPDATE agg.player_list_teams c SET first_order = d.first_order
@@ -2442,9 +2441,10 @@ def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) ->
                                  AND (c.competition_season_id,c.player_id) = (d.competition_season_id,d.player_id)""",
                             (d_id, c_id),
                         )
-                    if opk:
+                    other_pk = [k for k in pk if k != c_name]
+                    if other_pk:
                         cond = sql.SQL(" AND ").join(
-                            sql.SQL("c.{k} = d.{k}").format(k=sql.Identifier(k)) for k in opk
+                            sql.SQL("c.{k} = d.{k}").format(k=sql.Identifier(k)) for k in other_pk
                         )
                         del_cnt = agg_target.execute(
                             sql.SQL(
@@ -2454,35 +2454,20 @@ def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) ->
                             ).format(t=sql.Identifier(t_name), c=sql.Identifier(c_name), cond=cond),
                             (d_id, c_id),
                         ).rowcount or 0
-                    upd_cnt = agg_target.execute(
-                        sql.SQL("UPDATE agg.{t} SET {c} = %s WHERE {c} = %s").format(
-                            t=sql.Identifier(t_name), c=sql.Identifier(c_name)
-                        ),
-                        (c_id, d_id),
-                    ).rowcount or 0
-                    return (del_cnt, upd_cnt)
+                upd_cnt = agg_target.execute(
+                    sql.SQL("UPDATE agg.{t} SET {c} = %s WHERE {c} = %s").format(
+                        t=sql.Identifier(t_name), c=sql.Identifier(c_name)
+                    ),
+                    (c_id, d_id),
+                ).rowcount or 0
+                return del_cnt, upd_cnt
 
-            ok, res = _run_agg_tx_with_retry(agg_target, _do_rekey_pk, label=f"rotate_team_key_rekey:{tbl}")
-            if not ok:
-                agg_ok = False
-            elif res:
-                rows_deleted += int(res[0])
-                rows_rekeyed += int(res[1])
-        else:
-            def _do_rekey_nonpk(t_name=tbl, c_name=col):
-                with agg_target.transaction():
-                    return agg_target.execute(
-                        sql.SQL("UPDATE agg.{t} SET {c} = %s WHERE {c} = %s").format(
-                            t=sql.Identifier(t_name), c=sql.Identifier(c_name)
-                        ),
-                        (c_id, d_id),
-                    ).rowcount or 0
-
-            ok, cnt = _run_agg_tx_with_retry(agg_target, _do_rekey_nonpk, label=f"rotate_team_key_rekey:{tbl}")
-            if not ok:
-                agg_ok = False
-            else:
-                rows_rekeyed += int(cnt or 0)
+        ok, counts = _run_agg_tx_with_retry(agg_target, _do_rekey, label=f"rotate_team_key_rekey:{tbl}")
+        if not ok:
+            agg_ok = False
+        elif counts:
+            rows_deleted += int(counts[0])
+            rows_rekeyed += int(counts[1])
 
     # Rebuildable team-keyed agg tables: delete merged dup_id rows in PK order.
     purge_tables = (
@@ -2810,6 +2795,26 @@ def rotate_dependent_clubs(conn, calc, clubs, *, dry_run):
         conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
 
 
+def _schedule_rotation_rebuilds(conn, agg_target, editions: list[int] | set[int]) -> None:
+    from .reconcile import filter_safe_rebuild_editions
+
+    safe = filter_safe_rebuild_editions(agg_target, sorted(editions), agg_conn=agg_target)
+    with conn.transaction():
+        if safe:
+            conn.execute(
+                """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
+                   SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, e
+                   FROM unnest(%s::integer[]) AS e
+                   ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
+                   SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
+                (sorted(safe),),
+            )
+        # Invalidate every affected edition, including those we cannot rebuild.
+        for ed_id in sorted(editions):
+            _bump_resource_version(conn, "competition_season", ed_id)
+        _bump_resource_version(conn, "home", 1)
+
+
 def rotate_team_key(
     conn,
     *,
@@ -2860,7 +2865,6 @@ def rotate_team_key(
         _rebind_provider_ids,
         _merge_team_history,
         _repoint_team_on_matches,
-        filter_safe_rebuild_editions,
     )
     from .reep import rebind_reep_link_key, rebind_reep_links_on_merge
 
@@ -2940,20 +2944,7 @@ def rotate_team_key(
                     if pending:
                         ed_rows = pending[0]
                 if agg_ok and ed_rows:
-                    safe_ed_rows = filter_safe_rebuild_editions(agg_target, sorted(ed_rows), agg_conn=agg_target)
-                    with conn.transaction():
-                        if safe_ed_rows:
-                            conn.execute(
-                                """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
-                                   SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, e
-                                   FROM unnest(%s::integer[]) AS e
-                                   ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
-                                   SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
-                                (sorted(safe_ed_rows),),
-                            )
-                        for ed_id in sorted(ed_rows):
-                            _bump_resource_version(conn, "competition_season", ed_id)
-                        _bump_resource_version(conn, "home", 1)
+                    _schedule_rotation_rebuilds(conn, agg_target, ed_rows)
                 return {
                     "status": "ok" if agg_ok else "incomplete",
                     "resumed_agg_cleanup": True,
@@ -3381,20 +3372,7 @@ def rotate_team_key(
             plan["status"] = "incomplete"
 
         if agg_ok and touched_editions:
-            safe_rebuild_eds = filter_safe_rebuild_editions(agg_target, sorted(touched_editions), agg_conn=agg_target)
-            with conn.transaction():
-                if safe_rebuild_eds:
-                    conn.execute(
-                        """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
-                           SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, e
-                           FROM unnest(%s::integer[]) AS e
-                           ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
-                           SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
-                        (sorted(safe_rebuild_eds),),
-                    )
-                for ed_id in sorted(touched_editions):
-                    _bump_resource_version(conn, "competition_season", ed_id)
-                _bump_resource_version(conn, "home", 1)
+            _schedule_rotation_rebuilds(conn, agg_target, touched_editions)
 
         return plan
     finally:

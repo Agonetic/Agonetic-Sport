@@ -1824,16 +1824,9 @@ def choose_rotation_overlap_keeper(
             or r[0] in played_fact_mids
         )
 
-    def _is_unplayed_ghost(r: tuple) -> bool:
-        return (
-            r[8] in unplayed_ghost_statuses
-            and not _has_any_score_phase(r)
-            and r[10] is None
-            and r[0] not in played_fact_mids
-        )
-
     c_played, d_played = _is_played(c_rec), _is_played(d_rec)
-    c_ghost, d_ghost = _is_unplayed_ghost(c_rec), _is_unplayed_ghost(d_rec)
+    c_ghost = not c_played and c_rec[8] in unplayed_ghost_statuses
+    d_ghost = not d_played and d_rec[8] in unplayed_ghost_statuses
 
     if c_played and d_played:
         c_ko = c_rec[20] if len(c_rec) > 20 else None
@@ -1881,6 +1874,27 @@ def _pick_agg_reader(conn, calc_conn):
     except Exception:
         pass
     return calc_conn
+
+
+def _match_starters(conn, season: int, match_id: int) -> set[tuple[int, int]]:
+    return set(
+        conn.execute(
+            """SELECT team_id, player_id FROM core.lineup_players
+               WHERE season_id=%s AND match_id=%s AND is_starter IS TRUE AND team_id IS NOT NULL""",
+            (season, match_id),
+        ).fetchall()
+    )
+
+
+def _team_roots(conn, ids: list[int]) -> dict[int, int]:
+    if not ids:
+        return {}
+    return {
+        int(tid): int(parent) if parent is not None else int(tid)
+        for tid, parent in conn.execute(
+            "SELECT id, merged_into FROM core.teams WHERE id = ANY(%s)", (ids,)
+        ).fetchall()
+    }
 
 
 def _preflight_match_merge_pairs(
@@ -2078,19 +2092,8 @@ def _preflight_match_merge_pairs(
                 ):
                     same_day_blocked = "CONFLICTING_SAME_DAY_KNOCKOUT_ROUND"
             if not same_day_blocked and d_mid in same_day_facts and c_mid in same_day_facts:
-                # Note: during pre-repoint team rotation, normalize dup/canon sides via caller's team IDs
-                s_d = set(
-                    conn.execute(
-                        "SELECT team_id, player_id FROM core.lineup_players WHERE season_id=%s AND match_id=%s AND is_starter IS TRUE AND team_id IS NOT NULL",
-                        (sid, d_mid),
-                    ).fetchall()
-                )
-                s_c = set(
-                    conn.execute(
-                        "SELECT team_id, player_id FROM core.lineup_players WHERE season_id=%s AND match_id=%s AND is_starter IS TRUE AND team_id IS NOT NULL",
-                        (sid, c_mid),
-                    ).fetchall()
-                )
+                s_d = _match_starters(conn, sid, d_mid)
+                s_c = _match_starters(conn, sid, c_mid)
                 # Map d_rec's team IDs onto c_rec's team IDs when preflighting pre-repoint rotation pairs
                 t_map = {d_rec[4]: c_rec[4], d_rec[5]: c_rec[5]}
                 s_d_norm = {(t_map.get(t, t), p) for t, p in s_d}
@@ -2167,6 +2170,15 @@ def _require_autocommit_core_conn(conn, mode_label: str) -> None:
         )
 
 
+def _forecast_counts() -> dict[str, int]:
+    return {
+        "forecast_log_copied": 0,
+        "forecast_log_already_on_keeper": 0,
+        "lineup_forecasts_copied": 0,
+        "lineup_forecasts_already_on_keeper": 0,
+    }
+
+
 def _copy_loser_forecasts_prelock(
     agg_target,
     pairs: list[tuple[int, int, int]],
@@ -2180,12 +2192,7 @@ def _copy_loser_forecasts_prelock(
     tracking ONLY newly inserted copies so the caller can compensating-delete any copy whose pair was skipped or
     rolled back without touching pre-existing keeper forecasts.
     """
-    stats = {
-        "forecast_log_copied": 0,
-        "forecast_log_already_on_keeper": 0,
-        "lineup_forecasts_copied": 0,
-        "lineup_forecasts_already_on_keeper": 0,
-    }
+    stats = _forecast_counts()
     copied_flog: list[tuple[int, int, int]] = []
     copied_lf: list[tuple[int, int, int]] = []
     if not pairs or agg_target is None:
@@ -2596,12 +2603,7 @@ def repair_match_pairs(
             }
 
         team_ids = sorted({t for r in rows for t in (r[4], r[5]) if t is not None})
-        team_root: dict[int, int] = {}
-        if team_ids:
-            for tid, merged_into in conn.execute(
-                "SELECT id, merged_into FROM core.teams WHERE id = ANY(%s)", (team_ids,)
-            ).fetchall():
-                team_root[int(tid)] = int(merged_into) if merged_into is not None else int(tid)
+        team_root = _team_roots(conn, team_ids)
 
         cur_provs_by_mid: dict[int, set[str]] = {m: set() for m in all_mids}
         for mid, prov in conn.execute(
@@ -2683,12 +2685,7 @@ def repair_match_pairs(
             "agg_rows_deleted": 0,
             "agg_status": "dry_run" if dry_run else "pending",
             "reviews_closed": 0,
-            "forecasts_reconciled": {
-                "forecast_log_copied": 0,
-                "forecast_log_already_on_keeper": 0,
-                "lineup_forecasts_copied": 0,
-                "lineup_forecasts_already_on_keeper": 0,
-            },
+            "forecasts_reconciled": _forecast_counts(),
             "pairs": pair_reports,
         }
         if dry_run:
@@ -3008,12 +3005,7 @@ def rotate_team_key(
         opp_tids = sorted({
             int(t) for r in both_matches for t in (r[4], r[5]) if t is not None and int(t) not in (c_id, d_id)
         })
-        opp_root: dict[int, int] = {}
-        if opp_tids:
-            for tid, m_into in conn.execute(
-                "SELECT id, merged_into FROM core.teams WHERE id = ANY(%s)", (opp_tids,)
-            ).fetchall():
-                opp_root[int(tid)] = int(m_into) if m_into is not None else int(tid)
+        opp_root = _team_roots(conn, opp_tids)
 
         # A previous pair in this preview may be the opposing club. Model
         # only accepted pairs, in the same order as the live transactions.
@@ -3023,7 +3015,7 @@ def rotate_team_key(
         c_slots: dict[tuple, list[tuple]] = defaultdict(list)
         d_slots: dict[tuple, list[tuple]] = defaultdict(list)
         on = lambda r: (r[3],) if two_sources else ()  # noqa: E731  two sources agree on the day; what they do not, the night's next step joins
-        dup_match_rows: list[tuple[int, int, int | None]] = []
+        dup_match_ids: set[int] = set()
         planned_match_identity: dict[int, tuple] = {}
         all_lock_ed_ids: set[int] = set(ts_eds)
         for r in both_matches:
@@ -3032,7 +3024,7 @@ def rotate_team_key(
             if ed_id is not None:
                 all_lock_ed_ids.add(int(ed_id))
             if r[4] == d_id or r[5] == d_id:
-                dup_match_rows.append((int(r[0]), int(r[1]), int(ed_id) if ed_id is not None else None))
+                dup_match_ids.add(int(r[0]))
             if ed_id is None:
                 continue
             if r[4] == c_id and r[5] is not None:
@@ -3111,7 +3103,7 @@ def rotate_team_key(
             "dup_name": dup_name,
             "promoted_key": promoted_key,
             "retired_key": retired_key,
-            "dup_matches_total": len(dup_match_rows),
+            "dup_matches_total": len(dup_match_ids),
             "overlapping_fixtures_found": len(overlap_specs),
             "overlapping_fixtures_blocked": len(blocked),
             "first_blocking_reason": blocked[0]["blocked_reason"] if blocked else None,
@@ -3122,12 +3114,7 @@ def rotate_team_key(
             "residual_agg_tables": [],
             "reviews_closed": 0,
             "agg_status": "dry_run" if dry_run else "pending",
-            "forecasts_reconciled": {
-                "forecast_log_copied": 0,
-                "forecast_log_already_on_keeper": 0,
-                "lineup_forecasts_copied": 0,
-                "lineup_forecasts_already_on_keeper": 0,
-            },
+            "forecasts_reconciled": _forecast_counts(),
             "overlapping_sample": overlap_reports[:40],
         }
         fixtures = [(d, c, s) for d, c, s, *_ in overlap_specs]
@@ -3188,8 +3175,8 @@ def rotate_team_key(
                     (c_id, d_id, c_id, d_id),
                 ).fetchall()
                 locked_identity = {int(r[0]): (int(r[1]), r[2], r[3], r[4], r[5]) for r in locked_m_rows}
-                locked_m_eds = {int(r[2]) for r in locked_m_rows if r[2] is not None}
-                if locked_identity != planned_match_identity or not locked_m_eds.issubset(all_lock_ed_ids):
+                # The planned identity includes every edition added to the lock set.
+                if locked_identity != planned_match_identity:
                     raise RuntimeError(
                         "CONCURRENT_FIXTURE_CHANGE_RETRY: affected match set or fixture identity changed before locks were acquired; re-run command"
                     )
@@ -3212,17 +3199,15 @@ def rotate_team_key(
                     raise RuntimeError("CONCURRENT_PROVIDER_KEY_CHANGE_RETRY: team provider keys changed before lock")
 
                 # 1a) Repoint ALL dup_id matches (including overlapping fixtures & historical archive matches) -> canon_id
-                live_dup_match_rows = [
-                    (int(r[0]), int(r[1]), int(r[2]) if r[2] is not None else None)
-                    for r in locked_m_rows
-                    if r[3] == d_id or r[4] == d_id
-                ]
-                if live_dup_match_rows:
+                if dup_match_ids:
                     dup_by_season: dict[int, list[int]] = defaultdict(list)
-                    for mid, sid, ed_id in live_dup_match_rows:
+                    # Preserve the locked rows' ID order, even when seasons interleave.
+                    for mid, (sid, ed_id, _, _, _) in locked_identity.items():
+                        if mid not in dup_match_ids:
+                            continue
                         dup_by_season[sid].append(mid)
                         if ed_id and (sid >= 2025 or two_sources):
-                            touched_editions.add(ed_id)
+                            touched_editions.add(int(ed_id))
                     _repoint_team_on_matches(conn, d_id, c_id, dup_by_season)
                 for _d, _c, sid, _r, _dr, cr in overlap_specs:
                     if cr[2] is not None and (sid >= 2025 or two_sources):

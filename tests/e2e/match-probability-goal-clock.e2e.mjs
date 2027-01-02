@@ -1,0 +1,207 @@
+// PLAYWRIGHT_CORE=... node tests/e2e/match-probability-goal-clock.e2e.mjs ORIGIN OUT
+// A finished cup match. The events count completed minutes and the shots
+// use the published scoring minutes. The model still owns its observations.
+import assert from "node:assert/strict";
+import { onScreens } from "./support/analysis-page.mjs";
+
+const [, , root, out] = process.argv;
+const headers = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-headers": "*",
+};
+const failures = [];
+await onScreens(root, out, async ({ page, open, name, capture }) => {
+  const missing = (r) => r.fulfill({ status: 404, headers, json: {} });
+  await page.route("**/api/rankings/match*", missing);
+  const played = new Date(Date.now() - 3 * 3600000);
+  for (const [i, scenario] of [
+    "published",
+    "other-scorer",
+    "other-period",
+    "far-apart",
+    "red",
+    "wrong-score",
+    "no-period",
+    "own",
+    "wrong-draw",
+    "sent-off",
+  ].entries()) {
+    const id = "m_v097018" + i;
+    const home = { id: "t_41iFW3", name: "Domicile", score: 1 };
+    const away = { id: "t_0tnX1I", name: "Extérieur", score: 2 };
+    const match = {
+      id,
+      home,
+      away,
+      status: "finished",
+      timeUtc: played.toISOString(),
+      date: played.toISOString().slice(0, 10),
+      season: String(played.getUTCFullYear()),
+      leagueId: "l_4fFAUG",
+      league: "Coupe",
+      coverage: { events: true, shots: true },
+      summaryVersion: 1,
+      shots: [],
+      stats: [],
+      extraTime: true,
+      regulation: [1, 1],
+    };
+    const events = ["FirstHalf", "SecondHalf", "ExtraTime"].map(
+      (period, n) => ({
+        period,
+        team_id: n === 0 ? home.id : away.id,
+        player: { id: "p_roux" + n, name: ["Blanc", "Vert", "Roux"][n] },
+        event_type: "goal",
+        minute: [13, 95, 104][n],
+      }),
+    );
+    const periods = events.map(({ period, ...e }, n) => ({
+      period,
+      shots: [
+        {
+          ...e,
+          id: n + 1,
+          minute: e.minute + 1,
+          event_type: "Goal",
+          situation: "RegularPlay",
+        },
+      ],
+    }));
+    const model = [
+      { kind: "goal", side: "home", minute: 13, added: 0 },
+      { kind: "goal", side: "away", minute: 90, added: 5 },
+      { kind: "goal", side: "away", minute: 104, added: 0 },
+    ];
+    if (scenario === "other-scorer")
+      events[2].player = { id: "p_autre", name: "Autre" };
+    if (scenario === "other-period") events[2].period = "SecondHalf";
+    if (scenario === "no-period") events[2].period = null;
+    if (scenario === "far-apart") periods[2].shots[0].minute = 107;
+    if (scenario === "red")
+      model.push({ kind: "red", side: "home", minute: 105, added: 0 });
+    if (scenario === "sent-off")
+      events.push({ ...events[2], event_type: "secondyellow", minute: 105 });
+    if (scenario === "own")
+      for (const goal of [events[2], periods[2].shots[0]])
+        Object.assign(goal, { team_id: home.id, is_own_goal: true });
+    if (scenario === "wrong-draw") match.regulation = [2, 2];
+    const points = Array.from({ length: 121 }, (_, minute) => ({
+      minute,
+      score: [
+        Number(minute >= 13),
+        Number(minute >= 90) + Number(minute >= 104),
+      ],
+      home: minute < 13 ? 0.31 : minute < 90 ? 0.62 : minute < 104 ? 0.32 : 0,
+      draw: minute < 13 ? 0.29 : minute < 90 ? 0.25 : minute < 104 ? 0.35 : 0,
+      away:
+        minute < 13
+          ? 0.4
+          : minute < 90
+            ? 0.13
+            : minute < 104
+              ? 0.33
+              : minute === 104
+                ? 0.81
+                : 1,
+    }));
+    points[104].home = 0.07;
+    points[104].draw = 0.12;
+    if (scenario === "wrong-score") points[104].score = [2, 1];
+    const answer = {
+      match: id,
+      status: "finished",
+      extraTime: true,
+      model: { version: 1 },
+      points,
+      events: model,
+    };
+    const source = {
+      summary: { state: "ready", match },
+      events: { match_id: id, events },
+      shots: { match_id: id, periods },
+    };
+    const path = "/api/matches/" + id + "/";
+    const eventRead = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === path + "events",
+    );
+    let reads = 0;
+    await page.route("**" + path + "**", (r) => {
+      const data =
+        source[new URL(r.request().url()).pathname.slice(path.length)];
+      if (data === source.events && r.request().method() === "GET") reads++;
+      return data ? r.fulfill({ headers, json: { data } }) : missing(r);
+    });
+    await page.route("**/api/forecasts/live?match=" + id, (r) =>
+      r.fulfill({ headers, json: answer }),
+    );
+    await open("/matchs/", { id });
+    await eventRead;
+    const plot = page.locator(".ms-story [data-plot=probability]");
+    await plot
+      .locator("[data-shot]")
+      .nth(2)
+      .waitFor({ state: "attached", timeout: 10000 });
+    const banner = await page.locator(".ms-banner").innerText();
+    const impacts = await plot.locator("[data-shot][data-change]").count();
+    await page.locator(".ms-story .ms-odds").click();
+    const zoom = page.locator(".ms-zoom");
+    const goals = zoom.locator("[data-goal-list]");
+    await goals.waitFor({ timeout: 5000 });
+    const at = await goals.locator("b").allTextContents();
+    const text = await goals.innerText();
+    const changes = await zoom
+      .locator("[data-goal-line]")
+      .evaluateAll((lines) => lines.map((l) => Number(l.getAttribute("x1"))));
+    if (scenario === "published") {
+      await capture("clock-zoom");
+      for (const minute of ["14′", "90+6′", "105′"])
+        assert.ok(banner.includes(minute), banner);
+      if (at.join("/") !== "14′ 1–0/90+6′ 1–1/105′ 1–2")
+        failures.push([name, "zoom", at]);
+      if (!/33\s*→\s*81/.test(text)) failures.push([name, "model", text]);
+      if (impacts !== 3) failures.push([name, "summary changes", impacts]);
+      const relative = (changes[2] - changes[1]) / (changes[1] - changes[0]);
+      if (Math.abs(relative - 15 / 76) > 0.001)
+        failures.push([name, "markers", changes]);
+      await page.keyboard.press("Escape");
+      await zoom.waitFor({ state: "detached" });
+      await page.getByRole("tab", { name: "Tableau" }).click();
+      await page
+        .getByText("Fin du match", { exact: true })
+        .waitFor({ timeout: 7000 });
+      const shown = await page.locator("dd").allTextContents();
+      if (!shown.some((v) => /33\s*→\s*81/.test(v)))
+        failures.push([name, "board", shown]);
+      await page.getByRole("tab", { name: "Analyses" }).click();
+      const path = page.locator("[data-tool=check] .tool-goals");
+      const models = page.locator('[data-topic="models"]');
+      await models.or(path).first().waitFor({ timeout: 8500 });
+      if (!(await path.isVisible())) await models.click();
+      await path.waitFor({ timeout: 7500 });
+      const result = await path.innerText();
+      if (
+        !result.includes("14′") ||
+        !result.includes("90+6′") ||
+        result.includes("105′")
+      )
+        failures.push([name, "regulation", result]);
+      assert.equal(reads, 1);
+      await open("/matchs/#models", { id, view: "analyses" });
+      await path.waitFor({ timeout: 7500 });
+      try {
+        await path
+          .getByText("90+6′", { exact: true })
+          .waitFor({ timeout: 3000 });
+      } catch {
+        failures.push([name, "direct", await path.innerText(), reads]);
+      }
+      if (reads > 2) failures.push([name, "duplicate reads", reads]);
+    } else if (scenario === "own") {
+      if (at.at(-1) !== "105′ 1–2" || impacts !== 3)
+        failures.push([name, "own", at, impacts]);
+    } else if (at.at(-1) !== "104′ 1–2") {
+      failures.push([name, scenario, at]);
+    }
+  }
+});
+assert.deepEqual(failures, []);

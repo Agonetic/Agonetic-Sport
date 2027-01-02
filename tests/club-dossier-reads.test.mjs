@@ -6,18 +6,9 @@
 // club's appearances (and their ids on each record) with `appearances`, the club's version fencing the next pages.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import { compileSource } from "./support/compile.mjs";
-
-const root = fileURLToPath(new URL("../", import.meta.url)),
-  requireLocal = createRequire(path.join(root, "dashboard/package.json")),
-  React = requireLocal("react"),
-  { renderToStaticMarkup } = requireLocal("react-dom/server");
-const SERVICES = path.join(root, "dashboard/frontend/src/services");
+import { React, renderToStaticMarkup } from "./support/render-component.mjs";
+import { tree } from "./support/render-tree.mjs";
+import { shotListFor } from "./support/club-scout.mjs";
 
 const SEASON = "2026/2027",
   GENERATION = "25853209",
@@ -91,16 +82,7 @@ function statList(n) {
     pair("corners", 6, 3),
   ];
 }
-function shotList(id, home, away, [hs, as]) {
-  const shot = (teamId, k, goal) => ({
-    id: `${id}:${teamId}:${k}`, teamId, minute: 5 + k * 7, isGoal: goal, isOwnGoal: false, situation: k % 3 ? "regular_play" : "set_piece",
-    xg: 0.05 + (k % 4) / 20, x: 80 + (k % 10), y: 30 + (k % 20), isOnTarget: goal || k % 2 === 0,
-  });
-  return [
-    ...Array.from({ length: 9 }, (_, k) => shot(home, k, k < hs)),
-    ...Array.from({ length: 6 }, (_, k) => shot(away, k, k < as)),
-  ];
-}
+const shotList = shotListFor({ homeShots: 9, baseXg: 0.05, baseX: 80 });
 /** The club's sheet of a match: eleven starters, three substitutes on, two who stayed on the bench. */
 function squad(matchId, leagueId, day) {
   return Array.from({ length: 16 }, (_, k) => {
@@ -236,29 +218,13 @@ function readApi(fixtures, { combinedTooLargePage, forecasts = false } = {}) {
 /** club-scout.js and compact-reads.js with their real code: the football context gives `context`, the network is `api`. */
 function loadSite(api, context) {
   const network = { publicApiFetch: (url) => api.fetch(url), wasPublicApiThrottle: () => false };
-  const stubs = {
-    "club-scout.js": { react: React, "../hooks/FootballContext.jsx": { useFootball: () => context }, "./public-api-fetch.js": network },
-    "compact-reads.js": { "./public-api-fetch.js": network },
-  };
-  const cache = new Map();
-  const load = (file) => {
-    if (cache.has(file)) return cache.get(file).exports;
-    const mod = { exports: {} };
-    cache.set(file, mod);
-    const code = compileSource(fs.readFileSync(file, "utf8"), file);
-    const own = stubs[path.basename(file)] || {};
-    vm.runInThisContext("(function(require,module,exports,process){" + code + "\n})", { filename: file })(
-      (name) => {
-        if (name in own) return own[name];
-        if (name === "react") return React;
-        if (!name.startsWith(".")) return requireLocal(name);
-        return load(path.resolve(path.dirname(file), name));
-      },
-      mod, mod.exports, process,
-    );
-    return mod.exports;
-  };
-  return { scout: load(path.join(SERVICES, "club-scout.js")), compact: load(path.join(SERVICES, "compact-reads.js")) };
+  const load = tree({}, {
+    from: {
+      "services/club-scout.js": { "../hooks/FootballContext.jsx": { useFootball: () => context }, "./public-api-fetch.js": network },
+      "services/compact-reads.js": { "./public-api-fetch.js": network },
+    },
+  });
+  return { scout: load("services/club-scout.js"), compact: load("services/compact-reads.js") };
 }
 
 /** The dossier the page gets: started as the data provider starts it, then read by the profile's hook. */

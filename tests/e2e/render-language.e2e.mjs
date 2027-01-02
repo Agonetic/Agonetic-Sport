@@ -27,6 +27,7 @@ import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { recordChecks, routeDocument } from "./support/served-document.mjs";
 
 const [
   base = "http://127.0.0.1:3480",
@@ -41,10 +42,7 @@ const LOCALES = { fr: "fr-FR", en: "en-GB", de: "de-DE" };
 const results = [];
 const pageErrors = [];
 const consoleLog = [];
-const check = (id, expected, actual, pass) => {
-  results.push({ id, expected, actual, pass: Boolean(pass) });
-  console.log(`${pass ? "PASS" : "FAIL"} ${id} — ${expected}\n      ${JSON.stringify(actual).slice(0, 600)}`);
-};
+const check = recordChecks(results, 600);
 
 // Decimals as the served HTML writes them between tags (a cell, a figure): « >84,1< » or « >84.1< ».
 const decimals = (html) => ({
@@ -78,17 +76,11 @@ async function load(name, lang, route, asVercel, index) {
     }
   });
   if (asVercel) {
-    const target = new URL(route, base);
-    await page.route(
-      (url) => url.pathname === target.pathname && url.search === target.search,
-      async (intercepted) => {
-        if (intercepted.request().resourceType() !== "document") return intercepted.continue();
-        const internal = `/loc/${lang}${target.pathname}`;
-        const response = await fetch(vercel + internal, { headers: { "x-matched-path": `/loc/[lang]${target.pathname}`, cookie: `vega.lang=${lang}` } });
-        const body = await response.text();
-        await intercepted.fulfill({ status: response.status, contentType: "text/html; charset=utf-8", body });
-      },
-    );
+    await routeDocument(page, new URL(route, base), {
+      vercel,
+      lang,
+      internal: ({ pathname }) => ({ path: `/loc/${lang}${pathname}`, matched: `/loc/[lang]${pathname}` }),
+    });
   }
   await page.goto(new URL(route, base).href, { waitUntil: "load", timeout: 60000 });
   await page.locator("header.topbar").first().waitFor({ state: "attached", timeout: 30000 }).catch(() => {});

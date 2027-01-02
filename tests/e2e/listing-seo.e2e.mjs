@@ -62,6 +62,7 @@ import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { recordChecks, routeDocument } from "./support/served-document.mjs";
 
 const [
   base = "http://127.0.0.1:3420",
@@ -75,10 +76,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE 
 const results = [];
 const pageErrors = [];
 const consoleLog = [];
-const check = (id, expected, actual, pass) => {
-  results.push({ id, expected, actual, pass: Boolean(pass) });
-  console.log(`${pass ? "PASS" : "FAIL"} ${id} — ${expected}\n      ${JSON.stringify(actual).slice(0, 700)}`);
-};
+const check = recordChecks(results, 700);
 
 const manifest = await (await fetch(`${api}/api/dashboard/manifest`)).json();
 const catalogue = manifest.competitions || [];
@@ -188,17 +186,12 @@ async function visit(name, route, { asVercel = false, lang = "fr", names = [], s
   const page = await newPage(name, lang);
   let html = "";
   if (asVercel) {
-    const target = new URL(route, base);
-    await page.route(
-      (url) => url.pathname === target.pathname && url.search === target.search,
-      async (intercepted) => {
-        if (intercepted.request().resourceType() !== "document") return intercepted.continue();
-        const { path: internalPath, matched } = internal(route, lang);
-        const response = await fetch(vercel + internalPath, { headers: { "x-matched-path": matched, cookie: `vega.lang=${lang}` } });
-        html = await response.text();
-        await intercepted.fulfill({ status: response.status, contentType: "text/html; charset=utf-8", body: html });
-      },
-    );
+    await routeDocument(page, new URL(route, base), {
+      vercel,
+      lang,
+      internal: () => internal(route, lang),
+      capture: (body) => { html = body; },
+    });
   }
   const response = await page.goto(new URL(route, base).href, { waitUntil: "load" });
   if (!asVercel) html = response ? await response.text() : "";

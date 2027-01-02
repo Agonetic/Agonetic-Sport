@@ -9,11 +9,9 @@ earlier listed as a second match; an archive match labelled with the family's fi
 day apart merged; the kept match losing the shoot-out its copy holds. §58 (58a–58d): the last match is a played one.
 """
 
-import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import unittest
 from urllib.parse import urlparse
@@ -22,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prerequisites import required  # noqa: E402
+from read_http import read_paths  # noqa: E402
 from template_base import fresh  # noqa: E402
 
 try:
@@ -102,14 +101,6 @@ def build(db):
                      VALUES ('match', 'pitchapi', %s, %s)""", (f"m_{match:06d}", match))
 
 
-def http(paths):
-    done = subprocess.run([shutil.which("node"), str(ROOT / "tests" / "read_http.mjs"), DSN,
-                           json.dumps([{"path": p} for p in paths])], capture_output=True, text=True, timeout=120)
-    if done.returncode:
-        raise AssertionError(done.stderr)
-    return json.loads(done.stdout.strip().splitlines()[-1])
-
-
 @required(DSN and psycopg and NODE_READY, "requires VEGA_V2_CLASSEMENTS_TEST_DSN, psycopg, node and backend/api/node_modules")
 class NationMatchCopies(unittest.TestCase):
     @classmethod
@@ -119,7 +110,7 @@ class NationMatchCopies(unittest.TestCase):
             raise RuntimeError("dedicated local test DB required")
         cls.db = fresh(DSN)
         build(cls.db)
-        page, listing = http([f"/api/nations/{TEAMS[ARG][1]}?season={SEASON}", f"/api/nations?season={SEASON}"])
+        page, listing = read_paths(DSN, [f"/api/nations/{TEAMS[ARG][1]}?season={SEASON}", f"/api/nations?season={SEASON}"])
         assert page["status"] == 200 and page["conditional"] == 304, page
         cls.page, cls.listing = page["body"]["data"], listing["body"]["data"]
 

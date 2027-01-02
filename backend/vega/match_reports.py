@@ -246,6 +246,13 @@ def _agrees(actions, facts) -> bool:
     return _sides(goals) == tuple(facts.final) or _sides(a for a in goals if a.minute <= 90) == tuple(facts.at_90)
 
 
+def confirms_extra_time(actions, facts) -> bool:
+    """Revising an existing label needs both scores, unlike filling an empty one."""
+    goals = [a for a in actions if a.kind == "goal"]
+    return (facts.extra and _sides(goals) == tuple(facts.final)
+            and _sides(a for a in goals if a.minute <= 90) == tuple(facts.at_90))
+
+
 def halves(rows, actions, facts) -> list[str | None]:
     """The period of each of `rows` (panna/halves.Row, with the scorer's side) by the report, None when it does not say."""
     if not actions or not _agrees(actions, facts):

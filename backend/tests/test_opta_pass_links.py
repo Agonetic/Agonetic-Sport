@@ -135,6 +135,28 @@ class OptaPassLinks(unittest.TestCase):
         self.db.execute("TRUNCATE core.match_actions")
         self.assertEqual(self.db.execute("SELECT count(*) FROM agg.opta_pass_links WHERE teams IS NOT NULL").fetchone()[0], 0)
 
+    def write_during_fill(self, writer, extra, expected):
+        """The writer waits for the fill's transaction to commit, then finishes."""
+        errors = []
+
+        def write():
+            try:
+                self.write(extra, writer)
+            except Exception as error:
+                errors.append(error)
+
+        late = threading.Thread(target=write)
+        with self.db.transaction():
+            self.assertEqual(self.fill(), expected)
+            late.start()
+            late.join(0.5)
+            blocked = late.is_alive()
+        late.join(10)
+        self.assertFalse(late.is_alive())
+        if errors:
+            raise errors[0]
+        self.assertTrue(blocked)
+
     def test_k3_k4_a_writer_and_the_worker_together(self):
         import psycopg
 
@@ -158,14 +180,7 @@ class OptaPassLinks(unittest.TestCase):
 
             # A writer that arrives during a fill waits for it, then marks the match again.
             self.db.execute("DELETE FROM core.match_actions WHERE season_id=2025 AND match_id=6 AND ordinal>=900")
-            late = threading.Thread(target=self.write, args=(extra, writer))
-            with self.db.transaction():
-                self.assertEqual(self.fill(), 1)
-                late.start()
-                late.join(0.5)
-                self.assertTrue(late.is_alive())
-            late.join(10)
-            self.assertFalse(late.is_alive())
+            self.write_during_fill(writer, extra, 1)
             self.assertEqual(self.stale(), [6])
             self.same("written during the fill")
 
@@ -300,14 +315,7 @@ class OptaPassLinks(unittest.TestCase):
             # A writer that arrives during the count waits for it, then marks the match.
             self.db.execute("DELETE FROM core.match_actions WHERE season_id=2025 AND match_id=6 AND ordinal>=900")
             self.links_without_counts()
-            late = threading.Thread(target=self.write, args=(extra, writer))
-            with self.db.transaction():
-                self.assertEqual(self.fill(), len(MATCHES) - 1)
-                late.start()
-                late.join(0.5)
-                self.assertTrue(late.is_alive())
-            late.join(10)
-            self.assertFalse(late.is_alive())
+            self.write_during_fill(writer, extra, len(MATCHES) - 1)
             counted_after_all()
 
             # A match removed before it is counted.

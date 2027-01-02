@@ -642,6 +642,7 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             self.assertEqual(res[i], round(100 * (below + ties / 2) / len(cm_vals)))
 
     def test_VAGUE2_10_rounds_noop_lock92006_media_head_and_h2h_skip(self):
+        from botocore.exceptions import ClientError
         from vega import jobs, media, planner, rounds
         from vega.store import Store
 
@@ -663,7 +664,7 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             def head_object(self, **kw):
                 calls.append(("head", kw))
                 if kw["Key"] not in self.stored:
-                    raise Exception("404")
+                    raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
                 return {"ChecksumSHA256": b64, "ContentLength": len(body)}
 
             def put_object(self, **kw):

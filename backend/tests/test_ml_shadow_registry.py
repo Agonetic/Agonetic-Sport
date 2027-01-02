@@ -82,6 +82,23 @@ def _transition_args(rid, status="prospective_active", uses=(_SHADOW,), reason="
 
 
 class ReleaseFixture(unittest.TestCase):
+    @classmethod
+    def open_database(cls, dsn):
+        target = urlparse(dsn)
+        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_agg_test":
+            raise RuntimeError("dedicated local agg DB required")
+        from template_base import fresh
+
+        cls.db = fresh(dsn)
+        cls.addClassCleanup(cls.db.close)
+
+    @classmethod
+    def open_ledger(cls, dsn, key_id):
+        cls.open_database(dsn)
+        cls.addClassCleanup(cls.db.execute, "DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
+        cls.secret = os.urandom(32)
+        cls.db.execute("INSERT INTO ml_shadow.receipt_keys(key_id,secret) VALUES (%s,%s)", (key_id, cls.secret))
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -227,13 +244,7 @@ class GateAOfflineValidationTest(ReleaseFixture):
 class RegistryPgFixture(ReleaseFixture):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_agg_test":
-            raise RuntimeError("dedicated local agg DB required")
-        from template_base import fresh
-
-        cls.db = fresh(DSN)
-        cls.addClassCleanup(cls.db.close)
+        cls.open_database(DSN)
 
     def setUp(self):
         super().setUp()

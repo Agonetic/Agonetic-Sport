@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { elevenWord, knockoutRows, matchForecastReading, probabilityLines, projectionRows, share, shareTriplet } from "../dashboard/frontend/src/services/forecasts.js";
+import { elevenWord, knockoutRows, matchForecastReading, probabilityLines, projectionRows, share, shareTriplet, withLive } from "../dashboard/frontend/src/services/forecasts.js";
+import { timeline } from "../dashboard/shared/inplay.js";
 import { forecastPercentages, percentageLabel, previewChances } from "../dashboard/frontend/src/services/chances.js";
 
 test("shares read as the site writes them", () => {
@@ -116,11 +117,15 @@ test("the chart says when its kick-off comes from the forecast that read the lin
   assert.equal(probabilityLines({ status: "finished", points, events: [] }).lineups, false);
 });
 
-test("a match the base has not read yet is drawn from the live feed, by the read API's own calculation", async () => {
-  const { withLive } = await import("../dashboard/frontend/src/services/forecasts.js");
-  const { timeline } = await import("../dashboard/shared/inplay.js");
-  const inplay = { profile: [0.13, 0.14, 0.18, 0.16, 0.16, 0.16, 0.07], down: 0.6, up: 1.7, ahead: 0.9, behind: 1.1 };
-  const answer = { status: "not_started", rates: { home: 1.6, away: 1.1 }, inplay, rho: -0.03, points: timeline(1.6, 1.1, [], inplay, -0.03, 0), events: [] };
+const liveModel = () => ({ profile: [0.13, 0.14, 0.18, 0.16, 0.16, 0.16, 0.07], down: 0.6, up: 1.7, ahead: 0.9, behind: 1.1 });
+function kickoff(home, away) {
+  const inplay = liveModel();
+  return { status: "not_started", rates: { home, away }, inplay, rho: -0.03, points: timeline(home, away, [], inplay, -0.03, 0), events: [] };
+}
+
+test("a match the base has not read yet is drawn from the live feed, by the read API's own calculation", () => {
+  const answer = kickoff(1.6, 1.1);
+  const { inplay } = answer;
   const match = { home: { id: "t_aaaaa1" }, away: { id: "t_aaaaa2" } };
   const event = (type, minute, teamId, extra = {}) => ({ type, minute, minuteAdded: null, teamId, cancelled: false, ...extra });
   const live = {
@@ -149,11 +154,9 @@ test("a match the base has not read yet is drawn from the live feed, by the read
 });
 
 test("the live read route's state is what the chart reads", async () => {
-  const { withLive } = await import("../dashboard/frontend/src/services/forecasts.js");
   const { liveBody } = await import("../backend/api/src/live.mjs");
-  const { timeline } = await import("../dashboard/shared/inplay.js");
-  const inplay = { profile: [0.13, 0.14, 0.18, 0.16, 0.16, 0.16, 0.07], down: 0.6, up: 1.7, ahead: 0.9, behind: 1.1 };
-  const answer = { status: "not_started", rates: { home: 1.4, away: 1.2 }, inplay, rho: -0.03, points: timeline(1.4, 1.2, [], inplay, -0.03, 0), events: [] };
+  const answer = kickoff(1.4, 1.2);
+  const { inplay } = answer;
   // The items the ingestor writes (backend/vega/live/ingestor.py), as GET /live/matches/{id} serves them.
   const state = { match: "m_aaaaa1", revision: 3, provider: "replay", status: "in_play", minute: 71, home_score: 0, away_score: 1,
     kickoff_at: "2026-11-14T15:00:00Z", core_families: [], expires_at: 1_900_000_000 };
@@ -172,11 +175,9 @@ test("the live read route's state is what the chart reads", async () => {
 //  X5 A result after extra time ends at the 120th on the result.
 //  X6 A shoot-out's kicks are not goals: the chart ends level at the 120th and says the kicks scored (`penalties`).
 //  X7 Extra time whose goals do not give the feed's score: the answer is left as it is.
-test("a feed in extra time carries the chart to the 120th minute", async () => {
-  const { withLive } = await import("../dashboard/frontend/src/services/forecasts.js");
-  const { timeline } = await import("../dashboard/shared/inplay.js");
-  const inplay = { profile: [0.13, 0.14, 0.18, 0.16, 0.16, 0.16, 0.07], down: 0.6, up: 1.7, ahead: 0.9, behind: 1.1 };
-  const answer = { status: "not_started", rates: { home: 1.6, away: 1.1 }, inplay, rho: -0.03, points: timeline(1.6, 1.1, [], inplay, -0.03, 0), events: [] };
+test("a feed in extra time carries the chart to the 120th minute", () => {
+  const answer = kickoff(1.6, 1.1);
+  const { inplay } = answer;
   const match = { home: { id: "t_aaaaa1" }, away: { id: "t_aaaaa2" } };
   const event = (type, minute, teamId, period, extra = {}) => ({ type, minute, minuteAdded: null, teamId, period, cancelled: false, ...extra });
   const regulation = [event("goal", 23, "t_aaaaa1", "first_half"), event("goal", 60, "t_aaaaa2", "second_half")];
@@ -219,9 +220,8 @@ test("a feed in extra time carries the chart to the 120th minute", async () => {
 //  L2 After the 90th the middle line changes meaning (level at the 90th → level at the 120th): the three
 //     lines step at the 90th, as they do at a goal, instead of sliding over a minute.
 //  L3 A match without extra time keeps its 90 minutes and has no such step.
-test("the chart's lines of an extra-time match", async () => {
-  const { timeline } = await import("../dashboard/shared/inplay.js");
-  const inplay = { profile: [0.13, 0.14, 0.18, 0.16, 0.16, 0.16, 0.07], down: 0.6, up: 1.7, ahead: 0.9, behind: 1.1 };
+test("the chart's lines of an extra-time match", () => {
+  const inplay = liveModel();
   const events = [{ minute: 23, added: 0, kind: "goal", side: "home" }, { minute: 60, added: 0, kind: "goal", side: "away" }];
   const points = timeline(1.6, 1.1, events, inplay, -0.03, 120, true);
   const chart = probabilityLines({ status: "finished", extraTime: true, penalties: [4, 3], points, events });

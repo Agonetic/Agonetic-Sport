@@ -4,6 +4,7 @@ import nextConfig from "../dashboard/frontend/next.config.mjs";
 import { actorReadKey, actorReadParams } from "../dashboard/frontend/src/services/actor-reads.js";
 import { matchResourceKey } from "../dashboard/frontend/src/services/match-resources.js";
 import { compile } from "./support/render-component.mjs";
+import { loadCard, walkText } from "./support/og-card.mjs";
 
 const MANIFEST = {
   storage: "aws-relational",
@@ -296,12 +297,7 @@ test("LOT1C-4: og-cards renders 1200x630 landscape cards for player/club/match a
     ["./src/server/fonts/**"],
     "next.config.mjs must trace Inter fonts for /api/og",
   );
-  const brandMark = await import("../dashboard/frontend/src/brand-mark.js");
-  const format = await import("../dashboard/frontend/src/services/format.js");
-  const ogMod = await compile("server/og-cards.jsx", {
-    "../brand-mark.js": brandMark,
-    "../services/format.js": format,
-  });
+  const ogMod = await loadCard(compile);
   assert.equal(ogMod.WIDTH, 1200);
   assert.equal(ogMod.HEIGHT, 630);
   for (const kind of ["player", "club", "match"]) {
@@ -423,20 +419,7 @@ test("LOT1C-6: actor bootstrap handles multi-page pagination without seeding pag
 });
 
 test("LOT1C-7: og-cards follows shared mediaInitials contract and official Media sizes (96/64)", async () => {
-  const brandMark = await import("../dashboard/frontend/src/brand-mark.js");
-  const format = await import("../dashboard/frontend/src/services/format.js");
-  const ogMod = await compile("server/og-cards.jsx", {
-    "../brand-mark.js": brandMark,
-    "../services/format.js": format,
-  });
-
-  const walkText = (node) => {
-    if (node == null || typeof node === "boolean") return "";
-    if (typeof node === "string" || typeof node === "number") return String(node);
-    if (Array.isArray(node)) return node.map(walkText).join(" ");
-    if (typeof node.type === "function") return walkText(node.type(node.props));
-    return walkText(node.props?.children);
-  };
+  const ogMod = await loadCard(compile);
 
   // Kevin De Bruyne must produce "KD" (surname particle rule), NOT "KB"
   const kdbTree = ogMod.ogCard("player", { id: "p_111111", season: "2026/2027", seo: { name: "Kevin De Bruyne" } }, {});
@@ -587,19 +570,7 @@ test("LOT1C-11: season summaries count strictly finished matches and include fin
 test("LOT1C-12: unobserved player stats stay null (matching seasonMetric) while observed 0 stays 0", async () => {
   const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
   const { entityMetadata } = await import("../dashboard/frontend/src/server/seo.js");
-  const brandMark = await import("../dashboard/frontend/src/brand-mark.js");
-  const format = await import("../dashboard/frontend/src/services/format.js");
-  const ogMod = await compile("server/og-cards.jsx", {
-    "../brand-mark.js": brandMark,
-    "../services/format.js": format,
-  });
-  const walkText = (node) => {
-    if (node == null || typeof node === "boolean") return "";
-    if (typeof node === "string" || typeof node === "number") return String(node);
-    if (Array.isArray(node)) return node.map(walkText).join(" ");
-    if (typeof node.type === "function") return walkText(node.type(node.props));
-    return walkText(node.props?.children);
-  };
+  const ogMod = await loadCard(compile);
   const mls = { season: "2026/2027", seo: { name: "Lionel Messi", club: "Inter Miami", league: "MLS", powerScore: 59.7, powerRank: 204 } };
   for (const lang of ["fr", "en", "es", "de", "it", "nl", "pt", "ru"]) {
     const text = walkText(ogMod.ogCard("player", mls, {}, lang));

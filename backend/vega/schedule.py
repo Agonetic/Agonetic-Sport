@@ -134,8 +134,6 @@ def in_utc_window(now, start_hour, end_hour):
 
 def region_of(country_code):
     """Map a competition `country_code` (FIFA/ISO-3/confederation) to its schedule region."""
-    if not country_code:
-        return DEFAULT_REGION
     return COUNTRY_TO_REGION.get(str(country_code).strip().upper(), DEFAULT_REGION)
 
 

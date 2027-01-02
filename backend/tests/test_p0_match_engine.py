@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import fresh, plan_nodes  # noqa: E402
 from vega import calculator, forecast, inplay, probable, rounds  # noqa: E402
 
 try:
@@ -292,15 +292,12 @@ class TestME7DatabaseAndViewsE2E(unittest.TestCase):
             self.assertIsNone(x("SELECT * FROM api.club_squad(2025::smallint, 1)").fetchone())
             self.assertEqual(x(profile).fetchone(), (26, 2, 45000000))
 
-    def squad_plan(self, season, club):
-        """The plan of api.club_squad's statement, as the planner sees it with its two arguments, and all its nodes."""
+    def squad_plan_nodes(self, season, club):
+        """Walk the plan for api.club_squad with its two arguments."""
         body = self.db.execute("SELECT prosrc FROM pg_proc WHERE oid = 'api.club_squad(smallint, integer)'::regprocedure").fetchone()[0]
         statement = body.replace("season_key", f"{season}::smallint").replace("club_key", str(club))
         plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement).fetchone()[0][0]["Plan"]
-        nodes = [plan]
-        for node in nodes:
-            nodes += node.get("Plans", [])
-        return plan, nodes
+        return plan_nodes(plan)
 
     def test_me7c_a_club_s_season_is_over_once_it_plays_in_the_next_one(self):
         # docs/audits/2026-12-25/FAILURE_MODES_SQUAD_SEASON.md. Clubs 11 and 12 play in France, 13 and 17 in Colombia, 19 and 20 in its second
@@ -397,7 +394,7 @@ class TestME7DatabaseAndViewsE2E(unittest.TestCase):
         x("ANALYZE core.matches, core.competition_seasons")
         with self.db.transaction():
             x("SET LOCAL enable_seqscan = off")  # as in a base of more than a few hundred matches
-            _, nodes = self.squad_plan(2025, 11)
+            nodes = self.squad_plan_nodes(2025, 11)
         self.assertLess(sum(n.get("Rows Removed by Filter", 0) * n["Actual Loops"] for n in nodes if n.get("Relation Name") == "matches"), 100, "the 300 matches to come were read")
         # A2: the league created early plays. The season before is over, for all, however its label is written; one of a single year says nothing.
         plays(7271)
@@ -450,10 +447,8 @@ class TestME7DatabaseAndViewsE2E(unittest.TestCase):
 
             plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query).fetchone()[0][0]["Plan"]
             self.assertEqual(plan["Temp Written Blocks"], 0)
-            scans, nodes = set(), [plan]
-            while nodes:
-                node = nodes.pop()
-                nodes.extend(node.get("Plans", []))
+            scans = set()
+            for node in plan_nodes(plan):
                 if "Relation Name" in node:
                     scans.add(node["Relation Name"])
                     self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 2)

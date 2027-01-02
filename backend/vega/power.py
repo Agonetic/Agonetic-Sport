@@ -1770,7 +1770,7 @@ def _num(v):
     return None if v is None else float(v)
 
 
-def parse_formation(formation):
+def parse_formation(formation: str | None) -> list[int]:
     """Parse dashed ('4-2-3-1') or compact ('4231', '41212', '343') formations into positive line counts summing to 10."""
     raw = (formation or "").strip()
     if not raw:

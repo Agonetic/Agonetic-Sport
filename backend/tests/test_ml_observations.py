@@ -196,25 +196,19 @@ class MlObservationsPgTest(unittest.TestCase):
         mid = store.save_matches(match_batch(ko_1), eid)[0]
         # Repeat identical save must produce 0 additional schedule revisions.
         self.assertEqual(store.save_matches(match_batch(ko_1), eid), [mid])
-        revs = self.db.execute(
-            "SELECT schedule_revision, kickoff_precision, scheduled_kickoff_at "
-            "FROM ml_shadow.fixture_schedule_revisions WHERE season_id = %s AND match_id = %s ORDER BY schedule_revision",
-            (sid, mid),
-        ).fetchall()
-        self.assertEqual(len(revs), 1)
-        self.assertEqual(revs[0][:2], (1, "exact"))
-        self.assertEqual(revs[0][2].astimezone(timezone.utc), ko_1)
+
+        def revisions():
+            return self.db.execute(
+                "SELECT schedule_revision, kickoff_precision, scheduled_kickoff_at "
+                "FROM ml_shadow.fixture_schedule_revisions WHERE season_id = %s AND match_id = %s ORDER BY schedule_revision",
+                (sid, mid),
+            ).fetchall()
+
+        self.assertEqual(revisions(), [(1, "exact", ko_1)])
 
         # Kickoff reschedule appends schedule_revision = 2 while preserving revision 1 immutably.
         store.save_matches(match_batch(ko_2), eid)
-        revs_after = self.db.execute(
-            "SELECT schedule_revision, scheduled_kickoff_at "
-            "FROM ml_shadow.fixture_schedule_revisions WHERE season_id = %s AND match_id = %s ORDER BY schedule_revision",
-            (sid, mid),
-        ).fetchall()
-        self.assertEqual([r[0] for r in revs_after], [1, 2])
-        self.assertEqual(revs_after[0][1].astimezone(timezone.utc), ko_1)
-        self.assertEqual(revs_after[1][1].astimezone(timezone.utc), ko_2)
+        self.assertEqual(revisions(), [(1, "exact", ko_1), (2, "exact", ko_2)])
 
         # Save lineups via Store.save_family under vega_collect -> appends lineup_observations.
         home_players = [EntityRef("player", f"p_h{i:05d}", {"name": f"Home {i}"}) for i in range(1, 13)]

@@ -48,10 +48,6 @@ def version(folder, sha):
     return (HISTORY / f"{folder}@{sha}.csv").read_text(encoding="utf-8")
 
 
-def lines(text):
-    return text.splitlines()
-
-
 def csv_rows(text):
     return list(csv.DictReader(io.StringIO(text)))
 
@@ -217,7 +213,7 @@ class LeftEdgeTest(WindowBase):
 
     def test_41d_41e_41f_inside_withdrawals_a_disjoint_version_and_a_moved_result_are_refused(self):
         before = self.slide(POL1, "06b3cf482d", "772fb543b5")
-        head, *rows = lines(version(POL1, "772fb543b5"))
+        head, *rows = version(POL1, "772fb543b5").splitlines()
         old = self.keys(POL1, version(POL1, "06b3cf482d"))
         start = min(r.split(",")[1] for r in rows)
         first_day = [r for r in rows if r.split(",")[1] == start and f"{POL1}:{SEASON}:{'|'.join(r.split(',')[1:2] + r.split(',')[3:5])}" in old]
@@ -240,7 +236,7 @@ class LeftEdgeTest(WindowBase):
 
     def test_41g_a_score_corrected_inside_the_window_while_results_leave_is_written(self):
         before = self.slide(POL1, "06b3cf482d", "772fb543b5")
-        head, *rows = lines(version(POL1, "772fb543b5"))
+        head, *rows = version(POL1, "772fb543b5").splitlines()
         old, new = self.keys(POL1, version(POL1, "06b3cf482d")), self.keys(POL1, version(POL1, "772fb543b5"))
         index = next(i for i, r in enumerate(rows) if f"{POL1}:{SEASON}:{'|'.join(r.split(',')[1:2] + r.split(',')[3:5])}" in old)
         cells = rows[index].split(",")
@@ -261,7 +257,7 @@ class AttestedTest(WindowBase):
     def test_41g_english_a_score_corrected_inside_the_window_while_results_leave_is_written(self):
         self.assertEqual(self.read({NORTH: version(NORTH, "226252ce7c")})[0], "ok")
         before = self.state(NORTH)
-        head, *rows = lines(version(NORTH, "13a434955d"))
+        head, *rows = version(NORTH, "13a434955d").splitlines()
         cells = rows[len(rows) // 2].split(",")
         key = f"{NORTH}:{SEASON}:{cells[1]}|{cells[3]}|{cells[4]}"
         self.assertIn(key, before)
@@ -312,7 +308,7 @@ class AttestedTest(WindowBase):
         self.assertEqual(len(self.failures("ATTESTED_RESULT_NOT_CREATED")), 1)
 
     def test_41q_a_source_attestation_contradicted_and_an_attested_final_listed_unplayed_still_refuse(self):
-        head, *rows = lines(version(POL1, "06b3cf482d"))
+        head, *rows = version(POL1, "06b3cf482d").splitlines()
         own = attested_of(POL1)
         index = next(i for i, r in enumerate(rows) if f"{POL1}:{SEASON}:{'|'.join(r.split(',')[1:2] + r.split(',')[3:5])}" in own)
         cells = rows[index].split(",")

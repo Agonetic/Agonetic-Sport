@@ -228,19 +228,15 @@ class HalvesRealFixtureTest(unittest.TestCase):
         ]
         self.assertEqual(len(blank), 28)
         self.assertEqual([rows[k][6] for k in blank], [0.0] * len(blank))
-        self.db.execute("UPDATE core.player_match_half_stats SET xg = NULL WHERE player_id=%s AND period='first_half'", (striker,))
-        try:
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("UPDATE core.player_match_half_stats SET xg = NULL WHERE player_id=%s AND period='first_half'", (striker,))
             self.assertNotIn((striker, "first_half"), {(r[0], r[1]) for r in self.view()})
-        finally:
-            self.db.execute("UPDATE core.player_match_half_stats SET xg = 0.28 WHERE player_id=%s AND period='first_half'", (striker,))
 
     def test_4_halves_of_an_unfinished_match_are_not_a_season(self):
         # FM-B3.3: the same match marked canceled: its halves leave the season's view.
-        self.db.execute("UPDATE core.matches SET status='canceled' WHERE id=%s", (self.match,))
-        try:
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("UPDATE core.matches SET status='canceled' WHERE id=%s", (self.match,))
             self.assertEqual(self.view(), [])
-        finally:
-            self.db.execute("UPDATE core.matches SET status='finished' WHERE id=%s", (self.match,))
 
 
 def _league(db):

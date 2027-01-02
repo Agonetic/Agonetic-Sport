@@ -19,7 +19,7 @@ const BARE = { id: "m_v0762063", competition: "l_2WZ2tt" },
   NOTHING = { id: "m_12vFtf" },
   FULL = { id: "m_2ATpSk", competition: "l_0bfbkO" };
 
-await onScreens(root, out, async ({ page, $, open, name }) => {
+await onScreens(root, out, async ({ page, $, open, capture, name }) => {
   const main = page.locator("main");
   const visit = async (match, view) => {
     await page.goto("about:blank");
@@ -30,19 +30,7 @@ await onScreens(root, out, async ({ page, $, open, name }) => {
       ...(view && { view }),
     });
   };
-  const seen = async (state) => {
-    const wide = await page.evaluate(
-      () =>
-        document.documentElement.scrollWidth -
-        document.documentElement.clientWidth,
-    );
-    assert.ok(wide <= 0, `${name} ${state}: the page scrolls sideways`);
-    await page.screenshot({
-      path: `${out}/${name}-${state}.png`,
-      animations: "disabled",
-      fullPage: true,
-    });
-  };
+  const seen = (state) => capture(state, { fullPage: true });
   // The centres of the players' discs, in hundredths of the pitch.
   const places = async (state) => {
     const pitch = $("[data-lineup-pitch]");

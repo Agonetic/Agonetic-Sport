@@ -1,27 +1,20 @@
 """PostgreSQL 18: publish one complete breakout list without replacing its unchanged players."""
 
 from concurrent.futures import ThreadPoolExecutor
-import os
 from time import monotonic
 import unittest
 from unittest.mock import patch
 
-from template_base import fresh, is_disposable_local_dsn, plan_nodes as nodes
+from breakout_fixture import DSN, PARAMS, breakout_database
+from template_base import plan_nodes as nodes
 from vega import breakout
-
-DSN = os.getenv("VEGA_V2_SOURCES_TEST_DSN")
-PARAMS = dict(season=2030, minutes=breakout.MIN_MINUTES, top=breakout.TOP_SHARE,
-              regulars=breakout.MIN_REGULARS, age=breakout.MAX_AGE)
 
 
 @unittest.skipUnless(DSN, "requires a disposable PostgreSQL 18 database")
 class BreakoutPublish(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not is_disposable_local_dsn(DSN, exact=("vega_v2_sources_test",)):
-            raise RuntimeError("local disposable database required")
-        cls.db = fresh(DSN)
-        cls.addClassCleanup(cls.db.close)
+        cls.db = breakout_database(cls)
         cls.db.execute("""
             INSERT INTO core.seasons(id,label) VALUES (2029,'2029/2030'), (2030,'2030/2031');
             INSERT INTO core.teams(id,name) VALUES (1,'Club');

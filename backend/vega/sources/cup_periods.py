@@ -128,9 +128,7 @@ def guard(conn, provider, before, rows):
             # that was absent can be added, but an existing phase cannot be erased or guessed.
             if frozen == [None, None] or frozen == candidate:
                 continue
-            if decision and label == "p" and frozen == decision["observed"].get(label):
-                continue
-            if decision and label in ("ht", "ft", "et") and frozen == decision["observed"].get(label):
+            if decision and label in ("ht", "ft", "et", "p") and frozen == decision["observed"].get(label):
                 continue
             raise SourceError("PERIODS_CONFLICT", f"{key}: previously accepted {label} would change")
 

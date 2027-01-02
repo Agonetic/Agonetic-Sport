@@ -10,9 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vega import embedding
 
 
-def squad(count=300, seed=1):
+def squad(count=300):
     """Three kinds of players (keeper, defender, forward) on twelve statistics, with noise."""
-    rng = random.Random(seed)
+    rng = random.Random(1)
     centres = {
         "keeper": [0, 0, 0, 20, 1, 0, 0, 4, 0, 1, 0, 25],
         "defender": [0.5, 0.1, 1, 60, 5, 3, 4, 0, 2, 6, 1, 55],

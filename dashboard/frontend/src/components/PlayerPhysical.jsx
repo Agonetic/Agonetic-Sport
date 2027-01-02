@@ -37,9 +37,8 @@ import { Term } from "./Hint.jsx";
 import s from "./PlayerScout.module.css";
 
 function formatPhysical(key, value, locale) {
-  if (value == null || !Number.isFinite(value)) return "—";
+  if (!Number.isFinite(value)) return "—";
   const row = PHYSICAL_ROWS[key];
-  if (!row) return formatLocalizedNumber(value, 0, locale);
   const num = formatLocalizedNumber(value * row.scale, row.digits, locale);
   if (key === "distance") return `${num} km`;
   if (key === "running" || key === "sprinting" || key === "walking")
@@ -79,15 +78,15 @@ function Metrics({ block }) {
             const row = PHYSICAL_ROWS[metric.key];
             const loc = localizePhysicalRow(metric.key, td, row);
             const scaled = (v) => (v == null ? null : v * row.scale);
+            const quantiles = [
+              metric.p10,
+              metric.p25,
+              metric.median,
+              metric.p75,
+              metric.p90,
+            ];
             const strip =
-              metric.percentile != null &&
-              [
-                metric.p10,
-                metric.p25,
-                metric.median,
-                metric.p75,
-                metric.p90,
-              ].every((v) => v != null);
+              metric.percentile != null && quantiles.every((v) => v != null);
             return (
               <div className={s.distRow} key={metric.key}>
                 <div className={s.distLabel}>
@@ -116,13 +115,7 @@ function Metrics({ block }) {
                         value: scaled(metric.value),
                         percentile: metric.percentile,
                         decimals: row.digits,
-                        dist: [
-                          metric.p10,
-                          metric.p25,
-                          metric.median,
-                          metric.p75,
-                          metric.p90,
-                        ].map(scaled),
+                        dist: quantiles.map(scaled),
                       }}
                     />
                   )}
@@ -206,7 +199,7 @@ function TopSpeed({ block }) {
           ariaLabel={td("player.phys.topSpeedTitle")}
           tip={(point) => (
             <TipBody
-              title={`${point.game.opponent || t("metrics.periodShort.All")} · ${formatDayMonthIso(point.game.date, locale)}`}
+              title={`${point.game.opponent || t("metrics.periodShort.All")} · ${point.x}`}
               rows={[
                 [
                   td("player.phys.maxSpeedTip"),

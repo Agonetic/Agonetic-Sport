@@ -13,7 +13,7 @@ p = "docs/FAILURE_MODES_SITE.md"; s = open(p).read().rstrip("\n"); open(p, "w").
 PY
 }
 # 0. The repository at its real size, in the first commit
-python3 "$CASE/bulk.py"; git add -A; git commit -q --amend --no-edit; git push -q -f origin main
+python3 "$CASE/../../lib/bulk.py"; git add -A; git commit -q --amend --no-edit; git push -q -f origin main
 # 1. The pull request of this session
 git switch -q -c claude/shot-map-filters
 cp -R "$CASE/branch/." .

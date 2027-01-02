@@ -1,7 +1,6 @@
 .env
 .env.*
 !.env.example
-!dashboard/.env.example
 __pycache__/
 *.py[cod]
 node_modules/
@@ -9,9 +8,6 @@ dist/
 .sites-runtime/
 .sites-checkout/
 .DS_Store
-
-dashboard/node_modules/
-dashboard/dist/
 
 .next/
 .next-dev/

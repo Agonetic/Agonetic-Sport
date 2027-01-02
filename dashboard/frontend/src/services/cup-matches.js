@@ -1,4 +1,4 @@
-import { EMPTY_RECORD, recordResult } from "./standings-rules.js";
+import { EMPTY_RECORD, rankBlocks, recordResult } from "./standings-rules.js";
 import { normalizeText } from "../model.js";
 import { isFinalPool1950 } from "../../../shared/world-cup-1950.js";
 import { parisDay, validDay } from "./fixtures.js";
@@ -452,44 +452,32 @@ function groupRules(competition, season) {
   return { win: null, tieBreak: null };
 }
 
-const compare = (a, b) => {
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return b[i] - a[i];
-  }
-  return 0;
-};
-
-/** Each block is ranked ahead of the next one. Teams within a block share the place. */
-function rankBlocks(rows, metrics) {
-  const sorted = rows
-    .map((row) => ({ row, values: metrics(row) }))
-    .sort((a, b) => compare(a.values, b.values));
-  const blocks = [];
-  let previous;
-  for (const { row, values } of sorted) {
-    if (!previous || compare(previous, values)) blocks.push([]);
-    blocks.at(-1).push(row);
-    previous = values;
-  }
-  return blocks;
-}
-
 const overall = (row) => [row.difference, row.goalsFor];
 const played = (match) =>
   match.status === "finished" && Array.isArray(match.score);
 
-function headToHead(rows, matches, win, reapply) {
-  if (rows.length < 2) return [rows];
+function meetings(rows, matches) {
   const teams = new Set(rows.map((row) => row.name));
-  const games = matches.filter(
+  return matches.filter(
     (m) =>
       played(m) && m.home !== m.away && teams.has(m.home) && teams.has(m.away),
   );
+}
+
+function singleRound(rows, matches) {
+  if (matches.length !== (rows.length * (rows.length - 1)) / 2) return false;
   const pairs = new Set(
-    games.map((m) => JSON.stringify([m.home, m.away].sort())),
+    matches
+      .filter((match) => match.home !== match.away)
+      .map((match) => JSON.stringify([match.home, match.away].sort())),
   );
-  const expected = (rows.length * (rows.length - 1)) / 2;
-  if (games.length !== expected || pairs.size !== expected) return null;
+  return pairs.size === matches.length;
+}
+
+function headToHead(rows, matches, win, reapply) {
+  if (rows.length < 2) return [rows];
+  const games = meetings(rows, matches);
+  if (!singleRound(rows, games)) return null;
   const miniTable = new Map(tally(games, win).map((row) => [row.name, row]));
   const blocks = rankBlocks(rows, ({ name }) => [
     miniTable.get(name).points,
@@ -505,14 +493,7 @@ function headToHead(rows, matches, win, reapply) {
 function breakTie(rows, { matches, playoffs }, { win, tieBreak }) {
   if (rows.length < 2) return [rows];
   if (tieBreak === "playoff" && rows.length === 2) {
-    const teams = new Set(rows.map((row) => row.name));
-    const games = playoffs.filter(
-      (m) =>
-        played(m) &&
-        m.home !== m.away &&
-        teams.has(m.home) &&
-        teams.has(m.away),
-    );
+    const games = meetings(rows, playoffs);
     if (games.length === 1 && games[0].score[0] !== games[0].score[1]) {
       const game = games[0],
         winner = game.score[0] > game.score[1] ? game.home : game.away;
@@ -575,14 +556,8 @@ function standings(group, rules, today) {
     .map((match) => match.date)
     .filter(Boolean)
     .sort();
-  const pairs = new Set(
-    matches
-      .filter((match) => match.home !== match.away)
-      .map((match) => JSON.stringify([match.home, match.away].sort())),
-  );
   const complete =
-    pairs.size === matches.length &&
-    pairs.size === (rows.length * (rows.length - 1)) / 2 &&
+    singleRound(rows, matches) &&
     days.length === allGames.length &&
     allGames.every((match) => played(match) || match.status === "canceled");
   return {

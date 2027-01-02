@@ -32,3 +32,25 @@ export function zoneFamily(zone) {
   if (isEuropeanZone(zone)) return "europe";
   return zone === "relegation-po" ? "relegation" : (zone ?? null);
 }
+
+const compare = (a, b) => {
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return b[i] - a[i];
+  }
+  return 0;
+};
+
+/** Each block is ranked ahead of the next one. Teams within a block share the place. */
+export function rankBlocks(rows, metrics, within) {
+  const sorted = rows
+    .map((row) => ({ row, values: metrics(row) }))
+    .sort((a, b) => compare(a.values, b.values) || within?.(a.row, b.row) || 0);
+  const blocks = [];
+  let previous;
+  for (const { row, values } of sorted) {
+    if (!previous || compare(previous, values)) blocks.push([]);
+    blocks.at(-1).push(row);
+    previous = values;
+  }
+  return blocks;
+}

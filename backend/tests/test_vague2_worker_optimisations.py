@@ -574,20 +574,13 @@ class Vague2WorkerOptimisationsTest(DropSchemasSeparately, FreshAggregate, unitt
         from vega.pitchapi import PitchClient, PitchError
 
         # M7: worker.run() skips calculate() when stop() is True
-        calc_called = []
-        w = worker.Worker.__new__(worker.Worker)
-        w.backfill = None
-        w.conn = types.SimpleNamespace(closed=False)
-        w.calc_conn = types.SimpleNamespace(closed=False)
-        w.calc_process = None
-        w.calc_enabled = True
-        w.side_process = None
-        w.reader_process = None
-        w.done = 0
-        w.calculate = lambda *a, **kw: calc_called.append(1) or 0
-        w.publish = lambda *a, **kw: None
+        store = mock.Mock()
+        store.conn.execute.return_value.fetchall.return_value = []
+        w = worker.Worker(store, client=None)
+        w.calculate, w.publish = mock.Mock(), mock.Mock()
         w.run(stop=lambda: True)
-        self.assertEqual(calc_called, [], "worker.run() must skip final calculate() when stopped by SIGTERM")
+        w.calculate.assert_not_called()
+        w.publish.assert_not_called()
 
         # M7: PitchClient aborts retry sleep immediately when stop() is True
         c = PitchClient("pk_test_1234", interval=0, retries=2, transport=lambda *_: (500, {}, b""), stop=lambda: True)

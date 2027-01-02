@@ -30,6 +30,7 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
     "adjacent-shift",
     "adjacent-red",
     "unknown-half",
+    "pressure-only",
   ].entries()) {
     const id = "m_v0970" + String(180 + i);
     const home = { id: "t_41iFW3", name: "Domicile", score: 1 };
@@ -138,6 +139,15 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
       events: { match_id: id, events },
       shots: { match_id: id, periods },
     };
+    if (["published", "pressure-only", "other-scorer"].includes(scenario)) {
+      match.coverage.momentum = true;
+      source.momentum = {
+        match_id: id,
+        points: [13, 14, 15, 51, 90, 90.5, 91, 104, 105, 106, 120].map(
+          (minute, i) => ({ minute, value: i % 2 ? 17 : -42 }),
+        ),
+      };
+    }
     if (scenario === "no-forecast-period") delete answer.extraTime;
     const path = "/api/matches/" + id + "/";
     const eventRead = page.waitForResponse(
@@ -151,10 +161,38 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
       return data ? r.fulfill({ headers, json: { data } }) : missing(r);
     });
     await page.route("**/api/forecasts/live?match=" + id, (r) =>
-      r.fulfill({ headers, json: answer }),
+      scenario === "pressure-only"
+        ? missing(r)
+        : r.fulfill({ headers, json: answer }),
     );
     await open("/matchs/", { id });
     await eventRead;
+    const zoom = page.locator(".ms-zoom");
+    const pressure = async () => {
+      if (scenario !== "pressure-only")
+        await page.locator(".ms-chart-select").selectOption("momentum");
+      await page
+        .locator(".ms-story [data-plot=momentum] [data-shot]")
+        .nth(2)
+        .waitFor({ state: "attached" });
+      await page.locator(".ms-story .ms-odds").click();
+      const markers = zoom.locator("[data-chart=momentum] [data-goal] text");
+      await markers.nth(2).waitFor({ state: "attached", timeout: 7000 });
+      const stamps = (await markers.allTextContents()).map(
+        (s) => s.trim().split("′")[0],
+      );
+      const expected =
+        scenario === "other-scorer" ? "13/90+5/104" : "14/90+6/105";
+      if (stamps.join("/") !== expected)
+        failures.push([name, scenario, "pressure", stamps]);
+      if (scenario === "published") await capture("clock-pressure");
+      await page.keyboard.press("Escape");
+      await zoom.waitFor({ state: "detached" });
+    };
+    if (scenario === "pressure-only") {
+      await pressure();
+      continue;
+    }
     const plot = page.locator(".ms-story [data-plot=probability]");
     await plot
       .locator("[data-shot]")
@@ -163,7 +201,6 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
     const banner = await page.locator(".ms-banner").innerText();
     const impacts = await plot.locator("[data-shot][data-change]").count();
     await page.locator(".ms-story .ms-odds").click();
-    const zoom = page.locator(".ms-zoom");
     const goals = zoom.locator("[data-goal-list]");
     await goals.waitFor({ timeout: 5000 });
     const at = await goals.locator("b").allTextContents();
@@ -208,6 +245,7 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
       }
       await page.keyboard.press("Escape");
       await zoom.waitFor({ state: "detached" });
+      if (scenario === "published") await pressure();
       await page.getByRole("tab", { name: "Tableau" }).click();
       await page
         .getByText("Fin du match", { exact: true })
@@ -248,6 +286,10 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
         failures.push([name, "own", at, impacts]);
     } else if (at.at(-1) !== "104′ 1–2") {
       failures.push([name, scenario, at]);
+    } else if (scenario === "other-scorer") {
+      await page.keyboard.press("Escape");
+      await zoom.waitFor({ state: "detached" });
+      await pressure();
     }
   }
 });

@@ -201,19 +201,30 @@ def plan(conn, changes, held, *, lock, replay=False):
             if mid not in eligible or mid not in lookup or not original and not replay:
                 held[c.key] = "clock_identity"
                 continue
-            if not original:
-                # First import. The complete file, not a stored list, must pass
-                # the scorer, second and score checks in the normal reader.
-                continue
             rows = [halves.Row(e.kind, e.minute, None, e.scorer(game), e.player, e.period, own=bool(e.own))
                     for e in original]
-            assigned = place(lookup[mid], rows, [e.related for e in original], raw=raw.get((sid, mid)), shots=shots[mid],
+            partners = [e.related for e in original]
+            if replay:
+                # The reader has verified the full incoming list of goal keys and seconds.
+                # Also check its new goals against the raw clocks on an empty or partial
+                # history. These rows serve validation only, never the in-place repair.
+                review = reviews.get(mid)
+                if not review or not review.scored_penalties:
+                    held[c.key] = "clock_identity"
+                    continue
+                present = {(r.team, r.player, r.minute) for r in rows if r.kind == "goal"}
+                for team, player, minute in review.periods.keys() - present:
+                    rows.append(halves.Row("goal", minute, team=team, player=player))
+                    partners.append(None)
+            assigned = place(lookup[mid], rows, partners, raw=raw.get((sid, mid)), shots=shots[mid],
                              added={i for i, e in enumerate(original) if (mid, e.seq) in added})
             if assigned and mid in reviews:
                 review = reviews[mid]
                 assigned = review.place(assigned, evidence[mid]) if review else None
             if not assigned or not matches_scores(assigned, game):
                 held[c.key] = "clock"
+                continue
+            if replay:
                 continue
             settled = halves.Settled([r.period for r in assigned],
                                      [halves.other_side(r.team, game) if r.own else r.team for r in assigned],

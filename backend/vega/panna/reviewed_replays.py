@@ -30,6 +30,7 @@ class Replays:
         picked = {mid: (sid, key) for sid, mid, key, *_ in keys}
         applied = reviewed_results.applied(conn, [m for m, (_, k) in picked.items() if k in self.book])
         signed = {m for m in picked if own_reviews.get(m)}
+        documented = {m for m, (_, k) in picked.items() if k in reviewed_own_goals.reports()}
         # A newly attached Opta key cannot reproduce the printed name, added time
         # or running score of a league report. Apply this to regular and repair reads.
         sources = conn.execute(
@@ -38,7 +39,7 @@ class Replays:
             (sorted(picked),)).fetchall()
         archives = {mid for mid, archive, _ in sources if archive}
         reports = published_goal_keys(conn, [mid for mid, _, own in sources if own])
-        mids = sorted(applied | signed | archives)
+        mids = sorted(applied | signed | archives | documented)
         if not mids:
             return dict.fromkeys(reports)
         actors = {mid: self.actors.get(picked[mid][1], ()) for mid in mids}
@@ -67,13 +68,16 @@ class Replays:
                           coalesce(is_own_goal,false),coalesce(is_penalty,false)
                    FROM core.match_events WHERE season_id=%s AND match_id=ANY(%s)
                    ORDER BY match_id,seq""" + (" FOR NO KEY UPDATE" if lock else ""), (sid, ids)):
-                if enriched and mid in archives:
-                    # The consolidated Opta file cannot reproduce the original
-                    # minute or running score. Keep the complete archive list.
+                if enriched and (mid in archives or mid in documented):
+                    # The consolidated file cannot reproduce printed details.
+                    sheets[mid] = None
+                elif mid in documented and mid not in signed and event[1] == "goal" and any(event[-2:]):
+                    # A provisional score may not yet qualify for the complete
+                    # report. Never erase a credit already on the match.
                     sheets[mid] = None
                 elif sheets[mid] is not None and (mid not in signed or event[1] != "goal" or event[-1]):
                     sheets[mid].events[tuple(event)] += 1
-        for mid in archives - applied - signed:
+        for mid in (archives | documented) - applied - signed:
             if sheets[mid] is not None:
                 del sheets[mid]
         return sheets | dict.fromkeys(reports)

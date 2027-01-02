@@ -186,7 +186,7 @@ html[data-theme="light"] {
 /* The six figures: what the column said first. */
 :root .team-page .team-hero-figs {
   display: grid;
-  grid-template-columns: 1.2fr 1.2fr repeat(4, minmax(0, 1fr));
+  grid-template-columns: 1.2fr 1.2fr repeat(4, 1fr);
   margin: 20px 0 0;
   padding-top: 16px;
   border-top: 1px solid var(--veil-line);
@@ -222,6 +222,10 @@ html[data-theme="light"] {
   font-family: var(--font-display);
   font-size: 34px;
   letter-spacing: -0.03em;
+}
+/* The results' marks keep their size: their column gives them the room, the others share the rest. */
+:root .team-page .team-fig-form {
+  min-width: min-content;
 }
 :root .team-page .team-fig-form dd {
   padding-top: 6px;
@@ -471,6 +475,11 @@ html[data-theme="light"] {
 }
 
 /* ----------------------------------------------------------------- phone */
+@media (min-width: 901px) and (max-width: 1100px) {
+  :root .team-page .team-fig {
+    padding: 0 12px;
+  }
+}
 @media (max-width: 1100px) {
   :root .team-page .club-overview-info {
     grid-template-columns: minmax(0, 1fr);

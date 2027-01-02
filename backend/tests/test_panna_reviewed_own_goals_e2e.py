@@ -409,6 +409,20 @@ class ReviewedOwnGoals(unittest.TestCase):
             ordered = sorted(r["goals"], key=lambda g: (g[4] == "extra_time", g[2]))
             expected = [(n, self.ids[actor], minute, phase, (side, minute) in conversions, g[:4] == r["own"])
                         for n, g in enumerate(ordered, 1) for side, actor, minute, _, phase in [g]]
+            others = []
+            if r["competition"] == "KNVB_Beker":
+                off, on = "arn2aod2z88n7k1cxgmdw44yc", "dg4g3ko09sru1gg5qh7d3np5g"
+                for player in (off, on):
+                    self.link("player", player, self.x("INSERT INTO core.players(name) VALUES(%s) RETURNING id",
+                                                     (player,)).fetchone()[0])
+                others.append((key, "substitution", 98, 0, r["clubs"][1], off, on))
+                self.x("""UPDATE core.match_events SET seq=7 WHERE season_id=%s AND match_id=%s AND seq=6""", (sid, mid))
+                self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period,
+                           player_id,related_player_id,is_own_goal,is_penalty)
+                          VALUES(%s,%s,6,%s,'substitution',98,'extra_time',%s,%s,false,false)""",
+                       (sid, mid, self.ids[r["clubs"][1]], self.ids[off], self.ids[on]))
+                expected[-1] = (7, *expected[-1][1:])
+                expected.insert(5, (6, self.ids[off], 98, "extra_time", False, False))
             query = """SELECT seq,player_id,minute,period::text,is_penalty,is_own_goal FROM core.match_events
                        WHERE season_id=%s AND match_id=%s ORDER BY seq"""
             if len(conversions) == 3:
@@ -420,11 +434,21 @@ class ReviewedOwnGoals(unittest.TestCase):
                       AND player_id=%s AND minute=%s""",
                    (sid, mid, self.ids[next(g[1] for g in r["goals"] if (g[0], g[2]) == conversions[-1])],
                     conversions[-1][1]))
-            path = self.file(r, r["goals"][::-1])
+            path = self.file(r, r["goals"][::-1], others)
             for reader in (load_events, repair_opta_events):
                 with self.subTest(key=key, reader=reader.__name__), self.db.transaction(force_rollback=True):
                     reader(self.db, path)
                     self.assertEqual(self.x(query, (sid, mid)).fetchall(), expected)
+                if others:
+                    with self.subTest(first_load=reader.__name__), self.db.transaction(force_rollback=True):
+                        self.x("DELETE FROM core.match_events WHERE season_id=%s AND match_id=%s", (sid, mid))
+                        reader(self.db, path)
+                        loaded = self.x(query, (sid, mid)).fetchall()
+                        self.assertEqual([(v[2], v[4]) for v in loaded], [(v[2], v[4]) for v in expected])
+            if others:
+                # The Dutch sheet reports Schut replacing Wijnsma after the two goals at 94.
+                self.x("""UPDATE core.match_events SET period=NULL
+                          WHERE season_id=%s AND match_id=%s AND minute=98""", (sid, mid))
             with self.subTest(key=key, reader="clock repair"):
                 args = ("--provider-key", key)
                 initial = self.state()

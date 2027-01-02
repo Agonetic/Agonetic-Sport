@@ -129,6 +129,41 @@ raise SystemExit(__main__.main(sys.argv[2:]))
     def apply(self, preview, *args, **kw):
         return self.command("--at-most", str(preview["matches"]), "--plan-sha256", preview["plan"], *args, **kw)
 
+    def test_a_period_marker_cannot_freeze_a_goal_after_all_regulation_goals_are_known(self):
+        key = "5uu2o6cbbrtuy93xlqz85p0yc"
+        result = (3, 4, 3, 3, 3, 4, None, None)
+        mid, ed, home, away = self.game((key, "1pfs7n9b5nyvmvgeu0hacit4j", "1w6jr3ipy7sg44wgrsm2t79jm",
+                                        2023, "2023-09-23", result))
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  SELECT 'competition','opta','Scottish_Cup',competition_id FROM core.competition_seasons WHERE id=%s""",
+               (ed,))
+        self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,type_code,period_code,minute)
+                  VALUES(2023,%s,1,32,3,90)""", (mid,))
+        goal = """INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period)
+                  VALUES(2023,%s,%s,%s,'goal',%s,'second_half')"""
+        for seq, side in enumerate([home, away, home, away, home], 1):
+            self.x(goal, (mid, seq, side, 50 + seq))
+        self.x(goal, (mid, 7, away, 96))
+        # With one regulation goal absent there is more than one possible split.
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        # A file counting elapsed minutes can put the first scored goal of extra time at
+        # 90 and a regulation goal at 90+6. Scores alone cannot tell which is which.
+        self.x(goal, (mid, 6, away, 90))
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        self.x("UPDATE core.match_events SET minute=85 WHERE season_id=2023 AND match_id=%s AND seq=6", (mid,))
+        before = self.snapshot()
+        plan = self.command("--dry-run")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual((plan["matches"], plan["events"]), (1, 1))
+        self.assertEqual(self.apply(plan)["updated"], 1)
+        self.assertEqual(self.read(mid), result)
+        self.assertEqual(self.x("""SELECT minute,period::text FROM core.match_events
+                                 WHERE season_id=2023 AND match_id=%s ORDER BY seq""", (mid,)).fetchall(),
+                         [(m, "second_half") for m in (51, 52, 53, 54, 55, 85)] + [(96, "extra_time")])
+        done = self.snapshot()
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        self.assertEqual(self.snapshot(), done)
+
     def test_sparse_cups_publish_the_reported_decision_without_inventing_goals_or_attempts(self):
         cases = [
             ("Scottish_Cup", "5uu2o6cbbrtuy93xlqz85p0yc", "1pfs7n9b5nyvmvgeu0hacit4j", "1w6jr3ipy7sg44wgrsm2t79jm",

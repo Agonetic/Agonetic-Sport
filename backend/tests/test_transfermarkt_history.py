@@ -22,7 +22,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import available, required
-from template_base import fresh, is_disposable_local_dsn
+from read_http import read_http
+from template_base import fresh, is_disposable_local_dsn, other_connection
 
 HAS_PSYCOPG = available("psycopg")
 if HAS_PSYCOPG:
@@ -902,11 +903,8 @@ class ServedHistoryTest(Base):
     the trace of its absence; a fee of 0 confused with an unknown one; the curve changing with the list's new field."""
 
     def setUp(self):
-        from vega.store import connect_local
-
         super().setUp()
-        self.collect = connect_local(DSN)
-        self.addCleanup(self.collect.close)
+        self.collect = other_connection(self, DSN)
         self.collect.execute("SET ROLE vega_collect")
         self.collector = self.make_reader(self.collect)
 
@@ -914,10 +912,7 @@ class ServedHistoryTest(Base):
         return f"/api/players/{self.db.execute('SELECT api.public_id(%s, %s)', ('player', pid)).fetchone()[0]}/transfers"
 
     def http(self, *requests):
-        done = subprocess.run([NODE, str(ROOT / "tests" / "read_http.mjs"), DSN, json.dumps(list(requests))],
-                              capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        out = json.loads(done.stdout.strip().splitlines()[-1])
+        out = read_http(self, NODE, DSN, requests)
         self.entry["states"].append({"after": "GET " + ", ".join(r["path"] for r in requests), "http": out})
         return out
 

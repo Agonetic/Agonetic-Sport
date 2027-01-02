@@ -10,6 +10,7 @@ import {
   useFootballFilters,
 } from "../hooks/FootballContext.jsx";
 import { searchIdentities } from "../services/global-search-client.js";
+import { radarAxis } from "../services/radar-axis.js";
 import {
   AGE_FILTERS,
   AXES,
@@ -358,7 +359,7 @@ export function ProfileRadar({ reference, candidate }) {
     <figure className={s.radar} data-radar="">
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        role="img"
+        role="group"
         aria-label={td("player.repl.radarAria", {
           ref: reference.name,
           cand: candidate.name,
@@ -417,23 +418,12 @@ export function ProfileRadar({ reference, candidate }) {
             <g
               key={key}
               className={`${s.radarAxis} ${on ? s.radarAxisOn : ""}`}
-              tabIndex={0}
-              role="button"
-              aria-pressed={on}
+              {...radarAxis(key, on, setActive)}
               aria-label={`${label} : ${reference.name} ${value(reference.axes, key)}, ${candidate.name} ${value(candidate.axes, key)}`}
-              data-radar-axis={key}
-              // As the « i » (Hint.jsx): a finger's tap would open it before its click, which then closed it.
-              onPointerEnter={(event) =>
-                event.pointerType === "mouse" && setActive(key)
-              }
               onPointerLeave={(event) =>
                 event.pointerType === "mouse" && setActive(null)
               }
-              onFocus={(event) =>
-                event.currentTarget.matches(":focus-visible") && setActive(key)
-              }
               onBlur={() => setActive(null)}
-              onClick={() => setActive(on ? null : key)}
             >
               <rect
                 x={x - 46}

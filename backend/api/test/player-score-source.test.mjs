@@ -1,13 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
+import { asOwner } from "./owner.mjs";
 import { get, skip } from "./context.mjs";
 import { playerScoreJoinSql } from "../src/routes/rankings.mjs";
 
 test("career history keeps older ranked seasons and gives Score Agonetic priority within each season", { skip }, async () => {
-  const owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-  try {
+  await asOwner(async (owner) => {
     await owner.query("UPDATE agg.player_power SET score=62.5, rank=7, role_rank=2 WHERE player_id=101 AND season_id=2024");
     const { body } = await get("/api/rankings/level/history?player=p_aaaab1");
     assert.deepEqual(body.seasons.map(({ season, score, rank, roleRank }) => [season, score, rank, roleRank]), [
@@ -16,15 +14,11 @@ test("career history keeps older ranked seasons and gives Score Agonetic priorit
     ]);
     assert.equal(body.seasons[0].position, "Avant-centre");
     assert.equal(body.seasons[0].minutes, 2400);
-  } finally {
-    await owner.end();
-  }
+  });
 });
 
 test("club and directory agree when one player only has a legacy score", { skip }, async () => {
-  const owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-  try {
+  await asOwner(async (owner) => {
     await owner.query("UPDATE agg.player_power SET score=54.5, rank=4, role_rank=2 WHERE player_id=102 AND season_id=2025");
     const scope = "season=2025/2026&leagues=all";
     const club = (await get(`/api/read/club?${scope}&team=t_aaaaa1&include=appearances`)).body.data;
@@ -33,15 +27,11 @@ test("club and directory agree when one player only has a legacy score", { skip 
       const result = await get(`/api/read/players?depth=full&${scope}&sort=score&smin=52${filter}`);
       assert.deepEqual(result.body.data.players.map((p) => [p.id, p.power.score]), [["p_aaaab1", 79.7], ["p_aaaab2", 54.5]]);
     }
-  } finally {
-    await owner.end();
-  }
+  });
 });
 
 test("scoring probes legacy rows only for missing levels and preserves the former full join", { skip }, async () => {
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  try {
+  await asOwner(async (db) => {
     const versions = () => db.query("SELECT player_id, xmin::text FROM agg.player_power WHERE season_id=2025 ORDER BY player_id");
     const before = await versions();
     await db.query("SET ROLE vega_read");
@@ -64,7 +54,5 @@ test("scoring probes legacy rows only for missing levels and preserves the forme
     assert.ok(scans[0]["Actual Rows"] <= 1);
     await db.query("RESET ROLE");
     assert.deepEqual((await versions()).rows, before.rows);
-  } finally {
-    await db.end();
-  }
+  });
 });

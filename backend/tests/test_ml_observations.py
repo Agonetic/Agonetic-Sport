@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from prerequisites import required  # noqa: E402
+from template_base import plan_nodes  # noqa: E402
 from vega import ml_observations  # noqa: E402
 from vega.normalize import EntityRef, NormalizedFamily  # noqa: E402
 
@@ -259,55 +260,40 @@ class MlObservationsPgTest(unittest.TestCase):
         t60 = t_kickoff - timedelta(minutes=60)
         sid, mid, home_tid, away_tid = 2026, 991001, 501, 502
 
+        def write(team, side, players, confirmation, *, published, received, swap=False):
+            starters, bench = list(players[:11]), list(players[11:])
+            if swap:
+                starters[-1], bench[0] = bench[0], starters[-1]
+            ml_observations.record_lineup_observation(
+                self.db,
+                season_id=sid,
+                match_id=mid,
+                team_id=team,
+                **evidence(team, side, players),
+                confirmation_status=confirmation,
+                starter_ids=starters,
+                bench_ids=bench,
+                provider_published_at=t_kickoff - timedelta(minutes=published),
+                collector_received_at=t_kickoff - timedelta(minutes=received),
+            )
+
+        def lookup(team, deadline):
+            return ml_observations.get_admissible_lineup_as_of(
+                self.db, season_id=sid, match_id=mid, team_id=team, deadline_at=deadline
+            )
+
+        home_players = range(1, 14)
         with self.db.transaction():
             self.db.execute("SET LOCAL ROLE vega_ml_writer")
-            # Home team: probable at T-120, confirmed published at T-70 and received at T-65 (ADMISSIBLE at T-60!).
-            ml_observations.record_lineup_observation(
-                self.db,
-                season_id=sid,
-                match_id=mid,
-                team_id=home_tid,
-                **evidence(home_tid, "home", range(1, 14)),
-                confirmation_status="probable",
-                starter_ids=list(range(1, 12)),
-                bench_ids=[12, 13],
-                provider_published_at=t_kickoff - timedelta(minutes=120),
-                collector_received_at=t_kickoff - timedelta(minutes=120),
-            )
-            ml_observations.record_lineup_observation(
-                self.db,
-                season_id=sid,
-                match_id=mid,
-                team_id=home_tid,
-                **evidence(home_tid, "home", range(1, 14)),
-                confirmation_status="confirmed",
-                starter_ids=list(range(1, 12)),
-                bench_ids=[12, 13],
-                provider_published_at=t_kickoff - timedelta(minutes=70),
-                collector_received_at=t_kickoff - timedelta(minutes=65),
-            )
-            # Away team: published at T-65, BUT received by Agonetic late at T-50 (INADMISSIBLE at T-60!).
-            ml_observations.record_lineup_observation(
-                self.db,
-                season_id=sid,
-                match_id=mid,
-                team_id=away_tid,
-                **evidence(away_tid, "away", range(21, 34)),
-                confirmation_status="confirmed",
-                starter_ids=list(range(21, 32)),
-                bench_ids=[32, 33],
-                provider_published_at=t_kickoff - timedelta(minutes=65),
-                collector_received_at=t_kickoff - timedelta(minutes=50),
-            )
+            write(home_tid, "home", home_players, "probable", published=120, received=120)
+            write(home_tid, "home", home_players, "confirmed", published=70, received=65)
+            # Published before T-60, but received after the deadline.
+            write(away_tid, "away", range(21, 34), "confirmed", published=65, received=50)
 
         with self.db.transaction():
             self.db.execute("SET LOCAL ROLE vega_ml_inference")
-            home_before = ml_observations.get_admissible_lineup_as_of(
-                self.db, season_id=sid, match_id=mid, team_id=home_tid, deadline_at=t60
-            )
-            away_before = ml_observations.get_admissible_lineup_as_of(
-                self.db, season_id=sid, match_id=mid, team_id=away_tid, deadline_at=t60
-            )
+            home_before = lookup(home_tid, t60)
+            away_before = lookup(away_tid, t60)
         self.assertTrue(home_before["admissible"])
         self.assertFalse(away_before["admissible"])
         self.assertEqual(away_before["reason"], "NO_OBSERVATION_BY_DEADLINE")
@@ -315,28 +301,13 @@ class MlObservationsPgTest(unittest.TestCase):
         # Gate B prefix-mutation check: a late injury swap arrives after T-60 (T-20).
         with self.db.transaction():
             self.db.execute("SET LOCAL ROLE vega_ml_writer")
-            ml_observations.record_lineup_observation(
-                self.db,
-                season_id=sid,
-                match_id=mid,
-                team_id=home_tid,
-                **evidence(home_tid, "home", range(1, 14)),
-                confirmation_status="confirmed",
-                starter_ids=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12],
-                bench_ids=[11, 13],
-                provider_published_at=t_kickoff - timedelta(minutes=22),
-                collector_received_at=t_kickoff - timedelta(minutes=20),
-            )
+            write(home_tid, "home", home_players, "confirmed", published=22, received=20, swap=True)
 
         # Querying at T-60 again MUST yield the exact byte-identical pre-deadline result!
         with self.db.transaction():
             self.db.execute("SET LOCAL ROLE vega_ml_inference")
-            home_after = ml_observations.get_admissible_lineup_as_of(
-                self.db, season_id=sid, match_id=mid, team_id=home_tid, deadline_at=t60
-            )
-            away_after_late = ml_observations.get_admissible_lineup_as_of(
-                self.db, season_id=sid, match_id=mid, team_id=away_tid, deadline_at=t_kickoff - timedelta(minutes=45)
-            )
+            home_after = lookup(home_tid, t60)
+            away_after_late = lookup(away_tid, t_kickoff - timedelta(minutes=45))
         self.assertEqual(home_after, home_before, "Gate B violated: late observation altered T-60 admissibility")
         self.assertTrue(away_after_late["admissible"], "away lineup becomes admissible only after received_at")
 
@@ -663,22 +634,17 @@ class MlObservationsPgTest(unittest.TestCase):
             self.assertEqual(ml_observations.get_admissible_lineup_as_of(
                 self.db, **key, team_id=777, deadline_at=as_of)["source_revision"], 1)
 
-            def nodes(plan):
-                yield plan
-                for child in plan.get("Plans", []):
-                    yield from nodes(child)
-
             plans = {}
             def check(label, query, params, *, indexed=True):
                 plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, params).fetchone()[0][0]["Plan"]
                 plans[label] = plan
-                for n in nodes(plan):
+                for n in plan_nodes(plan):
                     self.assertEqual(n["Temp Written Blocks"], 0, label)
                     if indexed:
                         self.assertNotEqual(n["Node Type"], "Seq Scan", label)
                         self.assertLessEqual(n["Actual Rows"] + n.get("Rows Removed by Filter", 0), 64, label)
                 if indexed:
-                    self.assertTrue(any("Index Name" in n for n in nodes(plan)), label)
+                    self.assertTrue(any("Index Name" in n for n in plan_nodes(plan)), label)
 
             check("lineup", ml_observations.LINEUP_AS_OF_SQL, (2026, mid, 777, as_of, as_of))
             check("schedule", ml_observations.SCHEDULE_AS_OF_SQL, (2026, mid, as_of, as_of))

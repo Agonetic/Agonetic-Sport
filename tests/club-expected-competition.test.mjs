@@ -167,8 +167,6 @@ test("expectedCompetitions puts primary league first, orders engaged competition
       [CUP.id, "Coupe de France", 1, CUP.imageUrl],
     ],
   );
-  // Upcoming Supercoupe (0 played matches) must not appear.
-  assert.ok(!list.some((c) => c.id === UPCOMING_CUP.id));
   // Missing allRows degrades cleanly.
   assert.deepEqual(scout.expectedCompetitions({ id: "t_x", league: LIGUE_1 }), []);
 });

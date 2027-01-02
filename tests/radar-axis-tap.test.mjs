@@ -7,6 +7,7 @@ import { openPage } from "./support/drive-component.mjs";
 
 const nothing = new Proxy({}, { get: (_, name) => (name === "__esModule" ? true : () => null) });
 const services = {
+  "../services/radar-axis.js": await src("services/radar-axis.js"),
   "../services/scouting.js": await src("services/scouting.js"),
   "../services/player-replacements.js": await src("services/player-replacements.js"),
 };
@@ -189,4 +190,25 @@ for (const [name, [file, [first, second], element]] of Object.entries(RADARS))
     assert.deepEqual(open(), [second], "then over the next");
     send(first, [focus(true)]);
     assert.deepEqual(open(), [first], "the keyboard only has to reach it");
+  });
+
+for (const [name, [file, [first], element]] of Object.entries(RADARS))
+  test(`the radar of ${name}: Enter and Space toggle the focused axis once per press`, async () => {
+    const { send, open, draw } = await radar(file, element);
+    const press = (key, repeat = false) => {
+      let prevented = false;
+      send(first, [["onKeyDown", { key, repeat, preventDefault() { prevented = true; } }]]);
+      return prevented;
+    };
+    send(first, [focus(true)]);
+    assert.deepEqual(open(), [first]);
+    assert.equal(press("Enter"), true);
+    assert.deepEqual(open(), []);
+    assert.equal(press(" "), true);
+    assert.deepEqual(open(), [first]);
+    assert.equal(press(" ", true), true);
+    assert.deepEqual(open(), [first]);
+    assert.equal(press("Tab"), false);
+    assert.deepEqual(open(), [first]);
+    assert.match(draw(), /<svg[^>]*role="group"[^>]*aria-label=/);
   });

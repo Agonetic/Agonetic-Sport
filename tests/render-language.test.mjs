@@ -59,46 +59,43 @@ async function lines(element) {
   return [...html.matchAll(/<p>([^<]*)<\/p>/g)].map((m) => m[1]);
 }
 
-test("R1/R2: each page and each of its parts resumed later keep the page's language, rendered side by side", async () => {
+function installReader(t) {
   globalThis.__vegaRenderLanguage = { current: reader };
+  t.after(() => { delete globalThis.__vegaRenderLanguage; });
+}
+
+test("R1/R2: each page and each of its parts resumed later keep the page's language, rendered side by side", async (t) => {
+  installReader(t);
+  const [en, de, fr] = await Promise.all([
+    lines(page("en", EN, [5, 1, 7, 0, 3])),
+    lines(page("de", DE, [1, 6, 0, 4, 2])),
+    lines(page("fr", FR, [3, 0, 2, 6, 1])),
+  ]);
+  assert.equal(en.length, 5);
+  assert.deepEqual(new Set(en), new Set(["84.1|1,234|word|en"]), en.join(" / "));
+  assert.deepEqual(new Set(de), new Set(["84,1|1.234|Wort|de"]), de.join(" / "));
+  assert.ok(fr.every((line) => /^84,1\|1\s234\|mot\|fr$/u.test(line)), fr.join(" / "));
+});
+
+test("R3: outside a render, the process language, as before; the reader never throws out", async (t) => {
+  installReader(t);
+  assert.equal(engine.getActiveLanguage(), "fr");
+  assert.equal(formatNumber(84.1, 1), "84,1");
+  engine.setActiveLocale("en", EN);
   try {
-    const [en, de, fr] = await Promise.all([
-      lines(page("en", EN, [5, 1, 7, 0, 3])),
-      lines(page("de", DE, [1, 6, 0, 4, 2])),
-      lines(page("fr", FR, [3, 0, 2, 6, 1])),
-    ]);
-    assert.equal(en.length, 5);
-    assert.deepEqual(new Set(en), new Set(["84.1|1,234|word|en"]), en.join(" / "));
-    assert.deepEqual(new Set(de), new Set(["84,1|1.234|Wort|de"]), de.join(" / "));
-    assert.ok(fr.every((line) => /^84,1\|1\s234\|mot\|fr$/u.test(line)), fr.join(" / "));
+    assert.equal(engine.getActiveLanguage(), "en");
+    assert.match(engine.activeLocale(), /^en/);
+    assert.equal(formatNumber(84.1, 1), "84.1");
+    assert.equal(engine.t("test.word"), "word");
   } finally {
-    delete globalThis.__vegaRenderLanguage;
+    engine.setActiveLocale("fr");
   }
 });
 
-test("R3: outside a render, the process language, as before; the reader never throws out", async () => {
-  globalThis.__vegaRenderLanguage = { current: reader };
-  try {
-    assert.equal(engine.getActiveLanguage(), "fr");
-    assert.equal(formatNumber(84.1, 1), "84,1");
-    engine.setActiveLocale("en", EN);
-    try {
-      assert.equal(engine.getActiveLanguage(), "en");
-      assert.match(engine.activeLocale(), /^en/);
-      assert.equal(formatNumber(84.1, 1), "84.1");
-      assert.equal(engine.t("test.word"), "word");
-    } finally {
-      engine.setActiveLocale("fr");
-    }
-  } finally {
-    delete globalThis.__vegaRenderLanguage;
-  }
-});
-
-test("R1/R2: the word that goes with a number follows the page's language, a part resumed later included", async () => {
+test("R1/R2: the word that goes with a number follows the page's language, a part resumed later included", async (t) => {
   const Count = ({ data }) => (React.use(data), h("p", null, [1, 2, 5, 21].map((n) => engine.pluralKey("match", n)).join("|")));
   const counts = (lang) => lines(h(Lang.Provider, { value: { lang, messages: {} } }, h(React.Suspense, { fallback: "…" }, h(Count, { data: later(3) }))));
-  globalThis.__vegaRenderLanguage = { current: reader };
+  installReader(t);
   try {
     const [ru, en] = await Promise.all([counts("ru"), counts("en")]);
     assert.deepEqual(ru, ["match_one|match_few|match_many|match_one"]);
@@ -109,18 +106,13 @@ test("R1/R2: the word that goes with a number follows the page's language, a par
     assert.deepEqual(await counts("ru"), ru);
   } finally {
     engine.setActiveLocale("fr");
-    delete globalThis.__vegaRenderLanguage;
   }
 });
 
-test("R4/R5: no reader, or a part above the provider: the process language", async () => {
+test("R4/R5: no reader, or a part above the provider: the process language", async (t) => {
   assert.deepEqual(await lines(page("en", EN, [1])), ["84,1|1 234|test.word|fr"].map((l) => l), "no reader: as before");
-  globalThis.__vegaRenderLanguage = { current: reader };
-  try {
-    assert.deepEqual(await lines(h(Figures, {})), ["84,1|1 234|test.word|fr"], "above the provider");
-  } finally {
-    delete globalThis.__vegaRenderLanguage;
-  }
+  installReader(t);
+  assert.deepEqual(await lines(h(Figures, {})), ["84,1|1 234|test.word|fr"], "above the provider");
 });
 
 /** The language provider and the pack's component as the site has them, on a registry of their own. */

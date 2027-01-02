@@ -80,6 +80,21 @@ def repair_env(dsn, *, dry_run):
                 V2_CALC_DATABASE_URL=role_dsn(dsn, "vega_calc", dry_run=dry_run))
 
 
+def other_connection(case, dsn):
+    from vega.store import connect_local
+
+    conn = connect_local(dsn)
+    case.addCleanup(conn.close)
+    return conn
+
+
+def plan_nodes(plan):
+    """Walk a JSON EXPLAIN plan in display order, visiting parents first."""
+    yield plan
+    for child in plan.get("Plans") or ():
+        yield from plan_nodes(child)
+
+
 def migrations_key(directory=SQL):
     """The files `store.migrate` applies, by name and bytes: another key as soon as one is added, renamed or edited."""
     seen = hashlib.sha256()
@@ -142,6 +157,59 @@ def fresh(dsn, previous=None):
     from vega.store import migrate
 
     return clone(dsn, "migrated", migrations_key(), migrate, previous)
+
+
+def _require_empty(db, error="test DB must be empty"):
+    if db.execute(
+        "SELECT to_regnamespace('core') IS NULL AND to_regnamespace('agg') IS NULL AND to_regnamespace('ops') IS NULL"
+    ).fetchone()[0] is not True:
+        raise RuntimeError(error)
+
+
+def rollback_database(case, dsn, expected, error, *extra):
+    """Run only the selected migrations, rolling the whole class back even if setup fails."""
+    import psycopg
+
+    target = urlparse(dsn)
+    if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/" + expected:
+        raise RuntimeError(error)
+    db = psycopg.connect(dsn)
+    case.addClassCleanup(db.close)
+    case.addClassCleanup(db.rollback)
+    _require_empty(db)
+    for name in ("001_core.sql", "002_aggregates.sql", "003_ops.sql", *extra):
+        db.execute((SQL / name).read_text(encoding="utf-8"))
+    return db
+
+
+class DropSchemas:
+    _drop = "DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.db.execute(cls._drop)
+        cls.db.close()
+
+
+class DropShadowSchemas(DropSchemas):
+    _drop = "DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE"
+
+
+class FreshEmpty(DropSchemas):
+    _drop = "DROP SCHEMA IF EXISTS ops,agg,core CASCADE"
+
+    @classmethod
+    def fresh_empty(cls, dsn, error="test DB must be empty"):
+        """Refuse to replace an occupied database. The caller checks its exact name first."""
+        from vega.store import connect_local
+
+        previous = connect_local(dsn)
+        try:
+            _require_empty(previous, error)
+            cls.db = fresh(dsn, previous)
+        finally:
+            if not previous.closed:
+                previous.close()
 
 
 class ResetRoleAndDropSchemas:

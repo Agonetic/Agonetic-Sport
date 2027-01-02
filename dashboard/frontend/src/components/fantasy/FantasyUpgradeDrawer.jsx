@@ -135,6 +135,7 @@ export default function FantasyUpgradeDrawer({
                       <td>
                         <span className="fc-cell">
                           <Media
+                            kind="player"
                             name={outgoing.name}
                             url={outgoing.imageUrl}
                             className="fc-av"
@@ -182,6 +183,7 @@ export default function FantasyUpgradeDrawer({
                           <td>
                             <span className="fc-cell">
                               <Media
+                                kind="player"
                                 name={cand.name}
                                 url={cand.imageUrl}
                                 className="fc-av"

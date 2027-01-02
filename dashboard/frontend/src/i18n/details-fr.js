@@ -9,7 +9,9 @@ const detailsFr = {
     "Destinataires estimés à partir des actions du match.",
   "match.network.traces": "Tracés des passes",
   "match.network.passer": "Tous les passeurs",
-  "match.network.success":
+  "match.network.success_one":
+    "{successful} passe réussie sur {total} · Un point marque les passes manquées",
+  "match.network.success_other":
     "{successful} passes réussies sur {total} · Un point marque les passes manquées",
   "match.tab.board": "Tableau",
   "match.tab.summary": "Résumé",
@@ -465,7 +467,8 @@ const detailsFr = {
   "match.chancesCreatedCount_other": "{count} occasions créées",
   "match.duelsWonCount_one": "{count} duel gagné",
   "match.duelsWonCount_other": "{count} duels gagnés",
-  "match.passesCount": "{count} passes",
+  "match.passUnit_one": "passe",
+  "match.passUnit_other": "passes",
   "match.tacklesInterceptionsCount": "{count} tacles et interceptions",
   "match.noPerformanceCollected": "Aucune performance collectée pour ce match.",
   "match.bothTeams": "Les deux équipes",
@@ -493,7 +496,6 @@ const detailsFr = {
   "match.xgVega": "xG Agonetic",
   "match.noEvents": "Aucun événement renseigné.",
   "match.goalTimesMissing": "Les minutes des buts sont indisponibles.",
-  "match.actionsCount": "{count} actions",
   "match.networkUnavailable": "Réseau indisponible.",
   "match.networkAria": "Réseau de passes de {name}",
   "match.networkUntilSub": "Jusqu’au premier remplacement",
@@ -540,12 +542,11 @@ const detailsFr = {
   "match.scaLabel": "Actions menant à un tir",
   "match.progPassesLabel": "Passes vers l’avant",
   "match.fullMatchLower": "match entier",
-  "match.networkEdgeAria":
-    "{a} vers {b} : {ab} passes ; {b} vers {a} : {ba} passes",
+  "match.networkEdgeAria": "{a} vers {b} – {ab} · {b} vers {a} – {ba}",
   "match.passesGiven": "Passes données",
   "match.passesReceived": "Passes reçues",
   "match.mainPartner": "Partenaire principal",
-  "match.networkNodeAria": "{name} : {given} passes données, {received} reçues",
+  "match.networkNodeAria": "{name} a donné {given} et reçu {received}",
   "match.network.compare": "Comparer",
   "match.network.both": "Toutes",
   "match.network.out": "Données",
@@ -860,7 +861,8 @@ const detailsFr = {
   "league.gapHelp": "Points moins points attendus",
   "league.nextWins": "Prochains, % victoire",
   "league.winShare": "% victoire",
-  "league.nextPointsHelp": "Points attendus sur les 5 prochains matchs",
+  "league.nextPointsHelp":
+    "Points attendus sur les prochains matchs (5 maximum)",
   "league.finalPlace": "Place finale",
   "league.today": "Actuelle",
   "league.projShort": "Proj.",
@@ -926,7 +928,7 @@ const detailsFr = {
   "comp.round.matchGradeTitle": "Note du match sur 10",
   "comp.race.afterRound": "Après {round}",
   "comp.race.rankedNote":
-    "{count} joueurs classés · note Agonetic moyenne de ses matchs, resserrée vers 5 tant qu’il a peu joué",
+    "Joueurs classés : {count} · note Agonetic pondérée par le temps de jeu, plus proche de 5 si le joueur a peu joué",
   "comp.race.unavailable": "Course indisponible.",
   "comp.race.tableAria": "Course au joueur de la saison",
   "comp.race.pagesAria": "Pages de la course",
@@ -1605,7 +1607,6 @@ const detailsFr = {
     "Passes échangées dans les réseaux de passes de la saison, relevés jusqu’au premier changement de chaque match.",
   "club.passing.triangle": "Triangle le plus utilisé",
   "club.passing.pair": "Duo le plus lié",
-  "club.passing.passesUnit": "passes",
   "absence.coverageRead": "renseignés",
   "absence.unknown": "Inconnu",
   "absence.today": "aujourd’hui",
@@ -1677,7 +1678,7 @@ const detailsFr = {
   "absence.reason.tendonRupture": "Rupture du tendon",
   "absence.reason.tendonIrritation": "Irritation du tendon",
   "absence.reason.tendonitis": "Tendinite",
-  "absence.reason.patellarTendon": "Tendinite rotulienne",
+  "absence.reason.patellarTendon": "Problème au tendon rotulien",
   "absence.reason.meniscusTear": "Déchirure du ménisque",
   "absence.reason.lateralMeniscus": "Déchirure du ménisque externe",
   "absence.reason.medialMeniscus": "Déchirure du ménisque interne",
@@ -1930,10 +1931,12 @@ const detailsFr = {
   "player.bio.position": "Poste",
   "player.bio.agent": "Agent",
   "player.bio.selection": "Sélection",
-  "player.bio.caps": "{count} sél.",
+  "player.bio.caps_one": "{count} sél.",
+  "player.bio.caps_other": "{count} sél.",
   "player.bio.playingTime": "Temps de jeu",
   "player.bio.unavailable": "Indisponible",
-  "player.bio.finishedMatches": "{team} · {count} matchs terminés",
+  "player.bio.finishedMatches_one": "{team} · {count} match terminé",
+  "player.bio.finishedMatches_other": "{team} · {count} matchs terminés",
   "player.bio.recoveredHalves_one":
     " · Minutes issues des mi-temps pour {count} match",
   "player.bio.recoveredHalves_other":
@@ -1975,7 +1978,7 @@ const detailsFr = {
   "player.vega.breakout":
     "Révélation : en {minutes} minutes, son rendement par 90 minutes le place devant {ahead} % des titulaires à son poste.",
   "player.provisional.minutes":
-    "Rang provisoire : il a moins de minutes que le seuil de la saison ; son indice part du bas de son poste et rejoint le sien à mesure qu’il joue.",
+    "Rang provisoire faute de minutes cette saison. L’indice peut aussi tenir compte des performances de la saison précédente, des titularisations et du niveau du club.",
   "player.provisional.league":
     "Rang provisoire : le niveau de son championnat n’est encore mesuré qu’à peu près.",
   "player.provisional.no_league":
@@ -2333,7 +2336,7 @@ const detailsFr = {
   "player.faced.prevented_one": "{value} but évité",
   "player.faced.prevented_other": "{value} buts évités",
   "player.faced.place":
-    " {rank} des {keepers} gardiens à {minShots} tirs cadrés subis ou plus, par tir.",
+    " Après ajustement selon le nombre de tirs, {adjusted} pour 100 tirs cadrés. {rank} sur {keepers} gardiens ayant subi au moins {minShots} tirs cadrés.",
   "player.faced.noPlace": " Pas de rang sous {minShots} tirs cadrés subis.",
   "player.phys.title": "Suivi physique",
   "player.phys.sub": "Remplaçant",
@@ -2542,7 +2545,8 @@ const detailsFr = {
   "player.matchesPage.title": "Matchs du joueur",
   "player.matchesPage.none": "Aucun match joué dans ce périmètre.",
   "player.matchesPage.heading": "Matchs de {name}",
-  "player.matchesPage.playedCount": "{count} matchs joués",
+  "player.matchesPage.playedCount_one": "{count} match joué",
+  "player.matchesPage.playedCount_other": "{count} matchs joués",
   "player.matchesPage.matchPage": "Fiche du match",
   "player.matchesPage.matchUnavail": "Rencontre indisponible",
   "player.matchesPage.scopeUnavail": "Ce périmètre de matchs est indisponible.",
@@ -2571,7 +2575,8 @@ const detailsFr = {
   "player.career.clubMatches": "Matchs en club",
   "player.career.clubMinutes": "Minutes en club",
   "player.career.goalsAstSummary": "{goals} B · {assists} PD",
-  "player.career.selectionSummary": "{caps} sél. · {goals} B",
+  "player.career.selectionSummary_one": "{caps} sél. · {goals} B",
+  "player.career.selectionSummary_other": "{caps} sél. · {goals} B",
   "player.career.seasonBySeason": "Saison par saison",
   "player.career.seasonBySeasonSub":
     "Toutes les saisons collectées · club et sélection",
@@ -2840,8 +2845,10 @@ const detailsFr = {
   "player.x.donePasses": "Passes réussies",
   "player.x.after": "Suite des actions",
   "player.x.noSequence": "Aucune séquence attribuable à ce joueur.",
-  "player.x.identified": "gestes identifiés",
-  "player.x.thenShot": "suivis d’un tir dans la même possession",
+  "player.x.identified_one": "geste identifié",
+  "player.x.identified_other": "gestes identifiés",
+  "player.x.thenShot_one": "suivi d’un tir dans la même possession",
+  "player.x.thenShot_other": "suivis d’un tir dans la même possession",
   "player.x.goal": "But",
   "player.x.shot": "Tir",
   "player.x.box": "Surface",
@@ -2858,7 +2865,8 @@ const detailsFr = {
   "player.x.matchAnalysis": "Analyse du match",
   "player.x.origins": "Passes par zone de départ",
   "player.x.originZone": "Zone de départ ",
-  "player.x.mapped": "passes localisées",
+  "player.x.mapped_one": "passe localisée",
+  "player.x.mapped_other": "passes localisées",
   "player.x.wholePitch": "Tout le terrain",
   "player.x.localValue": "Valeur locale cumulée",
   "player.x.perAttempt": "Par tentative",
@@ -3067,10 +3075,14 @@ const detailsFr = {
     "{team} légèrement favori à l’extérieur.",
   "match.preview.verdictHeadline.even":
     "Duel très ouvert entre {home} et {away}.",
-  "match.preview.caveatMissingStar":
+  "match.preview.caveatMissingStar_one":
     "Ce pronostic n’intègre pas encore les absents. Absent notable : {names}.",
-  "match.preview.caveatMissingCounted":
+  "match.preview.caveatMissingStar_other":
+    "Ce pronostic n’intègre pas encore les absents. Absents notables : {names}.",
+  "match.preview.caveatMissingCounted_one":
     "Le onze probable compte déjà en partie dans ce pronostic. Absent notable : {names}.",
+  "match.preview.caveatMissingCounted_other":
+    "Le onze probable compte déjà en partie dans ce pronostic. Absents notables : {names}.",
   "match.preview.sampleMatches": "Matchs joués cette saison · {count}",
   "match.preview.usefulPrompt": "Utile ?",
   "match.preview.usefulYes": "Marquer comme utile",
@@ -3162,7 +3174,8 @@ const detailsFr = {
     "{matches} matchs contre cet adversaire ({goals} buts, {assists} passes déc.)",
   "match.preview.vsOppNone": "Aucune confrontation récente couverte",
   "match.preview.playersShown": "{shown} joueurs affichés sur {total}",
-  "match.preview.morePlayersCount": "{count} autres joueurs",
+  "match.preview.morePlayersCount_one": "{count} autre joueur",
+  "match.preview.morePlayersCount_other": "{count} autres joueurs",
   "match.preview.expandPlayers": "Déplier (+{count}) ›",
   "match.preview.collapsePlayers": "Replier ‹",
   "match.preview.styleTitle": "Style de jeu & Repères",

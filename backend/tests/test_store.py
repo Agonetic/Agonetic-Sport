@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import urlparse
-from template_base import fresh
+from template_base import FreshEmpty, fresh
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -24,7 +24,7 @@ DSN = os.environ.get("VEGA_V2_STORE_TEST_DSN")
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local store DB and psycopg")
-class StoreTest(unittest.TestCase):
+class StoreTest(FreshEmpty, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -33,7 +33,7 @@ class StoreTest(unittest.TestCase):
             or target.path != "/vega_v2_store_test"
         ):
             raise RuntimeError("dedicated local store DB required")
-        from vega.store import connect_local, Store
+        from vega.store import Store
         from vega.normalize import normalize_family, NormalizationError
         from vega.jobs import enqueue, claim
 
@@ -43,24 +43,11 @@ class StoreTest(unittest.TestCase):
             NormalizationError,
         )
         cls.enqueue, cls.claim = staticmethod(enqueue), staticmethod(claim)
-        cls.db = connect_local(DSN)
-        if (
-            cls.db.execute(
-                "SELECT to_regnamespace('core') IS NULL AND to_regnamespace('agg') IS NULL AND to_regnamespace('ops') IS NULL"
-            ).fetchone()[0]
-            is not True
-        ):
-            raise RuntimeError("test DB must be empty")
-        cls.db = fresh(DSN, cls.db)
+        cls.fresh_empty(DSN)
 
     def setUp(self):
         type(self).db = fresh(DSN, self.db)
         self.store = self.Store(self.db)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS ops,agg,core CASCADE")
-        cls.db.close()
 
     def test_competitions_do_not_match_on_empty_transliterations(self):
         x = self.db.execute

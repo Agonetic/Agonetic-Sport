@@ -8,7 +8,7 @@
  *
  * Usage:
  *   node dashboard/scripts/broadcast-rights-audit.mjs
- *   node dashboard/scripts/broadcast-rights-audit.mjs --date 2026-12-26 --window winter --json
+ *   node dashboard/scripts/broadcast-rights-audit.mjs --date 2026-12-26 --window winter --horizon 0 --json
  */
 import { pathToFileURL } from "node:url";
 import { auditBroadcastRights } from "../frontend/src/services/broadcasters.js";
@@ -113,13 +113,17 @@ export function buildBroadcastAuditReport({
 }
 
 function parseArgs(argv) {
-  const out = { date: undefined, windowKind: "", horizonDays: 240, mode: "markdown" };
+  const out = { mode: "markdown" };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--date" && argv[i + 1]) out.date = argv[++i];
     else if (arg === "--window" && argv[i + 1]) out.windowKind = argv[++i];
-    else if (arg === "--horizon" && argv[i + 1]) out.horizonDays = Number(argv[++i]) || 240;
-    else if (arg === "--json") out.mode = "json";
+    else if (arg === "--horizon") {
+      const days = argv[++i];
+      if (!/^\d+$/.test(days) || !Number.isSafeInteger(Number(days)))
+        throw new RangeError("--horizon requires a nonnegative whole number of days");
+      out.horizonDays = Number(days);
+    } else if (arg === "--json") out.mode = "json";
     else if (arg === "--title-only") out.mode = "title";
     else if (arg === "--body-only") out.mode = "body";
   }

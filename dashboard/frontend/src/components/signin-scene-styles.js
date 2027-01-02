@@ -74,20 +74,7 @@ export const sceneStyles = `
 @media (max-width:1080px){.scene-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
 .scene-reel button{padding:0 9px}}
 @media (max-width:820px){.scene{position:static;animation:none}
-.scene-score{gap:14px;margin-top:58px;padding:0 20px}
-.scene-score>span{display:flex;align-items:center;justify-content:flex-end;gap:9px;font-size:14px}
-.scene-score>span:last-child{flex-direction:row-reverse}
-.scene-score .crest{width:30px;height:30px}
-.scene-score strong{font-size:44px}
-.scene-score time{margin-top:0;font-size:12px}
-.scene-plot{flex:none;height:112px;margin:4px 0 10px}
-.scene-line{stroke-width:2.25}
-.scene-scorer>*{width:26px;height:26px;box-shadow:0 0 0 2px var(--c)}
-.scene-chance{transform:translate(19px,-50%)}
-.scene-chance b{font-size:16px}
-.scene-reel button:not(.scene-pause),.scene-chance span,.scene-search,.scene-places,.scene-next{display:none}
-.scene-reel{position:absolute;right:6px;bottom:6px;padding:0}
-.scene-reel .scene-pause{background:none}
+.scene-search,.scene-places,.scene-next{display:none}
 .scene-clubs{padding:62px 0 14px}
 .scene-clubs h2{padding:0 20px;font-size:22px}
 .scene-grid{display:flex;margin:0;padding:14px 20px 4px}
@@ -103,5 +90,4 @@ export const sceneStyles = `
 .scene-club dl div{padding:9px 10px}
 .scene-club dd{font-size:21px}
 .scene-club dt{font-size:11.5px}}
-@media (max-width:350px){.scene-score>span{font-size:12.5px}}
 `;

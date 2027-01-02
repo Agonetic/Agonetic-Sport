@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import {
   auditBroadcastRights,
   BROADCAST_COUNTRIES,
@@ -335,6 +337,34 @@ test("semi-annual broadcast rights audit flags upcoming expiries and staleness",
   assert.equal(detectReviewWindow("2026-04-15"), "manual");
   const auditDirect = auditBroadcastRights("2026-12-26");
   assert.equal(auditDirect.stats.countriesCount, BROADCAST_COUNTRIES.length);
+});
+
+const auditCli = (date, ...args) => spawnSync(process.execPath, [
+  fileURLToPath(new URL("../dashboard/scripts/broadcast-rights-audit.mjs", import.meta.url)),
+  "--json", "--date", date, ...args,
+], { encoding: "utf8" });
+
+test("the rights command keeps a zero-day horizon inclusive of today", () => {
+  const date = RIGHTS_CYCLES.map((cycle) => cycle.validThrough).sort()[0];
+  for (const horizonDays of [undefined, 0, 1, 240]) {
+    const result = auditCli(date, ...(horizonDays === undefined ? [] : ["--horizon", String(horizonDays)]));
+    assert.equal(result.status, 0, result.stderr);
+    const { audit } = JSON.parse(result.stdout);
+    assert.deepEqual(audit, buildBroadcastAuditReport({ date, horizonDays }).audit);
+    if (horizonDays === 0) {
+      assert.ok(audit.expiringSoon.length);
+      assert.ok(audit.expiringSoon.every((cycle) => cycle.daysRemaining === 0));
+    }
+  }
+});
+
+test("the rights command rejects missing or invalid days instead of widening the review", () => {
+  for (const args of [[], [""], ["abc"], ["-1"], ["1.5"], ["9007199254740992"]]) {
+    const result = auditCli("2026-12-26", "--horizon", ...args);
+    assert.notEqual(result.status, 0, JSON.stringify(args));
+    assert.match(result.stderr, /--horizon/);
+    assert.equal(result.stdout, "");
+  }
 });
 
 test("the match page knows without the rights table which competitions have a channels' row", async () => {

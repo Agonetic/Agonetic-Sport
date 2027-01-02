@@ -68,20 +68,16 @@ const { NationIndex } = await compile("components/NationPages.jsx", {
   "../hooks/ResearchContext.jsx": { useResearch: () => null },
   "../hooks/useTabParam.js": {},
   "../services/format.js": format,
-  "../services/fixtures.js": {},
-  "../services/reports.js": {},
+  ...Object.fromEntries([
+    "fixtures", "reports", "team-absences", "cup-catalog",
+    "tournament-runs", "nation-carousel", "international-scorers", "trophy-art",
+  ].map((name) => [`../services/${name}.js`, {}])),
   "../services/preference-effects.js": { nationsOpeningScope: () => "ranked" },
   "../services/nations.js": {
     nationName: String, displayNationName: String,
     useNation: () => ({}),
     useNations: () => ({ value: { nations, ranked: TOTAL } }),
   },
-  "../services/team-absences.js": {},
-  "../services/cup-catalog.js": {},
-  "../services/tournament-runs.js": {},
-  "../services/nation-carousel.js": {},
-  "../services/international-scorers.js": {},
-  "../services/trophy-art.js": {},
   "../i18n/details-registry.js": {},
   "../hooks/useEntryState.js": entry,
   "./RatingBoard.jsx": {
@@ -102,22 +98,16 @@ const { NationIndex } = await compile("components/NationPages.jsx", {
       return null;
     },
   },
-  "./IfOld.jsx": component,
+  ...Object.fromEntries([
+    "IfOld", "BackLink", "NationSkeleton", "RankingSkeleton",
+    "TeamHero", "TopBarDetailActions", "SeasonSelect", "FillChart", "NationalFlag",
+  ].map((name) => [`./${name}.jsx`, component])),
   "./UI.jsx": { Empty: Nothing },
   "./ResearchUI.jsx": { BookmarkButton: Nothing },
-  "./ClubScoutUI.jsx": {},
-  "./PlayerScoutCharts.jsx": {},
-  "./Absences.jsx": {},
+  ...Object.fromEntries([
+    "ClubScoutUI", "PlayerScoutCharts", "Absences", "CompetitionPicker",
+  ].map((name) => [`./${name}.jsx`, {}])),
   "./Hint.jsx": { Term: Nothing },
-  "./CompetitionPicker.jsx": {},
-  "./BackLink.jsx": component,
-  "./NationSkeleton.jsx": component,
-  "./RankingSkeleton.jsx": component,
-  "./TeamHero.jsx": component,
-  "./TopBarDetailActions.jsx": component,
-  "./SeasonSelect.jsx": component,
-  "./FillChart.jsx": component,
-  "./NationalFlag.jsx": component,
 });
 
 const render = (query = "") => {

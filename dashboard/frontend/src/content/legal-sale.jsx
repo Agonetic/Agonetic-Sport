@@ -16,11 +16,10 @@ import {
   legalRefs,
 } from "../components/Legal.jsx";
 import { SITE_URL } from "../brand-config.js";
+import { Address, Email, saleSiblings } from "./legal-sale-shared.jsx";
 
 const Ref = legalRefs(() => sale.sections);
 const Name = () => <LegalPublisher />;
-const Address = () => <LegalField name="publisherAddress" before=", " />;
-const Email = () => <LegalField name="supportEmail" />;
 
 export const sale = {
   path: "/conditions-generales-de-vente",
@@ -31,10 +30,7 @@ export const sale = {
   intro:
     "Ces conditions régissent la vente des abonnements payants d'Agonetic Sport, au mois ou à l'année.",
   // The other legal pages, linked in the banner.
-  siblings: [
-    { path: "/conditions-utilisation/", title: "Conditions d'utilisation" },
-    { path: "/confidentialite/", title: "Confidentialité" },
-  ],
+  siblings: saleSiblings,
   // The page also waits for the sales facts (legalSale) before it drops the « Version provisoire » line.
   saleFields: true,
   // « En bref »: each fact points to the section it sums up.

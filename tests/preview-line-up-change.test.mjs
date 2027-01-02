@@ -47,6 +47,17 @@ test("the simulator holds when the chosen starter leaves the line-up", async (t)
   assert.ok(Number(left.home) > Number(chosen.home), "the forecast is the published one again");
 });
 
+test("the pitch button names the visible reserve while keeping the starter's slot", async (t) => {
+  const { screen } = await mounted(t);
+  const name = () => screen.html().match(/data-player="Alpha"[^>]+aria-label="([^"]+)"/)[1];
+  assert.equal(name(), "Alpha, Home");
+  await screen.fire(el => el.props["data-out"] === "Alpha");
+  assert.equal(name(), "Delta, Home");
+  assert.equal(simulator(screen).pressed, "Alpha");
+  await React.act(() => screen.find(el => el.props.id === "preview-sim").props.tools.props.onClick());
+  assert.equal(name(), "Alpha, Home");
+});
+
 const model = { home_base: 0.26, away_base: 0.31, home_slope: 0.65, away_slope: 0.61 };
 const goals = [1.6, 1.1];
 async function mounted(t) {

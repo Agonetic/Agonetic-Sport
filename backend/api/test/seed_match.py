@@ -14,9 +14,6 @@ from vega.store import Store, connect_local, migrate
 
 FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "match_m_08LEIz"
 KEY = "m_08LEIz"
-FILES = {"": "match", "/lineups": "lineups", "/events": "events", "/shots": "shots", "/stats": "stats", "/players": "players",
-         "/players/halves": "players_halves", "/momentum": "momentum", "/advanced": "advanced", "/advanced/players": "advanced_players",
-         "/advanced/network": "advanced_network", "/heatmaps": "heatmaps", "/h2h": "h2h"}
 
 
 def load(name):
@@ -40,7 +37,8 @@ def main(dsn):
     for family, suffix, parser in DETAILS:
         if family == "summary":
             continue
-        store.save_family(mid, family, normalize_family(parser, load(FILES[suffix])["data"], match_id=KEY))
+        name = suffix.removeprefix("/").replace("/", "_")
+        store.save_family(mid, family, normalize_family(parser, load(name)["data"], match_id=KEY))
     db.close()
 
 

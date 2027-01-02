@@ -19,20 +19,61 @@ const games = (n, stats) => Array.from({ length: n }, (_, i) => ({
   date: new Date(Date.UTC(2025, 0, i+1)).toISOString().slice(0,10), minutes: 90, ...stats,
 }));
 const history = appearances => Response.json({ data: { appearances } });
-function mountTruth(t, group, rows, publicApiFetch = async () => history([])) {
-  const page = openPage(t);
-  const component = tree({
+function truthReader(publicApiFetch) {
+  return tree({
     ...tools,
     "hooks/useAccess.js": { useDepth: () => ({ depth: "full" }) },
     "i18n/domain.js": { localizeMetricLabel: same },
     "i18n/details-client.js": { formatDayMonthIso: same },
-    "services/club-scout.js": { previousSeason: () => "2025/2026" },
+    "services/club-scout.js": { previousSeason: (season) => season.split("/").map(year => year - 1).join("/") },
     "components/ToolLink.jsx": { ToolLink: none },
     "services/public-api-fetch.js": { publicApiFetch, wasPublicApiThrottle: () => false },
     "data-url.js": { apiUrl: same },
-  })("components/PlayerTruth.jsx").default;
+  });
+}
+function mountTruth(t, group, rows, publicApiFetch = async () => history([])) {
+  const page = openPage(t);
+  const component = truthReader(publicApiFetch)("components/PlayerTruth.jsx").default;
   return page.mount(component, { id: "p_abc123", season: "2026/2027", profile: { role: { group }, rows } });
 }
+
+test("the duel uses each previous season and waits for a successful retry before naming the leader", async t => {
+  const page = openPage(t);
+  const samples = ["Ada", "Bea"].map((name, i) => ({
+    name, id: "p_" + (i + 1), season: i ? "2025/2026" : "2026/2027",
+    profile: { role: { group: "O" }, stats: { goals: { count: 6, sum: i, minutes: 540 } } },
+  }));
+  const calls = [];
+  const component = truthReader(async url => {
+    const query = new URL(url, "https://site.test").searchParams;
+    const id = query.get("player");
+    calls.push([id, query.get("season"), query.get("depth")]);
+    if (id === "p_2") return history([]);
+    if (calls.filter(([key]) => key === id).length === 1) return new Response(null, { status: 503 });
+    return history([...games(12, { goals: 1 }), ...games(12, { goals: 0 })]);
+  })("components/DuelTruth.jsx").default;
+  const tab = await page.mount(component, { samples });
+  assert.match(tab.html(), /errors\.retry/);
+  assert.doesNotMatch(tab.html(), /duel\.chance/);
+  await tab.fire(e => e.props.onRetry, "onRetry");
+  assert.deepEqual(calls, [["p_1", "2025/2026", "full"], ["p_2", "2024/2025", "full"], ["p_1", "2025/2026", "full"]]);
+  assert.match(tab.html(), /<output>0,31<\/output>.*data-side="a".*<output>0,27<\/output>/s);
+});
+
+test("the reliability graph uses the singular for a single appearance", async t => {
+  const tab = await mountTruth(t, "D", games(1, { goals: 0 }));
+  assert.match(tab.html(), />common\.match_one<\/text>/);
+});
+
+test("the duel can need exactly one more match for each player", async t => {
+  const component = truthReader(async () => history([]))("components/DuelTruth.jsx").default;
+  const samples = ["Ada", "Bea"].map((name, i) => ({
+    name, id: "p_" + (i + 1), season: "2026/2027",
+    profile: { role: { group: "O" }, stats: { goals: { count: 8, sum: i * 7, minutes: 720 } } },
+  }));
+  const tab = await openPage(t).mount(component, { samples });
+  assert.match(tab.html(), /duel\.wait_one/);
+});
 
 test("An unsupported keeper has an explanation even while the history service is down", async (t) => {
   const read = t.mock.fn(async () => new Response(null, { status: 503 }));

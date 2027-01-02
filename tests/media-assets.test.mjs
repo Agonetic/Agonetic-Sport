@@ -1,15 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
 import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import { createPublicApiTransport } from "../dashboard/frontend/src/services/public-api-fetch.js";
 import { apiUrl } from "../dashboard/frontend/src/data-url.js";
-import { defaultI18nStub, resolveI18nStub } from "./support/render-component.mjs";
-import * as i18nEngine from "../dashboard/frontend/src/i18n/engine.js";
-import { compileSource } from "./support/compile.mjs";
+import * as format from "../dashboard/frontend/src/services/format.js";
+import { resolveI18nStub } from "./support/render-component.mjs";
+import { evaluateSource, root } from "./support/compile.mjs";
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 const source =
@@ -28,8 +24,6 @@ async function imageComponent(
     resolved = "",
   } = {},
 ) {
-  const root = fileURLToPath(new URL("../", import.meta.url));
-  const requireLocal = createRequire(path.join(root, "dashboard/package.json"));
   const filename = path.join(
     root,
     `dashboard/frontend/src/components/${component === "Media" ? "UI" : component}.jsx`,
@@ -47,6 +41,11 @@ async function imageComponent(
   const equal = (a, b) =>
     a?.length === b?.length && a.every((x, i) => Object.is(x, b[i]));
   const visibilityRef = () => {};
+  const schedule = (phase) => (effect, deps) => {
+    const index = cursor++;
+    if (!equal(slots[index]?.deps, deps))
+      pending.push({ index, effect, deps, phase });
+  };
   const React = {
     createElement: (tag, props, ...children) => ({
       tag,
@@ -69,16 +68,8 @@ async function imageComponent(
         slots[index] = { value: callback, deps };
       return slots[index].value;
     },
-    useEffect: (effect, deps) => {
-      const index = cursor++;
-      if (!equal(slots[index]?.deps, deps))
-        pending.push({ index, effect, deps, phase: "passive" });
-    },
-    useLayoutEffect: (effect, deps) => {
-      const index = cursor++;
-      if (!equal(slots[index]?.deps, deps))
-        pending.push({ index, effect, deps, phase: "layout" });
-    },
+    useEffect: schedule("passive"),
+    useLayoutEffect: schedule("layout"),
   };
   const stubs = {
     react: React,
@@ -103,45 +94,24 @@ async function imageComponent(
       },
     },
     "../services/resolved-media.js": {
-      safeResolvedMedia: () => "",
       directMediaCopy: () => resolved,
     },
     "../services/dialog-opener.js": {},
     "../hooks/useStaticRender.js": { useHydrated: hydrated },
     "./DirectMediaImage.jsx": { __esModule: true, default: () => null },
     "./Icon.jsx": { __esModule: true, default: () => null },
-    // The phone fold is off in these renders: a card renders as it always did.
-    "./PhoneFold.jsx": {
-      useCardFold: () => ({
-        section: {},
-        head: {},
-        part: "",
-        button: null,
-        wrap: (children) => children,
-      }),
-    },
+    "./PhoneFold.jsx": {},
     "./ApiImage.jsx": { __esModule: true, default: () => null },
-    "../services/format.js":
-      await import("../dashboard/frontend/src/services/format.js"),
-    "../services/grades.js":
-      await import("../dashboard/frontend/src/services/grades.js"),
-    "../i18n/I18nProvider.jsx": defaultI18nStub,
-    "../i18n/engine.js": i18nEngine,
+    "../services/format.js": format,
+    "../services/grades.js": {},
   };
-  const code = compileSource(await fs.readFile(filename, "utf8"), filename);
-  const mod = { exports: {} };
-  vm.runInThisContext("(function(require,module,exports){" + code + "\n})", {
-    filename,
-  })(
-    (name) => {
-      if (name in stubs) return stubs[name];
-      const i18n = resolveI18nStub(name);
-      if (i18n) return i18n;
-      throw new Error("Unexpected import " + name);
-    },
-    mod,
-    mod.exports,
-  );
+  const exports = evaluateSource(filename, (name) => {
+    if (name in stubs) return stubs[name];
+    const i18n = resolveI18nStub(name);
+    if (i18n) return i18n;
+    throw new Error("Unexpected import " + name);
+  });
+  const Component = component === "Media" ? exports.Media : exports.default;
   function createNode(key) {
     const attrs = new Map();
     return {
@@ -165,7 +135,7 @@ async function imageComponent(
     };
   }
   const unmount = () => {
-    for (const slot of slots) slot?.cleanup?.();
+    for (const slot of slots.splice(0)) slot?.cleanup?.();
     if (component === "ApiImage") node?.props.ref?.(null);
     else if (node?.props.ref) node.props.ref.current = null;
     node = null;
@@ -184,15 +154,9 @@ async function imageComponent(
       render: (props) => {
         cursor = 0;
         pending = [];
-        tree = (
-          component === "Media" ? mod.exports.Media : mod.exports.default
-        )(props);
+        tree = Component(props);
         if (component === "Media") {
-          if (mediaKey !== undefined && mediaKey !== tree.props.key) {
-            for (const slot of slots) slot?.cleanup?.();
-            slots.length = 0;
-            node = null;
-          }
+          if (mediaKey !== undefined && mediaKey !== tree.props.key) unmount();
           mediaKey = tree.props.key;
           tree = tree.tag(tree.props);
         }
@@ -569,37 +533,45 @@ test("Media keeps initials after its image failed and resets for a new source", 
   );
 });
 
+function delayedDecode() {
+  let pending;
+  return {
+    start: () => {
+      pending = Promise.withResolvers();
+      return pending.promise;
+    },
+    finish: () => {
+      assert.ok(pending, "image decoding has not started");
+      pending.resolve();
+    },
+  };
+}
+
 test("decode releases capacity immediately and ignores stale completion after replacement or unmount", async () => {
   await imageComponent(
     async ({ visible, render, commit, node, emit, transport, unmount }) => {
-      let resolveOld,
-        resolveNew,
-        loads = 0;
+      const old = delayedDecode(),
+        next = delayedDecode();
+      let loads = 0;
       visible(true);
       render({ src: source, onLoad: () => loads++ });
       commit();
       await turn();
-      node().decode = () =>
-        new Promise((resolve) => {
-          resolveOld = resolve;
-        });
+      node().decode = old.start;
       emit("onLoad");
       await Promise.resolve();
       assert.equal(transport.pending().active, 0);
       render({ src: source + "&next=1", onLoad: () => loads++ });
       commit();
       await turn();
-      node().decode = () =>
-        new Promise((resolve) => {
-          resolveNew = resolve;
-        });
+      node().decode = next.start;
       emit("onLoad");
       await Promise.resolve();
-      resolveOld();
+      old.finish();
       await turn();
       assert.equal(loads, 0);
       unmount();
-      resolveNew();
+      next.finish();
       await turn();
       assert.equal(loads, 0);
     },
@@ -718,8 +690,8 @@ test("Media presents a neutral fallback when the name is unknown", async () => {
 const directSource = `/fixtures/${"a".repeat(64)}.webp`;
 
 test("cached native media starts decoding in layout and commits ready only after decode", async () => {
+  const pending = delayedDecode();
   let decodes = 0,
-    finishDecode,
     loads = 0;
   await imageComponent(
     async ({ render, commit, emit }) => {
@@ -741,7 +713,7 @@ test("cached native media starts decoding in layout and commits ready only after
         1,
         "a later native load event shares the same decode",
       );
-      finishDecode();
+      pending.finish();
       await turn();
       assert.equal(loads, 1);
     },
@@ -752,9 +724,7 @@ test("cached native media starts decoding in layout and commits ready only after
         naturalWidth: 64,
         decode: () => {
           decodes++;
-          return new Promise((resolve) => {
-            finishDecode = resolve;
-          });
+          return pending.start();
         },
       },
     },
@@ -851,7 +821,7 @@ test("a replaced native source ignores the previous decode completion", async ()
 });
 
 test("an abandoned render cannot steal a committed image's decode callback", async () => {
-  let finishDecode;
+  const pending = delayedDecode();
   const loaded = [];
   await imageComponent(
     async ({ render, commit }) => {
@@ -866,7 +836,7 @@ test("an abandoned render cannot steal a committed image's decode callback", asy
         dimension: 64,
         onLoad: () => loaded.push("abandoned"),
       });
-      finishDecode();
+      pending.finish();
       await turn();
       assert.deepEqual(loaded, ["committed"]);
     },
@@ -875,24 +845,21 @@ test("an abandoned render cannot steal a committed image's decode callback", asy
       nativeImage: {
         complete: true,
         naturalWidth: 64,
-        decode: () =>
-          new Promise((resolve) => {
-            finishDecode = resolve;
-          }),
+        decode: pending.start,
       },
     },
   );
 });
 
 test("unmounting native media prevents a late ready callback", async () => {
-  let finishDecode,
-    loads = 0;
+  const pending = delayedDecode();
+  let loads = 0;
   await imageComponent(
     async ({ render, commit, unmount }) => {
       render({ src: directSource, dimension: 64, onLoad: () => loads++ });
       commit();
       unmount();
-      finishDecode();
+      pending.finish();
       await turn();
       assert.equal(loads, 0);
     },
@@ -901,10 +868,7 @@ test("unmounting native media prevents a late ready callback", async () => {
       nativeImage: {
         complete: true,
         naturalWidth: 64,
-        decode: () =>
-          new Promise((resolve) => {
-            finishDecode = resolve;
-          }),
+        decode: pending.start,
       },
     },
   );

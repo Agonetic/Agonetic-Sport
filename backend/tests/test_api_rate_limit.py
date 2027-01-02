@@ -46,9 +46,14 @@ import re
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .template_blocks import api_template, one
+else:
+    from template_blocks import api_template, one
+
 ROOT = Path(__file__).resolve().parents[2]
 AWS = ROOT / "infra/aws"
-API = (AWS / "api.yaml").read_text()
+API = api_template()
 ROLES = (AWS / "deploy-roles.yaml").read_text()
 CI = (ROOT / ".github/workflows/ci.yml").read_text()
 
@@ -72,12 +77,6 @@ def waf():
     path = AWS / "waf.yaml"
     assert path.exists(), "infra/aws/waf.yaml is missing"
     return path.read_text()
-
-
-def one(pattern, text, what):
-    found = re.findall(pattern, text, re.S)
-    assert len(found) == 1, f"{what}: expected once, found {len(found)}"
-    return found[0]
 
 
 def parameter(text, name):

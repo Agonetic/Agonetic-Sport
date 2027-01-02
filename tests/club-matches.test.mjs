@@ -2,19 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { clubMatchHistory } from "../dashboard/frontend/src/services/club-matches.js";
 
-function match(
-  id,
-  date,
-  home,
-  away,
-  homeScore,
-  awayScore,
-  status = "finished",
-) {
+function match(id, date, home, away, homeScore, awayScore) {
   return {
     id,
     date,
-    status,
+    status: "finished",
     home: { id: home, name: home, score: homeScore },
     away: { id: away, name: away, score: awayScore },
   };

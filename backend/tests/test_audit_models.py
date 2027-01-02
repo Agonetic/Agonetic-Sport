@@ -19,6 +19,7 @@ from unittest.mock import patch
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from audit_base import open_audit_database
+from template_base import plan_nodes
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -565,10 +566,8 @@ class XgSeasonTest(unittest.TestCase):
         args = {**self.params(), "matches": [2, 3, 4, 5]}
         query = xg.REFRESH_MATCHES
         plan = self.calc.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
-        stack, seen = [plan], set()
-        while stack:
-            node = stack.pop()
-            stack.extend(node.get("Plans", []))
+        seen = set()
+        for node in plan_nodes(plan):
             self.assertEqual(node.get("Temp Written Blocks", 0), 0)
             table = node.get("Relation Name", "")
             if table.startswith("shots_"):
@@ -597,10 +596,8 @@ class XgSeasonTest(unittest.TestCase):
 
         self.x("ANALYZE core.shots; ANALYZE agg.shot_xg")
         plan = self.calc.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + xg.REFRESH_SEASON, self.params()).fetchone()[0][0]["Plan"]
-        stack, seen = [plan], set()
-        while stack:
-            node = stack.pop()
-            stack.extend(node.get("Plans", []))
+        seen = set()
+        for node in plan_nodes(plan):
             # The root aggregate need not include the modifying CTEs' temp blocks.
             self.assertEqual(node["Temp Written Blocks"], 0, node["Node Type"])
             table = node.get("Relation Name", "")
@@ -639,17 +636,10 @@ class XgFailedFitTest(unittest.TestCase):
         minimum, xg.MIN_FIT = xg.MIN_FIT, 1000
         cls.addClassCleanup(setattr, xg, "MIN_FIT", minimum)
 
-    def snapshot(self):
-        from vega import xg
-
-        models = self.db.execute(f"SELECT id, version, fitted_at, shots, goals, penalty, {', '.join(xg.TERMS)} FROM agg.xg_models ORDER BY id").fetchall()
-        scores = self.db.execute("SELECT season_id, match_id, shot_no, xg, model_id FROM agg.shot_xg ORDER BY 1, 2, 3").fetchall()
-        return models, scores
-
     def assert_snapshot(self, expected, message):
         """Exact equality of the published models and scores, with a bounded failure message:
         unittest's diff of thousands of score rows would take minutes to render."""
-        got = self.snapshot()
+        got = _xg_snapshot(self.db)
         if got == expected:
             return
         (models, scores), (want_models, want_scores) = got, expected
@@ -684,7 +674,7 @@ class XgFailedFitTest(unittest.TestCase):
         from vega import xg
 
         self.assertGreater(xg.refresh(self.db, 2025), 0)  # the real fit: published, every season scored
-        before = self.snapshot()
+        before = _xg_snapshot(self.db)
         models, scores = before
         self.assertEqual(len(models), 1)
         self.assertEqual({row[0] for row in scores}, {2025, 2026})

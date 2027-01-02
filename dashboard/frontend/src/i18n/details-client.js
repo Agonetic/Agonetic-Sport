@@ -12,6 +12,7 @@ import { localizeAbsenceReason } from "./absence-reason.js";
 import { localizeCountry } from "./countries.js";
 import { localizeMetricLabel, localizePositionBucket } from "./domain.js";
 import { matchGrade10, matchGradeForDisplay } from "../services/grades.js";
+import { formatNumber } from "../model.js";
 import { SITE_HOST } from "../brand-config.js";
 import { reportImages, reportMatchTitle } from "../services/reports.js";
 import detailsFr from "./details-fr.js";
@@ -164,6 +165,12 @@ export function localizeMatchStatLabel(raw, t, td) {
   if (MATCH_STAT_TD_KEYS[raw] && td) return td(MATCH_STAT_TD_KEYS[raw]);
   return raw;
 }
+
+export const localizePassCount = (count, td) =>
+  `${formatNumber(count)} ${td(pluralKey("match.passUnit", count))}`;
+
+export const localizeActionCount = (count, td) =>
+  `${formatNumber(count)} ${td(pluralKey("player.matchSec.action", count))}`;
 
 const MATCH_GROUP_T_KEYS = Object.freeze({
   Possession: "home.statPossession",
@@ -442,6 +449,7 @@ export function localizeLiveStatus(status, t, td) {
     "Tirs au but": td("match.shootoutTitle"),
     "En direct": t("common.live"),
   };
+  const clock = clockMap[status.clock] || status.clock;
   let label = labelMap[status.label] || status.label;
   if (/^En direct · /.test(status.label) && !labelMap[status.label]) {
     label = td("match.live.liveClock", {
@@ -451,13 +459,13 @@ export function localizeLiveStatus(status, t, td) {
     label = `${t("calendar.suspended")} · ${status.label.replace(/^Interrompu · /, "")}`;
   } else if (/^Fil en pause · /.test(status.label) && !labelMap[status.label]) {
     label = td("match.live.feedPausedClock", {
-      clock: status.label.replace(/^Fil en pause · /, ""),
+      clock: clock || status.label.replace(/^Fil en pause · /, ""),
     });
   }
   return {
     ...status,
     label,
-    clock: clockMap[status.clock] || status.clock,
+    clock,
     period: status.period ? localizePeriodLabel(status.period, t, td) : null,
   };
 }
@@ -1412,18 +1420,16 @@ export function localizeBreakoutSignal(breakout, td, locale = "fr-FR") {
   });
 }
 
-const THIRD_CELLS_SHARE = [1, 1, 1];
-const shareList = (values) => {
-  const sum = values.reduce((acc, v) => acc + v, 0);
-  return sum ? values.map((v) => (100 * v) / sum) : values.map(() => null);
-};
-const dominantShare = (values) => {
-  const ranked = values
-    .map((share, index) => ({ share, index }))
-    .sort((a, b) => b.share - a.share);
-  return ranked[0].share >= 45 && ranked[0].share - ranked[1].share >= 10
-    ? ranked[0].index
-    : null;
+const zoneShares = (counts) => {
+  const total = counts.reduce((sum, count) => sum + count, 0);
+  const [first, second] = [...counts].sort((a, b) => b - a);
+  return {
+    dominant:
+      total && first * 100 >= 45 * total && (first - second) * 100 >= 10 * total
+        ? counts.indexOf(first)
+        : null,
+    shares: counts.map((count) => (total ? (100 * count) / total : null)),
+  };
 };
 
 export function localizeStyleReadings(styleValue, td, locale = "fr-FR") {
@@ -1431,12 +1437,8 @@ export function localizeStyleReadings(styleValue, td, locale = "fr-FR") {
   const lines = [];
   const zones = styleValue.zones;
   if (zones?.actions && zones.matches >= 5) {
-    const thirds = shareList(zones.thirds);
-    const sides = shareList(zones.sides);
-    const third = dominantShare(
-      shareList(thirds.map((sh, i) => sh / THIRD_CELLS_SHARE[i])),
-    );
-    const side = dominantShare(sides);
+    const { dominant: third, shares: thirds } = zoneShares(zones.thirds);
+    const { dominant: side, shares: sides } = zoneShares(zones.sides);
     const where = [
       third == null ? null : td(`player.style.third${third}`),
       side == null ? null : td(`player.style.side${side}`),
@@ -1460,7 +1462,7 @@ export function localizeStyleReadings(styleValue, td, locale = "fr-FR") {
     const header = (100 * shots.header) / shots.shots;
     const footTitle =
       right == null
-        ? td("player.style.footHeader")
+        ? td(header > 50 ? "player.style.footHeader" : "player.x.shots")
         : right >= 70
           ? td("player.style.footRight")
           : 100 - right >= 70
@@ -1724,13 +1726,18 @@ export function localizeFacedSummary(
     return null;
   }
   const place =
-    answer.rank >= 1 && answer.keepers >= 1
+    answer.rank >= 1 &&
+    answer.keepers >= 1 &&
+    Number.isFinite(answer.shrunkPer100)
       ? td("player.faced.place", {
+          adjusted: formatLocalizedNumber(answer.shrunkPer100, 1, locale, {
+            signed: true,
+          }),
           rank: formatOrdinal(answer.rank, lang),
           keepers: formatLocalizedNumber(answer.keepers, 0, locale),
           minShots: formatLocalizedNumber(answer.minShots, 0, locale),
         })
-      : answer.minShots
+      : answer.shots < answer.minShots
         ? td("player.faced.noPlace", {
             minShots: formatLocalizedNumber(answer.minShots, 0, locale),
           })

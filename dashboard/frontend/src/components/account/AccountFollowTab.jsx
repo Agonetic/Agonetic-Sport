@@ -49,7 +49,7 @@ const GRADE_LOW = 45;
 const GRADE_FULL = 76;
 
 const Crest = ({ team }) => (
-  <Media className="crest" name={team?.name || ""} url={team?.imageUrl} />
+  <Media name={team?.name || ""} url={team?.imageUrl} />
 );
 
 function StarButton({ name, onDrop }) {
@@ -263,7 +263,6 @@ function ClubRow({ entry, href, onKnown, onDrop }) {
   const { figures, settled } = useClubSeason(entry.id);
   useEffect(() => onKnown(entry.id, figures), [entry.id, figures, onKnown]);
   const top = Math.max(...(figures?.places || [1]));
-  const chance = (p) => (p == null ? "–" : percent(p));
   return (
     <li className="follow-club" data-settled={settled}>
       <Link prefetch={false} href={href}>
@@ -272,7 +271,7 @@ function ClubRow({ entry, href, onKnown, onDrop }) {
           <b>{clubLabel(entry.name)}</b>
           {figures?.rank != null && (
             <small>
-              {t("follow.standing", {
+              {t(pluralKey("follow.standing", figures.points), {
                 rank: formatOrdinal(figures.rank),
                 points: figures.points,
               })}
@@ -317,9 +316,9 @@ function ClubRow({ entry, href, onKnown, onDrop }) {
           />
         ))}
       </span>
-      <b>{chance(figures?.title)}</b>
-      <b>{chance(figures?.top4)}</b>
-      <b>{figures?.projected == null ? "–" : fmt(figures.projected, 0)}</b>
+      <b>{percent(figures?.title)}</b>
+      <b>{percent(figures?.top4)}</b>
+      <b>{fmt(figures?.projected, 0)}</b>
       <StarButton name={clubLabel(entry.name)} onDrop={onDrop} />
     </li>
   );
@@ -359,7 +358,6 @@ function AddDialog({ kind, ids, onToggle, onClose }) {
             >
               <Media
                 kind={kind === "players" ? "player" : undefined}
-                className={kind === "players" ? undefined : "crest"}
                 name={item.name}
                 url={item.imageUrl}
               />

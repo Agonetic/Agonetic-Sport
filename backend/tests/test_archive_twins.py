@@ -17,11 +17,9 @@ the merge applied over it (35h).
 import contextlib
 import copy
 import io
-import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
@@ -35,7 +33,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 from vega import archive_attestations, archives  # noqa: E402
 from archive_fixtures import GOALS, make_sources  # noqa: E402
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from read_http import read_http  # noqa: E402
+from template_base import fresh, other_connection  # noqa: E402
 
 try:
     import psycopg
@@ -70,15 +69,12 @@ class ArchiveTwinsTest(unittest.TestCase):
         cls.db.close()
 
     def setUp(self):
-        from vega.store import connect_local
-
         self.x = self.db.execute
         self.x("RESET ROLE")
         self.x("""TRUNCATE core.matches, core.rounds, core.competition_seasons, core.competitions, core.provider_ids, core.teams,
                   core.source_revisions, ops.resource_versions, ops.parse_failures, ops.archive_plans, ops.archive_removals,
                   core.archive_match_attestations, ops.match_watch RESTART IDENTITY CASCADE""")
-        self.collect = connect_local(DSN)
-        self.addCleanup(self.collect.close)
+        self.collect = other_connection(self, DSN)
         self.collect.execute("SET ROLE vega_collect")
         self.work = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.work, True)
@@ -156,10 +152,7 @@ class ArchiveTwinsTest(unittest.TestCase):
         self.assertIn("goal_sides", {r["reason"] for r in held})
 
     def read(self, *requests):
-        done = subprocess.run([NODE, str(ROOT / "tests" / "read_http.mjs"), DSN, json.dumps(list(requests))],
-                              capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout.strip().splitlines()[-1])
+        return read_http(self, NODE, DSN, requests)
 
     def match_read(self, key):
         return f"/api/read/archive?season={quote(SEASON)}&match={quote(key)}"

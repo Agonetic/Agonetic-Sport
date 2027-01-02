@@ -36,6 +36,7 @@ import {
 } from "../services/season-player.js";
 import { addUefaNationsSnapshot } from "../services/uefa-nations-snapshot.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import { localizeCountry } from "../i18n/countries.js";
 // Its import registers the page's French texts (opened directly, nothing else does).
 import {
@@ -77,7 +78,7 @@ function MatchResults({ rows, matches, label, season }) {
         {[
           season && td("player.overview.seasonAria", { season }),
           label,
-          td("player.matchesPage.playedCount", {
+          td(pluralKey("player.matchesPage.playedCount", rows.length), {
             count: formatLocalizedNumber(rows.length, 0, locale),
           }),
         ]

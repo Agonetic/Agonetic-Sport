@@ -3,14 +3,7 @@ import React from "react";
 import { TeamHeroSkeleton, TeamSkeletonTabs } from "./ClubSkeleton.jsx";
 import s from "./Nations.module.css";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-
-const line = (width, height) => (
-  <span
-    className="skeleton-line"
-    aria-hidden="true"
-    style={{ width, height }}
-  />
-);
+import { line } from "./skeleton-line.jsx";
 
 /**
  * A nation's page while it loads, in the page's shape (FAILURE_MODES § 86): the head with its six figures, the five

@@ -4,7 +4,7 @@ import os, sys, unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
-from template_base import fresh
+from template_base import FreshEmpty
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -18,7 +18,7 @@ DSN = os.environ.get("VEGA_V2_PROFILES_TEST_DSN")
 @unittest.skipUnless(
     DSN and psycopg, "requires disposable local profile DB and psycopg"
 )
-class ProfileTest(unittest.TestCase):
+class ProfileTest(FreshEmpty, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -27,20 +27,10 @@ class ProfileTest(unittest.TestCase):
             or target.path != "/vega_v2_profiles_test"
         ):
             raise RuntimeError("dedicated local profile DB required")
-        from vega.store import connect_local, Store
+        from vega.store import Store
 
-        cls.db = connect_local(DSN)
-        if not cls.db.execute(
-            "SELECT to_regnamespace('core') IS NULL AND to_regnamespace('agg') IS NULL AND to_regnamespace('ops') IS NULL"
-        ).fetchone()[0]:
-            raise RuntimeError("test DB must be empty")
-        cls.db = fresh(DSN, cls.db)
+        cls.fresh_empty(DSN)
         cls.store = Store(cls.db)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.tx = self.db.transaction(force_rollback=True)
@@ -109,12 +99,16 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(len(state[1]), 32)
         self.assertEqual(state[2], now)
         self.assertEqual(state[3], now + timedelta(days=30))
-        self.assertEqual(
-            self.db.execute(
-                "SELECT name FROM core.teams WHERE id=%s", (team,)
-            ).fetchone()[0],
-            "Official",
-        )
+
+        def assert_official():
+            self.assertEqual(
+                self.db.execute(
+                    "SELECT name FROM core.teams WHERE id=%s", (team,)
+                ).fetchone()[0],
+                "Official",
+            )
+
+        assert_official()
         self.assertEqual(
             self.db.execute(
                 "SELECT state FROM ops.fetch_jobs WHERE id=%s", (job["id"],)
@@ -128,12 +122,7 @@ class ProfileTest(unittest.TestCase):
                 "t_123456",
                 normalize_family("team", {"id": "t_abcdef", "name": "Wrong"}),
             )
-        self.assertEqual(
-            self.db.execute(
-                "SELECT name FROM core.teams WHERE id=%s", (team,)
-            ).fetchone()[0],
-            "Official",
-        )
+        assert_official()
         self.assertEqual(enqueue_due(self.db, now=now + timedelta(days=29)), [])
         due = enqueue_due(self.db, now=now + timedelta(days=30))
         self.assertEqual(len(due), 1)
@@ -155,15 +144,10 @@ class ProfileTest(unittest.TestCase):
                 self.store,
                 "team",
                 "t_123456",
-                payload,
+                normalize_family("team", {"id": "t_123456", "name": "Expired"}),
                 lease=(expired["id"], expired["lease_token"]),
             )
-        self.assertEqual(
-            self.db.execute(
-                "SELECT name FROM core.teams WHERE id=%s", (team,)
-            ).fetchone()[0],
-            "Official",
-        )
+        assert_official()
         record_failure(
             self.store,
             "team",
@@ -171,12 +155,7 @@ class ProfileTest(unittest.TestCase):
             "UPSTREAM_ERROR",
             now=now + timedelta(days=30),
         )
-        self.assertEqual(
-            self.db.execute(
-                "SELECT name FROM core.teams WHERE id=%s", (team,)
-            ).fetchone()[0],
-            "Official",
-        )
+        assert_official()
         self.assertEqual(
             self.db.execute(
                 "SELECT status FROM ops.reference_state WHERE entity_type='team' AND entity_id=%s",

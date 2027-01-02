@@ -64,6 +64,15 @@ async function race(taken, rows = ROWS) {
 }
 const behind = (diff) => t("home.pointsBehind", { diff });
 
+test("the title chart counts matchdays separately from the clubs in the race", async () => {
+  const { default: TitleRace } = await compile("components/HomeTitleRace.jsx", stubs);
+  for (const played of [1, 2]) {
+    const rows = [club("a", ...[3, 6].slice(0, played)), club("b", ...[0, 0].slice(0, played))];
+    const html = draw(TitleRace, { tables: [{ leagueId: LEAGUE, played, rows }], competitions: new Map(), initial: LEAGUE }, {});
+    assert.match(html, played === 1 ? /top 2 après 1 journée"/ : /top 2 après 2 journées"/);
+  }
+});
+
 test("HP-1: a point taken leaves the race's figure, the end of its curve, its order and its gaps", async () => {
   const [first, docked, third] = await race({ t_docked: 1 });
   assert.deepEqual([first.points, docked.points, third.points], [35, 26, 24]);

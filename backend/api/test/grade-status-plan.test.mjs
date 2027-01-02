@@ -7,7 +7,7 @@
 // every scan of a statistics or line-up partition must be an index scan on the participation's key.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
+import { asOwner } from "./owner.mjs";
 import { context, get, skip } from "./context.mjs";
 import { createHandler } from "../src/handler.mjs";
 
@@ -49,10 +49,8 @@ function keyedScans(node, out = []) {
   return out;
 }
 
-async function plans(statement) {
-  const client = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await client.connect();
-  try {
+function plans(statement) {
+  return asOwner(async (client) => {
     await client.query("SET ROLE vega_read");
     await client.query("SET search_path = api");
     // The seed is a few rows: a sequential scan is cheaper there whatever the shape. Off, any scan left without an
@@ -62,9 +60,7 @@ async function plans(statement) {
     await client.query("SET plan_cache_mode = force_generic_plan");
     const generic = (await client.query(`EXPLAIN (FORMAT JSON, GENERIC_PLAN) ${statement.sql}`)).rows[0]["QUERY PLAN"][0].Plan;
     return { custom, generic };
-  } finally {
-    await client.end();
-  }
+  });
 }
 
 test("46a: the performance read still names the grade status of its key", { skip }, async () => {

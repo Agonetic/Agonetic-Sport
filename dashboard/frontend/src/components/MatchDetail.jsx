@@ -156,7 +156,6 @@ import {
   teamStatsFlagged,
 } from "../services/match-tabs.js";
 import { comparableShots, shotWindow } from "../services/match-summary.js";
-import { periodShort } from "./PlayerMetrics.jsx";
 import { number, isNumber } from "../services/format.js";
 import { groupedStats, periodStats } from "../services/match-data.js";
 import {
@@ -321,7 +320,7 @@ function MatchStatistics({ match, review }) {
               onChange={setPeriod}
               items={periods.map((p) => [
                 p.period,
-                localizePeriodLabel(p.period, t, td) || periodShort(p.period),
+                localizePeriodLabel(p.period, t, td),
               ])}
             />
           )}

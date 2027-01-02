@@ -75,7 +75,7 @@ const MATCHES = [
   match("m_aaaaa4", "l_0bfbkO", "t_aaaaa1", "t_outsid", 1, 0, "2025-09-17"),
 ];
 
-test("a club's level is its Elo, for pool clubs and the others", async () => {
+test("a club's level is its Elo, for pool clubs and the others", () => {
   const scout = loadClubScout();
   const pool = poolOf(POOL, MATCHES);
   assert.deepEqual(
@@ -93,7 +93,7 @@ test("a club's level is its Elo, for pool clubs and the others", async () => {
   assert.equal(scout.levelPeerClubs(pool, "t_unknwn"), null);
 });
 
-test("a women's club is compared among the women's clubs, never with the pool's", async () => {
+test("a women's club is compared among the women's clubs, never with the pool's", () => {
   const scout = loadClubScout();
   const women = ["t_women1", "t_women2", "t_women3"];
   const head = { ...POOL, women, levels: { ...POOL.levels, t_women1: 1790, t_women2: 1510, t_women3: 1700 } };
@@ -115,7 +115,7 @@ test("a women's club is compared among the women's clubs, never with the pool's"
   assert.equal(scout.isWomensClub(undefined, "t_women1"), false);
 });
 
-test("a player's comparable-level clubs come from the pool's clubs and levels, without a match", async () => {
+test("a player's comparable-level clubs come from the pool's clubs and levels, without a match", () => {
   const scout = loadClubScout();
   const full = poolOf(POOL, MATCHES);
   const light = scout.buildEuropeLevels(POOL);
@@ -132,7 +132,7 @@ test("a player's comparable-level clubs come from the pool's clubs and levels, w
   assert.ok(!scout.levelPeerClubs(unranked, "t_aaaaa1").ids.has("t_nolevl"));
 });
 
-test("team physical metrics compute per-match km/m averages in both club-scout and europe-pool with scarce guard", async () => {
+test("team physical metrics compute per-match km/m averages in both club-scout and europe-pool with scarce guard", () => {
   const scout = loadClubScout();
   const physMatch = {
     ...MATCHES[0],
@@ -167,8 +167,7 @@ test("team physical metrics compute per-match km/m averages in both club-scout a
   }
 });
 
-test("a match's statistics are read once for its two clubs, an unreliable match's not at all", async () => {
-  const { summarizeEuropeMatches } = await import("../dashboard/shared/europe-pool.js");
+test("a match's statistics are read once for its two clubs, an unreliable match's not at all", () => {
   const read = {};
   const counted = (m, coverage = m.coverage) => ({
     ...m, coverage,

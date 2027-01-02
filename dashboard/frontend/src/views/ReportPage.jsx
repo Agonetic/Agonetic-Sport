@@ -20,6 +20,7 @@ import {
 } from "../services/reports.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { formatOrdinal, pluralKey } from "../i18n/engine.js";
+import { localizeResultLetter } from "../i18n/formatters.js";
 import { localizeMetricLabel, localizePositionBucket } from "../i18n/domain.js";
 import {
   formatMarketAmount,
@@ -374,8 +375,8 @@ function PlayerTechnical({ r }) {
             tr("metrics.shots"),
             tr("report.onTargetCol"),
             tr("report.chancesShort"),
-            tr("report.passesCol"),
-            tr("report.duelsCol"),
+            tr("metrics.passesAccurate"),
+            tr("metrics.duelsWon"),
           ]}
           rows={r.appearances
             .slice()
@@ -490,8 +491,10 @@ function ClubTechnical({ r }) {
               m.date,
               m.league || "—",
               `${m.home ? "" : "@ "}${m.opponent.name || "?"}`,
-              `${m.scored}-${m.conceded}`,
-              m.result || "—",
+              m.scored == null || m.conceded == null
+                ? "—"
+                : `${m.scored}-${m.conceded}`,
+              localizeResultLetter(m.result, lang) || "—",
               fmt(m.xgFor, 2),
               fmt(m.xgAgainst, 2),
             ])}

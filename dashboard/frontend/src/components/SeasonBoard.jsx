@@ -485,7 +485,7 @@ function Table({
                 </th>
                 {head(
                   "next",
-                  "xPts +5",
+                  "xPts →",
                   td("league.nextPointsHelp"),
                   "sb-nextx",
                 )}

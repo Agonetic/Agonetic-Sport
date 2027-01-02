@@ -202,11 +202,8 @@ function settle(goals, score) {
   return found.length === 1 ? found[0] : null;
 }
 
-/**
- * The match told by its events: goals with the running score, cards and substitutions, in order. `side` is the
- * player's own side, also for an own goal. `players`: the rows of playerRows.
- */
-export function matchTimeline(events, match, players = []) {
+// Keep the source event as the key. Two goals can share a scorer and even the full clock.
+function goalEvidence(events, match, players) {
   const sideOf = (e) =>
     e.team_id && e.team_id === match.home?.id
       ? "home"
@@ -217,7 +214,6 @@ export function matchTimeline(events, match, players = []) {
   const told = withoutCompanionReds(Array.isArray(events) ? events : [])
     .filter((e) => KIND[e?.event_type] && sideOf(e) && !inShootout(e))
     .sort(byClock);
-  if (!told.length) return { rows: [], extraTime: false, halfTime: null };
   const published = told
     .filter((e) => e.event_type === "goal")
     .map((event) => {
@@ -230,7 +226,7 @@ export function matchTimeline(events, match, players = []) {
         doubtful: figures.size > 0 && !own && !(row?.goals > 0),
       };
     });
-  const settled = settle(published, [match.home?.score, match.away?.score]);
+  const settled = settle(published, [match?.home?.score, match?.away?.score]);
   const goals = settled || published;
   const byEvent = new Map(
     goals.map((goal) => [
@@ -241,6 +237,20 @@ export function matchTimeline(events, match, players = []) {
       },
     ]),
   );
+  return { told, byEvent, settled, sideOf, figures };
+}
+
+/**
+ * The match told by its events: goals with the running score, cards and substitutions, in order. `side` is the
+ * player's own side, also for an own goal. `players`: the rows of playerRows.
+ */
+export function matchTimeline(events, match, players = []) {
+  const { told, byEvent, settled, sideOf } = goalEvidence(
+    events,
+    match,
+    players,
+  );
+  if (!told.length) return { rows: [], extraTime: false, halfTime: null };
   const rows = told
     .filter((e) => e.event_type !== "goal" || byEvent.has(e))
     .map((e, i) => {
@@ -291,22 +301,14 @@ export function scoreTimeline(rows, settled, extraTime) {
 /** The events with their goals as matchTimeline reads them: own goals flagged, goals that never counted left out. */
 export function settledEvents(events, match, players) {
   if (!Array.isArray(events)) return events;
-  const figures = new Map((players || []).map((row) => [row.id, row]));
-  const told = matchTimeline(events, match, players).rows.filter(
-    (row) => row.kind === "goal",
-  );
+  const { byEvent, sideOf, figures } = goalEvidence(events, match, players);
   return events.flatMap((e) => {
     if (e?.event_type !== "goal" || inShootout(e)) return [e];
-    const at = told.findIndex(
-      (row) =>
-        row.playerId === (e.player?.id || null) &&
-        row.minute === (e.minute ?? null),
-    );
-    if (at < 0)
-      return e.team_id === match.home?.id || e.team_id === match.away?.id
+    const row = byEvent.get(e);
+    if (!row)
+      return sideOf(e)
         ? []
         : [{ ...e, is_own_goal: isOwnGoalEvent(e, figures.get(e.player?.id)) }];
-    const [row] = told.splice(at, 1);
     return [{ ...e, is_own_goal: row.ownGoal }];
   });
 }

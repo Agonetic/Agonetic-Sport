@@ -1,15 +1,7 @@
 "use client";
 import React from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-
-const line = (width, height, className = "") => (
-  <span
-    className={`skeleton-line ${className}`.trim()}
-    aria-hidden="true"
-    style={{ width, height }}
-  />
-);
-const NAME_WIDTHS = ["46%", "38%", "52%", "34%", "44%", "40%", "50%", "36%"];
+import { line, nameLine } from "./skeleton-line.jsx";
 
 /** Table-height loading shell matching a league standings card while /api/standings loads. */
 export function StandingsTableSkeleton({
@@ -35,7 +27,7 @@ export function StandingsTableSkeleton({
         >
           {line("14px")}
           <span className="skeleton-line competition-skeleton-crest" />
-          {line(NAME_WIDTHS[i % NAME_WIDTHS.length])}
+          {nameLine(i)}
           {line("28px")}
         </div>
       ))}

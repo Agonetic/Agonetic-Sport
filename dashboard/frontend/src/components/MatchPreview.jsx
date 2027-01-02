@@ -441,9 +441,12 @@ function ModelVerdictCard({ match, answer, reading, clubs, absents, onBench }) {
         {!reading.lineups && missingNames && (
           <p className={s.missingCallout}>
             {td(
-              reading.probable
-                ? "match.preview.caveatMissingCounted"
-                : "match.preview.caveatMissingStar",
+              pluralKey(
+                reading.probable
+                  ? "match.preview.caveatMissingCounted"
+                  : "match.preview.caveatMissingStar",
+                summary.missingStars.length,
+              ),
               { names: missingNames },
             )}
           </p>

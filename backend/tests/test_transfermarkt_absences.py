@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -23,7 +22,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import available, required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from read_http import read_http  # noqa: E402
+from template_base import fresh, plan_nodes  # noqa: E402
 from transfermarkt_fixtures import seed_ligue_1  # noqa: E402
 
 HAS_PSYCOPG = available("psycopg")
@@ -753,17 +753,12 @@ class ManyClubsFocusTest(AbsencesBase):
                     plans.append(execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, params).fetchone()[0][0]["Plan"])
                 return execute(sql, params)
 
-        def nodes(plan):
-            yield plan
-            for child in plan.get("Plans", ()):
-                yield from nodes(child)
-
         focused = self.focus(Explained())
         self.assertTrue(any(int(key) >= 603200 for key in focused))  # club 1141's, on the season before
         read = {}  # partition -> player rows read, those a filter dropped included
         for plan in plans:
             self.assertEqual(plan["Temp Written Blocks"], 0)
-            partitions = [n for n in nodes(plan) if n.get("Relation Name", "").startswith("player_match_stats")]
+            partitions = [n for n in plan_nodes(plan) if n.get("Relation Name", "").startswith("player_match_stats")]
             self.assertLessEqual(len(partitions), 1)
             for n in partitions:
                 self.assertNotIn(n["Relation Name"], read)
@@ -893,10 +888,7 @@ class ServedAbsencesTest(AbsencesBase):
         return 200, {}, body(self.answers[urlparse(path).path])
 
     def http(self, *paths):
-        done = subprocess.run([NODE, str(ROOT / "tests" / "read_http.mjs"), DSN, json.dumps([{"path": p} for p in paths])],
-                              capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout.strip().splitlines()[-1])
+        return read_http(self, NODE, DSN, [{"path": p} for p in paths])
 
     def public(self, kind, key):
         return self.x("SELECT api.public_id(%s, %s)", (kind, key)).fetchone()[0]

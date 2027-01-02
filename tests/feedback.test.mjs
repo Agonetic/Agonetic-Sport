@@ -57,13 +57,18 @@ test("parseRecipients and resolveFromEmail validate, trim, and deduplicate addre
   assert.equal(sanitizePagePath("https://evil.example"), "/");
 });
 
-test("POST /api/feedback rejects wrong method, query string, cross-origin, bad content-type, and oversized bodies", async () => {
-  __resetFeedbackRateLimitForTests();
+function noMail() {
   const calls = [];
   const fetchStub = async () => {
     calls.push(1);
     return Response.json({ id: "em_1" });
   };
+  return { calls, fetchStub };
+}
+
+test("POST /api/feedback rejects wrong method, query string, cross-origin, bad content-type, and oversized bodies", async () => {
+  __resetFeedbackRateLimitForTests();
+  const { calls, fetchStub } = noMail();
 
   const getRes = await handleFeedbackRequest(
     makeRequest(null, { method: "GET" }),
@@ -108,12 +113,8 @@ test("POST /api/feedback rejects wrong method, query string, cross-origin, bad c
 
 test("POST /api/feedback validates payload, respects honeypot, and surfaces 503 when unconfigured", async () => {
   __resetFeedbackRateLimitForTests();
-  const calls = [];
+  const { calls, fetchStub } = noMail();
   const metrics = [];
-  const fetchStub = async () => {
-    calls.push(1);
-    return Response.json({ id: "em_1" });
-  };
   const recordMetric = (name, value, tags) => metrics.push({ name, value, tags });
 
   const shortRes = await handleFeedbackRequest(

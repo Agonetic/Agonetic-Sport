@@ -39,7 +39,8 @@ export default {
   "signin.removeClub": "Remover {name}",
   "signin.followedOnCreate": "Seguido desde o início",
   "signin.passwordLength": "{count} de 8 caracteres",
-  "follow.standing": "{rank}, {points} pontos",
+  "follow.standing_one": "{rank}, {points} ponto",
+  "follow.standing_other": "{rank}, {points} pontos",
   "follow.title": "Campeão",
   "follow.top4": "Entre os quatro primeiros",
   "follow.bottom3": "Entre os três últimos",
@@ -267,8 +268,9 @@ export default {
   "account.ai.connectAction": "Conectar",
   "account.fantasy.syncedSummary":
     "Elenco sincronizado ({matched}/{total} jogadores associados).",
-  "account.fantasy.squadSavedSummary":
-    "Elenco salvo ({count} jogadores adicionados à lista).",
+  "account.fantasy.squadSavedSummary_one": "Elenco salvo ({count} jogador).",
+  "account.fantasy.squadSavedSummary_other":
+    "Elenco salvo ({count} jogadores).",
   "account.fantasy.syncFailed": "Não foi possível sincronizar este time agora.",
   "account.fantasy.teamNotFound": "Time não encontrado ou liga privada.",
   "account.fantasy.picksUnavailable":
@@ -283,7 +285,6 @@ export default {
   "account.fantasy.captainLabel": "Capitão",
   "account.fantasy.benchShort": "Banco",
   "account.fantasy.showLess": "Mostrar menos",
-  "account.fantasy.playersBadge": "{count} jogadores",
   "account.fantasy.squadImportBadge": "Importar elenco",
   "account.fantasy.searchLeaguesPlaceholder":
     "País, liga ou jogo (Cartola, Liga Portugal, USA…)",
@@ -413,7 +414,7 @@ export default {
   "fantasyClub.criteria.fvSaves": "Bônus defesas GK",
   "fantasyClub.criteria.carGoal": "G (+8,0)",
   "fantasyClub.criteria.carAssist": "A (+5,0)",
-  "fantasyClub.criteria.carFD": "FD Finaliz. defendida (+1,2)",
+  "fantasyClub.criteria.carFD": "FD Finaliz. no alvo (+1,2)",
   "fantasyClub.criteria.carDS": "DS Desarme (+1,2)",
   "fantasyClub.criteria.carDE": "DE Defesa (+1,0)",
   "fantasyClub.criteria.carFSFC": "FS (+0,5) / FC (-0,3)",

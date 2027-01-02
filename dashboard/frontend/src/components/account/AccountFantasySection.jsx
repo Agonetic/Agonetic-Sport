@@ -796,8 +796,9 @@ function FantasyProviderRow({
           {squad?.players?.length ? (
             <span className="account-pill account-pill-ok">
               <Check size={12} strokeWidth={2.4} aria-hidden="true" />
-              {t("account.fantasy.playersBadge", {
+              {t("ranking.playersCount", {
                 count: squad.players.length,
+                roleSuffix: "",
               })}
             </span>
           ) : linkedId ? (
@@ -1031,11 +1032,12 @@ function FantasyProviderRow({
               );
               if (out.cancelled) return;
               if (out.ok) {
+                const count = out.squad.players.length;
                 setDraft(out.id);
                 setBuilderOpen(false);
                 setSavedMsg(
-                  t("account.fantasy.squadSavedSummary", {
-                    count: pickedPlayers.length,
+                  t(pluralKey("account.fantasy.squadSavedSummary", count), {
+                    count,
                   }),
                 );
               } else {

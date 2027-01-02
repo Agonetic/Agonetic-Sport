@@ -132,6 +132,29 @@ test("match-local shot identifiers stay distinct across matches and repeated att
   assert.deepEqual(keys(), [original[2]]);
 });
 
+test("the with-ball chart uses the four possession axes and both ends of each scale", () => {
+  const keys = ["possession", "fieldTilt", "directness", "crosses"];
+  const clubs = ["A", "B"].map((name, i) => ({
+    name,
+    id: name,
+    values: Object.fromEntries([...keys, "ppda"].map((k) => [k, 10 + i])),
+  }));
+  const { WithBall } = load("components/ClubScoutAdvanced.jsx");
+  const html = render(WithBall, {
+    dossier: { self: clubs[0], clubs, stats: {} },
+  });
+  assert.deepEqual(
+    [...html.matchAll(/data-axis="(.*?)"/g)].map((m) => m[1]),
+    keys,
+  );
+  for (const key of keys) {
+    for (const end of ["low", "high"]) {
+      const label = defaultI18nContext.details[`club.axis.${key}.${end}`];
+      assert.ok(label && html.includes(label), `${key} ${end}`);
+    }
+  }
+});
+
 test("an empty cohort draws no bogus axes while a measured zero is a point", () => {
   const a = { id: "a", name: "A", values: { finishing: 0, keeper: null } };
   const plot = () =>

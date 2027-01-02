@@ -61,6 +61,8 @@ from prerequisites import required
 from vega import sources
 from vega.sources import SourceError, sportscore
 
+from template_base import DropSchemas, fresh
+
 try:
     import psycopg
 except ImportError:
@@ -214,10 +216,9 @@ class GH440PhaseResolutionUnitTests(unittest.TestCase):
 
 
 @required(DSN and psycopg and NODE_READY, "requires VEGA_V2_SOURCES_TEST_DSN, psycopg, node and backend/api/node_modules")
-class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
+class GH440StandingsPhasesDatabaseTests(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from template_base import fresh
         from vega.store import Store
 
         target = urlparse(DSN)
@@ -227,11 +228,6 @@ class GH440StandingsPhasesDatabaseTests(unittest.TestCase):
         with cls.db.transaction():
             Store(cls.db).season("2025/2026")
             Store(cls.db).season("2026/2027")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def _cleanup_comp(self, comp_id, cs_ids, team_ids):
         with self.db.transaction():

@@ -101,7 +101,7 @@ test("a past season's table is read from the API, and its rows link to their clu
   assert.doesNotMatch(html, /<tr[^>]*data-match-team="true"[^>]*>(?:(?!<\/tr>).)*Alpha/s);
   assert.match(html, />89</);
   // The base computed it from the results: the page says so, and does not repeat the league's name.
-  assert.match(html, /34 matchs pris en compte/);
+  assert.match(html, /Matchs pris en compte : 34</);
   assert.match(html, /Classement calculé à partir des résultats disponibles/);
   assert.doesNotMatch(html, /<h3>/);
 });
@@ -140,12 +140,12 @@ test("a result-derived table is kept to plain league formats; an official one is
   Standings = await standings({ name: "Split League", rows: even }, reads, "Vega");
   html = renderToStaticMarkup(e(Standings, { competition: split, season: "2025/2026", matches: [], served: true }));
   assert.match(html, /standings-table/);
-  assert.match(html, /6 matchs pris en compte/);
+  assert.match(html, /Matchs pris en compte : 6</);
   // An official table is never filtered, and carries no such note.
   Standings = await standings({ name: "", rows: uneven }, reads, "SportScore");
   html = renderToStaticMarkup(e(Standings, { competition: split, season: "2025/2026", matches: [], served: true }));
   assert.match(html, /standings-table/);
-  assert.doesNotMatch(html, /matchs pris en compte/);
+  assert.doesNotMatch(html, /matchs pris en compte/i);
 });
 
 test("the current season keeps its read without a season; a cup is not read this way", async () => {
@@ -266,7 +266,7 @@ test("R27 a European league phase computed from the results is shown (§ 65)", a
   let Standings = await standings({ name: "Champions League", rows: phase }, reads, "Vega");
   let html = renderToStaticMarkup(e(Standings, { competition: ucl, season: "2026/2027", matches: [], served: true, highlightTeams: teams }));
   assert.match(html, /standings-table/);
-  assert.match(html, /matchs pris en compte/);
+  assert.match(html, /Matchs pris en compte : 81</);
   assert.match(html, /<tr[^>]*data-match-team="true"[^>]*>(?:(?!<\/tr>).)*Arsenal/s);
   assert.match(html, /<tr[^>]*data-match-team="true"[^>]*>(?:(?!<\/tr>).)*Borussia Dortmund/s);
   assert.doesNotMatch(html, /indisponible/);
@@ -296,7 +296,7 @@ test("WT-1 WT-6 a finished season of MLS has one table, the club with more wins 
   const { html, order } = await drawn(MLS, "2022", SHIELD);
   assert.match(html, /Classement calculé à partir des résultats disponibles/);
   assert.deepEqual(order, ["t_losangeles", "t_philadelphia", "t_montreal"]);
-  assert.match(html, /51 matchs pris en compte/);
+  assert.match(html, /Matchs pris en compte : 51</);
 });
 
 test("WT-6 Argentina keeps the goal difference", async () => {
@@ -320,7 +320,7 @@ test("WT-2 WT-3 WT-4 a table with an uneven club, of the season in play or of a 
 test("WT-5 the official table of a finished season keeps its order", async () => {
   const { html, order } = await drawn(MLS, "2022", SHIELD, "SportScore");
   assert.deepEqual(order, ["t_philadelphia", "t_losangeles", "t_montreal"]);
-  assert.doesNotMatch(html, /matchs pris en compte/);
+  assert.doesNotMatch(html, /matchs pris en compte/i);
 });
 
 // docs/audits/2026-12-28/FAILURE_MODES_GROUP_TABLES.md
@@ -371,7 +371,7 @@ test("the selected phase uses its fixture count when groups carry different part
     { name: "Relegation Round", stage: "playoffs", rows: SHIELD, matchesCounted: 312 },
     { name: "", stage: "regular", rows: SHIELD, matchesCounted: 240 },
   ]);
-  assert.match(html, /312 matchs pris en compte/);
+  assert.match(html, /Matchs pris en compte : 312</);
 });
 
 test("a closed incomplete league cannot name a winner from its remaining results", async () => {

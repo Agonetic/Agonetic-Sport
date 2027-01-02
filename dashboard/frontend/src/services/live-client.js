@@ -229,7 +229,7 @@ const matchCache = new Map();
 
 /** Compare two live snapshots by (generation, revision): > 0 if `a` is strictly newer than `b`,
  * < 0 if older, 0 if equal. Only compares generation when both carry a finite numeric generation. */
-function compareOrder(a, b) {
+export function compareOrder(a, b) {
   const ga = Number.isFinite(a?.generation) ? a.generation : null;
   const gb = Number.isFinite(b?.generation) ? b.generation : null;
   if (ga !== null && gb !== null && ga !== gb) return ga - gb;

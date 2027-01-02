@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { gameStates } from "../dashboard/frontend/src/services/club-game-states.js";
-
-const CLUB = "t_club", OTHER = "t_other";
-const goal = (minute, mine, extra = {}) => ({ isGoal: true, minute, teamId: mine ? CLUB : OTHER, ...extra });
-const row = (gf, ga, shots) => ({ gf, ga, points: gf > ga ? 3 : gf === ga ? 1 : 0, result: gf > ga ? "V" : gf === ga ? "N" : "D", match: { shots } });
+import { CLUB, OTHER, goal, row } from "./support/club-results.mjs";
 
 test("a club's goals by half and the points its half-time scores would give", () => {
   const states = gameStates([

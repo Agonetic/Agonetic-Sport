@@ -15,11 +15,16 @@ test.beforeEach(t => {
   globalThis.React = React;
   t.after(() => descriptor ? Object.defineProperty(globalThis, "React", descriptor) : delete globalThis.React);
 });
+const parts = {
+  "../components/Legal.jsx": legal,
+  "next/link": ({ href, children }) => React.createElement("a", { href }, children),
+};
+const saleParts = await compile("content/legal-sale-shared.jsx", parts);
 async function notice(file, key) {
   return (await compile("content/legal-" + file + ".jsx", {
-    "../components/Legal.jsx": legal,
+    ...parts,
     "../services/account-switch.js": accountSwitch,
-    "next/link": ({ children }) => children,
+    "./legal-sale-shared.jsx": saleParts,
     "./legal-plan-changes.js": changes,
   }))[key];
 }
@@ -27,6 +32,19 @@ async function notice(file, key) {
 const privacy = () => notice("privacy", "privacy");
 const section = (doc, id) => renderToStaticMarkup(doc.sections.find(item => item.id === id).body)
   .replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+test("all sales contracts link to withdrawal and the same two legal notices", async () => {
+  for (const [file, name] of [["sale", "sale"], ["sale-uk", "saleUk"], ["sale-us", "saleUs"], ["sale-intl", "saleIntl"]]) {
+    const doc = await notice(file, name);
+    assert.deepEqual(doc.siblings.map(link => link.path), ["/conditions-utilisation/", "/confidentialite/"]);
+    const html = doc.sections.map(item => renderToStaticMarkup(item.body)).join("");
+    assert.match(html, /href="\/retractation"/, file);
+    if (doc.language === "en") {
+      assert.match(html, /<caption[^>]*>Plans and prices<\/caption>/, file);
+      assert.match(html, /href="\/retractation">Withdraw from contract here<\/a>/, file);
+    }
+  }
+});
 
 test("Swiss buyers get the international terms throughout the page", async () => {
   const doc = await notice("sale-intl", "saleIntl");

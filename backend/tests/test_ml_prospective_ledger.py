@@ -38,8 +38,9 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from prerequisites import required  # noqa: E402
+from template_base import plan_nodes  # noqa: E402
 from ml_matchnet_release import BUNDLE_ROOT, FrozenRunner  # noqa: E402
-from test_ml_shadow_registry import ReleaseFixture, _digest as _sha, _gate, _GATES  # noqa: E402
+from test_ml_shadow_registry import LedgerReleaseFixture, _digest as _sha, _gate, _GATES  # noqa: E402
 from vega import forecast, migrate, ml_archive, ml_evaluation, ml_grid, ml_ledger, ml_observations, ml_registry, ml_settlement  # noqa: E402
 
 try:
@@ -153,7 +154,7 @@ class GateCGridIntegrityTest(unittest.TestCase):
 
 
 @required(DSN and psycopg, "requires disposable local agg DB (VEGA_V2_AGG_TEST_DSN) and psycopg")
-class ProspectiveLedgerFixture(ReleaseFixture):
+class ProspectiveLedgerFixture(LedgerReleaseFixture):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -166,17 +167,6 @@ class ProspectiveLedgerFixture(ReleaseFixture):
         cls.addClassCleanup(cls.db.execute, "DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
         cls.secret = os.urandom(32)
         cls.db.execute("INSERT INTO ml_shadow.receipt_keys(key_id, secret) VALUES ('local-test', %s)", (cls.secret,))
-
-    @contextmanager
-    def role(self, group):
-        with self.db.transaction():
-            self.db.execute(f"SET LOCAL ROLE vega_ml_{group}")
-            yield self.db
-
-    def now(self):
-        from template_base import database_now
-
-        return database_now(self.db)
 
     def setUp(self):
         super().setUp()
@@ -1137,12 +1127,11 @@ class GateDProspectiveLedgerE2ETest(ProspectiveLedgerFixture):
                 Path(path).write_text(json.dumps(dict(plan=plan), indent=2))
             self.assertEqual(plan["Actual Rows"], 256)
 
-            def check(node):
-                self.assertEqual(node["Temp Written Blocks"], 0)
-                self.assertLessEqual((node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"],
-                                     1024, node.get("Relation Name"))
-                for child in node.get("Plans", []):
-                    check(child)
+            def check(root):
+                for node in plan_nodes(root):
+                    self.assertEqual(node["Temp Written Blocks"], 0)
+                    self.assertLessEqual((node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"],
+                                         1024, node.get("Relation Name"))
 
             check(plan)
             # Original unbatched selection restricted to exactly the same mature page.

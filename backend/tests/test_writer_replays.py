@@ -16,7 +16,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -27,7 +26,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import available, required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from read_http import read_http  # noqa: E402
+from template_base import DropShadowSchemas, fresh, plan_nodes  # noqa: E402
 from transfermarkt_fixtures import seed_ligue_1  # noqa: E402
 
 HAS_PSYCOPG = available("psycopg")
@@ -66,7 +66,7 @@ CLUBS = [{"id": 583, "name": "Paris Saint-Germain", "baseDetails": {"countryId":
 
 
 @required(DSN and HAS_PSYCOPG, "requires a disposable local writer replays DB (VEGA_V2_WRITER_REPLAYS_TEST_DSN) and psycopg")
-class WriterReplay(unittest.TestCase):
+class WriterReplay(DropShadowSchemas, unittest.TestCase):
     """The base every replay starts from: one league edition in progress, two clubs, four players who played it."""
 
     @classmethod
@@ -78,11 +78,6 @@ class WriterReplay(unittest.TestCase):
         x = cls.db.execute
         x("INSERT INTO core.countries(code) VALUES ('FRA'), ('ESP') ON CONFLICT DO NOTHING")
         seed_ligue_1(cls.db, with_lineups=True)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         # Each replay in one transaction rolled back at its end; the writer's own transactions are savepoints in it.
@@ -384,10 +379,7 @@ class ServedTransfermarktTest(TransfermarktFixture):
             x(sql)
 
     def http(self, path):
-        done = subprocess.run([NODE, str(ROOT / "tests" / "read_http.mjs"), DSN, json.dumps([{"path": path}])],
-                              capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout.strip().splitlines()[-1])[0]
+        return read_http(self, NODE, DSN, [{"path": path}])[0]
 
     def public(self):
         self.x("RESET ROLE")
@@ -904,13 +896,6 @@ class FailureOnceTest(WriterReplay):
         sources.failure_once(Recorder(self.db), *args)
         return calls[0]
 
-    def scans(self, node, out):
-        if node.get("Relation Name") == "parse_failures":
-            out.append((node["Node Type"], node.get("Index Cond", "")))
-        for child in node.get("Plans", []):
-            self.scans(child, out)
-        return out
-
     def test_46i_the_lookup_is_an_index_scan_and_writes_one_row_per_failure(self):
         self.x("""INSERT INTO ops.parse_failures(competition_season_id, error_code, message, at)
                   SELECT CASE WHEN g % 3 = 0 THEN NULL ELSE g % 400 END,
@@ -932,7 +917,8 @@ class FailureOnceTest(WriterReplay):
                      "generic": self.x("EXPLAIN (FORMAT JSON, GENERIC_PLAN) " + numbered).fetchone()[0][0]["Plan"]}
             self.note(f"46i {edition}", sql=sql, plans=plans)
             for name, plan in plans.items():
-                scans = self.scans(plan, [])
+                scans = [(n["Node Type"], n.get("Index Cond", "")) for n in plan_nodes(plan)
+                         if n.get("Relation Name") == "parse_failures"]
                 self.assertTrue(scans, name)
                 for kind, condition in scans:
                     self.assertNotIn("Seq Scan", kind, f"{name}, edition {edition}")

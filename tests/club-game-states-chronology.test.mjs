@@ -12,10 +12,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { gameStates } from "../dashboard/frontend/src/services/club-game-states.js";
-
-const CLUB = "t_club", OTHER = "t_other";
-const goal = (minute, mine, extra = {}) => ({ isGoal: true, minute, teamId: mine ? CLUB : OTHER, ...extra });
-const row = (gf, ga, shots) => ({ gf, ga, points: gf > ga ? 3 : gf === ga ? 1 : 0, result: gf > ga ? "V" : gf === ga ? "N" : "D", match: { shots } });
+import { CLUB, goal, row } from "./support/club-results.mjs";
 
 test("the source orders goals in overlapping extra-time halves, with or without a shot feed", () => {
   const goals = [goal(107, true, {period:"extra_time"}), goal(106, false, {period:"extra_time"})];

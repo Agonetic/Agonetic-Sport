@@ -21,6 +21,7 @@ import { useStaticQuery, useStaticTime } from "../hooks/useStaticRender.js";
 import { clubLabel } from "../services/club-names.js";
 import { useResource } from "../services/resources.js";
 import {
+  compareOrder,
   isLiveWindow,
   isProvisionalFallbackWindow,
 } from "../services/live-client.js";
@@ -34,10 +35,11 @@ import {
 import { roundLabel } from "../services/competition-matchdays.js";
 import {
   loadMatchNav,
+  navMatch,
   navPenalties,
-  navPosition,
   navRounds,
   navSearch,
+  navWindow,
   recoverMatchNavUnpinned,
 } from "../services/match-nav.js";
 import { number } from "../services/format.js";
@@ -255,8 +257,7 @@ const Tile = memo(function Tile({
   } = matchDisplay(match, liveData, now, i18n, timeZone, current);
   const hx = Number.isFinite(match.home?.xg) ? match.home.xg : null;
   const ax = Number.isFinite(match.away?.xg) ? match.away.xg : null;
-  const showXg =
-    coreScore && !showLive && hx != null && ax != null && hx + ax > 0;
+  const showXg = coreScore && !showLive && hx != null && ax != null;
   const computedLiveForecast =
     showLive && tick?.tone !== "over"
       ? liveForecast(match.forecast, match.rates, liveData, inplayModel, {
@@ -687,15 +688,6 @@ function Picker({
   );
 }
 
-/** The tiles around the current match: up to `around` before and after, in the season's order. */
-function windowOf(groups, id, around = 6) {
-  const order = groups.flatMap((group) =>
-    group.matches.map((match) => ({ match, group })),
-  );
-  const at = order.findIndex((item) => item.match.id === id);
-  return at < 0 ? [] : order.slice(Math.max(0, at - around), at + around + 1);
-}
-
 function Thread({
   tiles,
   position,
@@ -747,6 +739,26 @@ function Thread({
       />
     </nav>
   );
+}
+
+function correctedSides(cached, summary) {
+  const side = (previous, current) => ({
+    ...previous,
+    // An explicit null score withdraws a result. Only measured xG replace earlier readings.
+    score: Object.hasOwn(current || {}, "score")
+      ? current.score
+      : previous.score,
+    xg: Number.isFinite(current?.xg) ? current.xg : previous.xg,
+  });
+  const home = Number.isFinite(summary.home?.xg);
+  const away = Number.isFinite(summary.away?.xg);
+  // An outcome certifies readings from its own match report, never a mixed pair.
+  return navMatch({
+    home: side(cached.home, summary.home),
+    away: side(cached.away, summary.away),
+    outcome:
+      home !== away ? undefined : home ? summary.outcome : cached.outcome,
+  });
 }
 
 /** The head of the match page: `back` (the way back), `logo` (the competition's), `actions` (report, bookmark). */
@@ -822,16 +834,10 @@ export default function MatchHead({
       const matches = group.matches.map((m) => {
         if (m.id !== match.id) return m;
         const nextStatus = match.status || m.status;
-        // Preserve explicit null score corrections (e.g. canceled match clearing cached 1–1; Astra #2).
-        const nextHomeScore = Object.hasOwn(match.home || {}, "score")
-          ? match.home.score
-          : m.home.score;
-        const nextAwayScore = Object.hasOwn(match.away || {}, "score")
-          ? match.away.score
-          : m.away.score;
+        const { home, away, outcome } = correctedSides(m, match);
         const penalties = navPenalties(match);
         const sameGoals =
-          m.home.score === nextHomeScore && m.away.score === nextAwayScore;
+          m.home.score === home.score && m.away.score === away.score;
         // Never promote an in-progress tally to a final shoot-out at handoff.
         const inherit =
           sameGoals &&
@@ -842,18 +848,12 @@ export default function MatchHead({
               m.penalties?.[0] !== m.penalties?.[1]));
         const nextPenalties =
           penalties === undefined && inherit ? m.penalties : penalties;
-        const nextHomeXg = Number.isFinite(match.home?.xg)
-          ? match.home.xg
-          : m.home.xg;
-        const nextAwayXg = Number.isFinite(match.away?.xg)
-          ? match.away.xg
-          : m.away.xg;
         if (
           m.status === nextStatus &&
           m.penalties === nextPenalties &&
           sameGoals &&
-          m.home.xg === nextHomeXg &&
-          m.away.xg === nextAwayXg
+          m.home.xg === home.xg &&
+          m.away.xg === away.xg
         ) {
           return m;
         }
@@ -862,22 +862,21 @@ export default function MatchHead({
           ...m,
           status: nextStatus,
           penalties: nextPenalties,
-          home: { ...m.home, score: nextHomeScore, xg: nextHomeXg },
-          away: { ...m.away, score: nextAwayScore, xg: nextAwayXg },
+          home,
+          away,
+          outcome,
         };
       });
       return { ...group, matches };
     });
     return changed ? synced : built;
   }, [navData, match]);
-  const position = useMemo(
-    () => navPosition(groups, match.id),
+  const { position, current, tiles, allMatches } = useMemo(
+    () => navWindow(groups, match.id),
     [groups, match.id],
   );
   const [clock, setNow] = useState(() => Date.now());
   const now = useStaticTime(clock);
-  const tiles = useMemo(() => windowOf(groups, match.id), [groups, match.id]);
-  const allMatches = useMemo(() => groups.flatMap((g) => g.matches), [groups]);
   const liveTileIds = useMemo(
     () => allMatches.filter((m) => needsLiveScore(m, now)).map((m) => m.id),
     [allMatches, now],
@@ -909,8 +908,7 @@ export default function MatchHead({
   // LP-10: merge MatchDetail's authoritative live state for the current match over batch liveScores
   // so the active tile never lags behind or contradicts the hero scoreboard.
   const liveByMatch = useMemo(() => {
-    const fixture =
-      tiles.find((item) => item.match.id === match.id)?.match || match;
+    const fixture = current || match;
     const batch = liveScores[match.id];
     const hasCurrent = currentLive?.match === match.id;
     // Outside the window, a batch can only correct a terminal result. The detail feed remains authoritative.
@@ -922,20 +920,9 @@ export default function MatchHead({
     )
       return { ...liveScores, [match.id]: hasCurrent ? currentLive : null };
     if (!hasCurrent) return liveScores;
-    const batchGen = Number.isFinite(batch?.generation)
-      ? batch.generation
-      : null;
-    const curGen = Number.isFinite(currentLive?.generation)
-      ? currentLive.generation
-      : null;
-    const batchNewer = Boolean(
-      batch &&
-      (batchGen !== null && curGen !== null && batchGen !== curGen
-        ? batchGen > curGen
-        : (batch.revision ?? 0) > (currentLive.revision ?? 0)),
-    );
+    const batchNewer = batch && compareOrder(batch, currentLive) > 0;
     return { ...liveScores, [match.id]: batchNewer ? batch : currentLive };
-  }, [liveScores, currentLive, match, now, tiles]);
+  }, [liveScores, currentLive, match, now, current]);
   const href = useMatchHref(league, season);
   const [open, setOpen] = useState(false);
   const [showThread, setShowThread] = useState(false);
@@ -946,10 +933,7 @@ export default function MatchHead({
   const name = match.league || competition?.name || t("ui.competition");
   const compact = Boolean(renderBanner);
   // Reuse the same corrected score as the match picker.
-  const final =
-    compact && match.status === "finished"
-      ? allMatches.find((m) => m.id === match.id)
-      : null;
+  const final = compact && match.status === "finished" ? current : null;
   const finalPenalties =
     final?.penalties && final.penalties[0] !== final.penalties[1]
       ? final.penalties

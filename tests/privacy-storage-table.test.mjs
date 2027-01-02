@@ -90,8 +90,10 @@ function keysInCode() {
 const namedOnPage = () =>
   new Set([...fs.readFileSync(PAGE, "utf8").matchAll(/<code>([^<]+)<\/code>/g)].map((match) => match[1].trim()));
 
+const found = keysInCode();
+const page = namedOnPage();
+
 test("PRIVACY-1: the scan finds the keys known today, and no event name", () => {
-  const found = keysInCode();
   for (const name of KNOWN) assert.ok(found.has(name), `the scan no longer finds ${name}`);
   for (const event of ["vega:theme", "vega:language", "vega:consent-open", "statarena.language.probe"]) {
     assert.ok(!found.has(event), `${event} is not a kept key`);
@@ -99,13 +101,11 @@ test("PRIVACY-1: the scan finds the keys known today, and no event name", () => 
 });
 
 test("PRIVACY-2: every key the site keeps in the browser is named in the privacy page's table", () => {
-  const page = namedOnPage();
-  const missing = [...keysInCode()].filter(([name]) => !page.has(name)).map(([name, file]) => `${name} (${file})`);
+  const missing = [...found].filter(([name]) => !page.has(name)).map(([name, file]) => `${name} (${file})`);
   assert.deepEqual(missing, [], "keys the code writes and the privacy page does not name");
 });
 
 test("PRIVACY-3: the table names no site key the code no longer has", () => {
-  const found = keysInCode();
-  const stale = [...namedOnPage()].filter((name) => /^(?:vega|statarena|orion)[.:]/.test(name) && !found.has(name));
+  const stale = [...page].filter((name) => /^(?:vega|statarena|orion)[.:]/.test(name) && !found.has(name));
   assert.deepEqual(stale, []);
 });

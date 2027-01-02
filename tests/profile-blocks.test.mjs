@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { localizeStyleReadings } from "../dashboard/frontend/src/i18n/details-client.js";
 import {
+  matchLoad,
   speedZones,
   weightedAge,
 } from "../dashboard/frontend/src/services/profile-blocks.js";
@@ -75,8 +76,7 @@ test("match team physical statistics group under Physique and format in km / m",
   );
 });
 
-test("the match load: minutes, starts, rest between matches and the last four weeks", async () => {
-  const { matchLoad } = await import("../dashboard/frontend/src/services/profile-blocks.js");
+test("the match load: minutes, starts, rest between matches and the last four weeks", () => {
   const rows = [
     { matchId: "m1", date: "2026-09-13", minutes: 90, starter: true, league: "LaLiga" },
     { matchId: "m2", date: "2026-09-16T19:00:00Z", minutes: 75, starter: true, league: "Champions League" },

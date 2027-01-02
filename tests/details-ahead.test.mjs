@@ -96,10 +96,11 @@ test("DA-3b: nothing is asked for in French", async (t) => {
   assert.deepEqual(french.asked, []);
 });
 
+const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+
 test("DA-4: a lost file is asked again, and the page comes to its language", async (t) => {
   const page = await site(t, [lost, lost]);
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
   await React.act(async () => { page.details.registerFallbackDetails(FR); await settle(); });
   assert.equal(page.asked.length, 1);
   await React.act(async () => { t.mock.timers.tick(1_000); await settle(); });
@@ -115,7 +116,6 @@ test("DA-4: a lost file is asked again, and the page comes to its language", asy
 test("DA-5: a line back after the last try asks once more, and a closed page asks nothing", async (t) => {
   const page = await site(t, Array(5).fill(lost));
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
   await React.act(async () => { page.details.registerFallbackDetails(FR); await settle(); });
   for (const wait of [1_000, 3_000, 9_000, 27_000, 60_000]) await React.act(async () => { t.mock.timers.tick(wait); await settle(); });
   assert.equal(page.asked.length, 5);

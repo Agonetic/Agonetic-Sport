@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from vega import archives  # noqa: E402
 from test_archive_deletions import COPY, L, PROVIDER, RU1, RU2, season  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import fresh, other_connection  # noqa: E402
 
 try:
     import psycopg
@@ -56,10 +56,7 @@ class GuardTest(unittest.TestCase):
         self.edition = self.x("SELECT id FROM core.competition_seasons WHERE archive_key = %s", (RU2,)).fetchone()[0]
 
     def other(self, role="vega_collect"):
-        from vega.store import connect_local
-
-        conn = connect_local(DSN)
-        self.addCleanup(conn.close)
+        conn = other_connection(self, DSN)
         conn.execute(f"SET ROLE {role}")
         conn.execute("SET lock_timeout = '20s'")
         return conn

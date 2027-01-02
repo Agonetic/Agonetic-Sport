@@ -147,7 +147,8 @@ export default {
   "home.defence": "Beste verdediging",
   "home.recentForm": "Recente vorm",
   "home.fullTime": "Afgelopen",
-  "home.formGrades": "Agonetic-score · Laatste {count} duels",
+  "home.formGrades_one": "Agonetic-score · {count} wedstrijd",
+  "home.formGrades_other": "Agonetic-score · Laatste {count} duels",
   "home.teamXg": "Team-xG",
   "home.shotLog": "Schotenoverzicht",
   "home.shotByMinute": "Minuut en speler",
@@ -160,7 +161,7 @@ export default {
   "home.shotSaved": "Gered",
   "home.shotPost": "Op het houtwerk",
   "home.shotMap": "Schotenkaart",
-  "home.shotMapAria": "Kaart van de {count} schoten in de wedstrijd",
+  "home.shotMapAria": "Schotenkaart van de wedstrijd ({count})",
   "home.shotBy": "{kind} van {player}",
   "home.shotHeight": "op {height} m hoogte",
   "home.shotCurveLeft": "Effect naar links",
@@ -218,7 +219,9 @@ export default {
   "home.yourPlayersTitle": "Jouw spelers deze week",
   "home.noMatchThisWeek": "Geen wedstrijd deze week",
   "home.titleRaceKicker": "Titelstrijd",
-  "home.titleRaceAria":
+  "home.titleRaceAria_one":
+    "Cumulatieve punten van de top {count} na {played} speelronde",
+  "home.titleRaceAria_other":
     "Cumulatieve punten van de top {count} na {played} speelrondes",
   "home.fullStandings": "Volledige stand",
   "home.leagueLabel": "Competitie",
@@ -230,7 +233,8 @@ export default {
   "home.titleRaceUneven": "Op gespeelde wedstrijden · {min} tot {max} gespeeld",
   "home.nextBillboard": "Affiches van het moment",
   "home.inLeague": "{rank} in competitie",
-  "home.winsInARow": "zeges op rij",
+  "home.winsInARow_one": "zege op rij",
+  "home.winsInARow_other": "zeges op rij",
   "home.streakLead": "{rank}{comp} · {points} ptn in {played} wedstrijden",
   "home.nextTest": "Volgende test",
   "home.defenceKicker": "De muur",
@@ -288,8 +292,8 @@ export default {
   "ranking.clubsTitle": "Clubranglijst",
   "ranking.topThreeNationsAria": "De drie beste landenteams",
   "ranking.nationsTitle": "Landenranglijst",
-  "ranking.playersCount": "{count} spelers{roleSuffix}",
-  "ranking.nationsCount": "{count} teams",
+  "ranking.playersCount": "Spelers{roleSuffix}: {count}",
+  "ranking.nationsCount": "Teams: {count}",
   "ranking.atThisPosition": " op deze positie",
   "ranking.playersFallbackNote":
     "Maximaal 30 spelers met de hoogste Agonetic-scores dit seizoen",
@@ -341,12 +345,14 @@ export default {
   "ballonDor.criteriaAria":
     "Uitsplitsing van de drie Ballon d’Or-criteria voor {name}",
   "ballonDor.gapToFirst": "Achterstand op nr. 1",
+  "ballonDor.differentMethods":
+    "De twee datums gebruiken verschillende rekenmethodes. Verschillen in punten en positie zijn daarom niet beschikbaar.",
   "ballonDor.breakoutsTitle": "Doorbraken",
   "ballonDor.breakoutsCol": "Voor",
   "ballonDor.breakoutsColTitle":
-    "Aandeel basisspelers op deze positie dat per 90 minuten wordt overtroffen",
+    "Aandeel geklasseerde spelers op dezelfde positie met een lagere individuele score. Gelijke scores tellen niet mee.",
   "ballonDor.breakoutsNote":
-    "Spelers onder de 23 die nog te weinig speelden voor de hoofdranglijst, niet eerder een heel seizoen basisspeler waren, maar per 90 minuten al beter presteren dan de meeste basisspelers op hun positie. ‘Voor’: percentage van die basisspelers dat zij overtreffen. Alleen spelers met bekende geboortedatum zijn opgenomen.",
+    "Jonger dan 23 op 1 augustus, met bekende geboortedatum, minstens 270 minuten en nog nooit in aanmerking gekomen voor de ranglijst. Hun individuele score haalt minstens het 80e percentiel van 30 of meer geïdentificeerde spelers op dezelfde positie op de mannen- of vrouwenranglijst.",
   "calendar.fixtures": "Wedstrijden",
   "calendar.matchCentre": "Wedstrijdcentrum",
   "calendar.leagueForm": "Competitievorm",
@@ -460,7 +466,7 @@ export default {
     "Met deze competitieopzet kan geen stand worden berekend uit alleen uitslagen.",
   "competitions.noResultsForStandings":
     "Geen gespeelde uitslagen om een stand te berekenen.",
-  "competitions.matchesCounted": "{count} wedstrijden meegeteld",
+  "competitions.matchesCounted": "Meegetelde wedstrijden: {count}",
   "competitions.lastMatchOn": " · laatste wedstrijd op {date}",
   "competitions.standingsRegionAria": "Competitiestand",
   "competitions.standingsNamedAria": "Stand {name}",
@@ -478,8 +484,10 @@ export default {
   "competitions.colGD": "DS",
   "competitions.derivedDisclaimer":
     "Stand berekend op basis van beschikbare uitslagen. Puntenaftrek en bepaalde tie-breakers zijn niet meegenomen.",
-  "competitions.excludedMatches":
-    " {count} gespeelde wedstrijd(en) zonder bruikbare uitslag uitgesloten.",
+  "competitions.excludedMatches_one":
+    " {count} gespeelde wedstrijd zonder bruikbare uitslag uitgesloten.",
+  "competitions.excludedMatches_other":
+    " {count} gespeelde wedstrijden zonder bruikbare uitslag uitgesloten.",
   "competitions.loadingStandings": "Stand laden…",
   "competitions.unnamedPhases": "De naam van sommige fases is niet vermeld.",
   "competitions.phaseAria": "Fase van de stand",
@@ -572,7 +580,9 @@ export default {
   "players.basisPerMatch": "Per wedstrijd",
   "players.basisPer90": "Per 90 minuten",
   "players.columns": "Kolommen",
-  "players.matchesRecorded": "{observed} / {total} wedstrijden geregistreerd",
+  "players.matchesRecorded_one": "{observed} / {total} wedstrijd geregistreerd",
+  "players.matchesRecorded_other":
+    "{observed} / {total} wedstrijden geregistreerd",
   "players.scoreTitle":
     "Agonetic-seizoensscore op 100: heel het seizoen, volume, wedstrijdkwaliteit en clubniveau",
   "players.emptyFiltered": "Geen spelers voor deze filters.",
@@ -846,7 +856,7 @@ export default {
   "report.download": "Downloaden",
   "report.printPdf": "Afdrukken of opslaan als PDF",
   "report.generatedFooter":
-    "Rapport opgesteld op {date}. Cijfers en scores: methode beschreven in “Gegevens & methode”.",
+    "Rapport opgesteld op {date}. In de Wiki staat hoe cijfers en scores worden berekend (/wiki/).",
   "report.foot.right": "rechts",
   "report.foot.left": "links",
   "report.foot.both": "tweebenig",
@@ -880,8 +890,6 @@ export default {
   "report.assistsShort": "A",
   "report.onTargetCol": "Op doel",
   "report.chancesShort": "K.",
-  "report.passesCol": "Passes",
-  "report.duelsCol": "Duels",
   "report.marketValue": "Marktwaarde",
   "report.valuesCaption": "Waarden",
   "report.valueCol": "Waarde",
@@ -1027,13 +1035,13 @@ export default {
   "account.fantasy.filterMySquad": "Mijn Fantasy",
   "fantasyClub.loading": "Fantasy-prestatie berekenen…",
   "broadcast.title": "Waar te kijken",
-  "broadcast.watchIn": "Uitzending in {country}",
+  "broadcast.watchIn": "Uitzending ({country})",
   "broadcast.changeCountryAria": "Uitzendland wijzigen ({country})",
   "broadcast.countryListAria": "Uitzendlanden",
   "broadcast.searchCountry": "Zoek een land…",
   "broadcast.autoCountry": "Automatisch ({country})",
   "broadcast.noResults": "Geen land gevonden.",
-  "broadcast.unavailable": "Geen officiële zender vermeld in {country}.",
+  "broadcast.unavailable": "Geen officiële zender vermeld ({country}).",
   "broadcast.precision.match":
     "Bevestigde zender voor deze wedstrijd ({country})",
   "broadcast.precision.exclusive": "Officiële zender in {country}",

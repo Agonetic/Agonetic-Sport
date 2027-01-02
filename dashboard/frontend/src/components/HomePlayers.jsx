@@ -140,7 +140,7 @@ function RecentForm({ performance: p, recent, matchIndex, match }) {
     >
       <div className="home-plot-head">
         <b>{t("home.recentForm")}</b>
-        <span>{t("home.formGrades", { count: form.length })}</span>
+        <span>{countLabel(t, "home.formGrades", form.length)}</span>
       </div>
       <ol>
         {form.map((r) => {

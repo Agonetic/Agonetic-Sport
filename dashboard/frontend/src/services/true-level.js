@@ -124,10 +124,6 @@ export const COUNTS = new Set(
 );
 
 const finite = Number.isFinite;
-/** The feed leaves these empty instead of writing none. */
-const SILENT = new Set(["xa", "xg", "assists", "goals"]);
-const known = (key, row) =>
-  finite(row[key]) || (SILENT.has(key) && finite(row.touches));
 
 const paired = (won, tried) =>
   finite(won) && finite(tried) && won >= 0 && won <= tried && tried > 0
@@ -150,8 +146,9 @@ export function sampleOf(key, rows) {
     sample = { sum: 0, exposure: 0, matches: 0 };
   for (const row of rows) {
     const play = exposure(key, row);
-    if (!play || !known(source, row)) continue;
-    sample.sum += row[source] || 0;
+    // The match feed already supplies zeroes where the source covered a statistic.
+    if (!play || !finite(row[source])) continue;
+    sample.sum += row[source];
     sample.exposure += play;
     sample.matches++;
   }

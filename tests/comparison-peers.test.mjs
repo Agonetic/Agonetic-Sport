@@ -27,7 +27,9 @@ const manifestWith = (capabilities = {}) => ({
 });
 // 156 players: 39 per role, enough to draw measured peer dots, two competitions each but the last ten.
 const people = Array.from({ length: 156 }, (_, i) => ({
-  id: `p_${String(i).padStart(6, "0")}`, group: "GDMO"[i % 4], minutes: 30 + 60 * Math.floor(i / 4), leagues: i < 146 ? [CL, L1] : [L1],
+  id: `p_${String(i).padStart(6, "0")}`, group: "GDMO"[i % 4], minutes: 30 + 60 * Math.floor(i / 4),
+  // Attackers list their competitions in the opposite order to defenders.
+  leagues: i >= 146 ? [L1] : i % 4 === 3 ? [L1, CL] : [CL, L1],
 }));
 const id = (group, minutes) => people.find((p) => p.group === group && p.minutes === minutes).id;
 const profileOf = (p, group = p.group) => ({
@@ -78,6 +80,8 @@ test("two players are compared with those of their roles who played enough, and 
   assert.deepEqual(lines(asked), [["D", "270"], ["O", "270"]]);
   assert.deepEqual(counted, [everyone("O", 270), everyone("D", 270)]);
   assert.deepEqual(samples.map((s) => [s.profile.id, s.profile.minutes]), [[id("O", 630), 630], [id("D", 510), 510]]);
+  // CP-7: competition names appear in one order regardless of the player.
+  for (const sample of samples) assert.deepEqual(sample.competitionNames, ["Champions League", "Ligue 1"]);
 });
 test("two players of one role and the same competitions share one read, so their cloud is one", async () => {
   const { asked, samples } = await compare([id("O", 630), id("O", 330)]);
@@ -107,11 +111,6 @@ test("an API without role groups nor a floor of minutes: the lines that hold the
   assert.deepEqual(lines(asked), [["D", ""], ["M,A", ""]]);
   assert.deepEqual(counted, [everyone("O", 270), everyone("D", 270)]);
 });
-test("the competitions of a comparison are named in one order, whoever is read", async () => {
-  const { samples } = await compare([id("O", 630), id("D", 510)]);
-  for (const sample of samples) assert.deepEqual(sample.competitionNames, ["Champions League", "Ligue 1"]);
-});
-
 test("a corrected role keeps the same impact plot as a full read, only for the same people", async () => {
   const { impactPeers } = services["../services/duel-impact.js"];
   const first = id("M", 630), second = id("O", 330);

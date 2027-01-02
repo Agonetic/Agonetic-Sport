@@ -4,6 +4,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildCohorts } from "../dashboard/frontend/src/services/scouting.js";
+import { aggregateSeason } from "../dashboard/frontend/src/services/season-player.js";
+import { formatLocalizedNumber } from "../dashboard/frontend/src/i18n/formatters.js";
 import {
   duelProfile,
   alignedGames,
@@ -35,6 +37,40 @@ function player(id, values = {}, group = "O") {
 const peers = Array.from({ length: 40 }, (_, i) => player(String(i)));
 const report = (p, min = 270) =>
   duelProfile(p, buildCohorts([...peers, p], min));
+
+test("the median and the player's rate must differ at the precision the visitor sees", () => {
+  const forward = (playerId, npxg, minutes) =>
+    aggregateSeason(
+      Array.from({ length: 8 }, (_, i) => ({
+        playerId,
+        matchId: "game-" + i,
+        positionId: 91,
+        minutes,
+        npxg: i ? 0 : npxg,
+      })),
+      playerId,
+    );
+  const compare = (npxg, minutes, median, duration) => {
+    const sample = forward("player", npxg, minutes);
+    const peers = Array.from({ length: 40 }, (_, i) =>
+      forward(String(i), median, duration),
+    );
+    return duelProfile(sample, buildCohorts([sample, ...peers]));
+  };
+  // Both are exactly 0.045 per 90. Their floating point representations straddle toFixed's tie.
+  for (const locale of ["en", "fr"]) {
+    assert.equal(
+      formatLocalizedNumber((0.3 * 90) / 600, 2, locale),
+      formatLocalizedNumber((0.28 * 90) / 560, 2, locale),
+    );
+  }
+  const tied = compare(0.3, 75, 0.28, 70);
+  assert.equal(tied.measured, true);
+  assert.equal(tied.watch, null);
+  assert.equal(compare(0.28, 70, 0.3, 75).strong, null);
+  assert.equal(compare(0.29, 75, 0.28, 70).watch.key, "npxg");
+  assert.equal(compare(0.37, 75, 0.28, 70).strong.key, "npxg");
+});
 
 test("finishing profile distinguishes chance volume, shot accuracy and behaviour per touch", () => {
   const p = player("a", {

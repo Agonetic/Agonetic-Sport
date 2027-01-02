@@ -18,7 +18,7 @@
 //   without matches: three empty lists.
 import { before, test } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
+import { asOwner } from "./owner.mjs";
 import { createHandler } from "../src/handler.mjs";
 import { context, get, skip } from "./context.mjs";
 
@@ -26,9 +26,7 @@ const grade = (z) => Math.round(1000 / (1 + 10 ** (-z / 4))) / 10;
 
 before(async () => {
   if (skip) return;
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  try { await setup((sql, values) => db.query(sql, values)); } finally { await db.end(); }
+  await asOwner((db) => setup(db.query.bind(db)));
 });
 
 async function setup(x) {

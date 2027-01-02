@@ -49,7 +49,7 @@ import { matchStandingsClubs } from "../services/standings-clubs.js";
 import { useLeagueFates } from "../services/league-fates.js";
 import { StandingsHead } from "./StandingsHead.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { formatOrdinal } from "../i18n/engine.js";
+import { formatOrdinal, pluralKey } from "../i18n/engine.js";
 export const zoneLabel = (zone, t) => {
   const key = `competitions.zone.${zone}`;
   const translated = t(key);
@@ -335,7 +335,9 @@ function ResultStandings({
       <p className="standings-note">
         {t("competitions.derivedDisclaimer")}
         {table.excluded
-          ? t("competitions.excludedMatches", { count: table.excluded })
+          ? t(pluralKey("competitions.excludedMatches", table.excluded), {
+              count: table.excluded,
+            })
           : ""}
       </p>
     </div>

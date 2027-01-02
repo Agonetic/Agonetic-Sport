@@ -6,7 +6,7 @@
 // performance page, the player's matches and the match ranking all hid.
 import { before, test } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
+import { asOwner } from "./owner.mjs";
 import { get, skip } from "./context.mjs";
 
 const MATCH = "m_aaaaa1";
@@ -21,15 +21,11 @@ const boardGrade = (rows, player) => {
 before(async () => {
   if (skip) return;
   // Cristiano Test's 70 minutes of match 1 become a 7-minute cameo, ordinary for his role (z = 0.3).
-  const owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-  try {
+  await asOwner(async (owner) => {
     await owner.query("UPDATE core.player_match_stats SET minutes_played=7 WHERE season_id=2025 AND match_id=1 AND player_id=104");
     const { rowCount } = await owner.query("UPDATE agg.player_match_grades SET minutes=7, z=0.3, first_z=0.3 WHERE season_id=2025 AND match_id=1 AND player_id=104");
     assert.equal(rowCount, 1);
-  } finally {
-    await owner.end();
-  }
+  });
 });
 
 test("38e: the board hides the grade the other readers hide, and keeps the others", { skip }, async () => {

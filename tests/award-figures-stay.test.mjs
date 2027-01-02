@@ -19,9 +19,9 @@ const figures = (player, minutes) =>
 /** The panel on a page whose reads answer what `answers` holds, by the publication and the player they name. */
 async function panel(t) {
   const answers = {};
-  const f = { season, manifest: { publicationVersion: "41" } };
+  const f = { season, manifest: { publicationVersion: "41" }, href: () => "/matches/" };
   const { default: AwardPerformance } = await compile("components/AwardPerformance.jsx", {
-    "next/link": {},
+    "next/link": ({ children }) => children,
     "../hooks/FootballContext.jsx": { useFootballData: () => f },
     "../services/resources.js": {
       useResource: (key) => {
@@ -34,7 +34,7 @@ async function panel(t) {
     "../services/actor-reads.js": {},
     "../services/ballon-dor.js": { usePlayerPower: () => null },
     "../services/award-player-summary.js": { awardPlayerSummary },
-    "../services/grades.js": {},
+    "../services/grades.js": { matchGrade10: () => 7 },
     "./UI.jsx": {},
     "./PowerPlayerAnalysis.jsx": {},
     "./RatingBoard.jsx": {
@@ -46,6 +46,7 @@ async function panel(t) {
   const view = await openPage(t).mount(AwardPerformance, players("p_a"));
   return {
     answers,
+    html: () => view.html(),
     /** What the panel says for a player, once the site holds this publication. */
     async shows(id, publication, of = season, explicitPublication = false) {
       Object.assign(f, { season: of, manifest: { publicationVersion: publication, explicitPublication } });
@@ -55,6 +56,15 @@ async function panel(t) {
     },
   };
 }
+
+test("the award header and recent grades agree when only one match was played", async (t) => {
+  const page = await panel(t);
+  const recent = [{ matchId: "m_1", date: "2026-10-01", minutes: 90, grade: 1 }];
+  page.answers["41:p_a"] = { ...figures("p_a", 90), recent };
+  await page.shows("p_a", "41");
+  assert.match(page.html(), />1 match · 90 min</);
+  assert.match(page.html(), /Note Agonetic · 1 match</);
+});
 
 test("AW1: the figures wait for their first answer", async (t) => {
   const page = await panel(t);

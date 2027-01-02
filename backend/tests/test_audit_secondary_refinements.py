@@ -9,6 +9,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from template_base import DropSchemas, fresh
+
 try:
     import psycopg
 except ImportError:
@@ -132,10 +134,9 @@ class RoundsRefinementsTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local DB and psycopg")
-class SecondaryRefinementsDbTest(unittest.TestCase):
+class SecondaryRefinementsDbTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from template_base import fresh
         from vega.store import Store
 
         cls.db = fresh(DSN)
@@ -170,11 +171,6 @@ class SecondaryRefinementsDbTest(unittest.TestCase):
              VALUES (2025,2,103,10,192,%s)""", (cells,))
         x("""INSERT INTO agg.power_runs(id,kind,season_id,method_version,status,finished_at,elo_home_advantage)
              VALUES (1,'elo',2025,'elo-v1','published','2025-10-01T00:00:00Z',60)""")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def test_ref7_exact_pitch_thirds_and_opta_zones_fallback(self):
         # Uniform 16x12 grid (192 cells): exact thirds = 64, 64, 64!

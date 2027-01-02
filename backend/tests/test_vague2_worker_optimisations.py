@@ -1237,64 +1237,41 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
             def log_message(self, *a):
                 return
 
+            def respond(self, status, body, *, location=None, delay=0, allow_disconnect=False):
+                self.send_response(status)
+                if location is not None:
+                    self.send_header("Location", location)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                if delay:
+                    time.sleep(delay)
+                try:
+                    self.wfile.write(body)
+                except OSError:
+                    if not allow_disconnect:
+                        raise
+
             def do_GET(self):
                 if self.path == "/redir":
-                    body = b"R" * 256
-                    self.send_response(302)
-                    self.send_header("Location", "/img")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Connection", "keep-alive")
-                    self.end_headers()
-                    time.sleep(0.03)
-                    try:
-                        self.wfile.write(body)
-                    except OSError:
-                        pass
-                elif self.path in ("/img", "/leagues"):
-                    if self.path == "/leagues":
-                        pitch_requests.append(self.connection)
-                        body = b'{"data":[]}'
-                    else:
-                        body = b"OKAY"
-                    self.send_response(200)
-                    self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Connection", "keep-alive")
-                    self.end_headers()
-                    self.wfile.write(body)
+                    self.respond(302, b"R" * 256, location="/img", delay=0.03, allow_disconnect=True)
+                elif self.path == "/leagues":
+                    pitch_requests.append(self.connection)
+                    self.respond(200, b'{"data":[]}')
+                elif self.path == "/img":
+                    self.respond(200, b"OKAY")
                 elif self.path == "/flaky":
                     flaky_hits[0] += 1
                     if flaky_hits[0] == 1:
-                        body = b"E" * 256
-                        self.send_response(500)
-                        self.send_header("Content-Length", str(len(body)))
-                        self.send_header("Connection", "keep-alive")
-                        self.end_headers()
-                        time.sleep(0.03)
-                        try:
-                            self.wfile.write(body)
-                        except OSError:
-                            pass
+                        self.respond(500, b"E" * 256, delay=0.03, allow_disconnect=True)
                     else:
-                        body = b'{"ok":true}'
-                        self.send_response(200)
-                        self.send_header("Content-Length", str(len(body)))
-                        self.send_header("Connection", "keep-alive")
-                        self.end_headers()
-                        self.wfile.write(body)
+                        self.respond(200, b'{"ok":true}')
                 elif self.path == "/refused":
                     self.send_response(401)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                 elif self.path == "/big":
-                    body = b"B" * 4096
-                    self.send_response(200)
-                    self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Connection", "keep-alive")
-                    self.end_headers()
-                    try:
-                        self.wfile.write(body)
-                    except OSError:
-                        pass
+                    self.respond(200, b"B" * 4096, allow_disconnect=True)
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), KeepAliveHandler)
         port = server.server_address[1]

@@ -1,77 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { defaultI18nStub, React } from "./support/render-component.mjs";
-import { mount, tree } from "./support/render-tree.mjs";
+import { savedLists } from "./support/research-lists.mjs";
 
-const h = React.createElement;
-const empty = { __esModule: true, default: () => null };
 const player = { kind: "players", id: "p_000001", name: "Player" };
 const club = { kind: "clubs", id: "t_000001", name: "Club" };
 const match = { kind: "matches", id: "m_000001", name: "Match" };
 
 async function saved(t, kind, entries) {
-  const page = await mount(t);
-  const element = document.createElement;
-  document.createElement = (name) => ({ ...element(name), focus() {} });
-  let raw = JSON.stringify({
-    version: 1,
-    activeList: "main",
-    lists: [{ id: "main", name: "First", entries }],
-  });
-  window.localStorage = {
-    getItem: () => raw,
-    setItem: (_, value) => (raw = value),
-  };
-  const links = [],
-    controls = {};
-  const load = tree({
-    react: {
-      ...React,
-      createElement(type, props, ...children) {
-        if (type === "input") controls.input = props;
-        if (props?.className?.startsWith("favorites-"))
-          controls[props.className] = props;
-        if (props?.className?.startsWith("research-bookmark"))
-          controls.bookmark = props;
-        if (props?.className === "favorites-list-pill")
-          controls[props.key] = props;
-        return h(type, props, ...children);
-      },
-    },
-    "hooks/FootballContext.jsx": {
-      useFootball: () => ({
-        href(path, { id }) {
-          if (id) links.push(id);
-          return path;
-        },
-      }),
-    },
-    "next/link": empty,
-    "components/UI.jsx": { Media: () => null },
-    "components/Icon.jsx": empty,
-    "components/PageFeedback.jsx": empty,
-    "i18n/I18nProvider.jsx": defaultI18nStub,
-  });
-  const { ResearchProvider, useResearch } = load("hooks/ResearchContext.jsx");
-  const { ResearchLists } = load("components/ResearchUI.jsx");
-  let current;
-  function Probe() {
-    current = useResearch();
-    return null;
-  }
-  await page.render(
-    h(ResearchProvider, null, h(Probe), h(ResearchLists, { kind })),
+  const { show, controls, builds, current, act } = await savedLists(
+    t, [{ id: "main", name: "First", entries }], { pathOnly: true },
   );
+  await show(kind);
   return {
-    links,
+    links: builds,
     controls,
-    current: () => current,
-    act: page.act,
-    click: (key) => page.act(() => controls[key].onClick()),
+    current,
+    act,
+    click: (key) => act(() => controls[key].onClick()),
     type: (value) =>
-      page.act(() => controls.input.onChange({ target: { value } })),
+      act(() => controls.input.onChange({ target: { value } })),
     submit: () =>
-      page.act(() =>
+      act(() =>
         controls["favorites-new-form"].onSubmit({ preventDefault() {} }),
       ),
   };

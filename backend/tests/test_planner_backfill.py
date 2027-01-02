@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import os
 import unittest
 
-from template_base import fresh, is_disposable_local_dsn
+from template_base import fresh, is_disposable_local_dsn, plan_nodes
 from vega import planner
 from vega.store import connect_local
 
@@ -134,12 +134,6 @@ class Backfill(unittest.TestCase):
                (FAMILIES,))
         self.x("RESET ROLE; ANALYZE core.matches; ANALYZE ops.family_state; ANALYZE ops.fetch_jobs; SET ROLE vega_collect")
 
-        def scans(node):
-            if node.get("Relation Name"):
-                yield node
-            for child in node.get("Plans", []):
-                yield from scans(child)
-
         for first, rows in ((2027, 3), (2026, 8004)):
             with self.subTest(first=first), self.db.transaction(force_rollback=True):
                 calls = Calls(self.db)
@@ -150,8 +144,10 @@ class Backfill(unittest.TestCase):
                         heavy += "ops.family_state" in sql
                         plan = self.x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, params).fetchone()[0][0]["Plan"]
                         self.assertEqual(plan["Temp Written Blocks"], 0)
-                        for node in scans(plan):
-                            name = node["Relation Name"]
+                        for node in plan_nodes(plan):
+                            name = node.get("Relation Name")
+                            if not name:
+                                continue
                             self.assertIn(name, {"matches", "family_state", "fetch_jobs", "collection_progress",
                                                  "competition_seasons", "provider_ids"})
                             visited = (node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"]

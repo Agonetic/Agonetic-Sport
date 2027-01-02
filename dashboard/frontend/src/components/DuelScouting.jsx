@@ -12,7 +12,11 @@ import {
 } from "../i18n/details-client.js";
 import { localizeMetricLabel, localizePositionBucket } from "../i18n/domain.js";
 import { SCOUT_METRICS } from "../services/scouting.js";
-import { alignedGames, duelProfile } from "../services/duel-profile.js";
+import {
+  alignedGames,
+  duelProfile,
+  signalValue,
+} from "../services/duel-profile.js";
 import { duelZones, duelLane } from "../services/duel-zones.js";
 import { duelTrend } from "../services/duel-trend.js";
 import { usePlayerActions, actionRows } from "../services/player-actions.js";
@@ -147,7 +151,7 @@ function Signal({ metric, positive, withMedian }) {
         : key === "xa"
           ? "xA"
           : localizeMetricLabel(key, t, SCOUT_METRICS[key].label);
-  const format = (v) => fmt(v, unit ? 1 : 2, locale, { unit });
+  const format = (v) => signalValue(metric, v, locale);
   return (
     <div className="pc-signal" data-signal={positive ? "strong" : "watch"}>
       <div>
@@ -208,8 +212,8 @@ function ZoneProfile({
   const { map, loading, error, retry } = resource;
   const selected = map && duelLane(map, lane);
   const { style, strong, watch, measured } = useMemo(
-    () => duelProfile(sample.profile, cohort),
-    [sample.profile, cohort],
+    () => duelProfile(sample.profile, cohort, locale),
+    [sample.profile, cohort, locale],
   );
   return (
     <div className="pc-zone">

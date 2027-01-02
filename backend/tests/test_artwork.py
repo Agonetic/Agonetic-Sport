@@ -17,7 +17,7 @@ import tempfile
 import unittest
 from urllib.parse import urlparse
 import zlib
-from template_base import fresh
+from template_base import fresh, other_connection
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -268,13 +268,6 @@ class ArtworkCorrectionsTest(ArtworkTest):
     conditional on the binding and the asset still being the reviewed ones after the upload; any storage error
     stops with a receipt; UEFA's crest goes to the canonical club of a merged alias."""
 
-    def other(self):
-        from vega.store import connect_local
-
-        conn = connect_local(DSN)
-        self.addCleanup(conn.close)
-        return conn
-
     def crest(self, team):
         return self.x("SELECT crest_asset_id FROM core.teams WHERE id = %s", (team,)).fetchone()[0]
 
@@ -326,7 +319,7 @@ class ArtworkCorrectionsTest(ArtworkTest):
         self.assertIsNone(self.crest(1))
 
     def test_22w_a_binding_moved_during_the_upload_links_nothing(self):
-        other = self.other()
+        other = other_connection(self, DSN)
         moved = other.execute("INSERT INTO core.teams(name, country_code, is_national) VALUES ('Airdrieonians', 'SCO', false) RETURNING id").fetchone()[0]
 
         def put(key, body, kind):
@@ -344,7 +337,7 @@ class ArtworkCorrectionsTest(ArtworkTest):
         self.x("INSERT INTO core.assets(kind, source_url) VALUES ('crest', %s)", (url,))
         mine, theirs = png(5, 5, 1), png(5, 5, 2)
         race = record("team", "open_matchday", "name:Airdrieonians", "Airdrieonians", "SCO", mine, image_url=url)
-        other = self.other()
+        other = other_connection(self, DSN)
 
         def put(key, body, kind):
             other.execute("UPDATE core.assets SET s3_key = 'sources/v2/images/theirs.png', sha256 = %s WHERE source_url = %s",

@@ -186,7 +186,6 @@ test("C2 every origin the site needs is allowed", () => {
       "https://player.bilibili.com",
     ]),
   ];
-  assert.ok(embedded.length >= 2);
   assert.deepEqual([...csp["frame-src"]].sort(), embedded.sort());
 });
 

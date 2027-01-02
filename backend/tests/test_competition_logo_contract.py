@@ -23,14 +23,13 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from artwork_pack import png, sha, write_pack
-from template_base import fresh
+from template_base import DropSchemas, fresh, require_local_database
 
 try:
     import psycopg
@@ -44,20 +43,13 @@ DSN = os.environ.get("VEGA_V2_ARTWORK_TEST_DSN")
     DSN and psycopg,
     "requires a disposable local artwork DB (VEGA_V2_ARTWORK_TEST_DSN) and psycopg",
 )
-class CompetitionLogoAndEditionContractE2ETest(unittest.TestCase):
+class CompetitionLogoAndEditionContractE2ETest(DropSchemas, unittest.TestCase):
     """End-to-end DB contract for LG-02, LG-03, LG-04, LG-06."""
 
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_artwork_test":
-            raise RuntimeError("dedicated local artwork DB required")
+        require_local_database(DSN, "/vega_v2_artwork_test", "dedicated local artwork DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         x = self.x = self.db.execute

@@ -2,8 +2,7 @@
 
 import os, sys, unittest
 from pathlib import Path
-from urllib.parse import urlparse
-from template_base import FreshEmpty
+from template_base import FreshEmpty, require_local_database
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -18,12 +17,7 @@ DSN = os.environ.get("VEGA_V2_UNKNOWN_TEST_DSN")
 class UnknownPlayerTest(FreshEmpty, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if (
-            target.hostname not in ("localhost", "127.0.0.1", "::1")
-            or target.path != "/vega_v2_unknown_test"
-        ):
-            raise RuntimeError("dedicated local unknown DB required")
+        require_local_database(DSN, "/vega_v2_unknown_test", "dedicated local unknown DB required")
         from vega.store import Store
 
         cls.fresh_empty(DSN)

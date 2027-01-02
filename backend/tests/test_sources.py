@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from cup_samples import SAMPLES
 import worldcup_samples
 import footballdata_samples
-from template_base import fresh, other_connection
+from template_base import DropSchemas, fresh, other_connection, require_local_database
 
 try:
     import psycopg
@@ -472,12 +472,10 @@ WORLDCUP_TABLES = ("worldcup_tournaments", "worldcup_teams", "worldcup_stadiums"
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
-class UefaTest(unittest.TestCase):
+class UefaTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
-            raise RuntimeError("dedicated local sources DB required")
+        require_local_database(DSN, "/vega_v2_sources_test", "dedicated local sources DB required")
         from vega.store import Store
 
         cls.db = fresh(DSN)
@@ -492,11 +490,6 @@ class UefaTest(unittest.TestCase):
              SELECT 'team', 'pitchapi', 't_aaaaa' || id, id FROM core.teams""")
         x("INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source) VALUES ('team', 1, 'Lyon', 'lyon', 'alias', 'wikidata')")
         x("SELECT setval(pg_get_serial_sequence('core.teams', 'id'), 100)")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def test_replay_rejects_overlaps_and_unusable_associations_before_replacing_the_edition(self):
         lyon = club(10, "Lyon", "FRA", 1, 80)

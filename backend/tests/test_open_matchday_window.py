@@ -21,13 +21,12 @@ import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from prerequisites import required  # noqa: E402
-from template_base import fresh, other_connection  # noqa: E402
+from template_base import DropSchemas, fresh, other_connection, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -70,7 +69,7 @@ def attested_of(folder):
 
 
 @required(DSN and psycopg, "requires a disposable local window DB (VEGA_V2_WINDOW_TEST_DSN) and psycopg")
-class WindowBase(unittest.TestCase):
+class WindowBase(DropSchemas, unittest.TestCase):
     """A fresh migrated base per test; the writer under vega_collect."""
     attested = None  # None: the module's own attestations; a dict: patched in (RESULTS)
 
@@ -78,15 +77,8 @@ class WindowBase(unittest.TestCase):
     def setUpClass(cls):
         from vega.store import connect_local
 
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_window_test":
-            raise RuntimeError("dedicated local window DB required")
+        require_local_database(DSN, "/vega_v2_window_test", "dedicated local window DB required")
         cls.db = connect_local(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         type(self).db = fresh(DSN, self.db)

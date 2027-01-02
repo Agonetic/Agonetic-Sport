@@ -16,7 +16,6 @@ import shutil
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -25,7 +24,7 @@ from prerequisites import required  # noqa: E402
 from read_http import read_paths  # noqa: E402
 from vega import sources  # noqa: E402
 from vega.sources import SourceError, sportscore  # noqa: E402
-from template_base import DropShadowSchemas, fresh  # noqa: E402
+from template_base import DropShadowSchemas, fresh, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -120,9 +119,7 @@ class ReplayedRules(unittest.TestCase):
 class VeikkausliigaPhases(DropShadowSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_classements_test":
-            raise RuntimeError("dedicated local test DB required")
+        require_local_database(DSN, "/vega_v2_classements_test", "dedicated local test DB required")
         cls.db = fresh(DSN)
         build(cls.db)
 
@@ -241,9 +238,7 @@ class MigrationOverStoredRows(unittest.TestCase):
     def test_43h_159_raises_the_withheld_edition_version(self):
         from vega.store import connect_local
 
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_classements_test":
-            raise RuntimeError("dedicated local test DB required")
+        require_local_database(DSN, "/vega_v2_classements_test", "dedicated local test DB required")
         with connect_local(DSN) as db:
             db.execute("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
             try:

@@ -25,7 +25,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -34,7 +34,7 @@ from vega import archive_attestations, archives  # noqa: E402
 from archive_fixtures import GOALS, make_sources  # noqa: E402
 from prerequisites import required  # noqa: E402
 from read_http import read_http  # noqa: E402
-from template_base import fresh, other_connection  # noqa: E402
+from template_base import DropSchemas, fresh, other_connection, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -55,18 +55,11 @@ APART_GOALS = {"eng-premier-league": [GOALS[0], GOALS[1], LEICESTER[:2] + ("Leic
 
 
 @required(DSN and psycopg and NODE, "requires a disposable local archive twins DB (VEGA_V2_ARCHIVE_TWINS_TEST_DSN), psycopg and node")
-class ArchiveTwinsTest(unittest.TestCase):
+class ArchiveTwinsTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_archive_twins_test":
-            raise RuntimeError("dedicated local archive twins DB required")
+        require_local_database(DSN, "/vega_v2_archive_twins_test", "dedicated local archive twins DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.x = self.db.execute

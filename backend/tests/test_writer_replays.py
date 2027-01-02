@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import available, required  # noqa: E402
 from read_http import read_http  # noqa: E402
-from template_base import DropShadowSchemas, fresh, plan_nodes  # noqa: E402
+from template_base import DropShadowSchemas, fresh, plan_nodes, require_local_database  # noqa: E402
 from transfermarkt_fixtures import seed_ligue_1  # noqa: E402
 
 HAS_PSYCOPG = available("psycopg")
@@ -71,9 +71,7 @@ class WriterReplay(DropShadowSchemas, unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_writer_replays_test":
-            raise RuntimeError("dedicated local writer replays DB required")
+        require_local_database(DSN, "/vega_v2_writer_replays_test", "dedicated local writer replays DB required")
         cls.db = fresh(DSN)
         x = cls.db.execute
         x("INSERT INTO core.countries(code) VALUES ('FRA'), ('ESP') ON CONFLICT DO NOTHING")

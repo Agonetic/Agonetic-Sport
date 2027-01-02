@@ -17,6 +17,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from audit_base import open_audit_database
+from template_base import seed_seasons
 from expected_points import law
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,8 +37,7 @@ if DSN and psycopg:
 
 def _connect(add_cleanup):
     db = open_audit_database(DSN, "agg", add_cleanup)
-    with db.transaction():
-        Store(db).season("2025/2026")
+    seed_seasons(db, "2025/2026")
     db.execute("INSERT INTO core.countries(code) VALUES ('FRA') ON CONFLICT DO NOTHING")
     db.execute("INSERT INTO core.competitions(id,name,kind,country_code) VALUES(1,'League','league','FRA')")
     db.execute("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(1,1,2025,'2025/2026')")

@@ -11,12 +11,11 @@ from pathlib import Path
 import sys
 import unittest
 from unittest import mock
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vega import models
-from template_base import fresh
+from template_base import DropSchemas, fresh, require_local_database, seed_seasons
 from sql_recorder import SqlRecorder
 from model_fixtures import embedding_inputs, shots_in
 
@@ -41,18 +40,14 @@ def centile(values, x, direction=1):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local models DB and psycopg")
-class ModelsTest(unittest.TestCase):
+class ModelsTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_models_test":
-            raise RuntimeError("dedicated local models DB required")
+        require_local_database(DSN, "/vega_v2_models_test", "dedicated local models DB required")
         from vega.calculator import refresh_competition_season
-        from vega.store import Store
 
         cls.db = fresh(DSN)
-        with cls.db.transaction():
-            Store(cls.db).season("2025/2026")
+        seed_seasons(cls.db, "2025/2026")
         cls.facts = cls.build()
         refresh_competition_season(cls.db, 1)
         models.refresh_season(cls.db, 2025)
@@ -2032,11 +2027,6 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual(award.stale(self.db), [])
 
     @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
-
-    @classmethod
     def build(cls, db=None):
         x = (cls.db if db is None else db).execute
         x("INSERT INTO core.competitions(id,name,country_code,kind) VALUES(1,'Ligue 1',NULL,'league')")
@@ -3520,9 +3510,7 @@ class DailyCorrectionsTest(unittest.TestCase):
         from vega.calculator import refresh_competition_season
         from vega.store import Store
 
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_models_test":
-            raise RuntimeError("dedicated local models DB required")
+        require_local_database(DSN, "/vega_v2_models_test", "dedicated local models DB required")
         self.db = fresh(DSN)
         self.addCleanup(self.db.close)
         Store(self.db).season("2025/2026")
@@ -3598,9 +3586,7 @@ class DailyCorrectionsTest(unittest.TestCase):
 
 
 def round_database(add_cleanup):
-    target = urlparse(DSN)
-    if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_models_test":
-        raise RuntimeError("dedicated local models DB required")
+    require_local_database(DSN, "/vega_v2_models_test", "dedicated local models DB required")
     db = fresh(DSN)
     add_cleanup(db.close)
     x = db.execute

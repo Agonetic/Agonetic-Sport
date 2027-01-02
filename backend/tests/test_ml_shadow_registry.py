@@ -24,7 +24,6 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import Mock
-from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,11 +83,9 @@ def _transition_args(rid, status="prospective_active", uses=(_SHADOW,), reason="
 class ReleaseFixture(unittest.TestCase):
     @classmethod
     def open_database(cls, dsn):
-        target = urlparse(dsn)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_agg_test":
-            raise RuntimeError("dedicated local agg DB required")
-        from template_base import fresh
+        from template_base import fresh, require_local_database
 
+        require_local_database(dsn, "/vega_v2_agg_test", "dedicated local agg DB required")
         cls.db = fresh(dsn)
         cls.addClassCleanup(cls.db.close)
 

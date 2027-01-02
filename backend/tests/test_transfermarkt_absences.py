@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import available, required  # noqa: E402
 from read_http import read_http  # noqa: E402
-from template_base import fresh, plan_nodes  # noqa: E402
+from template_base import DropSchemas, fresh, plan_nodes, require_local_database  # noqa: E402
 from transfermarkt_fixtures import seed_ligue_1  # noqa: E402
 
 HAS_PSYCOPG = available("psycopg")
@@ -112,23 +112,16 @@ class PureTest(unittest.TestCase):
 
 
 @required(DSN and HAS_PSYCOPG, "requires a disposable local absences DB (VEGA_V2_ABSENCES_TEST_DSN) and psycopg")
-class AbsencesBase(unittest.TestCase):
+class AbsencesBase(DropSchemas, unittest.TestCase):
     """One league edition in progress (2026/2027), Ligue 1 known as FR1 (tm_history.LEAGUES), two clubs, four players."""
 
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_absences_test":
-            raise RuntimeError("dedicated local absences DB required")
+        require_local_database(DSN, "/vega_v2_absences_test", "dedicated local absences DB required")
         cls.db = fresh(DSN)
         x = cls.db.execute
         x("INSERT INTO core.countries(code) VALUES ('FRA') ON CONFLICT DO NOTHING")
         seed_ligue_1(cls.db, competition_key="l_3FJFUl")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
 
 class SuspensionsReplayTest(AbsencesBase):

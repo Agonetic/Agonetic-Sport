@@ -1,11 +1,11 @@
 """A season calendar served to a real worker after the catalogue is ready."""
 
+from template_base import DropSchemas
 import test_worker as base
 
 
-class CalendarFixture:
+class CalendarFixture(DropSchemas):
     setUpClass = classmethod(base.WorkerTest.setUpClass.__func__)
-    tearDownClass = classmethod(base.WorkerTest.tearDownClass.__func__)
     drain, mid, at = base.WorkerTest.drain, base.WorkerTest.mid, base.WorkerTest.at
 
     def setUp(self):

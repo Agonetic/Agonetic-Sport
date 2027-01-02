@@ -11,8 +11,7 @@ import os, sys, unittest
 from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
-from urllib.parse import urlparse
-from template_base import FreshEmpty, fresh
+from template_base import FreshEmpty, fresh, require_local_database
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -27,12 +26,7 @@ DSN = os.environ.get("VEGA_V2_STORE_TEST_DSN")
 class StoreTest(FreshEmpty, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if (
-            target.hostname not in ("localhost", "127.0.0.1", "::1")
-            or target.path != "/vega_v2_store_test"
-        ):
-            raise RuntimeError("dedicated local store DB required")
+        require_local_database(DSN, "/vega_v2_store_test", "dedicated local store DB required")
         from vega.store import Store
         from vega.normalize import normalize_family, NormalizationError
         from vega.jobs import enqueue, claim

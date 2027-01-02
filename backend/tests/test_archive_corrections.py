@@ -17,7 +17,6 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
-from urllib.parse import urlparse
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from vega import archives  # noqa: E402
 from archive_fixtures import GOALS, PREMIER_LEAGUE, make_sources  # noqa: E402
-from template_base import fresh, other_connection  # noqa: E402
+from template_base import DropSchemas, fresh, other_connection, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -117,18 +116,11 @@ class FreshImportTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN and psycopg and NODE, "requires a disposable local archive corrections DB (VEGA_V2_ARCHIVE_CORRECTIONS_TEST_DSN), psycopg and node")
-class CorrectionsTest(unittest.TestCase):
+class CorrectionsTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_archive_corrections_test":
-            raise RuntimeError("dedicated local archive corrections DB required")
+        require_local_database(DSN, "/vega_v2_archive_corrections_test", "dedicated local archive corrections DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.x = self.db.execute

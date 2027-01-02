@@ -24,15 +24,12 @@ import useMatchAnalysis, {
 } from "../hooks/useMatchAnalysis.js";
 import { clubLabel } from "./HomeCommon.jsx";
 import {
-  hasBench,
   probabilityLines,
   shareTriplet,
   winProbabilityResource,
 } from "../services/forecasts.js";
 import {
   ActivityMap,
-  ImpactPlot,
-  impactPoints,
   Views,
 } from "./MatchStudio.jsx";
 import MatchPhases, { useEventWindows } from "./MatchPhases.jsx";
@@ -79,7 +76,6 @@ const lazyView = (name) =>
   lazy(() => loadViews().then((m) => ({ default: m[name] })));
 const MatchThreat = lazyView("MatchThreat");
 const MatchTurns = lazyView("MatchTurns");
-const Bench = lazy(() => import("./tools/Bench.jsx"));
 const ForecastCheck = lazy(() => import("./tools/ForecastCheck.jsx"));
 
 /** The row of /offres of a reserved topic, where its name is another. */
@@ -603,7 +599,6 @@ export default function MatchAnalyses({
   const has = {
     ...available,
     turns: !!game,
-    bench: !!review && hasBench(past),
     chances: available.chances || !!lens?.finishes.length,
     threat: locked ? available.threat : !!lens?.surface,
     pressing: !!data?.defence?.length || available.pressing,
@@ -617,7 +612,6 @@ export default function MatchAnalyses({
       !!review &&
       (review.loadingShots ||
         (askedOdds && review.xgModel && probabilities.loading)),
-    bench: !!review && askedOdds && probabilities.loading,
     pressing: pending.pressing || loading || !!review?.loadingShots,
     sequences: pending.sequences || loading,
     threat: !!review && (loading || review.loadingShots),
@@ -718,10 +712,6 @@ export default function MatchAnalyses({
     current === "chances" && replay && view
       ? replayShots(subset, view.counts, [], corrected)
       : replay;
-  const points = useMemo(
-    () => impactPoints(contributors, match),
-    [contributors, match],
-  );
   const players = useMatchSection(
     match,
     "players",
@@ -827,7 +817,7 @@ export default function MatchAnalyses({
   return shell(
     <>
       {failed && <Missing read={failed} />}
-      {review && !["models", "turns", "bench"].includes(current) && (
+      {review && !["models", "turns"].includes(current) && (
         <LensTools
           {...{ layers, layer, lens, range, match }}
           onLayer={(layer) => change({ layer, finish: null })}
@@ -847,11 +837,6 @@ export default function MatchAnalyses({
             {...{ match, game, images }}
             players={people}
           />
-        </Suspense>
-      )}
-      {current === "bench" && (
-        <Suspense fallback={wait}>
-          <Bench key={match.id} match={match} live={past} />
         </Suspense>
       )}
       {current === "chances" &&
@@ -944,27 +929,15 @@ export default function MatchAnalyses({
       )}
       {(!review ||
         (current === "impact" && !partial && layer !== "contributions")) && (
-        <Views
-          label={td("match.review.impact")}
-          items={[td("match.mx.individual"), td("match.mx.teamStyle")]}
-          enabled={!!review && !!points.length}
-        >
-          <ImpactPlot
-            points={points}
+        <div className={`${s.grid2} ${s.balanced} ma-impact`}>
+          <Style groups={groups} match={review ? match : null} />
+          <Values
             match={match}
+            top={top}
             images={images}
             onPlayer={openPlayer}
           />
-          <div className={`${s.grid2} ${s.balanced} ma-impact`}>
-            <Style groups={groups} match={review ? match : null} />
-            <Values
-              match={match}
-              top={top}
-              images={images}
-              onPlayer={openPlayer}
-            />
-          </div>
-        </Views>
+        </div>
       )}
       {(!review || (current === "zones" && !partial && layer !== "danger")) && (
         <Views

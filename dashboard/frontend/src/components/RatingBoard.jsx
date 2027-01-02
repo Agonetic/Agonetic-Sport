@@ -373,52 +373,35 @@ export function Facts({ items }) {
 export function Nearby({
   rows,
   selected,
-  metric = "score",
   title,
   context,
   scoreLabel,
   subject,
-  limit = 5,
+  limit,
   render,
-  select,
 }) {
-  const { t } = useI18n();
-  const gap = (r) => r[metric] - selected[metric];
-  if (!Number.isFinite(selected[metric])) return null;
+  const gap = (r) => r.score - selected.score;
+  if (!Number.isFinite(selected.score)) return null;
   const near = rows
-    .filter((r) => r !== selected && Number.isFinite(r[metric]))
+    .filter((r) => r !== selected && Number.isFinite(r.score))
     .sort((a, b) => Math.abs(gap(a)) - Math.abs(gap(b)))
     .slice(0, limit);
   if (!near.length) return null;
   return (
-    <Panel accent title={title} tools={context && <span>{context}</span>}>
+    <Panel accent title={title} tools={<span>{context}</span>}>
       <table className="rb-table rb-small">
         <thead>
           <tr>
             <th>{subject}</th>
-            <th>
-              {scoreLabel || (metric === "elo" ? "Elo" : t("ranking.colScore"))}
-            </th>
+            <th>{scoreLabel}</th>
             <th>Δ</th>
           </tr>
         </thead>
         <tbody>
           {near.map((r) => (
-            <tr key={r.id || r.playerId || r.teamId}>
-              <td>
-                {select ? (
-                  <button
-                    type="button"
-                    className="rb-pick"
-                    onClick={() => select(r, false)}
-                  >
-                    {render(r)}
-                  </button>
-                ) : (
-                  render(r)
-                )}
-              </td>
-              <td>{fmt(r[metric])}</td>
+            <tr key={r.id || r.playerId}>
+              <td>{render(r)}</td>
+              <td>{fmt(r.score)}</td>
               <td>
                 <Delta value={gap(r)} />
               </td>

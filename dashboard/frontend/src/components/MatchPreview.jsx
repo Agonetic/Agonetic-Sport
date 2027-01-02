@@ -20,7 +20,6 @@ import { absenceKind } from "../services/team-absences.js";
 import { absenceReason } from "../services/absence-reasons.js";
 const PreviewAnalysis = React.lazy(() => import("./PreviewAnalysis.jsx"));
 const TrackRecord = React.lazy(() => import("./TrackRecord.jsx"));
-const Bench = React.lazy(() => import("./tools/Bench.jsx"));
 import MatchOdds from "./MatchOdds.jsx";
 import OppositionCard from "./OppositionCard.jsx";
 import MatchupTactique from "./MatchupTactique.jsx";
@@ -32,9 +31,7 @@ import {
   projectionRows,
   share,
   shareTriplet,
-  hasBench,
   useMatchForecast,
-  useMatchWinProbability,
   useSeasonProjection,
 } from "../services/forecasts.js";
 import {
@@ -234,7 +231,7 @@ function greatAbsent(clubs, absents, t, td, locale) {
   };
 }
 
-function ModelVerdictCard({ match, answer, reading, clubs, absents, onBench }) {
+function ModelVerdictCard({ match, answer, reading, clubs, absents }) {
   const { t, td } = useI18n();
 
   const [vote, setVote] = useState(null);
@@ -369,7 +366,7 @@ function ModelVerdictCard({ match, answer, reading, clubs, absents, onBench }) {
           </>
         )}
         <React.Suspense fallback={null}>
-          <TrackRecord match={match} forecast={f} onBench={onBench} />
+          <TrackRecord match={match} forecast={f} />
         </React.Suspense>
       </dl>
 
@@ -1433,8 +1430,6 @@ function Pair({ children }) {
 const previewViews = [
   "overview",
   "analysis",
-  "bench",
-  "form",
   "players",
   "style",
   "history",
@@ -1482,8 +1477,6 @@ export default function MatchPreview({ match }) {
   const table = useCompetitionTable(match);
   const insights = useMatchPreviewInsights(match.id).value;
   const ready = Boolean(clubs.value);
-  const live = useMatchWinProbability(match.id),
-    benched = hasBench(live);
   const [view, setView] = useTabParam("preview", previewViews);
   const playerRows = useMemo(
     () => (ready ? keyPlayerRows(match, clubs, absents, insights) : []),
@@ -1515,8 +1508,6 @@ export default function MatchPreview({ match }) {
   const sections = [
     ["overview", reading ? td("match.preview.forecastSr") : t("common.form")],
     reading && ["analysis", td("analysis.tab")],
-    benched && ["bench", td("match.bench")],
-    reading && hasForm && ["form", t("common.form")],
     hasPlayers && ["players", td("match.tab.players")],
     hasStyle && [
       "style",
@@ -1551,7 +1542,6 @@ export default function MatchPreview({ match }) {
               reading={reading}
               clubs={clubs}
               absents={absents}
-              onBench={ready && benched ? () => setView("bench") : undefined}
             />
             <PlanGate
               feature="matchScores"
@@ -1570,39 +1560,27 @@ export default function MatchPreview({ match }) {
       )}
       {ready ? (
         <>
-          <div className={s.section} hidden={!overview && current !== "form"}>
+          <div className={s.section} hidden={!overview}>
             <FormCard
               match={match}
               clubs={clubs}
               congestion={insights?.congestion || []}
             />
           </div>
-          {(current === "analysis" || current === "bench") && (
-            <div className={s.section} data-preview-section={current}>
+          {current === "analysis" && (
+            <div className={s.section} data-preview-section="analysis">
               <React.Suspense
-                key={current}
                 fallback={
                   <Skeleton label={td("match.preview.loading")} lines={8} />
                 }
               >
-                {current === "analysis" ? (
-                  <PreviewAnalysis
-                    key={match.id}
-                    match={match}
-                    answer={answer}
-                    clubs={clubs}
-                    absents={absents}
-                  />
-                ) : (
-                  <PlanGate
-                    feature="matchAnalysis"
-                    title={td("match.bench")}
-                    says="bench"
-                    lines={8}
-                  >
-                    <Bench key={match.id} match={match} live={live} />
-                  </PlanGate>
-                )}
+                <PreviewAnalysis
+                  key={match.id}
+                  match={match}
+                  answer={answer}
+                  clubs={clubs}
+                  absents={absents}
+                />
               </React.Suspense>
             </div>
           )}

@@ -3200,21 +3200,20 @@ def load_player_stats(
                     if (raw_prog_carries is None and is_measured and (raw_carries is not None or vmid in match_has_prog_carries))
                     else raw_prog_carries
                 )
+                passing = (
+                    g("totalPass"), g("penAreaEntries"), g("totalAttAssist"), g("goalAssist"), g("totalThroughBall"),
+                )
+                contests = (g("totalContest"), g("wonContest"), g("dispossessed"), g("secondGoalAssist"))
+                keeping = (g("totalHighClaim"), g("goodHighClaim"), g("totalKeeperSweeper"), g("totalLaunches"))
                 raw_adv_vals = (
-                    g("totalPass"), g("penAreaEntries"), g("totalAttAssist"), g("goalAssist"),
-                    g("totalThroughBall"), g("totalCross"), raw_carries, raw_prog_carries,
-                    g("totalContest"), g("wonContest"), g("dispossessed"), g("secondGoalAssist"),
-                    tkl, intr, blk, clr, duel_w, aer_w, aer_l,
-                    g("totalHighClaim"), g("goodHighClaim"), g("totalKeeperSweeper"), g("totalLaunches"),
+                    *passing, g("totalCross"), raw_carries, raw_prog_carries, *contests,
+                    tkl, intr, blk, clr, duel_w, aer_w, aer_l, *keeping,
                 )
                 if any(v is not None for v in raw_adv_vals):
                     adv_rows.append((
                         sid, vmid, vtid, vpid, mins_played,
-                        g("totalPass"), g("penAreaEntries"), g("totalAttAssist"), g("goalAssist"),
-                        g("totalThroughBall"), total_cross, raw_carries, prog_carries,
-                        g("totalContest"), g("wonContest"), g("dispossessed"), g("secondGoalAssist"),
-                        tkl, intr, blk, clr, duel_w, aer_tot, aer_w,
-                        g("totalHighClaim"), g("goodHighClaim"), g("totalKeeperSweeper"), g("totalLaunches"),
+                        *passing, total_cross, raw_carries, prog_carries, *contests,
+                        tkl, intr, blk, clr, duel_w, aer_tot, aer_w, *keeping,
                     ))
                     adv_touched.add((vmid, sid))
 
@@ -3594,6 +3593,8 @@ def load_xmetrics(
         ("aerial_poss_woe", safe_real), ("takeon_woe", safe_real), ("tackle_poss_woe", safe_real),
         ("containment_woe", safe_real),
     ]
+    positions = {key: i for i, (key, _) in enumerate(xm_cols)}
+    player_patch = [positions[key] for key in ("xg", "npxg", "xgot", "xa", "gsaa", "xgot_faced")]
     total_rows = 0
     written = 0
     # P1-7 + R2-P1-4b + R4-P1-5 + R5-P1-2 + R6-P1-1/2: Deduplicate per (sid, vmid, vpid) (matching
@@ -3625,12 +3626,7 @@ def load_xmetrics(
                 continue
             vtid = team_map.get(safe_str(cols["team_id"][i]) or "")
             vals = [fn(cols[c][i]) if c in cols else None for c, fn in xm_cols]
-            xg = safe_real(cols["xg"][i]) if "xg" in cols else None
-            npxg = safe_real(cols["npxg"][i]) if "npxg" in cols else None
-            xgot = safe_real(cols["xgot"][i]) if "xgot" in cols else None
-            xa = safe_real(cols["xa"][i]) if "xa" in cols else None
-            gsaa = safe_real(cols["gsaa"][i]) if "gsaa" in cols else None
-            xgot_f = safe_real(cols["xgot_faced"][i]) if "xgot_faced" in cols else None
+            xg, npxg, xgot, xa, gsaa, xgot_f = (vals[pos] for pos in player_patch)
             raw_xm.append((
                 omid,
                 (sid, vmid, vtid, vpid, *vals),
@@ -3748,26 +3744,18 @@ def load_xmetrics(
                 else:
                     pitch_preserve_rows.append(row_tup)
             upsert_changed_mids: set[int] = set()
-            if opta_rows:
-                _copy_upsert(
-                    conn, "team_match_stats",
-                    ["season_id", "match_id", "team_id", "period", "xg", "npxg", "xgot"],
-                    opta_rows,
-                    ["season_id", "match_id", "team_id", "period"],
-                    coalesce_update=True,
-                    returning_col="match_id",
-                    changed_out=upsert_changed_mids,
-                )
-            if pitch_preserve_rows:
-                _copy_upsert(
-                    conn, "team_match_stats",
-                    ["season_id", "match_id", "team_id", "period", "xg", "npxg", "xgot"],
-                    pitch_preserve_rows,
-                    ["season_id", "match_id", "team_id", "period"],
-                    preserve_cols={"xg", "npxg", "xgot"},
-                    returning_col="match_id",
-                    changed_out=upsert_changed_mids,
-                )
+            for group, policy in (
+                (opta_rows, {"coalesce_update": True}),
+                (pitch_preserve_rows, {"preserve_cols": {"xg", "npxg", "xgot"}}),
+            ):
+                if group:
+                    _copy_upsert(
+                        conn, "team_match_stats",
+                        ["season_id", "match_id", "team_id", "period", "xg", "npxg", "xgot"],
+                        group,
+                        ["season_id", "match_id", "team_id", "period"],
+                        returning_col="match_id", changed_out=upsert_changed_mids, **policy,
+                    )
             # R6-P1-1 + R6-P1-2 + R7-P1-2: Unified crash-idempotent Opta-only stale-team xG reconciliation
             # across every touched Opta-owned match: for any column with 0 non-NULL core.opta_player_xmetrics
             # rows, converge xg/xgot to the exact core.shots sum (or NULL if no shots, untouched when already

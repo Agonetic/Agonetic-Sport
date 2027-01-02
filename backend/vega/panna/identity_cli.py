@@ -13,6 +13,7 @@ Operator-authored names are stored with `source = 'other'` so daily `curated.py`
 (`source = 'vega'`) never overwrite or delete manual player or club aliases.
 """
 
+from contextlib import contextmanager
 from datetime import date, datetime
 import json
 import re
@@ -2536,6 +2537,34 @@ def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) ->
     }
 
 
+@contextmanager
+def _fixture_repair_session(conn, calc_conn, mode: str, *, dry_run: bool, staged: bool = False):
+    """Hold the import lock through cleanup. A staged club rotation already holds its parent's lock."""
+    from .reconcile import _can_delete_agg
+
+    own_lock = not dry_run and not staged
+    if own_lock:
+        _require_autocommit_core_conn(conn, mode)
+        if not conn.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0]:
+            yield None
+            return
+    try:
+        agg_target = calc_conn or conn
+        if not dry_run:
+            if not _can_delete_agg(agg_target, require_grade_write=True):
+                raise RuntimeError("CALC_CONN_REQUIRED_FOR_AGG_CLEANUP: pass --calc-database-url / V2_CALC_DATABASE_URL")
+            if not conn.execute("SELECT to_regclass('core.match_redirects') IS NOT NULL").fetchone()[0]:
+                action = "merging matches" if mode == "repair-match-pairs" else "rotating team keys"
+                raise RuntimeError(f"MIGRATION_195_REQUIRED: core.match_redirects must exist before {action}")
+        yield agg_target
+    finally:
+        if own_lock:
+            try:
+                conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
+            except Exception:
+                pass
+
+
 def repair_match_pairs(
     conn,
     *,
@@ -2551,24 +2580,12 @@ def repair_match_pairs(
     Fail-closed on invalid/inverted/mismatched/conflicting pairs. Delegates atomic core merge,
     provider_ids rebinding, core.match_redirects, and Beat-2 agg cleanup to `_execute_match_merges`.
     """
-    from .reconcile import _can_delete_agg, _drain_fixture_agg_pending, _execute_match_merges
+    from .reconcile import _drain_fixture_agg_pending, _execute_match_merges
 
     parsed_pairs = parse_match_pair_specs(pairs)
-    got_lock = False
-    if not dry_run:
-        _require_autocommit_core_conn(conn, "repair-match-pairs")
-        got_lock = bool(
-            conn.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0]
-        )
-        if not got_lock:
+    with _fixture_repair_session(conn, calc_conn, "repair-match-pairs", dry_run=dry_run) as agg_target:
+        if agg_target is None:
             return {"status": "locked", "dry_run": False, "pairs_found": len(parsed_pairs), "matches_merged": 0}
-    try:
-        agg_target = calc_conn or conn
-        if not dry_run:
-            if not _can_delete_agg(agg_target, require_grade_write=True):
-                raise RuntimeError("CALC_CONN_REQUIRED_FOR_AGG_CLEANUP: pass --calc-database-url / V2_CALC_DATABASE_URL")
-            if not conn.execute("SELECT to_regclass('core.match_redirects') IS NOT NULL").fetchone()[0]:
-                raise RuntimeError("MIGRATION_195_REQUIRED: core.match_redirects must exist before merging matches")
 
         all_mids = sorted({m for d, c in parsed_pairs for m in (d, c)})
         rows = conn.execute(f"{_MATCH_REC_SELECT} WHERE id = ANY(%s)", (all_mids,)).fetchall()
@@ -2746,12 +2763,6 @@ def repair_match_pairs(
         if not agg_ok or merged_count != len(merge_pairs):
             plan["status"] = "incomplete"
         return plan
-    finally:
-        if got_lock:
-            try:
-                conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
-            except Exception:
-                pass
 
 
 def rotate_dependent_clubs(conn, calc, clubs, *, dry_run):
@@ -2858,7 +2869,6 @@ def rotate_team_key(
     """
     from collections import defaultdict
     from .reconcile import (
-        _can_delete_agg,
         _drain_fixture_agg_pending,
         _execute_match_merges,
         _find_played_fact_mids,
@@ -2882,25 +2892,12 @@ def rotate_team_key(
     if canon_name is not None and (not clean_canon_name or not _name_key("team", clean_canon_name)):
         raise ValueError("--canon-name must be a valid non-empty name")
 
-    got_lock = False
-    if staged_fixtures is not None:
-        if dry_run or not two_sources or conn.info.transaction_status != psycopg.pq.TransactionStatus.INTRANS:
-            raise RuntimeError("Dependent club rotations require one active core transaction")
-    elif not dry_run:
-        _require_autocommit_core_conn(conn, "rotate-team-key")
-        got_lock = bool(
-            conn.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0]
-        )
-        if not got_lock:
+    staged = staged_fixtures is not None
+    if staged and (dry_run or not two_sources or conn.info.transaction_status != psycopg.pq.TransactionStatus.INTRANS):
+        raise RuntimeError("Dependent club rotations require one active core transaction")
+    with _fixture_repair_session(conn, calc_conn, "rotate-team-key", dry_run=dry_run, staged=staged) as agg_target:
+        if agg_target is None:
             return {"status": "locked", "dry_run": False, "canon_id": c_id, "dup_id": d_id}
-
-    try:
-        agg_target = calc_conn or conn
-        if not dry_run:
-            if not _can_delete_agg(agg_target, require_grade_write=True):
-                raise RuntimeError("CALC_CONN_REQUIRED_FOR_AGG_CLEANUP: pass --calc-database-url / V2_CALC_DATABASE_URL")
-            if not conn.execute("SELECT to_regclass('core.match_redirects') IS NOT NULL").fetchone()[0]:
-                raise RuntimeError("MIGRATION_195_REQUIRED: core.match_redirects must exist before rotating team keys")
 
         team_query = """SELECT id, name, country_code, coalesce(is_national, false), merged_into
                         FROM core.teams WHERE id = ANY(%s) ORDER BY id"""
@@ -3375,9 +3372,3 @@ def rotate_team_key(
             _schedule_rotation_rebuilds(conn, agg_target, touched_editions)
 
         return plan
-    finally:
-        if got_lock:
-            try:
-                conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
-            except Exception:
-                pass

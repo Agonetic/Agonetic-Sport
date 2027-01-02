@@ -62,15 +62,13 @@
 }
 .contribBar {
   display: flex;
-  height: 10px;
-  overflow: hidden;
-  border-radius: 0;
-  background: var(--mq-track);
+  height: 8px;
 }
 .contribBar i:first-child {
   background: var(--club);
 }
 .contribBar i:last-child {
+  border-radius: 0 3px 3px 0;
   background: var(--chart-other);
 }
 .ages {

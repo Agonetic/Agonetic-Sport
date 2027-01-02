@@ -38,9 +38,8 @@ const styles = `
 .nation-outcome>div{display:grid;align-items:center;gap:10px;grid-template-columns:minmax(74px,auto) 1fr 44px}
 .nation-outcome>div:last-child{display:flex;justify-content:space-between}
 .nation-outcome strong{font-weight:500;text-align:right}
-.nation-scale{height:5px;border-radius:4px;background:var(--tint)}
-.nation-scale i{display:block;height:100%;border-radius:4px;background:var(--blue)}
-.nation-outcome>div:nth-child(2) i{background:var(--muted)}
+.nation-scale i{display:block;height:8px;border-radius:0 3px 3px 0;background:var(--blue)}
+.nation-outcome>div:nth-child(2) i{background:var(--chart-other)}
 .nations-board .rb-history{margin-top:16px}
 .nations-board .rb-history section{border:0;border-top:1px solid var(--line);background:transparent;box-shadow:none;border-radius:0;padding:14px 0 0}
 .nations-board .rb-history h3{font-size:14px;font-weight:550}
@@ -66,7 +65,7 @@ const styles = `
  .nations-board .rb-inline,.nations-board .rb-pick{gap:5px}
  .nations-board .rb-number{width:2.1em}
  .nations-board .nations-list .rb-name{max-width:calc(100vw - 290px)}
- .nations-board .nations-record b{padding:0 2px;min-width:16px;font-size:10px}
+ .nations-board .nations-record{font-size:11px}
  .nations-board .rb-detail .rb-banner{min-height:76px}
  .nations-board .rb-history .segmented-control button{padding-inline:6px}
 }

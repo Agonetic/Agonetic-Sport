@@ -235,20 +235,13 @@ function NeutralBar({ value }) {
   return (
     <div
       style={{
-        height: 6,
-        background: "var(--mq-track)",
-        overflow: "hidden",
+        width: `${value}%`,
+        height: 8,
+        borderRadius: "0 3px 3px 0",
+        background: "var(--chart-other)",
       }}
       aria-hidden="true"
-    >
-      <div
-        style={{
-          width: `${value}%`,
-          height: "100%",
-          background: "var(--chart-other)",
-        }}
-      />
-    </div>
+    />
   );
 }
 

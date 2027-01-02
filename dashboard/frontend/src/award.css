@@ -259,14 +259,12 @@
 }
 .award-track {
   display: block;
-  background: var(--tint);
-  height: 4px;
-  border-radius: 3px;
-  overflow: hidden;
+  height: 8px;
 }
 .award-track i {
   display: block;
   height: 100%;
+  border-radius: 0 3px 3px 0;
   background: var(--blue);
 }
 .award-scroll {
@@ -286,7 +284,6 @@
   color: var(--blue);
 }
 .award-page .rb td .award-track {
-  height: 3px;
   margin: 4px 0 0 auto;
   max-width: 160px;
 }

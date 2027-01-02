@@ -1,14 +1,14 @@
-/* Absent players: the colours of the player page's injury timeline (an injury --mq-neg-2,
-   a suspension --muted-light), an illness one step softer, an unclassed absence neutral. */
+/* Absent players, without a colour of their own: an injury in ink, the others in the charts' greys. The sign's shape
+   tells the kind. */
 .glyph[data-kind="injury"],
 .bar[data-kind="injury"],
 .cells i[data-kind="injury"] {
-  --absence: var(--mq-neg-2);
+  --absence: var(--ink-strong);
 }
 .glyph[data-kind="illness"],
 .bar[data-kind="illness"],
 .cells i[data-kind="illness"] {
-  --absence: var(--mq-neg-1);
+  --absence: var(--chart-other);
 }
 .glyph[data-kind="suspension"],
 .bar[data-kind="suspension"],
@@ -18,7 +18,7 @@
 .glyph[data-kind="unknown"],
 .bar[data-kind="unknown"],
 .cells i[data-kind="unknown"] {
-  --absence: var(--mq-mid);
+  --absence: var(--chart-rest);
 }
 
 /* ------------------------------------------------------------- the sign */
@@ -90,10 +90,10 @@
 .cells i {
   width: 5px;
   height: 12px;
-  background: var(--absence, var(--mq-mid));
+  background: var(--absence, var(--chart-rest));
 }
 .cells i[data-kind="available"] {
-  background: var(--border-strong);
+  background: var(--chart-rest);
 }
 .cells i[data-kind="unread"] {
   background: none;

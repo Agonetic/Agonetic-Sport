@@ -60,21 +60,18 @@ function AwardCriteriaCard({ entry, criteria }) {
       label: t("ballonDor.criterionIndividual"),
       weight: "60 %",
       value: criteria.individual,
-      tone: "individual",
     },
     {
       key: "collective",
       label: t("ballonDor.criterionCollective"),
       weight: "30 %",
       value: criteria.collective,
-      tone: "collective",
     },
     {
       key: "fairPlay",
       label: t("ballonDor.criterionFairPlay"),
       weight: "10 %",
       value: criteria.fairPlay,
-      tone: "fairplay",
       note: criteria.fairPlayCovered ? null : t("ballonDor.fairPlayNeutral"),
     },
   ];
@@ -108,7 +105,7 @@ function AwardCriteriaCard({ entry, criteria }) {
             </div>
             <div className="award-criteria-track" aria-hidden="true">
               <i
-                className={`award-criteria-fill is-${row.tone}`}
+                className="award-criteria-fill"
                 style={{ width: `${Math.max(0, Math.min(100, row.value))}%` }}
               />
             </div>

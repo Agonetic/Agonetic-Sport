@@ -37,6 +37,7 @@ import {
   REPORT_MINUTES,
 } from "../services/directory-report.js";
 import { number as fmt } from "../services/format.js";
+import { toneVar } from "../services/percentile-tone.js";
 import { aggregateSeasonPlayers } from "../services/season-player.js";
 import { Empty, Media, Pager, Segments, Skeleton } from "./UI.jsx";
 import { clubLabel } from "./HomeCommon.jsx";
@@ -530,7 +531,12 @@ function Report({ row, sort, mode, summaryRows, detail, back }) {
             <span>{metric(m.key, t)}</span>
             <i>
               {m.percentile != null && (
-                <i style={{ width: m.percentile + "%" }} />
+                <i
+                  style={{
+                    width: m.percentile + "%",
+                    background: toneVar(m.percentile),
+                  }}
+                />
               )}
             </i>
             <b>{fmt(m.percentile)}</b>

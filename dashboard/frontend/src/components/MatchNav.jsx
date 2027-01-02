@@ -411,14 +411,7 @@ function Row({
 }
 
 /** A round's matches under the day they are played. */
-function Days({
-  matches,
-  current,
-  href,
-  onPick,
-  liveByMatch = null,
-  now = null,
-}) {
+function Days({ matches, renderRows }) {
   const { td, locale } = useI18n();
   const timeZone = useVisitorTimeZone();
   const days = [];
@@ -437,19 +430,7 @@ function Days({
   return days.map((d) => (
     <section key={d.name} className={s.day}>
       <h4>{d.name}</h4>
-      <ul className={s.list}>
-        {d.matches.map((m) => (
-          <Row
-            key={m.id}
-            match={m}
-            current={m.id === current}
-            href={href}
-            onPick={onPick}
-            liveData={liveByMatch?.[m.id] || null}
-            now={now}
-          />
-        ))}
-      </ul>
+      {renderRows(d.matches)}
     </section>
   ));
 }
@@ -514,14 +495,27 @@ function Picker({
       );
   };
   const searching = query.trim().length > 0;
-  const byRound = searching
-    ? groups
-        .map((g) => ({
-          group: g,
-          matches: found.filter((f) => f.group === g).map((f) => f.match),
-        }))
-        .filter((g) => g.matches.length)
-    : [];
+  const byRound = [];
+  for (const { group, match } of found) {
+    if (byRound.at(-1)?.group !== group) byRound.push({ group, matches: [] });
+    byRound.at(-1).matches.push(match);
+  }
+  const renderRows = (matches) => (
+    <ul className={s.list}>
+      {matches.map((m) => (
+        <Row
+          key={m.id}
+          match={m}
+          current={m.id === current}
+          href={href}
+          onPick={onClose}
+          showDay={searching}
+          liveData={liveByMatch?.[m.id] || null}
+          now={now}
+        />
+      ))}
+    </ul>
+  );
   const span = (g) => {
     const first = day(g.matches[0], locale, timeZone),
       last = day(g.matches.at(-1), locale, timeZone);
@@ -648,14 +642,7 @@ function Picker({
               <Icon name="arrow" />
             </button>
           </div>
-          <Days
-            matches={group.matches}
-            current={current}
-            href={href}
-            onPick={onClose}
-            liveByMatch={liveByMatch}
-            now={now}
-          />
+          <Days matches={group.matches} renderRows={renderRows} />
         </>
       )}
       {searching &&
@@ -666,20 +653,7 @@ function Picker({
                 <span>{groupLabel(g)}</span>
                 <small>{span({ matches })}</small>
               </h3>
-              <ul className={s.list}>
-                {matches.map((m) => (
-                  <Row
-                    key={m.id}
-                    match={m}
-                    current={m.id === current}
-                    href={href}
-                    onPick={onClose}
-                    showDay
-                    liveData={liveByMatch?.[m.id] || null}
-                    now={now}
-                  />
-                ))}
-              </ul>
+              {renderRows(matches)}
             </section>
           ))
         ) : (
@@ -914,10 +888,6 @@ export default function MatchHead({
   const href = useMatchHref(league, season);
   const [open, setOpen] = useState(false);
   const [showThread, setShowThread] = useState(false);
-  useEffect(() => {
-    setOpen(false);
-    setShowThread(false);
-  }, [match.id]);
   const name = match.league || competition?.name || t("ui.competition");
   const compact = Boolean(renderBanner);
   // Reuse the same corrected score as the match picker.

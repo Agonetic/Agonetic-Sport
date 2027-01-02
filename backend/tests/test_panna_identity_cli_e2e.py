@@ -45,6 +45,7 @@ except ImportError:
     pq = None
 
 from template_base import fresh, is_disposable_local_dsn  # noqa: E402
+from test_pannadata_native_e2e import _collector  # noqa: E402
 
 DSN = os.environ.get("VEGA_V2_PANNADATA_E2E_DSN") or os.environ.get("VEGA_V2_PANNA_TEST_DSN")
 
@@ -137,8 +138,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         ).fetchone()[0]
 
         # Run ALL operator functions directly under production role `vega_collect`!
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             # Review listing works under vega_collect
             rev = list_identity_reviews(self.db, entity_type="player")
             self.assertEqual(rev["returned"], 3)
@@ -179,8 +179,6 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             manage_entity_alias(
                 self.db, entity_type="player", target_id=p_native2, set_provider_ids=("pitchapi:p_prom02",)
             )
-        finally:
-            self.db.execute("RESET ROLE")
 
         # Verify p_v* handles STILL resolve via api.internal_id after PitchAPI promotion!
         self.assertEqual(self.db.execute("SELECT api.internal_id('player', %s)", (native_handle,)).fetchone()[0], p_root)
@@ -348,8 +346,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             (t_a, "d" * 64),
         )
 
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             # P0-1a: Cross-entity quarantine hijack MUST fail closed!
             with self.assertRaises(ValueError):
                 manage_entity_alias(
@@ -436,8 +433,6 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             self.assertNotIn("opta_a_quar_old", lmap)
             self.assertEqual(lmap["opta_a_old_only"], t_a)
             self.assertEqual(lmap["opta_a_brand_new"], t_a)
-        finally:
-            self.db.execute("RESET ROLE")
 
         # Verify P1-5 valid_from & valid_to BOTH persisted, and Q221940 ops.reep_links superseded!
         self.assertEqual(
@@ -752,8 +747,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         self.assertEqual(rc_h, 0, err_h)
 
         from vega.panna.reconcile import reconcile_teams
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             lmap, tstats = reconcile_teams(
                 self.db,
                 [
@@ -779,8 +773,6 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
                              [("ancienclubhistorique",)])
 
             self.assertEqual(tstats["auto_created"], 0)
-        finally:
-            self.db.execute("RESET ROLE")
 
         # 5) Quarantine link mirrors ops.provider_links -> ops.reep_links and validates snake_case reason
         rc_bad_q, _, _ = self._run_cli([
@@ -1114,16 +1106,13 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         self.assertEqual(rc_orphan_k, 1)
 
         # R2-P2-2: Combining --replace-wrong-key + --quarantine-link on the SAME key MUST NOT double-count reep_links_superseded!
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             res_q = manage_entity_alias(
                 self.db, entity_type="team", target_id=t_van,
                 replace_wrong_keys=["wikidata:Q6080023"],
                 quarantine_links=["wikidata:Q6080023"],
                 quarantine_reason="defunct_club_qid",
             )
-        finally:
-            self.db.execute("RESET ROLE")
         self.assertEqual(res_q["reep_links_superseded"], 0)
         self.assertEqual(res_q["reep_links_quarantined"], 1)
         rl_row = self.db.execute(

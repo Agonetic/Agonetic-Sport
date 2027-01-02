@@ -204,6 +204,7 @@ def plan(conn, changes, held, *, lock, replay=False):
             rows = [halves.Row(e.kind, e.minute, None, e.scorer(game), e.player, e.period, own=bool(e.own))
                     for e in original]
             partners = [e.related for e in original]
+            clocks = lookup[mid]
             if replay:
                 # The reader has verified the full incoming list of goal keys and seconds.
                 # Also check its new goals against the raw clocks on an empty or partial
@@ -216,7 +217,12 @@ def plan(conn, changes, held, *, lock, replay=False):
                 for team, player, minute in review.periods.keys() - present:
                     rows.append(halves.Row("goal", minute, team=team, player=player))
                     partners.append(None)
-            assigned = place(lookup[mid], rows, partners, raw=raw.get((sid, mid)), shots=shots[mid],
+                # The conversion check cannot require a card or substitution
+                # that has not been imported yet. Only the in-place repair can
+                # assign it a reviewed clock once both actors are on the match.
+                prior = {(e.kind, e.team, e.minute) for e in original}
+                clocks = {k: v for k, v in clocks.items() if k[0] == "goal" or (k[0], k[1], k[4]) in prior}
+            assigned = place(clocks, rows, partners, raw=raw.get((sid, mid)), shots=shots[mid],
                              added={i for i, e in enumerate(original) if (mid, e.seq) in added})
             if assigned and mid in reviews:
                 review = reviews[mid]

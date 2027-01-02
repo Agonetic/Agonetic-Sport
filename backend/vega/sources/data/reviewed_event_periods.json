@@ -540,5 +540,18 @@
       ["goal","away","4k6q76mgnuplycboirg98tzh1",null,112,0,"extra_time"]
     ],
     "sources": ["https://www.laczynaspilka.pl/biblioteka/mecze/rakow-czestochowa-gks-katowice-44-k-4-2-09042026","https://gieksa.pl/krew-pot-glownie-lzy/"]
+  },
+  {
+    "match": "9wdwm6ivgtfytepjvxp19vtw4",
+    "season": 2024,
+    "date": "2024-09-04",
+    "clubs": ["c9zjmq67yksgmkknoxh1jh8xp","61sh9yzmiyg2weginuom86teg"],
+    "competition": "KNVB_Beker",
+    "half": [2,0],
+    "result": ["4-2","2-2","4-2",null],
+    "clocks": [
+      ["substitution","away","arn2aod2z88n7k1cxgmdw44yc","dg4g3ko09sru1gg5qh7d3np5g",98,0,"extra_time"]
+    ],
+    "sources": ["https://www.voetbalprimeur.nl/wedstrijden/2024-09-04/juliana-31-vs-geldrop","https://abseits.at/spiel/juliana-31-geldrop-2024-09-04/","https://voetbaluitslagen.be/wedstrijd/knvb-beker/2024/708903/"]
   }
 ]

@@ -6,10 +6,16 @@ import {
   LANG_COOKIE,
   SUPPORTED_LANGUAGES,
   localeOf,
+  localizeResultLetter,
   normalizeLanguage,
 } from "./config.js";
 import { formatOrdinal } from "./engine.js";
-import { reportDay, reportRound, reportKickoff } from "../services/reports.js";
+import {
+  REPORT_TITLES,
+  reportDay,
+  reportRound,
+  reportKickoff,
+} from "../services/reports.js";
 import { langIndex } from "./position-names.js";
 
 export { cardPosition } from "./position-names.js";
@@ -29,7 +35,6 @@ const CARDS = Object.freeze({
     away: "Extérieur",
     vegaScore: "Score Agonetic",
     matchGrade: "Note /10",
-    vegaGrade: "Note /10",
     currentSeason: "Saison en cours",
     season: "Saison",
     goals: "Buts",
@@ -48,32 +53,7 @@ const CARDS = Object.freeze({
     venueDate: "Lieu / Date",
     vegaAnalysis: "Analyse Agonetic",
     dataAsOf: "{n}/{count} · données au {date}",
-    reportTitles: {
-      player: [
-        "Le joueur",
-        "La saison en chiffres",
-        "Profil par phase de jeu",
-        "Match par match",
-        "Valeur marchande",
-        "Ses meilleurs matchs",
-      ],
-      club: [
-        "Le club",
-        "La forme",
-        "xG pour et contre",
-        "Les meilleurs joueurs",
-        "La fin de saison",
-        "À venir",
-      ],
-      match: [
-        "Le match",
-        "Les statistiques",
-        "Probabilité de victoire",
-        "Les meilleures notes",
-        "Avant le match",
-        "Le joueur du match",
-      ],
-    },
+    reportTitles: structuredClone(REPORT_TITLES),
     bestMatchGrade: "La meilleure note Agonetic du match",
     noMatchGrades: "Pas de notes pour ce match.",
   },
@@ -91,7 +71,6 @@ const CARDS = Object.freeze({
     away: "Away",
     vegaScore: "Agonetic Score",
     matchGrade: "Rating /10",
-    vegaGrade: "Rating /10",
     currentSeason: "Current season",
     season: "Season",
     goals: "Goals",
@@ -153,7 +132,6 @@ const CARDS = Object.freeze({
     away: "Visitante",
     vegaScore: "Puntuación Agonetic",
     matchGrade: "Nota /10",
-    vegaGrade: "Nota /10",
     currentSeason: "Temporada actual",
     season: "Temporada",
     goals: "Goles",
@@ -215,7 +193,6 @@ const CARDS = Object.freeze({
     away: "Auswärts",
     vegaScore: "Agonetic-Wert",
     matchGrade: "Note /10",
-    vegaGrade: "Note /10",
     currentSeason: "Laufende Saison",
     season: "Saison",
     goals: "Tore",
@@ -277,7 +254,6 @@ const CARDS = Object.freeze({
     away: "Trasferta",
     vegaScore: "Punteggio Agonetic",
     matchGrade: "Voto /10",
-    vegaGrade: "Voto /10",
     currentSeason: "Stagione in corso",
     season: "Stagione",
     goals: "Gol",
@@ -339,7 +315,6 @@ const CARDS = Object.freeze({
     away: "Uit",
     vegaScore: "Agonetic-score",
     matchGrade: "Cijfer /10",
-    vegaGrade: "Cijfer /10",
     currentSeason: "Huidig seizoen",
     season: "Seizoen",
     goals: "Doelpunten",
@@ -401,7 +376,6 @@ const CARDS = Object.freeze({
     away: "Fora",
     vegaScore: "Pontuação Agonetic",
     matchGrade: "Nota /10",
-    vegaGrade: "Nota /10",
     currentSeason: "Temporada atual",
     season: "Temporada",
     goals: "Gols",
@@ -463,7 +437,6 @@ const CARDS = Object.freeze({
     away: "Гости",
     vegaScore: "Балл Agonetic",
     matchGrade: "Оценка /10",
-    vegaGrade: "Оценка /10",
     currentSeason: "Текущий сезон",
     season: "Сезон",
     goals: "Голы",
@@ -1056,16 +1029,6 @@ const CARD_MATCH_STATS = Object.freeze({
     "Posse de bola",
     "Владение",
   ],
-  "possession (%)": [
-    "Possession (%)",
-    "Possession (%)",
-    "Posesión (%)",
-    "Ballbesitz (%)",
-    "Possesso (%)",
-    "Balbezit (%)",
-    "Posse (%)",
-    "Владение (%)",
-  ],
   tirs: [
     "Tirs",
     "Shots",
@@ -1076,16 +1039,6 @@ const CARD_MATCH_STATS = Object.freeze({
     "Finalizações",
     "Удары",
   ],
-  "tirs totaux": [
-    "Tirs totaux",
-    "Total shots",
-    "Tiros totales",
-    "Schüsse gesamt",
-    "Tiri totali",
-    "Totaal schoten",
-    "Finalizações",
-    "Всего ударов",
-  ],
   "tirs cadrés": [
     "Tirs cadrés",
     "Shots on target",
@@ -1095,26 +1048,6 @@ const CARD_MATCH_STATS = Object.freeze({
     "Schoten op doel",
     "Finalizações no alvo",
     "Удары в створ",
-  ],
-  "buts attendus (xg)": [
-    "Buts attendus (xG)",
-    "Expected goals (xG)",
-    "Goles esperados (xG)",
-    "Expected Goals (xG)",
-    "Gol attesi (xG)",
-    "Expected goals (xG)",
-    "Gols esperados (xG)",
-    "Ожидаемые голы (xG)",
-  ],
-  "buts attendus": [
-    "Buts attendus",
-    "Expected goals",
-    "Goles esperados",
-    "Expected Goals",
-    "Gol attesi",
-    "Expected goals",
-    "Gols esperados",
-    "Ожидаемые голы",
   ],
   "grosses occasions": [
     "Grosses occasions",
@@ -1146,16 +1079,6 @@ const CARD_MATCH_STATS = Object.freeze({
     "Escanteios",
     "Угловые",
   ],
-  passes: [
-    "Passes",
-    "Passes",
-    "Pases",
-    "Pässe",
-    "Passaggi",
-    "Passes",
-    "Passes",
-    "Передачи",
-  ],
   "passes réussies": [
     "Passes réussies",
     "Accurate passes",
@@ -1176,16 +1099,6 @@ const CARD_MATCH_STATS = Object.freeze({
     "Faltas",
     "Фолы",
   ],
-  "hors-jeu": [
-    "Hors-jeu",
-    "Offsides",
-    "Fueras de juego",
-    "Abseits",
-    "Fuorigioco",
-    "Buitenspel",
-    "Impedimentos",
-    "Офсайды",
-  ],
   arrêts: [
     "Arrêts",
     "Saves",
@@ -1195,46 +1108,6 @@ const CARD_MATCH_STATS = Object.freeze({
     "Reddingen",
     "Defesas",
     "Сейвы",
-  ],
-  "arrêts du gardien": [
-    "Arrêts du gardien",
-    "Goalkeeper saves",
-    "Paradas del portero",
-    "Torwartparaden",
-    "Parate del portiere",
-    "Reddingen doelman",
-    "Defesas do goleiro",
-    "Сейвы вратаря",
-  ],
-  "duels gagnés": [
-    "Duels gagnés",
-    "Duels won",
-    "Duelos ganados",
-    "Gewonnene Zweikämpfe",
-    "Duelli vinti",
-    "Gewonnen duels",
-    "Duelos ganhos",
-    "Единоборства",
-  ],
-  tacles: [
-    "Tacles",
-    "Tackles",
-    "Entradas",
-    "Tacklings",
-    "Contrasti",
-    "Tackles",
-    "Desarmes",
-    "Отборы",
-  ],
-  interceptions: [
-    "Interceptions",
-    "Interceptions",
-    "Intercepciones",
-    "Abfangaktionen",
-    "Intercetti",
-    "Onderscheppingen",
-    "Interceptações",
-    "Перехваты",
   ],
   "cartons jaunes": [
     "Cartons jaunes",
@@ -1256,42 +1129,6 @@ const CARD_MATCH_STATS = Object.freeze({
     "Cartões vermelhos",
     "Красные карточки",
   ],
-  "tirs dans la surface": [
-    "Tirs dans la surface",
-    "Shots inside box",
-    "Tiros dentro del área",
-    "Schüsse im Strafraum",
-    "Tiri in area",
-    "Schoten in strafschopgebied",
-    "Finalizações na área",
-    "Удары из штрафной",
-  ],
-  "tirs hors surface": [
-    "Tirs hors surface",
-    "Shots outside box",
-    "Tiros fuera del área",
-    "Schüsse außerhalb",
-    "Tiri da fuori area",
-    "Schoten buiten strafschopgebied",
-    "Finalizações de fora",
-    "Удары из-за штрафной",
-  ],
-  "tirs contrés": [
-    "Tirs contrés",
-    "Blocked shots",
-    "Tiros bloqueados",
-    "Geblockte Schüsse",
-    "Tiri bloccati",
-    "Geblokkeerde schoten",
-    "Chutes bloqueados",
-    "Заблокированные удары",
-  ],
-});
-
-const CARD_RESULT_LETTERS = Object.freeze({
-  V: ["V", "W", "G", "S", "V", "W", "V", "В"],
-  N: ["N", "D", "E", "U", "N", "G", "E", "Н"],
-  D: ["D", "L", "P", "N", "P", "V", "D", "П"],
 });
 
 const MERGED_CARDS = Object.freeze(
@@ -1300,7 +1137,11 @@ const MERGED_CARDS = Object.freeze(
       const extra = {};
       for (const [k, tuple] of Object.entries(EXTRA_COPY))
         extra[k] = tuple[idx];
-      return [code, Object.freeze({ ...CARDS[code], ...extra })];
+      const base = CARDS[code];
+      return [
+        code,
+        Object.freeze({ ...base, vegaGrade: base.matchGrade, ...extra }),
+      ];
     }),
   ),
 );
@@ -1323,8 +1164,7 @@ export function cardMatchStat(raw, lang = DEFAULT_LANGUAGE) {
 }
 
 export function cardResultLetter(raw, lang = DEFAULT_LANGUAGE) {
-  const entry = CARD_RESULT_LETTERS[raw];
-  return entry ? entry[langIndex(lang)] : raw || "?";
+  return localizeResultLetter(raw, lang) || "?";
 }
 
 export function cardFormat(template, vars = {}) {

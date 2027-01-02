@@ -14,10 +14,9 @@ import shutil
 import sys
 import tempfile
 import unittest
-from urllib.parse import urlparse
 
 from artwork_pack import png, sha, write_pack
-from template_base import fresh, other_connection
+from template_base import DropSchemas, fresh, other_connection, require_local_database
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -47,18 +46,11 @@ def record(entity_type, provider, key, name, country, display, origin=None, imag
 
 
 @unittest.skipUnless(DSN and psycopg, "requires a disposable local artwork DB (VEGA_V2_ARTWORK_TEST_DSN) and psycopg")
-class ArtworkFixture:
+class ArtworkFixture(DropSchemas):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_artwork_test":
-            raise RuntimeError("dedicated local artwork DB required")
+        require_local_database(DSN, "/vega_v2_artwork_test", "dedicated local artwork DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         x = self.x = self.db.execute

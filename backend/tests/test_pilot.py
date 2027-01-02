@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vega.pilot import Pilot
 from vega.store import Store, StoreError
-from template_base import FreshEmpty
+from template_base import FreshEmpty, require_local_database
 
 DSN = os.environ.get("VEGA_V2_PILOT_TEST_DSN")
 
@@ -21,12 +21,7 @@ DSN = os.environ.get("VEGA_V2_PILOT_TEST_DSN")
 class PilotTest(FreshEmpty, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if (
-            target.hostname not in ("localhost", "127.0.0.1", "::1")
-            or target.path != "/vega_v2_pilot_test"
-        ):
-            raise RuntimeError("dedicated local pilot DB required")
+        require_local_database(DSN, "/vega_v2_pilot_test", "dedicated local pilot DB required")
         cls.fresh_empty(DSN, "pilot test DB must be empty")
 
     def setUp(self):

@@ -10,7 +10,6 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
@@ -23,7 +22,7 @@ if READY:
     import psycopg
     from vega import forecast, past_odds, worker
     from vega.sources import odds
-    from template_base import fresh
+    from template_base import fresh, require_local_database
 
 DSN = os.environ.get("VEGA_V2_SOURCES_TEST_DSN")
 FIRST = datetime(2027, 1, 9, 15, tzinfo=timezone.utc)
@@ -179,9 +178,7 @@ class ReplayTest(unittest.TestCase):
 class ReportTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
-            raise RuntimeError("dedicated local sources DB required")
+        require_local_database(DSN, "/vega_v2_sources_test", "dedicated local sources DB required")
         cls.db = fresh(DSN)
         x = cls.db.execute
         x("INSERT INTO core.countries(code) VALUES ('FRA')")

@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -20,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prerequisites import required  # noqa: E402
 from vega import power  # noqa: E402
 from vega.sources import cups, curated, identity  # noqa: E402
-from template_base import ResetRoleAndDropSchemas, fresh  # noqa: E402
+from template_base import ResetRoleAndDropSchemas, fresh, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -101,9 +100,7 @@ class Base(ResetRoleAndDropSchemas, unittest.TestCase):
     def setUpClass(cls):
         from vega.store import connect_local
 
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_identity_test":
-            raise RuntimeError("dedicated local identity DB required")
+        require_local_database(DSN, "/vega_v2_identity_test", "dedicated local identity DB required")
         cls.db = connect_local(DSN)
 
     def setUp(self):

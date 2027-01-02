@@ -11,13 +11,12 @@ import re
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vega import sources
 from vega.sources import SourceError, open_matchday, wikidata
-from template_base import fresh
+from template_base import DropSchemas, fresh, require_local_database
 
 try:
     import psycopg
@@ -78,18 +77,11 @@ class PureTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
-class OpenMatchdayTest(unittest.TestCase):
+class OpenMatchdayTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
-            raise RuntimeError("dedicated local sources DB required")
+        require_local_database(DSN, "/vega_v2_sources_test", "dedicated local sources DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def test_a_null_manifest_member_records_an_error_before_the_next_source_runs(self):
         def malformed(url, **kwargs):

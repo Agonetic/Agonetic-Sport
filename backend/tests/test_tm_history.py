@@ -40,7 +40,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from prerequisites import required  # noqa: E402
 from vega import sources
 from vega.sources import SourceError, http, tm_history
-from template_base import fresh, is_disposable_local_dsn
+from template_base import DropSchemas, fresh, is_disposable_local_dsn
 
 try:
     import psycopg
@@ -225,7 +225,7 @@ class PureTest(unittest.TestCase):
 
 
 @required(DSN and psycopg, "requires disposable local DB (VEGA_V2_TM_HISTORY_TEST_DSN, vega_v2_tm_history_test) and psycopg")
-class LoadTest(unittest.TestCase):
+class LoadTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         if not is_disposable_local_dsn(DSN, exact=("vega_v2_tm_history_test",), prefixes=("vega_v2_tm_history_test_", "vega_v2_tc_")):
@@ -242,11 +242,6 @@ class LoadTest(unittest.TestCase):
         x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES
              ('player', 'transfermarkt', '3455', 101, true), ('player', 'transfermarkt', '5000', 102, false),
              ('team', 'transfermarkt', '583', 201, true), ('team', 'transfermarkt', '244', 202, true)""")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def table(self):
         return sorted(self.db.execute(

@@ -2,14 +2,13 @@
 
 import os, sys, unittest
 from pathlib import Path
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from vega.seasons import season_id, sporting_season
 from prerequisites import available, required
-from template_base import FreshEmpty
+from template_base import FreshEmpty, require_local_database
 
 DSN = os.environ.get("VEGA_V2_VALIDATED_TEST_DSN")
 HAS_PSYCOPG = available("psycopg")
@@ -67,12 +66,7 @@ class SeasonRuleTest(unittest.TestCase):
 class ValidatedStoreTest(FreshEmpty, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if (
-            target.hostname not in ("localhost", "127.0.0.1", "::1")
-            or target.path != "/vega_v2_validated_test"
-        ):
-            raise RuntimeError("dedicated local validated DB required")
+        require_local_database(DSN, "/vega_v2_validated_test", "dedicated local validated DB required")
         from vega.store import Store
         from vega.normalize import normalize_family
 

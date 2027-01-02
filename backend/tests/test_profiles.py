@@ -3,8 +3,7 @@
 import os, sys, unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlparse
-from template_base import FreshEmpty
+from template_base import FreshEmpty, require_local_database
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -21,12 +20,7 @@ DSN = os.environ.get("VEGA_V2_PROFILES_TEST_DSN")
 class ProfileTest(FreshEmpty, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if (
-            target.hostname not in ("localhost", "127.0.0.1", "::1")
-            or target.path != "/vega_v2_profiles_test"
-        ):
-            raise RuntimeError("dedicated local profile DB required")
+        require_local_database(DSN, "/vega_v2_profiles_test", "dedicated local profile DB required")
         from vega.store import Store
 
         cls.fresh_empty(DSN)

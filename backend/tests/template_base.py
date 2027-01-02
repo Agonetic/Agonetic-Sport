@@ -159,6 +159,20 @@ def fresh(dsn, previous=None):
     return clone(dsn, "migrated", migrations_key(), migrate, previous)
 
 
+def require_local_database(dsn, path, error):
+    target = urlparse(dsn)
+    if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != path:
+        raise RuntimeError(error)
+
+
+def seed_seasons(db, *labels):
+    from vega.store import Store
+
+    with db.transaction():
+        for label in labels:
+            Store(db).season(label)
+
+
 def _require_empty(db, error="test DB must be empty"):
     if db.execute(
         "SELECT to_regnamespace('core') IS NULL AND to_regnamespace('agg') IS NULL AND to_regnamespace('ops') IS NULL"
@@ -170,9 +184,7 @@ def rollback_database(case, dsn, expected, error, *extra):
     """Run only the selected migrations, rolling the whole class back even if setup fails."""
     import psycopg
 
-    target = urlparse(dsn)
-    if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/" + expected:
-        raise RuntimeError(error)
+    require_local_database(dsn, "/" + expected, error)
     db = psycopg.connect(dsn)
     case.addClassCleanup(db.close)
     case.addClassCleanup(db.rollback)

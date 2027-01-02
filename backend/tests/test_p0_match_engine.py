@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import required  # noqa: E402
-from template_base import fresh, plan_nodes  # noqa: E402
+from template_base import DropSchemas, fresh, plan_nodes  # noqa: E402
 from vega import calculator, forecast, inplay, probable, rounds  # noqa: E402
 
 try:
@@ -206,7 +206,7 @@ class TestME5XgAndME6RoundsPure(unittest.TestCase):
 
 
 @required(DSN and psycopg, "requires a disposable local PostgreSQL test DB and psycopg")
-class TestME7DatabaseAndViewsE2E(unittest.TestCase):
+class TestME7DatabaseAndViewsE2E(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -214,11 +214,6 @@ class TestME7DatabaseAndViewsE2E(unittest.TestCase):
             raise RuntimeError("local test DB required")
         cls.db = fresh(DSN)
         cls.seed()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     @classmethod
     def seed(cls):

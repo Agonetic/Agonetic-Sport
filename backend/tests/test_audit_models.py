@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from audit_base import open_audit_database
 from model_fixtures import STATS, embedding_inputs, shots_in
-from template_base import plan_nodes
+from template_base import plan_nodes, seed_seasons
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -32,11 +32,8 @@ DSN = os.environ.get("VEGA_V2_MODELS_TEST_DSN")
 
 
 def _connect(add_cleanup):
-    from vega.store import Store
-
     db = open_audit_database(DSN, "models", add_cleanup)
-    with db.transaction():
-        Store(db).season("2025/2026")
+    seed_seasons(db, "2025/2026")
     db.execute("INSERT INTO core.competitions(id,name,kind) VALUES(1,'League','league')")
     db.execute("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(1,1,2025,'2025/2026')")
     return db

@@ -11,7 +11,6 @@ import random
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -23,10 +22,10 @@ from vega.panna import catalog, reconcile
 
 if __package__:
     from .forecast_fixtures import Base
-    from .template_base import DropSchemas, fresh
+    from .template_base import DropSchemas, fresh, require_local_database
 else:
     from forecast_fixtures import Base
-    from template_base import DropSchemas, fresh
+    from template_base import DropSchemas, fresh, require_local_database
 
 try:
     import psycopg
@@ -321,9 +320,7 @@ class NightTest(DropSchemas, unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
-            raise RuntimeError("dedicated local sources DB required")
+        require_local_database(DSN, "/vega_v2_sources_test", "dedicated local sources DB required")
         cls.db = fresh(DSN)
         x = cls.db.execute
         x("INSERT INTO core.countries(code) VALUES ('FRA'), ('ITA')")

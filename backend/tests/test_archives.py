@@ -9,14 +9,13 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from archive_fixtures import RECENT_GOALS, make_sources
 from vega import archives
-from template_base import fresh
+from template_base import DropSchemas, fresh, require_local_database
 
 try:
     import psycopg
@@ -99,20 +98,17 @@ class PureTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN and psycopg and shutil.which("node"), "requires a disposable local archives DB, psycopg and node")
-class ImportTest(unittest.TestCase):
+class ImportTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_archives_test":
-            raise RuntimeError("dedicated local archives DB required")
+        require_local_database(DSN, "/vega_v2_archives_test", "dedicated local archives DB required")
         cls.db = fresh(DSN)
         cls.sources = tempfile.TemporaryDirectory()
         make_sources(cls.sources.name)
 
     @classmethod
     def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
+        super().tearDownClass()
         cls.sources.cleanup()
 
     def test_import_and_reimport(self):

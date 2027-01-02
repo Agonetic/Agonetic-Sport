@@ -24,14 +24,13 @@ from threading import Event, Thread
 from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
 sys.path.insert(0, str(ROOT))
 from vega import sources
 from vega.sources import SourceError, cups, curated, open_matchday, open_matchday_history, snapshot
-from template_base import fresh
+from template_base import DropSchemas, fresh, require_local_database
 
 try:
     import psycopg
@@ -224,18 +223,11 @@ def blocked(observer, waiter, timeout=5):
 
 
 @unittest.skipUnless(DSN and psycopg and NODE, "requires a disposable local snapshots DB (VEGA_V2_SNAPSHOTS_TEST_DSN), psycopg and node")
-class SnapshotDatabase(unittest.TestCase):
+class SnapshotDatabase(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_snapshots_test":
-            raise RuntimeError("dedicated local snapshots DB required")
+        require_local_database(DSN, "/vega_v2_snapshots_test", "dedicated local snapshots DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.x = self.db.execute

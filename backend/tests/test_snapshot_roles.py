@@ -27,7 +27,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -39,7 +39,7 @@ from test_source_snapshots import (  # noqa: E402
 )
 from prerequisites import required  # noqa: E402
 from read_http import read_http  # noqa: E402
-from template_base import fresh, plan_nodes  # noqa: E402
+from template_base import DropSchemas, fresh, plan_nodes, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -54,18 +54,11 @@ OM_EDITION = f"open-matchday:{FOLDER}:2026/2027"
 
 @required(DSN and psycopg and NODE and HTTP_READY,
           "requires a disposable local snapshot roles DB (VEGA_V2_SNAPSHOT_ROLES_TEST_DSN), psycopg, node and backend/api/node_modules")
-class RolesBase(unittest.TestCase):
+class RolesBase(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_snapshot_roles_test":
-            raise RuntimeError("dedicated local snapshot roles DB required")
+        require_local_database(DSN, "/vega_v2_snapshot_roles_test", "dedicated local snapshot roles DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         from vega.store import connect_local

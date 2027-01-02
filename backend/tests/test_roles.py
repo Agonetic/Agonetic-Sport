@@ -5,8 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import unittest
-from urllib.parse import urlparse
-from template_base import fresh
+from template_base import fresh, require_local_database
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -24,9 +23,7 @@ class RolesTest(unittest.TestCase):
     def setUpClass(cls):
         from vega.store import Store
 
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_roles_test":
-            raise RuntimeError("dedicated local roles DB required")
+        require_local_database(DSN, "/vega_v2_roles_test", "dedicated local roles DB required")
         cls.db = fresh(DSN)
         cls.Store = Store
 

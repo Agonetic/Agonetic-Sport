@@ -1,23 +1,16 @@
 """Squads and disposable grading sessions shared by the three grade fixtures."""
 
-from urllib.parse import urlparse
 
-from template_base import fresh
+from template_base import fresh, require_local_database, seed_seasons
 
 SQUAD = (("G", 11), ("D", 32), ("D", 33), ("D", 34), ("D", 35), ("M", 62), ("M", 63), ("M", 64), ("M", 65), ("O", 92), ("O", 93))
 
 
 def grade_database(case, dsn, seasons):
-    target = urlparse(dsn)
-    if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_grades_test":
-        raise RuntimeError("dedicated local grades DB required")
-    from vega.store import Store
-
+    require_local_database(dsn, "/vega_v2_grades_test", "dedicated local grades DB required")
     db = fresh(dsn)
     case.addClassCleanup(db.close)
-    with db.transaction():
-        for label in seasons:
-            Store(db).season(label)
+    seed_seasons(db, *seasons)
     return db
 
 

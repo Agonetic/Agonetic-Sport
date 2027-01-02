@@ -2,6 +2,7 @@ import { historicalFixture } from "../services/historical-matches.js";
 import "../match-pills.css";
 import "../competitions-pills.css";
 import { nationalFlagCode } from "../services/national-flags.js";
+import { regulationNote } from "../services/cup-matches.js";
 import {
   readSheets,
   reviewedCandidate,
@@ -1285,13 +1286,29 @@ export default function MatchDetail({ match: initialMatch }) {
     review?.events ?? knownEvents.value?.data?.events,
     past,
   );
-  const afterNote = shootout
-    ? `${td("match.shootoutTitle")} ${shootout.score}`
-    : finalPenalties
-      ? `${td("match.shootoutTitle")} ${finalPenalties[0]}–${finalPenalties[1]}`
-      : ((held ? live.extraTime : finalScore?.extraTime) ?? extra)
-        ? td("match.afterExtraTime")
-        : null;
+  // The live score can stay visible while the events catch up with the
+  // published result. Only attach its 90-minute score if the two agree.
+  const regulation =
+    finalScore?.extraTime === true
+      ? regulationNote(
+          liveScore
+            ? [liveScore.home, liveScore.away]
+            : [match.home.score, match.away.score],
+          [finalScore.home.score, finalScore.away.score],
+          finalScore.regulation,
+        )
+      : null;
+  const withRegulation = (note) =>
+    regulation ? [note, regulation].filter(Boolean).join(" · ") : note;
+  const afterNote = withRegulation(
+    shootout
+      ? `${td("match.shootoutTitle")} ${shootout.score}`
+      : finalPenalties
+        ? `${td("match.shootoutTitle")} ${finalPenalties[0]}–${finalPenalties[1]}`
+        : ((held ? live.extraTime : finalScore?.extraTime) ?? extra)
+          ? td("match.afterExtraTime")
+          : null,
+  );
   if (search.get("rewind") === "1" && match.status === "finished")
     return (
       <Suspense fallback={null}>
@@ -1338,7 +1355,9 @@ export default function MatchDetail({ match: initialMatch }) {
                     finalScore &&
                     finalScore.penalties === undefined &&
                     penalties
-                      ? `${td("match.shootoutTitle")} ${penalties[0]}–${penalties[1]}`
+                      ? withRegulation(
+                          `${td("match.shootoutTitle")} ${penalties[0]}–${penalties[1]}`,
+                        )
                       : afterNote
                   }
                   href={(team) => teamHref(f, match, team)}

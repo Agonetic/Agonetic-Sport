@@ -185,6 +185,7 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
     try {
       if (!kicks)
         assert.equal(result.includes("Après prolongation"), extra, result);
+      assert.equal(/90′\s*0\s*–\s*0/.test(result), extra && !noResult, result);
       if (goal) {
         assert.match(marker, extra ? /107′ 1–0/ : /90\+19′ 1–0/);
         assert.match(marker, /30\s*→\s*100/);

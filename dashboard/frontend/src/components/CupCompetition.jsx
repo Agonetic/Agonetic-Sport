@@ -29,6 +29,7 @@ import {
   numberedCupRounds,
   groupTables,
   scorerLines,
+  regulationNote,
   cupMatchHref,
 } from "../services/cup-matches.js";
 import { combineCupLegs, knockoutStage } from "../services/knockout-bracket.js";
@@ -264,6 +265,11 @@ function CupMatch({ match, nationalTeams, season, highlight, hrefForMatch }) {
     nationalTeams ? localizeCountry(nationalTeamLabel(name), lang) : name;
   const href = match.id && hrefForMatch ? hrefForMatch(match.id) : null;
   const Row = href ? Link : "div";
+  const notes = match.notes?.map((n) => localizeCupNote(n, td)).join(" · ");
+  const regulation =
+    match.status === "finished" && !match.awarded
+      ? regulationNote(match.score, match.periods?.et, match.periods?.ft)
+      : null;
   // International Results' scorers, only when the list is complete (§57).
   const scorers = scorerLines(match.scorers, td);
   return (
@@ -305,9 +311,11 @@ function CupMatch({ match, nationalTeams, season, highlight, hrefForMatch }) {
           {badge(match.away, match.awayImage)}
           <span>{label(match.away)}</span>
         </span>
-        {match.notes?.length > 0 && (
+        {(notes || regulation) && (
           <span className="cup-match-notes">
-            {match.notes.map((n) => localizeCupNote(n, td)).join(" · ")}
+            {notes}
+            {notes && regulation && " · "}
+            {regulation && <span className="cup-regulation">{regulation}</span>}
           </span>
         )}
         {scorers && (

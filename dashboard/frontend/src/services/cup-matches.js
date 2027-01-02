@@ -6,6 +6,22 @@ import { knockoutStage } from "./knockout-bracket.js";
 // A national match's scorers line (International Results, §57), for the cup lists.
 export { scorerLines } from "./international-scorers.js";
 
+// A shoot-out or a late goal alone says nothing about the score after 90 minutes.
+// The final score excludes the kicks, including when extra time changed nothing.
+export function regulationNote(score, extra, regulation) {
+  if (
+    ![score, extra, regulation].every(
+      (pair) =>
+        Array.isArray(pair) &&
+        pair.length === 2 &&
+        [0, 1].every((i) => Number.isSafeInteger(pair[i]) && pair[i] >= 0),
+    ) ||
+    !extra.every((goals, i) => goals === score[i] && regulation[i] <= goals)
+  )
+    return null;
+  return `90′\u00a0${regulation[0]}\u00a0–\u00a0${regulation[1]}`;
+}
+
 function scoreNumber(value) {
   if (Number.isInteger(value) && value >= 0) return value;
   if (typeof value === "string" && /^\d+$/.test(value.trim()))
@@ -275,10 +291,16 @@ function ownSides(row) {
   return out;
 }
 
+// Older result tables have no status. When present it must describe a result,
+// even if a stale row still carries scores from a previous publication.
+const isResult = ({ status }) =>
+  !status || status === "finished" || status === "awarded";
+
 export function normalizeSupplementalCup(results, fixtures) {
   const completed = [],
     keys = new Set();
   for (const [index, row] of (results || []).entries()) {
+    if (!isResult(row)) continue;
     const home = String(row.home || "").trim(),
       away = String(row.away || "").trim();
     const score = [scoreNumber(row.ft_home), scoreNumber(row.ft_away)];
@@ -309,6 +331,7 @@ export function normalizeSupplementalCup(results, fixtures) {
       home,
       away,
       score,
+      ...(extra && regulation && { periods: { ft: regulation, et: extra } }),
       ...(penalties && { penalties }),
       ...(notes.length && { notes }),
       roundName,
@@ -348,18 +371,29 @@ export function normalizeSupplementalCup(results, fixtures) {
   return [...completed, ...scheduled];
 }
 
+// A results-v1 row also has a separately published final score. Do not let
+// stale periods replace it or turn an awarded result into a played match.
+function resultPeriods(match) {
+  const score = pair(match.score);
+  if (!score) return;
+  const periods = match.periods;
+  const final = pair(periods?.et ?? periods?.ft);
+  return match.status !== "awarded" && final?.every((n, i) => n === score[i])
+    ? periods
+    : { ft: score };
+}
+
 /** The results-v1 matches of International Results in the open-cups shape normalizeOpenCup reads. */
 export function resultsAsOpenCup(matches) {
   // International Results' scorers (§57) and RDS match ids (GH #376) go through untouched.
-  return (matches || []).map((match) => ({
+  return (matches || []).filter(isResult).map((match) => ({
     ...(match.id && { id: match.id }),
+    ...(match.status === "awarded" && { status: "awarded" }),
     date: match.date,
     team1: match.home,
     team2: match.away,
     round: match.round || "",
-    score:
-      match.periods ??
-      (Array.isArray(match.score) ? { ft: match.score } : undefined),
+    score: resultPeriods(match),
     ...(match.scorers && { scorers: match.scorers }),
   }));
 }
@@ -404,6 +438,7 @@ export function normalizeOpenCup(matches) {
         home,
         away,
         score,
+        ...(extra && regulation && { periods: { ft: regulation, et: extra } }),
         penalties,
         notes,
         roundName: String(match.round || ""),

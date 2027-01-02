@@ -21,6 +21,7 @@ The owner asked for the wrong figures first, on the public site. All of it is th
 - **Expected rank.** In the Champions League it counts 81 clubs beside a table of 36: shown only when it counts no more clubs than the table. The right rank needs the SQL view.
 - **Bookmakers.** The sentence speaks of the favourite (CK-8).
 - **One match, one figure.** « More xG with fewer shots » is not written when the two measures disagree; the entries into the box keep the statistics' count alone.
+- The page that shows nothing had 51 bytes left in its budget: 40 old texts, which nothing reads, left the eight languages.
 - « Player of the match » is now « Best rating », with the club; the national team's line says « matches tracked »; the Ballon d'Or banner no longer says that the ranking opens after the quarter-finals.
 
 # One art direction (1 January 2027, `claude/charte-graphique`)

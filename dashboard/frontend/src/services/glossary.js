@@ -230,7 +230,7 @@ const TERMS = {
     "Part des longs ballons parmi les passes réussies.",
   "centres réussis": "Centres arrivés à un coéquipier.",
   "passes adverses par action défensive":
-    "Passes adverses dans leur moitié par action défensive, sur tout le terrain. Ce chiffre ne dit pas si l'équipe presse.",
+    "Passes adverses dans leur moitié par action défensive, sur tout le terrain. Ne dit pas si l'équipe presse.",
   "tacles + interceptions (ajusté poss.)":
     "Tacles et interceptions, corrigés du temps passé sans le ballon.",
   "duels aériens gagnés": "Duels de la tête gagnés.",

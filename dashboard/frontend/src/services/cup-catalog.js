@@ -319,13 +319,16 @@ function supplementalCatalog(index, describe) {
 }
 
 export function supplementalCupCatalog(index, native = []) {
-  const seasonsOf = new Map(
-    (native || []).map((c) => [c.id, new Set(c.seasons?.map(editionKey))]),
-  );
   return supplementalCatalog(index, (item) => {
     if (!/^[A-Z]{3}_CUP_[a-z0-9-]+$/i.test(item.folder || "")) return;
     // A copy of a cup the main source lists, once that one has the season.
-    if (seasonsOf.get(CUP_COPIES[item.folder])?.has(editionKey(item.season)))
+    const copied = CUP_COPIES[item.folder];
+    if (
+      copied &&
+      native
+        ?.find((c) => c.id === copied)
+        ?.seasons?.some((s) => editionKey(s) === editionKey(item.season))
+    )
       return;
     const labels = CUP_LABELS[item.folder] || [item.name || item.folder];
     return {
@@ -462,14 +465,10 @@ export function mergeCupCatalog(
     ]
       .sort()
       .reverse();
-    // The main source gives no country to some cups: its archive does.
-    const archive =
-      !competition.country &&
-      OPEN_CUP_CATALOG.find((c) => c.id === twinOf(competition.id)?.id);
     return {
       ...competition,
       ...(competition.id === WORLD_CUP_ID ? { name: "Coupe du monde" } : {}),
-      ...(archive && { country: archive.country }),
+      country: competition.country || twinOf(competition.id)?.country,
       seasons,
     };
   });
@@ -570,8 +569,7 @@ export function competitionEditions(competition, catalog = []) {
   // Two sources write a season "2024/2025" and "2024-2025".
   const seen = new Set();
   const whole = (edition) =>
-    edition.id === sister?.id &&
-    sister.whole?.includes(editionKey(edition.season));
+    edition.id === sister?.id && sister.whole === editionKey(edition.season);
   const held = sisters.flatMap((id) => own(of(id)));
   return [...held.filter(whole), ...held]
     .filter((edition) => {

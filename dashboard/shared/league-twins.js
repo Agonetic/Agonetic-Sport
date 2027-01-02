@@ -9,14 +9,19 @@ export const LEAGUE_TWINS = Object.freeze([
 ]);
 /**
  * One cup under two ids, on one page. `league` is the one listed: it knows its clubs, so their chances are right. `id`
- * keeps only the seasons of `whole`, which it alone holds down to the final.
+ * keeps the seasons the first lacks, and `whole`, which it alone holds down to the final. `country`: where the first has none.
  */
 export const CUP_TWINS = Object.freeze([
-  { league: "l_v0000180", id: "open-cup:france-cup", whole: ["2024/2025"] },
+  {
+    league: "l_v0000180",
+    id: "open-cup:france-cup",
+    whole: "2024/2025",
+    country: "FRA",
+  },
   {
     league: "l_v0000292",
     id: "open-matchday:ENG_CUP_fa-cup",
-    whole: ["2024/2025"],
+    whole: "2024/2025",
   },
 ]);
 export const twinOf = (id) =>

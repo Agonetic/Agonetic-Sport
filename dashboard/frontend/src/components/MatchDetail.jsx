@@ -1147,6 +1147,16 @@ export default function MatchDetail({ match: initialMatch }) {
   // The Résumé without the summary's xG: its « minute par minute » card only comes with the match's
   // probabilities, above the shots and the grades, which wait for it (services/match-reserve.js).
   const winProbability = useResourceState(winProbabilityKey(match.id));
+  // Keep the result caption across tabs without starting a second event read.
+  const eventsKey = matchResourceKey(
+    f.manifest || f.client,
+    "section",
+    core,
+    "events",
+    matchReadSource(f.manifest, f.configured),
+    0,
+  );
+  const knownEvents = useResourceState(eventsKey);
   // A direct visit may start with a complete summary and a 404 for the timeline.
   // Recheck only sections already requested, without reopening the feed or
   // replacing an up-to-date summary. The visit's retry budget survives corrections.
@@ -1183,17 +1193,7 @@ export default function MatchDetail({ match: initialMatch }) {
         winProbability.error ||
         winProbability.value === null ||
         staleCurve(core, winProbability.value);
-      if (recovered) {
-        const section = matchResourceKey(
-          f.manifest || f.client,
-          "section",
-          core,
-          "events",
-          matchReadSource(f.manifest, f.configured),
-          0,
-        );
-        updateResource(section, events);
-      }
+      if (recovered) updateResource(eventsKey, events);
       if (recovered || curveDue)
         rereadResources((k) => k === winProbabilityKey(core.id));
       return Boolean(
@@ -1301,7 +1301,11 @@ export default function MatchDetail({ match: initialMatch }) {
     match.status === "finished" && !running && !liveProbePending && hasScore,
     view === "overview" || view === "board",
   );
-  const extra = wentToExtraTime(review, review?.events, past);
+  const extra = wentToExtraTime(
+    review,
+    review?.events ?? knownEvents.value?.data?.events,
+    past,
+  );
   const afterNote = shootout
     ? `${td("match.shootoutTitle")} ${shootout.score}`
     : finalPenalties

@@ -1,4 +1,4 @@
-import { rankBlocks } from "./standings-rules.js";
+import { rankBlocks } from "./cup-matches.js";
 
 const splitBy = (rows, tuple) =>
   rankBlocks(rows, tuple, (a, b) => a.name.localeCompare(b.name, "fr"));

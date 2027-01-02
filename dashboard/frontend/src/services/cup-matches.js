@@ -1,4 +1,4 @@
-import { EMPTY_RECORD, rankBlocks, recordResult } from "./standings-rules.js";
+import { EMPTY_RECORD, recordResult } from "./standings-rules.js";
 import { normalizeText } from "../model.js";
 import { isFinalPool1950 } from "../../../shared/world-cup-1950.js";
 import { parisDay, validDay } from "./fixtures.js";
@@ -450,6 +450,28 @@ function groupRules(competition, season) {
     };
   }
   return { win: null, tieBreak: null };
+}
+
+const compare = (a, b) => {
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return b[i] - a[i];
+  }
+  return 0;
+};
+
+/** Each block is ranked ahead of the next one. Teams within a block share the place. */
+export function rankBlocks(rows, metrics, within) {
+  const sorted = rows
+    .map((row) => ({ row, values: metrics(row) }))
+    .sort((a, b) => compare(a.values, b.values) || within?.(a.row, b.row) || 0);
+  const blocks = [];
+  let previous;
+  for (const { row, values } of sorted) {
+    if (!previous || compare(previous, values)) blocks.push([]);
+    blocks.at(-1).push(row);
+    previous = values;
+  }
+  return blocks;
 }
 
 const overall = (row) => [row.difference, row.goalsFor];

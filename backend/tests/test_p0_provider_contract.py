@@ -467,7 +467,11 @@ class TestPC4DatabaseProviderContractE2E(unittest.TestCase):
         ).fetchall()
         self.assertEqual(dist_10, dist_20)
 
-        # 4) Verify mid-rank percentile for Mid B's 0 chances_created is 33% (NOT false 0%!)
+        # 4) The profile withholds a percentile for three peers. Check its histogram and Mid B's tie.
+        self.assertEqual(
+            [(value, n) for group, metric, value, n in dist_10 if group == "M" and metric == "chances_created"],
+            [(0, 2), (2, 1)],
+        )
         row = self.conn.execute(
             """SELECT sum(appearances) AS known,
                       coalesce(sum(appearances) FILTER (WHERE value < 0), 0) AS below,
@@ -476,8 +480,6 @@ class TestPC4DatabaseProviderContractE2E(unittest.TestCase):
                WHERE competition_season_id=10 AND profile_group='M' AND metric='chances_created'"""
         ).fetchone()
         self.assertEqual(row, (3, 0, 2))
-        pct = round((row[1] + row[2] / 2) / row[0] * 100)
-        self.assertEqual(pct, 33)
 
 
 if __name__ == "__main__":

@@ -96,21 +96,28 @@ class Base(unittest.TestCase):
         return make_sources(self.work / f"s{self.n}", goals)
 
 
-class RemovalTest(Base):
-    """23a-23e: a reviewed copy's removal binds the row, every event, its dependencies and its twin."""
+class ArchiveCopyFixture:
+    """Prepare a reviewed copy, then plan and apply its removal or retention."""
 
-    def setUp(self):
-        super().setUp()
+    def seed_copy(self):
         with self.db.transaction():
             self.assertIsNone(archives._season(self.db, L, season(), PROVIDER, (), {}, write=True)["refused"])
         self.ids = dict(self.x("SELECT archive_key, id FROM core.matches").fetchall())
         self.copy = self.ids[f"r:{RU2}:0"]
 
-    def plan(self):
-        return archives._season(self.db, L, season(with_copy=False), PROVIDER, COPY, {}, write=False)
+    def plan(self, with_copy=False):
+        return archives._season(self.db, L, season(with_copy=with_copy), PROVIDER, COPY, {}, write=False)
 
-    def apply(self, plan, conn=None):
-        return archives.apply_season(conn or self.db, L, season(with_copy=False), PROVIDER, COPY, plan, {})
+    def apply(self, plan, conn=None, with_copy=False):
+        return archives.apply_season(conn or self.db, L, season(with_copy=with_copy), PROVIDER, COPY, plan, {})
+
+
+class RemovalTest(ArchiveCopyFixture, Base):
+    """23a-23e: a reviewed copy's removal binds the row, every event, its dependencies and its twin."""
+
+    def setUp(self):
+        super().setUp()
+        self.seed_copy()
 
     def goal(self, conn, match, seq=901):
         conn.execute("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, score_home, score_away, player_name)

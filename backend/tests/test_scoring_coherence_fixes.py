@@ -603,21 +603,19 @@ class ScoringCoherencePgE2ETest(unittest.TestCase):
             "VALUES (2024, %s, %s, 2024, %s, 'centre_forward', 90, 1.25, 1.25, 2024, %s, 'match-grade-v2')",
             (m1, p1, t1, pr_p),
         )
-        with self.db.transaction():
-            power.write_match_grades(self.db, 2024, [(2024, m1, p1, t1, "centre_forward", 90, 1.25, 1900.0, 1820.0)], 2024, pr_p)
-        ver1, xmin1 = self.x(
-            "SELECT engine_version, xmin::text || '/' || xmax::text FROM agg.player_match_grades WHERE season_id = 2024 AND match_id = %s AND player_id = %s",
-            (m1, p1),
-        ).fetchone()
-        self.assertEqual(ver1, "match-grade-v1")
-        with self.db.transaction():
-            power.write_match_grades(self.db, 2024, [(2024, m1, p1, t1, "centre_forward", 90, 1.25, 1900.0, 1820.0)], 2024, pr_p)
-        ver2, xmin2 = self.x(
-            "SELECT engine_version, xmin::text || '/' || xmax::text FROM agg.player_match_grades WHERE season_id = 2024 AND match_id = %s AND player_id = %s",
-            (m1, p1),
-        ).fetchone()
-        self.assertEqual(ver2, "match-grade-v1")
-        self.assertEqual(xmin1, xmin2, "Identical GRADE_UPSERT must be a zero-MVCC-bloat no-op, which does not even lock the row")
+
+        def write_grade():
+            with self.db.transaction():
+                power.write_match_grades(self.db, 2024, [(2024, m1, p1, t1, "centre_forward", 90, 1.25, 1900.0, 1820.0)], 2024, pr_p)
+            version, stamp = self.x(
+                "SELECT engine_version, xmin::text || '/' || xmax::text FROM agg.player_match_grades WHERE season_id = 2024 AND match_id = %s AND player_id = %s",
+                (m1, p1),
+            ).fetchone()
+            self.assertEqual(version, "match-grade-v1")
+            return stamp
+
+        first = write_grade()
+        self.assertEqual(write_grade(), first, "Repeating GRADE_UPSERT must neither rewrite nor lock the row")
 
         # Verify agg.level_cells_digest() changes when prior-season agg.player_level.league_level changes!
         from psycopg.types.json import Jsonb

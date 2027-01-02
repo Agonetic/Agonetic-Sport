@@ -77,7 +77,7 @@ def write_pack(root, records, files, corrupt=None):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires a disposable local artwork DB (VEGA_V2_ARTWORK_TEST_DSN) and psycopg")
-class ArtworkTest(unittest.TestCase):
+class ArtworkFixture:
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -147,6 +147,8 @@ class ArtworkTest(unittest.TestCase):
     def outcomes(self, report):
         return {(r["entity_type"], r["key"]): r["outcome"] for r in report["records"]}
 
+
+class ArtworkTest(ArtworkFixture, unittest.TestCase):
     def test_21_plan_writes_nothing_and_codes_every_record(self):
         before = self.snapshot()
         report = self.run_pack()
@@ -262,8 +264,7 @@ class ArtworkTest(unittest.TestCase):
         self.assertEqual(self.x("SELECT count(*) FROM core.assets WHERE source_url = %s", (UEFA,)).fetchone()[0], 1)
 
 
-@unittest.skipUnless(DSN and psycopg, "requires a disposable local artwork DB (VEGA_V2_ARTWORK_TEST_DSN) and psycopg")
-class ArtworkCorrectionsTest(ArtworkTest):
+class ArtworkCorrectionsTest(ArtworkFixture, unittest.TestCase):
     """22v-22y (FAILURE_MODES.md §22, written before the code): one canonical entity, one display; publication
     conditional on the binding and the asset still being the reviewed ones after the upload; any storage error
     stops with a receipt; UEFA's crest goes to the canonical club of a merged alias."""
@@ -405,12 +406,6 @@ class ArtworkCorrectionsTest(ArtworkTest):
         with self.db.transaction():
             uefa.save(self.db, "uefa_clubs", 2027, [row], "2026-11-06T22:00:00Z", NOW)
         self.assertEqual((self.crest(1), self.crest(4), self.crest(8)), (None, None, None))
-
-    # The parent's tests run once, in ArtworkTest.
-    test_21_plan_writes_nothing_and_codes_every_record = test_21abd_apply_links_once_with_its_provenance = None
-    test_21f_a_corrupt_pack_is_refused_before_any_write = test_21g_one_entity_bound_to_two_displays_is_a_conflict = None
-    test_21h_an_asset_with_the_reference_and_other_bytes_is_a_conflict = test_21i_a_failed_storage_write_links_nothing = None
-    test_21j_a_crest_written_meanwhile_wins = test_21k_uefa_fills_an_empty_crest_from_its_own_logo_once = None
 
 
 class MirrorShapeTest(unittest.TestCase):

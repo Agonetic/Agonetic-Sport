@@ -17,6 +17,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from audit_base import open_audit_database
+from expected_points import law
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -41,18 +42,6 @@ def _connect(add_cleanup):
     db.execute("INSERT INTO core.competitions(id,name,kind,country_code) VALUES(1,'League','league','FRA')")
     db.execute("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(1,1,2025,'2025/2026')")
     return db
-
-
-def law(a, b, n=200):
-    """Independent reference of the expected-points law (FAILURE_MODES §7.4): floor 0.01,
-    log-space Poisson probabilities, 200 goals a side, every outcome summed."""
-    a, b = max(a, 0.01), max(b, 0.01)
-    pmf = lambda l: [math.exp(-l + k * math.log(l) - math.lgamma(k + 1)) for k in range(n)]
-    pa, pb = pmf(a), pmf(b)
-    win = math.fsum(pa[i] * pb[j] for i in range(n) for j in range(i))
-    draw = math.fsum(pa[i] * pb[i] for i in range(n))
-    loss = math.fsum(pa[i] * pb[j] for i in range(n) for j in range(i + 1, n))
-    return win, draw, loss, 3 * win + draw
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")

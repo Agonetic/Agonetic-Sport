@@ -135,11 +135,14 @@ class Base(DoublesDatabase):
     def asked(self):
         return [edition for (edition,) in self.x("SELECT competition_season_id FROM ops.dirty_scopes WHERE scope_kind = 'competition_season'").fetchall()]
 
-    def table(self, edition):
-        """The table the calculator makes: {club: (played, points)}."""
+    def calculate(self):
         from vega import calculator
         with self.roles() as calc:
             calculator.process_dirty(calc)
+
+    def table(self, edition):
+        """The table the calculator makes: {club: (played, points)}."""
+        self.calculate()
         return {club: (played, points) for club, played, points in self.x("SELECT team_id, played, points FROM agg.standings WHERE competition_season_id = %s", edition)}
 
     def dirty(self, edition):

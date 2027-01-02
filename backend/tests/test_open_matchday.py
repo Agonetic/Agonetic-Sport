@@ -515,12 +515,10 @@ class OpenMatchdayTest(unittest.TestCase):
             calls.append(url)
             return fake_get(url, as_text)
 
-        before = dict(scope.REMOVED_FOLDERS)
-        try:
-            with self.db.transaction(force_rollback=True):
-                self.db.execute("DELETE FROM core.matches; DELETE FROM core.provider_ids; DELETE FROM core.rounds; DELETE FROM core.competition_seasons; DELETE FROM core.competitions")
-                open_matchday.run(self.db, get, "europe", NOW)
-                scope.REMOVED_FOLDERS["ENG_1_premier-league"] = "Premier League (stand-in)"
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("DELETE FROM core.matches; DELETE FROM core.provider_ids; DELETE FROM core.rounds; DELETE FROM core.competition_seasons; DELETE FROM core.competitions")
+            open_matchday.run(self.db, get, "europe", NOW)
+            with patch.dict(scope.REMOVED_FOLDERS, {"ENG_1_premier-league": "Premier League (stand-in)"}):
                 calls.clear()
                 written, unmatched = open_matchday.run(self.db, get, "europe", NOW)
                 self.assertEqual((written, unmatched), (7 + 4, 0))
@@ -533,9 +531,6 @@ class OpenMatchdayTest(unittest.TestCase):
                     "SELECT count(*) FROM core.provider_ids WHERE provider_key LIKE 'ENG_1_premier-league:%%' OR provider_key = 'cup:open-matchday:ENG_1_premier-league'"
                 ).fetchone()[0], 0)
                 self.assertEqual(scope.purge(self.db, self.db), {})
-        finally:
-            scope.REMOVED_FOLDERS.clear()
-            scope.REMOVED_FOLDERS.update(before)
 
     def test_a_league_pitchapi_holds_this_season_is_not_read(self):
         # PitchAPI holds the Premier League in 2026/2027: open-matchday's copy is skipped, its cup still read.

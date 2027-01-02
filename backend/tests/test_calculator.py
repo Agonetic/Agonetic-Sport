@@ -1,6 +1,6 @@
 """Season aggregates on a hand-built league whose every expected value is known."""
 
-import math, os, re, sys, unittest
+import os, re, sys, unittest
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -13,16 +13,8 @@ except ImportError:
 DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN")
 
 from vega.metric_catalog import NOT_METRICS, PLAYER_METRICS, TEAM_METRICS
+from expected_points import law
 from template_base import fresh
-
-
-def xpts(a, b):
-    """Independent Poisson model, same as club-scout.js outcomeChances."""
-    pa = [math.exp(-max(a, 0.01)) * max(a, 0.01) ** i / math.factorial(i) for i in range(11)]
-    pb = [math.exp(-max(b, 0.01)) * max(b, 0.01) ** j / math.factorial(j) for j in range(11)]
-    win = sum(pa[i] * pb[j] for i in range(11) for j in range(11) if i > j)
-    draw = sum(pa[i] * pb[i] for i in range(11))
-    return 3 * win + draw
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")
@@ -147,7 +139,7 @@ class CalculatorTest(LeagueFixture):
             1, "matches", "won", "goals_for", "goals_against", "points", "clean_sheets", "xpts", "xpts_matches"
         )
         self.assertEqual((matches, won, gf, ga, pts, cs), (3, 2, 5, 6, 6, 0))
-        self.assertAlmostEqual(xp, xpts(1.8, 0.9) + xpts(2.2, 1.0), places=3)
+        self.assertAlmostEqual(xp, law(1.8, 0.9)[3] + law(2.2, 1.0)[3], places=3)
         self.assertEqual(xpm, 2)
         self.assertAlmostEqual(self.team(1, "for_xg_sum")[0], 4.0, places=4)
         self.assertEqual(self.team(1, "for_xg_n")[0], 2)
@@ -538,7 +530,7 @@ class ApiViewTest(LeagueFixture):
         self.assertEqual(self.one("SELECT api.public_id('match', 1)")[0], "m_v0000001")
         self.assertEqual(self.one("SELECT count(*) FROM api.match_goals WHERE match_id=1")[0], 3)
         self.assertAlmostEqual(
-            self.one("SELECT xpts FROM api.match_xpts WHERE match_id=1 AND team_id=1")[0], xpts(1.8, 0.9), places=3
+            self.one("SELECT xpts FROM api.match_xpts WHERE match_id=1 AND team_id=1")[0], law(1.8, 0.9)[3], places=3
         )
         self.assertEqual(
             self.one("SELECT stage, home_name, away_name FROM api.match_list WHERE match_id=5"),

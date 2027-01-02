@@ -29,7 +29,6 @@ from pathlib import Path
 import sys
 import threading
 import unittest
-from urllib.parse import urlparse
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -157,16 +156,7 @@ class GateCGridIntegrityTest(unittest.TestCase):
 class ProspectiveLedgerFixture(LedgerReleaseFixture):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_agg_test":
-            raise RuntimeError("dedicated local agg DB required")
-        from template_base import fresh
-
-        cls.db = fresh(DSN)
-        cls.addClassCleanup(cls.db.close)
-        cls.addClassCleanup(cls.db.execute, "DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
-        cls.secret = os.urandom(32)
-        cls.db.execute("INSERT INTO ml_shadow.receipt_keys(key_id, secret) VALUES ('local-test', %s)", (cls.secret,))
+        cls.open_ledger(DSN, "local-test")
 
     def setUp(self):
         super().setUp()

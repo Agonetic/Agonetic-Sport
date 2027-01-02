@@ -1,15 +1,11 @@
 """PostgreSQL 18: placing a player among regulars must not scan them again per player."""
 
-import os
 import unittest
 from unittest.mock import patch
 
-from template_base import fresh, is_disposable_local_dsn, plan_nodes as nodes
+from breakout_fixture import DSN, PARAMS, breakout_database
+from template_base import plan_nodes as nodes
 from vega import breakout
-
-DSN = os.getenv("VEGA_V2_SOURCES_TEST_DSN")
-PARAMS = dict(season=2030, minutes=breakout.MIN_MINUTES, top=breakout.TOP_SHARE,
-              regulars=breakout.MIN_REGULARS, age=breakout.MAX_AGE)
 
 # Original strict comparison, on a fixture where everyone is young and has no past season.
 REFERENCE = f"""
@@ -33,10 +29,7 @@ WHERE {breakout._CANDIDATES} AND p.rate >= c.threshold AND c.regulars >= %(regul
 class BreakoutPercentiles(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not is_disposable_local_dsn(DSN, exact=("vega_v2_sources_test",)):
-            raise RuntimeError("local disposable database required")
-        cls.db = fresh(DSN)
-        cls.addClassCleanup(cls.db.close)
+        cls.db = breakout_database(cls)
         cls.db.execute("""
             INSERT INTO core.seasons(id,label) VALUES (2029,'2029/2030'), (2030,'2030/2031');
             SELECT core.ensure_season_partitions(2030);

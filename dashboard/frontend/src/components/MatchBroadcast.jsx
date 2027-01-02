@@ -18,6 +18,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeCountry } from "../i18n/countries.js";
 import {
   broadcastCountryFlag,
+  broadcastGuide,
   resolveMatchBroadcasters,
 } from "../services/broadcasters.js";
 import s from "./MatchBroadcast.module.css";
@@ -59,9 +60,10 @@ export function BroadcastCountryMenu({
 
   const items = useMemo(() => {
     const collator = new Intl.Collator(locale, { sensitivity: "base" });
+    const { lookup } = broadcastGuide(match);
     return (availableCountries || [])
       .map((code) => {
-        const res = resolveMatchBroadcasters(match, code);
+        const res = lookup(code);
         const name = countryDisplayName(code, lang);
         const preview = (res?.channels || []).map((c) => c.name).join(", ");
         return {

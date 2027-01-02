@@ -1442,26 +1442,7 @@ function evaluateRule(rule, match) {
  * Returns normalized Agonetic 3-letter country codes in canonical order.
  */
 export function listCompetitionBroadcastCountries(match) {
-  const key = resolveCompetitionRightsKey(match);
-  const table = key ? COMPETITION_RIGHTS[key] : null;
-  const overrideMap =
-    match?.broadcasts && typeof match.broadcasts === "object"
-      ? match.broadcasts
-      : null;
-  if (!table && !overrideMap) return [];
-  const hasGlobal = Boolean(table?._global);
-  const countries = [];
-  for (const code of BROADCAST_COUNTRIES) {
-    const territory = broadcastTerritory(code);
-    if (
-      hasGlobal ||
-      (overrideMap && (overrideMap[code] || overrideMap[territory])) ||
-      (table && (Object.hasOwn(table, code) || Object.hasOwn(table, territory)))
-    ) {
-      countries.push(code);
-    }
-  }
-  return countries;
+  return broadcastGuide(match).availableCountries;
 }
 
 /**
@@ -1473,62 +1454,62 @@ export function listCompetitionBroadcastCountries(match) {
  * selected country (e.g., Premier League in Russia), returns `{ channels: [], availableCountries: [...] }`.
  */
 export function resolveMatchBroadcasters(match, countryCode) {
-  if (!match) return null;
-  const country = normalizeBroadcastCountry(countryCode);
-  const territory = broadcastTerritory(country);
+  return broadcastGuide(match).lookup(countryCode);
+}
+
+/** One competition and match feed for all the previews in a country menu. */
+export function broadcastGuide(match) {
   const competitionKey = resolveCompetitionRightsKey(match);
   const table = competitionKey ? COMPETITION_RIGHTS[competitionKey] : null;
-  const overrideMap =
-    match.broadcasts && typeof match.broadcasts === "object"
+  const overrides =
+    match?.broadcasts && typeof match.broadcasts === "object"
       ? match.broadcasts
       : null;
+  const availableCountries =
+    table || overrides
+      ? BROADCAST_COUNTRIES.filter((code) => {
+          const territory = broadcastTerritory(code);
+          return (
+            table?._global ||
+            overrides?.[code] ||
+            overrides?.[territory] ||
+            (table &&
+              (Object.hasOwn(table, code) || Object.hasOwn(table, territory)))
+          );
+        })
+      : [];
 
-  if (!table && !overrideMap) return null;
+  function lookup(countryCode) {
+    if (!availableCountries.length) return null;
+    const country = normalizeBroadcastCountry(countryCode);
+    const territory = broadcastTerritory(country);
 
-  const availableCountries = listCompetitionBroadcastCountries(match);
-  if (!availableCountries.length) return null;
-
-  // 1. Per-match feed override takes priority when present.
-  const overrideEntries =
-    (country && overrideMap?.[country]) ||
-    (territory && overrideMap?.[territory]) ||
-    null;
-  if (Array.isArray(overrideEntries) && overrideEntries.length) {
-    const channels = expandChannels(overrideEntries);
-    if (channels.length) {
-      return {
-        country,
-        territory,
-        competitionKey,
-        season: RIGHTS_SEASON,
-        precision: "match",
-        channels,
-        availableCountries,
-      };
-    }
+    // Per-match channels take priority, then country, territory and global rules.
+    const entries =
+      (country && overrides?.[country]) ||
+      (territory && overrides?.[territory]);
+    const channels = expandChannels(entries);
+    const rule =
+      (country && table && Object.hasOwn(table, country) && table[country]) ||
+      (territory &&
+        table &&
+        Object.hasOwn(table, territory) &&
+        table[territory]) ||
+      table?._global;
+    const resolved = channels.length
+      ? { precision: "match", channels }
+      : evaluateRule(rule, match);
+    return {
+      country,
+      territory,
+      competitionKey,
+      season: RIGHTS_SEASON,
+      precision: resolved?.precision || null,
+      channels: resolved?.channels || [],
+      availableCountries,
+    };
   }
-
-  // 2. Competition × country rule (country-specific beats regional territory beats _global).
-  const rule =
-    (country && table && Object.hasOwn(table, country)
-      ? table[country]
-      : null) ||
-    (territory && table && Object.hasOwn(table, territory)
-      ? table[territory]
-      : null) ||
-    table?._global ||
-    null;
-
-  const resolved = evaluateRule(rule, match);
-  return {
-    country,
-    territory,
-    competitionKey,
-    season: RIGHTS_SEASON,
-    precision: resolved?.precision || null,
-    channels: resolved?.channels || [],
-    availableCountries,
-  };
+  return { availableCountries, lookup };
 }
 
 /**

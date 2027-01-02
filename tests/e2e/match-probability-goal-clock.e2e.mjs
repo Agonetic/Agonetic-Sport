@@ -25,8 +25,12 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
     "own",
     "wrong-draw",
     "sent-off",
+    "no-forecast-period",
+    "adjacent",
+    "adjacent-shift",
+    "adjacent-red",
   ].entries()) {
-    const id = "m_v097018" + i;
+    const id = "m_v0970" + String(180 + i);
     const home = { id: "t_41iFW3", name: "Domicile", score: 1 };
     const away = { id: "t_0tnX1I", name: "Extérieur", score: 2 };
     const match = {
@@ -107,6 +111,17 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
     points[104].home = 0.07;
     points[104].draw = 0.12;
     if (scenario === "wrong-score") points[104].score = [2, 1];
+    if (scenario === "adjacent-red")
+      model.push({ kind: "red", side: "home", minute: 15, added: 0 });
+    if (scenario === "adjacent" || scenario === "adjacent-shift") {
+      Object.assign(model[1], { minute: 15, added: 0 });
+      Object.assign(events[1], { minute: 15, period: "FirstHalf" });
+      periods[1].period = "FirstHalf";
+      periods[1].shots[0].minute = scenario === "adjacent" ? 15 : 16;
+      Object.assign(points[14], { home: 0.66, draw: 0.21 });
+      for (const p of points.slice(15, 90))
+        Object.assign(p, { score: [1, 1], home: 0.32, draw: 0.35, away: 0.33 });
+    }
     const answer = {
       match: id,
       status: "finished",
@@ -120,6 +135,7 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
       events: { match_id: id, events },
       shots: { match_id: id, periods },
     };
+    if (scenario === "no-forecast-period") delete answer.extraTime;
     const path = "/api/matches/" + id + "/";
     const eventRead = page.waitForResponse(
       (r) => new URL(r.url()).pathname === path + "events",
@@ -152,8 +168,8 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
     const changes = await zoom
       .locator("[data-goal-line]")
       .evaluateAll((lines) => lines.map((l) => Number(l.getAttribute("x1"))));
-    if (scenario === "published") {
-      await capture("clock-zoom");
+    if (scenario === "published" || scenario === "no-forecast-period") {
+      if (scenario === "published") await capture("clock-zoom");
       for (const minute of ["14′", "90+6′", "105′"])
         assert.ok(banner.includes(minute), banner);
       if (at.join("/") !== "14′ 1–0/90+6′ 1–1/105′ 1–2")
@@ -182,10 +198,14 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
       if (
         !result.includes("14′") ||
         !result.includes("90+6′") ||
-        result.includes("105′")
+        result.includes("105′") ||
+        !(await page
+          .locator('[data-tool=check] [data-side="draw"][data-real]')
+          .count())
       )
         failures.push([name, "regulation", result]);
       assert.equal(reads, 1);
+      if (scenario !== "published") continue;
       await open("/matchs/#models", { id, view: "analyses" });
       await path.waitFor({ timeout: 7500 });
       try {

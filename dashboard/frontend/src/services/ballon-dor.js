@@ -8,7 +8,7 @@
 import { again } from "./again.js";
 import { normalizePlayerLevel, playerLevelKey } from "./player-resources.js";
 import { useResource, json } from "./resources.js";
-import { awardRows, breakoutEntries } from "./award-rows.js";
+import { awardRows, breakoutEntries as breakoutRows } from "./award-rows.js";
 import { archiveSeason } from "./season-scope.js";
 
 /**
@@ -141,4 +141,4 @@ export function useBreakoutResource(season) {
   );
 }
 
-export { breakoutEntries };
+export const breakoutEntries = breakoutRows;

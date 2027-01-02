@@ -1,7 +1,9 @@
 // Pure locale formatting & visitor timezone helpers (OPT-1A / OPT-2B).
 // Zero imports of detail dictionaries so non-detail chunks stay lean.
 import { useEffect, useState } from "react";
-export { localizeResultLetter } from "./config.js";
+import { localizeResultLetter as resultLetter } from "./config.js";
+
+export const localizeResultLetter = resultLetter;
 
 export const DEFAULT_TIME_ZONE = "Europe/Paris";
 

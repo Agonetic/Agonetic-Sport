@@ -128,9 +128,9 @@ class ReviewedClocks(unittest.TestCase):
         pisani = "2lvlyvfvdoz7kyqtib6jm9btg"
         mid, _, _, p = self.stage(match, "DBU_Pokalen", [
             ("H", "substitution", 91, "extra_time", "first-off", "first-on"),
-            ("A", "yellow_card", 92, None, pisani),
-            ("H", "yellow_card", 92, "extra_time", "another-player"),
             ("A", "substitution", 92, None, "dv0suyzy1i57u7x1l1rm94bv8", pisani),
+            ("H", "yellow_card", 92, "extra_time", "another-player"),
+            ("A", "yellow_card", 92, None, pisani),
             ("A", "substitution", 93, None, "186mdd3akww1wyxdc9ouw6kno", "4qyfoq5fjiochtj89w426lm21"),
             ("H", "goal", 106, "extra_time", "33onkygkk6d0blfojce1qgq38"),
             ("A", "goal", 115, "extra_time", "9nafz0c0x2qvmo5ldm0djmcq1"),
@@ -158,6 +158,15 @@ class ReviewedClocks(unittest.TestCase):
         self.assertEqual(self.x("""SELECT player_id,period::text FROM core.match_events
                          WHERE season_id=2024 AND match_id=%s AND minute=92 ORDER BY seq""", (mid,)).fetchall(),
                          [(p[mbeka], "second_half"), (p[young], "second_half")])
+        # A later re-seating should restore the order even when both labels survived.
+        from vega.panna.halves import seat_events
+
+        self.x("""UPDATE core.match_events SET seq=8 WHERE season_id=2024 AND match_id=%s AND player_id=%s""",
+               (mid, p[mbeka]))
+        seat_events(self.db, 2024, [mid])
+        self.assertEqual(self.x("""SELECT player_id FROM core.match_events WHERE season_id=2024
+                          AND match_id=%s AND minute>=90 ORDER BY seq""", (mid,)).fetchall(),
+                         [(p[mbeka],), (p[young],), (p["4hluwl02zz4eoq67tafz2neac"],)])
 
     def final_with_a_second_restart(self):
         sample = ("36w5vfytjjnqcrf7fi226z8yc", "c8ns6z3u8kxldv1zh1evu10rv", "f432akygffyamal3h6poig65t",
@@ -193,6 +202,8 @@ class ReviewedClocks(unittest.TestCase):
         from vega.panna.halves import RawHalves, settle_opta_halves
 
         mid, home, _, striker = self.final_with_a_second_restart()
+        # The provider can replace the action list before settling its periods.
+        self.x("DELETE FROM core.match_actions WHERE season_id=2021 AND match_id=%s AND type_code=17", (mid,))
         published = self.snapshot()
         raw = RawHalves(whole=False)
         raw.add(16, 601, home, striker, 106, 4, 37)
@@ -200,6 +211,28 @@ class ReviewedClocks(unittest.TestCase):
             replay = settle_opta_halves(self.db, {(2021, mid): raw}, dry_run=dry)
             self.assertEqual((replay["matches"], replay["events"]), (0, 0))
             self.assertEqual(self.snapshot(), published)
+
+    def test_a_lone_second_booking_cannot_jump_a_card_with_no_raw_clock(self):
+        from vega.panna.halves import RawHalves, seat_events, settle_opta_halves
+
+        sample = ("b4kdgqebrvi2t449m3ku7ih3o", "99xu9ofwhlbp0lg1j4eiplgrg", "ewsf6evtguu9j7k6js4tlgl89",
+                  2023, "2023-11-25", (0, 0, 0, 0, 0, 0, 6, 5))
+        batista, larrazabal = "4k2wic25asdlmuqr17e3s6nkl", "28d418ajrp2wn77h3nqwee295"
+        mid, _, away, p = self.stage(sample, "Taca_de_Portugal", [
+            ("H", "yellow_card", 96, None, "955yw97qoi7rsgbwqq5mm86sq"),
+            ("A", "yellow_card", 106, "extra_time", batista),
+            ("A", "yellow_card", 107, "extra_time", larrazabal),
+        ])
+        self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,player_id,type_code,minute,period_code)
+                  VALUES(2023,%s,1,%s,%s,17,106,3)""", (mid, away, p[larrazabal]))
+        self.verified_change(sample, mid)
+        published = self.snapshot()
+        seat_events(self.db, 2023, [mid])
+        self.assertEqual(self.snapshot(), published)
+        raw = RawHalves(whole=False)
+        raw.add(17, 347, away, p[larrazabal], 106, 3, 0)
+        self.assertEqual(settle_opta_halves(self.db, {(2023, mid): raw})["matches"], 0)
+        self.assertEqual(self.snapshot(), published)
 
     def test_a_fresh_pair_of_raw_periods_still_overrides_a_stale_order(self):
         from vega.panna.halves import RawHalves, settle_opta_halves
@@ -212,6 +245,30 @@ class ReviewedClocks(unittest.TestCase):
         self.assertEqual(self.x("""SELECT minute FROM core.match_events WHERE season_id=2021
                          AND match_id=%s AND minute IN (106,108) ORDER BY seq""", (mid,)).fetchall(),
                          [(106,), (108,)])
+
+    def test_another_players_clock_cannot_reverse_a_published_restart(self):
+        from vega.panna.halves import RawHalves, settle_opta_halves
+
+        mid, home, booked, striker = self.final_with_a_second_restart()
+        away, = self.x("SELECT away_team_id FROM core.matches WHERE id=%s", (mid,)).fetchone()
+        published = self.snapshot()
+        for side, actor in [(home, striker), (away, booked), (home, None)]:
+            raw = RawHalves(whole=False)
+            raw.add(17, 701, side, actor, 108, 4, 4)
+            raw.add(16, 702, home, striker, 106, 4, 37)
+            self.assertEqual(settle_opta_halves(self.db, {(2021, mid): raw})["matches"], 0)
+            self.assertEqual(self.snapshot(), published)
+
+    def test_one_unrelated_action_cannot_break_an_interval_tie(self):
+        from vega.panna.halves import seat_events
+
+        mid, _, away, players = self.stage(ALTACH, "Austrian_Cup", self.austria_with_stoppages())
+        self.verified_change(ALTACH, mid)
+        self.x("""INSERT INTO core.match_actions(season_id, match_id, ordinal, team_id, player_id, type_code,
+                  minute, second, period_code) VALUES (2025,%s,1,%s,%s,16,105,49,4)""", (mid, away, players[HRSTIC]))
+        published = self.snapshot()
+        seat_events(self.db, 2025, [mid])
+        self.assertEqual(self.snapshot(), published)
 
     def test_an_unidentified_restart_substitution_stays_after_the_first_period_winner(self):
         from vega.panna.halves import seat_events

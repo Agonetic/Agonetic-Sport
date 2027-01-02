@@ -64,7 +64,8 @@ import ClubSkeleton, {
 } from "./ClubSkeleton.jsx";
 import IfOld from "./IfOld.jsx";
 import SettingsPicker from "./SettingsPicker.jsx";
-import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
+/** The leagues « Styles de jeu » maps. */
+import { FIVE_IDS as MAPPED } from "../../../shared/competition-scope.js";
 import { ToolLink } from "./ToolLink.jsx";
 import { competitionCountryLabel } from "../services/competition-selector.js";
 import {
@@ -135,8 +136,6 @@ const TAB_LOCKS = {
   similar: "similar",
 };
 
-/** The leagues « Styles de jeu » maps. */
-const MAPPED = new Set(EUROPE_FOCUS.slice(0, 5).map((l) => l.id));
 const ANALYSES = ["evolution", "signing"];
 
 /** Says, in the page's HTML, that its address asks for another tab than the first (IfOld.jsx). */

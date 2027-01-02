@@ -34,12 +34,7 @@ function Person({ player, images, club, onPlayer }) {
       className="pn-player-open"
       onClick={() => onPlayer(player.id)}
     >
-      <Media
-        url={images?.get(player.id)}
-        name={player.name}
-        kind="player"
-        size={60}
-      />
+      <Media url={images?.get(player.id)} name={player.name} kind="player" />
       <span>
         <b>
           {player.name}
@@ -121,7 +116,6 @@ export default function NetworkReading({
             name={club.name}
             url={club.imageUrl}
             kind="club"
-            size={118}
             initials={false}
           />
         </div>

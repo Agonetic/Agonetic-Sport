@@ -3,7 +3,7 @@
 // modes: docs/FAILURE_MODES_TOOLS.md § 4.
 import React, { useMemo } from "react";
 import Link from "next/link";
-import { EUROPE_FOCUS } from "../../../../shared/competition-scope.js";
+import { FIVE } from "../../../../shared/competition-scope.js";
 import { useFootballData } from "../../hooks/FootballContext.jsx";
 import { localizeClubMetricLabel } from "../../i18n/details-client.js";
 import { useStaticHydration } from "../../hooks/useStaticRender.js";
@@ -40,7 +40,6 @@ import {
   toneOf,
 } from "../analysis-kit.jsx";
 
-const FIVE = EUROPE_FOCUS.slice(0, 5);
 const HEIGHT = 430;
 
 /** What a direction of the map means: its two heaviest measures, at each end. */

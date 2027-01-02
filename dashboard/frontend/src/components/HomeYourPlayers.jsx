@@ -17,7 +17,6 @@ export default function YourPlayers({ players, period, now }) {
   const f = useFootballData();
   const { lang, t } = useI18n();
   const timeZone = useVisitorTimeZone();
-  if (!players?.length) return null;
   return (
     <>
       <style href="vega-overview-your-players" precedence="overview">

@@ -80,18 +80,15 @@ export default function MatchPlayersBoard({ match }) {
       : id === match.away.id
         ? match.away.name
         : "";
-  const shown = sortRows(
-    rows.filter((r) => team === "all" || r.teamId === team),
+  const query = normalizeText(search.trim());
+  const found = sortRows(
+    rows.filter(
+      (r) =>
+        (team === "all" || r.teamId === team) &&
+        (!query || normalizeText(r.name).includes(query)),
+    ),
     sort,
   );
-  const query = normalizeText(search.trim()).toLowerCase();
-  const found = query
-    ? shown.filter((r) =>
-        normalizeText(r.name || "")
-          .toLowerCase()
-          .includes(query),
-      )
-    : shown;
   const best = Object.fromEntries(
     BOARD_COLUMNS.map((c) => [
       c.key,

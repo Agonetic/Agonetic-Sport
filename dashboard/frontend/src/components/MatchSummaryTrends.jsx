@@ -29,7 +29,6 @@ export function Activity({ match, cells }) {
   const { td } = useI18n();
   const [selected, set] = useState(null);
   const [hover, setHover] = useState(null);
-  if (!cells) return null;
   const max = Math.max(1, ...cells.map((c) => Math.abs(c.home - c.away)));
   const current = hover ?? selected;
   const counts =
@@ -665,7 +664,6 @@ export function MatchStory({
                 match={match}
                 events={events.data?.events}
                 points={momentum.data?.points}
-                bare
               />
             ) : (
               <MatchWinProbability chart={chart} match={match} bare />

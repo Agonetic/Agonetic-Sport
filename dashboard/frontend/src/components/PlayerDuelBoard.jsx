@@ -81,7 +81,7 @@ function PlayerBanner({ sample, index, differentSeason }) {
         <strong>{name}</strong>
         <small>
           {club?.imageUrl && (
-            <Media kind="club" name={club.name} url={club.imageUrl} size={18} />
+            <Media kind="club" name={club.name} url={club.imageUrl} />
           )}
           {[
             profile.teams?.[0],

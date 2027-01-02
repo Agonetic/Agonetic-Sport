@@ -308,39 +308,18 @@ export default function MatchdaySchedule({
                 {localizeMatchdaySummary(selected, td, locale, timeZone)}
               </small>
             </div>
-            <nav
-              className="matchday-navigation"
-              aria-label={td("match.roundsNavAria")}
-            >
-              <button
-                type="button"
-                className="button button-secondary matchday-arrow"
-                aria-label={td("match.prevRound")}
-                disabled={position <= 0}
-                onClick={() => choose(groups[position - 1].key)}
-              >
-                <Icon name="back" />
-              </button>
-              <SelectPill
-                controlId="matchday-choice"
-                label={td("match.chooseRound")}
-                value={selected.key}
-                options={groups.map((group) => ({
-                  value: group.key,
-                  label: localizeRoundLabel(group.label, td, locale),
-                }))}
-                onChange={choose}
-              />
-              <button
-                type="button"
-                className="button button-secondary matchday-arrow"
-                aria-label={td("match.nextRound")}
-                disabled={position >= groups.length - 1}
-                onClick={() => choose(groups[position + 1].key)}
-              >
-                <Icon name="arrow" />
-              </button>
-            </nav>
+            <MatchdayNavigation
+              position={position}
+              value={selected.key}
+              options={groups.map((group) => ({
+                value: group.key,
+                label: localizeRoundLabel(group.label, td, locale),
+              }))}
+              onChange={choose}
+              onStep={(step) => choose(groups[position + step].key)}
+              previous={<Icon name="back" />}
+              next={<Icon name="arrow" />}
+            />
           </div>
         )}
         {pageMatches.some((match) => match.fixtureIdentityUncertain) && (
@@ -421,5 +400,46 @@ export default function MatchdaySchedule({
       </div>
       {schedule}
     </>
+  );
+}
+
+export function MatchdayNavigation({
+  position,
+  value,
+  options,
+  onChange,
+  onStep,
+  previous = "←",
+  next = "→",
+}) {
+  const { td } = useI18n();
+  return (
+    <nav className="matchday-navigation" aria-label={td("match.roundsNavAria")}>
+      <button
+        type="button"
+        className="button button-secondary matchday-arrow"
+        aria-label={td("match.prevRound")}
+        disabled={position <= 0}
+        onClick={() => onStep(-1)}
+      >
+        {previous}
+      </button>
+      <SelectPill
+        controlId="matchday-choice"
+        label={td("match.chooseRound")}
+        value={value}
+        options={options}
+        onChange={onChange}
+      />
+      <button
+        type="button"
+        className="button button-secondary matchday-arrow"
+        aria-label={td("match.nextRound")}
+        disabled={position >= options.length - 1}
+        onClick={() => onStep(1)}
+      >
+        {next}
+      </button>
+    </nav>
   );
 }

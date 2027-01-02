@@ -542,7 +542,6 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
             className={
               id ? "players-page player-page" : "players-page directory-page"
             }
-            loader={<PlayersSkeleton player={Boolean(id)} />}
             performanceComparison={Boolean(id)}
           >
             {id && !overview && cohortTab && needsCohort && cohort.loading && (
@@ -630,7 +629,7 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
             )}
             {!comparing &&
               (id || directoryView !== "table" || directory.error) && (
-                <ResearchComparisonTray performanceComparison={Boolean(id)} />
+                <ResearchComparisonTray />
               )}
           </Layout>
         </FootballContext.Provider>

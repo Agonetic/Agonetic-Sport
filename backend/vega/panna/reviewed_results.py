@@ -380,13 +380,13 @@ def _plan(conn, book, lock):
         elif (owners.get(("match", key)) != mid
               or ((not (r.get("archive") or r.get("cup")) or "overlap" in r and row[9] is not None)
                   and owners.get(("competition", row[9])) != comp)
-              or any(owners.get(("team", p)) != t and (shared or "overlap" in r or (p, t) not in verified)
+              or any(owners.get(("team", p)) != t and (shared or "overlap" in r or "restart" in r or (p, t) not in verified)
                      for p, t in zip(r["clubs"], (h, a)))):
             held[key] = "identity"
         elif ((ht is None) != (at is None)
               or not consistent((*final, ht, at, *regular, *extra, *penalties))
               or (decider and penalties == _NONE)
-              or scores not in (r["before"], r["result"]) or (computed is not None and tuple(computed) != scores[3])):
+              or scores not in (r.get("before"), r["result"]) or (computed is not None and tuple(computed) != scores[3])):
             held[key] = "score"
         elif scores != r["result"] or computed is not None or not r.get("archive") or "overlap" in r:
             # A later file can replace only the list of goals. Recheck that list even if
@@ -497,7 +497,15 @@ def _apply(conn, changes, events):
             raise RuntimeError("The reviewed duration scope changed")
     if overlaps := [c for c in changes if "overlap" in c.sheet]:
         cup_overlap.write(conn, overlaps)
-    if ordinary := [c for c in changes if "pitch" not in c.sheet and "overlap" not in c.sheet]:
+    # Event-only receipts do not own any score column or its provenance.
+    event_only = {c.mid for c in changes if c.before == c.sheet["result"] and c.computed is None
+                  and c.mid in events.get(c.sid, {})}
+    if event_only:
+        changed = conn.execute("UPDATE core.matches SET revision=revision+1,updated_at=now() WHERE id=ANY(%s)",
+                               (sorted(event_only),))
+        if changed.rowcount != len(event_only):
+            raise RuntimeError("The reviewed event scope changed")
+    if ordinary := [c for c in changes if c.mid not in event_only and "pitch" not in c.sheet and "overlap" not in c.sheet]:
         _write_scores(conn, ordinary)
     for sid, matches in events.items():
         halves._write_events(conn, sid, matches)
@@ -505,10 +513,13 @@ def _apply(conn, changes, events):
         r = c.sheet
         scopes = [(None, c.home), (None, c.away)]
         facts = halves.Facts(home=c.home, away=c.away)
-        for old, new in events.get(c.sid, {}).get(c.mid, ()):
+        moves = events.get(c.sid, {}).get(c.mid, ())
+        for old, new in moves:
             for event in (old, new):
-                if event.player:
-                    scopes.append((event.player, event.scorer(facts)))
+                scopes.extend((p, event.scorer(facts)) for p in (event.player, event.related) if p)
+        if c.mid in event_only and not any(old.kind == "goal" for old, _ in moves):
+            store._dirty(c.mid, c.edition, scopes, edition_wide=False, kinds=())
+            continue
         # An edition-wide replay of an external table can discard its imported standings.
         score_changed = r["result"][0] != c.before[0]
         store._dirty(c.mid, c.edition, scopes, edition_wide=score_changed and not (r.get("archive") or r.get("cup")))
@@ -518,7 +529,7 @@ def _apply(conn, changes, events):
     store._flush_versions()
 
 
-def repair(conn, *, dry_run, at_most, plan_sha256, key, overlap=False):
+def repair(conn, *, dry_run, at_most, plan_sha256, key, overlap=False, restarts=False):
     """Preview and apply the exact reviewed changes together, including any event corrections."""
     report = dict(status="ok", dry_run=dry_run, matches=0, updated=0)
     if (dry_run and (at_most is not None or plan_sha256 is not None)
@@ -527,24 +538,38 @@ def repair(conn, *, dry_run, at_most, plan_sha256, key, overlap=False):
         return report | {"status": "invalid_scope"}
     try:
         # The operations share replay checks, never the scope of a write.
-        book = {k: r for k, r in reports().items() if ("overlap" in r) == overlap}
+        if restarts:
+            from . import cup_restarts
+            book = cup_restarts.sheets()
+        else:
+            book = {k: r for k, r in reports().items() if ("overlap" in r) == overlap}
     except (ValueError, KeyError, TypeError, AttributeError, OSError):
         return report | {"status": "invalid_evidence"}
-    if overlap and not dry_run and at_most > len(book):
+    if (overlap or restarts) and not dry_run and at_most > len(book):
         return report | {"status": "invalid_scope"}
     if key is not None:
         if key not in book:
             return report | {"status": "not_found"}
         book = {key: book[key]}
     with conn.transaction():
+        if restarts:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         conn.execute("SET LOCAL lock_timeout='3s'")
         if not conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended('vega_v2_panna_sync',0))").fetchone()[0]:
             return report | {"status": "busy"}
         changes, held, absent = _plan(conn, book, lock=not dry_run)
         events = _event_plan(conn, changes, lock=not dry_run)
+        if restarts:
+            for c in changes:
+                scope = events.get(c.sid, {})
+                if c.mid in scope and not cup_restarts.verified(conn, c, scope[c.mid], lock=not dry_run):
+                    held[c.key] = "restart"
+                    del scope[c.mid]
+                    if not scope:
+                        del events[c.sid]
         # A coincidentally correct inference must also be adopted as a reported
         # shoot-out. Otherwise a later partial list of attempts could remove it.
-        changes = [c for c in changes if c.before != c.sheet["result"] or c.computed is not None
+        changes = [c for c in changes if not restarts and (c.before != c.sheet["result"] or c.computed is not None)
                    or c.mid in events.get(c.sid, {})]
         receipt = json.dumps([key, changes, events], sort_keys=True, allow_nan=False).encode()
         report.update(matches=len(changes), held=held, absent=absent, plan=hashlib.sha256(receipt).hexdigest(),

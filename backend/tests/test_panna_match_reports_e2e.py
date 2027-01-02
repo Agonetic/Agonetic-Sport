@@ -401,6 +401,132 @@ class MatchReportsTest(OptaFilesCase):
         self.sync()
         self.assertEqual(self.halves(mid), self.AFTER)
 
+    def _old_cup_report(self, events, raw, actions, *, minutes=120):
+        self.db.execute("UPDATE core.competitions SET kind='cup' WHERE id=(SELECT competition_id FROM core.competition_seasons WHERE id=%s)",
+                        (self.ed,))
+        mid = self.match("om", score=(0, 0))
+        self.sync(events=events, raw=raw)
+        # A partial file arrived before the result distinguished 90 minutes from 120.
+        self.db.execute("""UPDATE core.matches SET home_score=1,away_score=0,home_score_90=0,away_score_90=0,
+                           home_score_et=1,away_score_et=0,computed_extra_time=NULL WHERE id=%s""", (mid,))
+        self.db.execute("""UPDATE core.match_events SET period='second_half'
+                           WHERE season_id=2026 AND match_id=%s AND minute>90""", (mid,))
+        ending = "after_extra_time" if minutes == 120 else "none"
+        games = mr.parse_games({"games": [listed("4646290", self.DAY, ending=ending, minutes=minutes)]})
+        mr.write_games(self.db, "FR1", 2026, games, datetime.now(timezone.utc), 2026)
+        sheet = mr.parse_report(report("4646290", actions, minutes=minutes, ending=ending))
+        self.assertEqual(mr.write_report(self.db, "4646290", sheet), len(actions))
+        return mid
+
+    def test_a_partial_action_file_does_not_vouch_for_unrelated_second_half_labels(self):
+        from test_panna_halves_e2e import OFF, ON
+
+        events = [("om", "substitution", 91, 0, A, "a1", "a2"), ("om", "yellow_card", 92, 0, A, "a3", None),
+                  ("om", "yellow_card", 92, 0, H, "h2", None), ("om", "yellow_card", 94, 0, H, "h3", None),
+                  ("om", "yellow_card", 96, 0, H, "h4", None), ("om", "substitution", 104, 0, H, "h3", "h4"),
+                  ("om", "goal", 110, 0, H, "h1", None)]
+        raw = [("om", 1, OFF, 2, 91, 0, A, "a1"), ("om", 2, ON, 3, 91, 0, A, "a2"),
+               ("om", 3, CARD, 2, 96, 0, H, "h4")]
+        actions = [("card", True, 90, 2), ("sub", False, 91, 0), ("card", False, 92, 0),
+                   ("card", True, 94, 0), ("card", True, 96, 0), ("sub", True, 105, 0), ("goal", True, 110, 0)]
+        mid = self._old_cup_report(events, raw, actions)
+        self.db.execute("""UPDATE core.match_events SET minute_added=4
+                           WHERE season_id=2026 AND match_id=%s AND minute=94""", (mid,))
+        before = self.state(mid)
+        plan = mr.settle_match_reports(self.db, dry_run=True)
+        self.assertEqual(self.state(mid), before)
+        self.assertEqual((plan["matches"], plan["events"], plan["shots"]), (1, 3, 0), plan)
+        self.sync()
+        self.assertEqual(self.events(mid), [
+            ("substitution", 91, "second_half", "a1"), ("yellow_card", 92, "second_half", "h2"),
+            ("yellow_card", 94, "second_half", "h3"), ("yellow_card", 96, "second_half", "h4"),
+            ("yellow_card", 92, "extra_time", "a3"), ("substitution", 104, "extra_time", "h3"),
+            ("goal", 110, "extra_time", "h1")])
+        settled = self.state(mid)
+        self.assertEqual(mr.settle_match_reports(self.db)["reports"], 0)
+        self.sync()
+        self.assertEqual(self.state(mid), settled)
+
+    def test_reissued_events_respect_the_report_at_the_restart_and_keep_ambiguous_clocks(self):
+        events = [("om", "substitution", 90, 0, H, "h2", "h3"), ("om", "yellow_card", 92, 0, A, "a1", None),
+                  ("om", "yellow_card", 93, 0, A, "a2", None), ("om", "goal", 110, 0, H, "h1", None)]
+        raw = [("om", 1, GOAL, 4, 110, 0, H, "h1")]
+        actions = [("card", False, 90, 2), ("sub", True, 91, 0), ("card", False, 93, 0), ("goal", True, 110, 0)]
+        mid = self._old_cup_report(events, raw, actions)
+        # A previous import already marked the report as used. Replacing the list itself must also work.
+        self.db.execute("UPDATE ops.match_reports SET applied_at=now() WHERE match_id=%s", (mid,))
+        self.db.execute("""UPDATE core.match_events SET period='extra_time'
+                           WHERE season_id=2026 AND match_id=%s AND minute=110""", (mid,))
+        incoming = [("om", "yellow_card", 22, 0, H, "h4", None), *events]
+        self.sync(events=incoming)
+        self.assertEqual(self.halves(mid), [
+            ("yellow_card", 22, "first_half"), ("yellow_card", 92, "second_half"),
+            ("substitution", 90, "extra_time"), ("yellow_card", 93, "extra_time"), ("goal", 110, "extra_time")])
+        settled = self.state(mid)
+        self.sync(events=incoming)
+        self.assertEqual(self.state(mid), settled)
+
+    def test_a_report_contradicting_regulation_does_not_relabel_known_periods(self):
+        mid = self._old_cup_report([("om", "goal", 95, 0, H, "h1", None), ("om", "yellow_card", 101, 0, A, "a1", None)],
+                                   [("om", 1, CARD, 1, 12, 0, H, "h2")],
+                                   [("goal", True, 90, 5), ("card", False, 101, 0)])
+        before = self.state(mid)
+        self.assertEqual(mr.settle_match_reports(self.db)["matches"], 0)
+        self.assertEqual(self.state(mid), before)
+
+    def test_action_replay_preserves_added_time_and_the_restart_when_the_report_is_withheld(self):
+        events = [("om", "yellow_card", 94, 0, H, "h4", None), ("om", "substitution", 90, 0, H, "h2", "h3"),
+                  ("om", "goal", 110, 0, H, "h1", None)]
+        raw = [("om", 1, GOAL, 4, 110, 0, H, "h1")]
+        actions = [("sub", True, 91, 0), ("card", True, 94, 0), ("goal", True, 110, 0)]
+        mid = self._old_cup_report(events, raw, actions)
+        self.db.execute("""UPDATE core.match_events SET minute_added=4
+                           WHERE season_id=2026 AND match_id=%s AND minute=94""", (mid,))
+        self.db.execute("""UPDATE core.match_events SET period='extra_time'
+                           WHERE season_id=2026 AND match_id=%s AND minute IN (90,110)""", (mid,))
+        expected = [("yellow_card", 94, "second_half"), ("substitution", 90, "extra_time"), ("goal", 110, "extra_time")]
+        self.sync(raw=[*raw, ("om", 2, MISS, 1, 30, 0, A, "a1")])
+        self.assertEqual(self.halves(mid), expected)
+        self._quarantine_away()
+        self.sync(raw=[*raw, ("om", 3, MISS, 1, 31, 0, A, "a1")])
+        self.assertEqual(self.halves(mid), expected)
+
+    def test_a_withheld_report_cannot_turn_stoppage_into_extra_time_on_raw_replay(self):
+        events = [("om", "yellow_card", 106, 0, A, "a1", None), ("om", "yellow_card", 108, 0, H, "h2", None),
+                  ("om", "goal", 110, 0, H, "h1", None)]
+        raw = [("om", 1, GOAL, 4, 110, 0, H, "h1")]
+        actions = [("card", False, 90, 16), ("card", True, 90, 18), ("goal", True, 110, 0)]
+        mid = self._old_cup_report(events, raw, actions)
+        self.sync()
+        expected = [("yellow_card", 106, "second_half"), ("yellow_card", 108, "second_half"),
+                    ("goal", 110, "extra_time")]
+        self.assertEqual(self.halves(mid), expected)
+        self._quarantine_away()
+        self.sync(raw=[*raw, ("om", 2, MISS, 1, 31, 0, H, "h3")])
+        self.assertEqual(self.halves(mid), expected)
+
+    def test_a_consumed_restart_survives_the_loss_of_both_sources(self):
+        events = [("om", "substitution", 90, 0, A, "a1", "a2"), ("om", "goal", 110, 0, H, "h1", None)]
+        mid = self._old_cup_report(events, [("om", 1, GOAL, 4, 110, 0, H, "h1")],
+                                   [("sub", False, 91, 0), ("goal", True, 110, 0)])
+        self.sync()
+        confirmed = [("substitution", 90, "extra_time"), ("goal", 110, "extra_time")]
+        self.assertEqual(self.halves(mid), confirmed)
+        self._quarantine_away()
+        self.db.execute("DELETE FROM core.match_actions WHERE season_id=2026 AND match_id=%s", (mid,))
+        self.sync(events=[("om", "yellow_card", 18, 0, H, "h3", None), *events])
+        self.assertEqual(self.halves(mid), [("yellow_card", 18, "first_half"), *confirmed])
+
+    def test_explicit_added_time_outlives_the_action_file(self):
+        events = [("om", "yellow_card", 94, 0, H, "h4", None), ("om", "goal", 110, 0, H, "h1", None)]
+        mid = self._old_cup_report(events, [("om", 1, GOAL, 4, 110, 0, H, "h1")],
+                                   [("card", True, 94, 0), ("goal", True, 110, 0)])
+        self.db.execute("DELETE FROM core.match_actions WHERE season_id=2026 AND match_id=%s", (mid,))
+        self.db.execute("""UPDATE core.match_events SET minute_added=4
+                           WHERE season_id=2026 AND match_id=%s AND minute=94""", (mid,))
+        self.sync()
+        self.assertEqual(self.halves(mid), [("yellow_card", 94, "second_half"), ("goal", 110, "extra_time")])
+
     def test_the_raw_file_comes_first(self):
         """PN-172."""
         mid = self.match("om", score=(1, 0))

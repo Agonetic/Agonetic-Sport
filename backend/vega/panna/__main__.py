@@ -291,7 +291,7 @@ def main(argv=None) -> int:
             "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-kick-periods", "repair-shootout-xg", "repair-shot-clocks",
             "repair-open-matchday-periods", "rollback-open-matchday-periods",
             "repair-league-results", "link-league-archives", "restore-season-results", "restore-league-goals", "restore-missing-details", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
-            "repair-reviewed-results", "repair-cup-overlap", "repair-international-results",
+            "repair-reviewed-results", "repair-cup-overlap", "repair-international-results", "repair-reported-periods",
             "restore-reviewed-goals", "restore-matchday-goals",
             "restore-goal-attributions",
             "settle-match-reports", "settle-namesakes", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
@@ -461,11 +461,13 @@ def main(argv=None) -> int:
                                  at_most=args.at_most, plan_sha256=args.plan_sha256)
         print(json.dumps(summary))
         return 0 if summary["status"] == "ok" else 1
-    if args.mode in ("repair-reviewed-results", "repair-cup-overlap", "repair-international-results"):
+    if args.mode in ("repair-reviewed-results", "repair-cup-overlap", "repair-international-results", "repair-reported-periods"):
         if args.mode == "repair-international-results":
             from ..sources.international_decisions import repair
         elif args.mode == "repair-cup-overlap":
             from .cup_overlap import repair
+        elif args.mode == "repair-reported-periods":
+            from .cup_restarts import repair
         else:
             from .reviewed_results import repair
         allowed = {"--mode", "--database-url", "--provider-key", "--dry-run", "--at-most", "--plan-sha256"}

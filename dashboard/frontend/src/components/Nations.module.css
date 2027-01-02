@@ -50,7 +50,8 @@
   text-decoration: none;
 }
 .who:hover {
-  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .flag {
   display: inline-grid;
@@ -71,11 +72,6 @@
   height: var(--media-28);
   flex: none;
 }
-.record {
-  display: inline-flex;
-  gap: 3px;
-}
-.record b,
 .form b,
 .result {
   display: inline-grid;
@@ -85,18 +81,16 @@
   padding: 0 5px;
   font-size: 11px;
   font-weight: 700;
-  background: var(--surface-subtle);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
   color: var(--muted);
 }
-.record b[data-r="V"],
 .result[data-r="V"] {
-  background: color-mix(in srgb, var(--positive, #34d399) 22%, transparent);
-  color: var(--positive, #34d399);
+  background: color-mix(in srgb, var(--win) 18%, transparent);
+  color: var(--win);
 }
-.record b[data-r="D"],
 .result[data-r="D"] {
-  background: color-mix(in srgb, var(--negative, #f87171) 22%, transparent);
-  color: var(--negative, #f87171);
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger);
 }
 .form {
   display: inline-flex;
@@ -270,10 +264,10 @@ a.tile:hover {
   );
 }
 .tile[data-final] {
-  box-shadow: inset 0 0 0 1px #f2c230;
+  box-shadow: inset 0 0 0 1px var(--ink-strong);
 }
 .tile[data-final] .tileTop span:first-child {
-  color: #f2c230;
+  color: var(--ink-strong);
 }
 .tileTop,
 .tileFoot {
@@ -357,36 +351,15 @@ a.tile:hover {
   object-fit: contain;
 }
 .medals {
-  display: flex;
-  gap: 10px;
-  margin-top: 4px;
-  color: var(--ink-strong);
+  display: grid;
+  gap: 1px;
+  margin: 4px 0;
   font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
+  font-weight: 400;
 }
-.medals span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.medals span::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--tone);
-}
-.medals [data-tone="gold"],
-.run[data-tone="gold"] {
-  --tone: #f2c230;
-}
-.medals [data-tone="silver"],
-.run[data-tone="silver"] {
-  --tone: #b9c3d1;
-}
-.medals [data-tone="bronze"],
-.run[data-tone="bronze"] {
-  --tone: #cf7f45;
+.medals [data-tone="gold"] {
+  color: var(--ink-strong);
+  font-weight: 600;
 }
 .runs {
   display: grid;
@@ -431,10 +404,10 @@ a.run:focus-visible {
 }
 .gauge i {
   height: 4px;
-  background: var(--border-strong);
+  background: var(--chart-rest);
 }
 .gauge i[data-on] {
-  background: var(--tone, var(--muted-light));
+  background: var(--chart-other);
 }
 .runStage {
   overflow: hidden;
@@ -451,6 +424,9 @@ a.run:focus-visible {
 .run[data-tone] .runStage {
   color: var(--ink-strong);
   font-weight: 600;
+}
+.run[data-tone] .gauge i[data-on] {
+  background: var(--ink-strong);
 }
 .link {
   border: 0;
@@ -613,12 +589,12 @@ a.run:focus-visible {
 }
 :global(.team-page) .form b[data-r="V"],
 :global(.team-page) .result[data-r="V"] {
-  background: color-mix(in srgb, #2fb172 24%, transparent);
+  background: color-mix(in srgb, var(--win) 18%, transparent);
   color: var(--win);
 }
 :global(.team-page) .form b[data-r="D"],
 :global(.team-page) .result[data-r="D"] {
-  background: color-mix(in srgb, #e5484d 24%, transparent);
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
   color: var(--danger);
 }
 :global(.team-page) .tile {
@@ -634,8 +610,15 @@ a.run:focus-visible {
   border-radius: 14px;
   background: var(--veil-2);
 }
-:global(.team-page) .run[data-tone] {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 38%, transparent);
+/* A title is the filled tile, as a high grade is the filled pill (docs/DESIGN.md). */
+:global(.team-page) .run[data-tone="gold"] {
+  background: var(--ink-strong);
+}
+.run[data-tone="gold"] :is(.runYear, .runStage, .runRecord) {
+  color: var(--bg);
+}
+.run[data-tone="gold"] .gauge i[data-on] {
+  background: var(--bg);
 }
 :global(.team-page) .link {
   display: inline-flex;

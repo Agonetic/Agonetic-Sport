@@ -29,14 +29,9 @@ const styles = `
 .club-board .rb-pills{display:flex;gap:4px}
 :root:not([data-own-clubs]) .club-board[data-first] .skeleton-table,:root[data-own-clubs] .club-board[data-first] :is(.rb-table,.rb-pager){display:none}
 
-.club-wheel{display:block;width:100%;max-width:264px;margin:auto}
-.club-wheel g{cursor:pointer;fill:var(--blue)}
-.club-wheel g[data-phase="1"]{fill:var(--mint)}
-.club-wheel g[data-phase="2"]{fill:light-dark(#7356ad,#b3a5e0)}
-.club-wheel g[aria-pressed=false] path+path{opacity:.63}
-.club-phases{margin-bottom:10px;color:var(--blue)}
-.club-phases span:nth-child(2){color:var(--mint)}
-.club-phases span:last-child{color:light-dark(#6344a6,#b3a5e0)}
+.club-wheel{display:block;width:100%;max-width:390px;margin:0 auto 10px;fill:var(--muted)}
+.club-wheel g{cursor:pointer}
+.club-wheel g[aria-pressed=true] path+path{stroke:var(--ink-strong);stroke-width:1.5}
 .club-competition{max-width:clamp(95px,10vw,190px);display:block;text-overflow:ellipsis;overflow:hidden}
 .club-board .rb-detail .rb-banner{min-height:80px}
 .club-board .rb-detail .rb-facts{margin:10px 0}

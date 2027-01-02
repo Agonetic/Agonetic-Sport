@@ -147,3 +147,12 @@ test("shotMapPoints and onPitch clamp out-of-pitch coordinates and preserve left
   assert.equal(points[3].y, 0);
   assert.deepEqual(points[3].end, [105, 0]);
 });
+
+test("the words of the home's shots come with the page, in every language", async () => {
+  const names = ["body.header", "body.leftFoot", "body.other", "body.rightFoot", "sit.corner", "sit.fastBreak", "sit.freeKick",
+    "sit.individual", "sit.penalty", "sit.regularPlay", "sit.setPiece", "sit.throwIn"];
+  for (const lang of ["de", "en", "es", "fr", "it", "nl", "pt", "ru"]) {
+    const { default: words } = await import(`../dashboard/frontend/src/i18n/messages-core/${lang}.js`);
+    assert.deepEqual(names.filter((name) => !words[`chart.${name}`]), [], lang);
+  }
+});

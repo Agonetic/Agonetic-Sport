@@ -96,7 +96,7 @@ const { default: PlayerDirectory } = await compile(
       comparisonKey: () => "",
     },
     "../services/scouting.js": { SCOUT_METRICS: {}, profileValue: () => null },
-    ...(await serviceModules("directory-report", "format")),
+    ...(await serviceModules("directory-report", "format", "percentile-tone")),
     "../services/season-player.js": { aggregateSeasonPlayers: () => [] },
     "./UI.jsx": {
       Empty: Nothing,

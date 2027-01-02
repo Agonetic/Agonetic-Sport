@@ -88,9 +88,6 @@
   font-size: var(--text-lg);
   font-weight: 650;
 }
-.statsCard :global(.live-stats-possession .stat-track) {
-  height: 7px;
-}
 .statsCard :global(.live-stats-groups) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

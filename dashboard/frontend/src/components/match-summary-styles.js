@@ -217,8 +217,8 @@ export const summaryStyles = /* css */ `
 .ms-odds-table>div { grid-template-columns:minmax(110px,1.55fr) repeat(3,minmax(0,1fr)); column-gap:12px; font-size:12px; }
 .ms-odds-table>div > *:not(:first-child) { text-align:right; }
 .ms-odds-table b { font-weight:550; }
-.ms-odds-table b i { display:block; margin-top:4px; height:3px; border-radius:3px; background:var(--ms-line); }
-.ms-odds-table b i i { margin:0; background:var(--side); }
+.ms-odds-table b i { display:block; margin-top:4px; height:8px; }
+.ms-odds-table b i i { margin:0; border-radius:0 3px 3px 0; background:var(--side); }
 .ms-zoom.modal { width:min(820px,96vw); }
 .ms-zoom .ms-control .ms-area-grid { max-width:620px; }
 .ms-control .ms-zones-key { max-width:620px; margin:auto; display:flex; align-items:center; justify-content:space-between; }

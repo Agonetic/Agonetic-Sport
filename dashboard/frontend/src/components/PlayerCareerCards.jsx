@@ -172,7 +172,7 @@ export function PlayerInjuries({ id }) {
         {rows?.length ? (
           <Legend
             items={[
-              ["swatch", td("player.injuries.legend"), "var(--mq-neg-2)"],
+              ["swatch", td("player.injuries.legend"), "var(--ink-strong)"],
             ]}
           />
         ) : null}

@@ -1,6 +1,7 @@
 "use client";
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { badgeOverflow, placeBadges } from "../services/curve-badges.js";
+import { tone, toneVar } from "../services/percentile-tone.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { formatOrdinal } from "../i18n/engine.js";
 import {
@@ -14,15 +15,7 @@ export const chartTokens = s.root;
 
 /* ------------------------------------------------------------------ tone */
 
-export function tone(percentile) {
-  if (percentile == null) return "mid";
-  if (percentile >= 80) return "pos-2";
-  if (percentile >= 60) return "pos-1";
-  if (percentile >= 40) return "mid";
-  if (percentile >= 20) return "neg-1";
-  return "neg-2";
-}
-export const toneVar = (percentile) => `var(--mq-${tone(percentile)})`;
+export { tone, toneVar };
 export const toneClass = (percentile) => s[`tone-${tone(percentile)}`];
 
 export function PercentileBadge({ value, label, title }) {
@@ -705,7 +698,7 @@ export function PositionsPitch({ positions, total }) {
                   cx={x}
                   cy={y}
                   r={r}
-                  fill="var(--accent)"
+                  fill="var(--club)"
                   fillOpacity={0.4 + 0.6 * ratio}
                   stroke="var(--pitch)"
                   strokeWidth="0.8"
@@ -765,7 +758,7 @@ export function HeatmapPitch({ grid }) {
                 y={y * h + 0.4}
                 width={w - 0.8}
                 height={h - 0.8}
-                fill="var(--accent)"
+                fill="var(--club)"
                 fillOpacity={(value / max) * 0.85}
               />
             ) : null,
@@ -883,13 +876,13 @@ export function InjuryTimeline({ seasons, injuries }) {
                         bottom: 3,
                         left: `min(${(start / days) * 100}%, 100% - 6px)`,
                         width: `max(6px, ${(Math.min(length, days - start) / days) * 100}%)`,
-                        // An episode the source did not class is neutral, never an injury's red.
+                        // An injury in ink, the others in the charts' greys: the legend's order.
                         background:
                           item.type === "suspension"
-                            ? "var(--muted-light)"
+                            ? "var(--chart-other)"
                             : item.type === "unknown"
-                              ? "var(--mq-mid)"
-                              : "var(--mq-neg-2)",
+                              ? "var(--chart-rest)"
+                              : "var(--ink-strong)",
                         outline: "none",
                         cursor: "default",
                       }}
@@ -1211,7 +1204,7 @@ export function LineChart({
 }) {
   const t = useTip();
   const { locale } = useI18n();
-  const color = "var(--accent)";
+  const color = "var(--club)";
   const formatVal = format || ((v) => formatLocalizedNumber(v, 0, locale));
   const scale = useScale(t.ref, width, badges.length > 0);
   const [active, setActive] = useState(null);
@@ -1262,8 +1255,6 @@ export function LineChart({
   const line = points
     .map((p, i) => `${i ? "L" : "M"}${x(i)} ${y(p.y)}`)
     .join("");
-  const fill = `${line}L${x(points.length - 1)} ${m.top + ih}L${x(0)} ${m.top + ih}Z`;
-  const gradient = `mq-grad-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const pick = (event) => {
     const box = event.currentTarget.ownerSVGElement.getBoundingClientRect();
     const vx = ((event.clientX - box.left) / box.width) * width;
@@ -1279,12 +1270,6 @@ export function LineChart({
   return (
     <div className={s.chart} ref={t.ref} style={cap(width * GROW)}>
       <svg viewBox={`0 0 ${width} ${full}`} role="img" aria-label={ariaLabel}>
-        <defs>
-          <linearGradient id={gradient} x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0" stopColor={color} stopOpacity="0.14" />
-            <stop offset="1" stopColor={color} stopOpacity="0" />
-          </linearGradient>
-        </defs>
         {ticks.map((v) => (
           <g key={v}>
             <line
@@ -1324,7 +1309,6 @@ export function LineChart({
             </text>
           </g>
         )}
-        <path d={fill} fill={`url(#${gradient})`} />
         <path
           d={line}
           fill="none"
@@ -1459,7 +1443,7 @@ export function SegmentBar({ items, format }) {
   const { td, locale } = useI18n();
   const total = items.reduce((sum, item) => sum + item.value, 0);
   const shade = (i) =>
-    `color-mix(in srgb, var(--accent) ${30 + (70 * i) / Math.max(1, items.length - 1)}%, var(--surface))`;
+    `color-mix(in srgb, var(--club) ${30 + (70 * i) / Math.max(1, items.length - 1)}%, var(--surface))`;
   return (
     <div className={s.chart} ref={t.ref}>
       <div className={s.segments}>
@@ -1537,12 +1521,7 @@ export function Gauge({ value, label, size = 180 }) {
         stroke="var(--mq-track)"
         strokeWidth="10"
       />
-      <path
-        d={arc(a0, at)}
-        fill="none"
-        stroke="var(--accent)"
-        strokeWidth="10"
-      />
+      <path d={arc(a0, at)} fill="none" stroke="var(--club)" strokeWidth="10" />
       <text x={c} y={c + 8} textAnchor="middle" className={s.gaugeValue}>
         {value ?? "—"}
       </text>

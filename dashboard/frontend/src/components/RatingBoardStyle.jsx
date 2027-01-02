@@ -123,10 +123,10 @@ const styles = `
 .power-ranking-page .rb .rb-provisional{display:block;color:var(--muted);font-size:11px;margin-top:5px}
 :root .power-ranking-page .rb .power-ranking-table :is(th,td):last-child{padding-right:10px}
 .power-ranking-page .rb-elo-value{display:grid;grid-template-columns:clamp(32px,calc(5vw - 33px),58px) 5ch;align-items:center;gap:5px;justify-content:end}
-.power-ranking-page .rb-elo-track{justify-self:end;width:100%;height:4px;background:var(--line);border-radius:3px}
-.power-ranking-page .rb-elo-track i{display:block;height:100%;border-radius:inherit;background:var(--blue)}
+.power-ranking-page .rb-elo-track{justify-self:end;width:100%;height:8px}
+.power-ranking-page .rb-elo-track i{display:block;height:100%;border-radius:0 3px 3px 0;background:var(--blue)}
 .power-ranking-page .rb-context .rb-elo-track i{background:var(--mint)}
-.power-ranking-page .rb-elo-track i[data-negative=true]{background:var(--rose);margin-left:auto}
+.power-ranking-page .rb-elo-track i[data-negative=true]{border-radius:3px 0 0 3px;background:var(--rose);margin-left:auto}
 .power-ranking-page .rb-elo-value>span:last-child{grid-column:2;justify-self:end}
 :root .power-ranking-page .rb .power-ranking-table th:has(.hint){padding-right:10px}
 .power-ranking-page .rb .rb-identity{min-width:0}
@@ -135,8 +135,8 @@ const styles = `
  .power-ranking-page .rb .rb-identity small{display:block;color:var(--muted);font-size:10px;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 }
 .power-ranking-page .rb .rb-score-value{display:flex;align-items:center;justify-content:flex-end;gap:9px;font-weight:600;letter-spacing:-.01em}
-.power-ranking-page .rb .rb-score-track{width:clamp(44px,4.5vw,90px);height:4px;border-radius:2px;background:var(--line)}
-.power-ranking-page .rb .rb-score-track i{display:block;height:100%;border-radius:inherit;background:var(--blue)}
+.power-ranking-page .rb .rb-score-track{width:clamp(44px,4.5vw,90px);height:8px}
+.power-ranking-page .rb .rb-score-track i{display:block;height:100%;border-radius:0 3px 3px 0;background:var(--blue)}
 .power-ranking-page .rb .power-ranking-table :is(.rb-own,.rb-context) .rb-up{color:var(--ink-strong)}
 .power-ranking-page .rb .rb-analysis{font-size:12px}
 .power-ranking-page .rb .rb-analysis h3{flex-wrap:wrap;margin:0;min-height:36px;font-size:12px;font-weight:550;display:flex;align-items:center;justify-content:space-between;column-gap:6px}
@@ -148,10 +148,10 @@ const styles = `
 .rb-axis>span:last-child{text-align:right;font-size:11px;color:var(--muted)}
 .rb-axis>span:last-child>span{font-size:12px;font-weight:500}
 .rb .rb-axis .rb-up{color:var(--blue)}
-.rb-axis .rb-scale{position:relative;background:var(--tint);height:6px;border-radius:2px}
+.rb-axis .rb-scale{position:relative;height:8px}
 .rb-axis .rb-scale:after{content:"";position:absolute;inset:-3px auto -3px 50%;width:1px;background:var(--muted)}
-.rb-axis .rb-scale i{position:absolute;height:100%;border-radius:0 2px 2px 0;background:var(--blue)}
-.rb-axis .rb-scale i[data-negative=true]{border-radius:2px 0 0 2px;background:var(--rose)}
+.rb-axis .rb-scale i{position:absolute;height:100%;border-radius:0 3px 3px 0;background:var(--blue)}
+.rb-axis .rb-scale i[data-negative=true]{border-radius:3px 0 0 3px;background:var(--rose)}
 .rb-keeper dl{margin:0}
 .rb-keeper dl>div{display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line);height:36px}
 .rb-keeper dd{margin:0;font-weight:550}
@@ -264,11 +264,11 @@ const styles = `
 .rb .rb-balance span{color:var(--muted);font-size:11.5px}
 .rb .rb-balance b{font-weight:500;text-align:left}
 .rb .rb-balance b:last-child{text-align:right}
-.rb .rb-balance meter{width:100%;height:4px;appearance:none;border:0;border-radius:4px;background:var(--line);--fill:var(--chart-other)}
+.rb .rb-balance meter{width:100%;height:8px;appearance:none;border:0;background:transparent;--fill:var(--chart-other)}
 .rb .rb-balance meter:first-of-type{transform:scaleX(-1);--fill:var(--blue)}
-.rb .rb-balance meter::-webkit-meter-bar{background:transparent;height:4px;border:0}
-.rb .rb-balance meter::-webkit-meter-optimum-value{background:var(--fill);border-radius:4px}
-.rb .rb-balance meter::-moz-meter-bar{background:var(--fill);border-radius:4px}
+.rb .rb-balance meter::-webkit-meter-bar{background:transparent;height:8px;border:0;border-radius:0}
+.rb .rb-balance meter::-webkit-meter-optimum-value{background:var(--fill);border-radius:0 3px 3px 0}
+.rb .rb-balance meter::-moz-meter-bar{background:var(--fill);border-radius:0 3px 3px 0}
 @media(max-width:1140px) and (min-width:931px){.rb .power-ranking-table .rb-position{display:none}}
 @media(max-width:930px){
  .power-ranking-page .rb .power-ranking-table{table-layout:fixed;width:100%}

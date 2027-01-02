@@ -566,6 +566,7 @@
    label in the middle, and two bars grow from the centre so the gap between
    the teams reads at a glance. The side that leads keeps full colour. */
 .stat-rows {
+  container-type: inline-size;
   margin: 0;
 }
 .stat-row {
@@ -630,10 +631,7 @@
 }
 .stat-track {
   display: flex;
-  height: 5px;
-  overflow: hidden;
-  border-radius: 0;
-  background: var(--surface-subtle);
+  height: 8px;
 }
 .stat-track.home {
   justify-content: flex-end;
@@ -642,22 +640,45 @@
   display: block;
   flex: 0 1 auto;
   height: 100%;
-  border-radius: 0;
+  border-radius: 3px 0 0 3px;
   background: var(--home);
 }
 .stat-track.away > i,
 .stat-track > i.away {
+  border-radius: 0 3px 3px 0;
   background: var(--away);
-}
-.stat-track > i.is-trailing {
-  opacity: 0.35;
 }
 .stat-row.is-share .stat-bars {
   display: block;
 }
 .stat-row.is-share .stat-track {
-  gap: 3px;
-  background: transparent;
+  gap: 4px;
+}
+/* With room for it, a row is one line: value, bar, name, bar, value, as on the home. */
+@container (min-width: 540px) {
+  .stat-row:not(.is-share) {
+    grid-template-columns:
+      76px minmax(0, 1fr) minmax(0, 268px) minmax(0, 1fr)
+      76px;
+    align-items: center;
+    row-gap: 0;
+  }
+  .stat-row:not(.is-share) dt {
+    grid-column: 3;
+  }
+  .stat-row:not(.is-share) .stat-value.away {
+    grid-column: 5;
+  }
+  .stat-row:not(.is-share) .stat-bars {
+    display: contents;
+  }
+  .stat-row:not(.is-share) .stat-track {
+    grid-row: 1;
+    grid-column: 2;
+  }
+  .stat-row:not(.is-share) .stat-track.away {
+    grid-column: 4;
+  }
 }
 .comparison-stats .stat-row:first-child {
   padding-top: 12px;
@@ -752,9 +773,6 @@
 .stats-possession dt {
   align-self: center;
   font-size: var(--text-sm);
-}
-.stats-possession .stat-track {
-  height: 8px;
 }
 .stats-sections {
   columns: 2;

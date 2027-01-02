@@ -39,7 +39,6 @@ def _piecewise(val, knots):
         if v <= x1:
             t = (v - x0) / (x1 - x0) if x1 > x0 else 0.0
             return y0 + t * (y1 - y0)
-    return knots[-1][1]
 
 
 def opta_to_meters(x, y):
@@ -270,8 +269,6 @@ def _release(beta, gradient, hessian, held, limits, enough):
 def _newton(gradient, hessian, free):
     """The Newton step on the free coefficients and its decrement, -g·step (twice the fall of
     the objective it predicts)."""
-    if not free:
-        return [], 0.0
     step = _solve([[hessian[i][j] for j in free] for i in free], [-gradient[i] for i in free])
     return step, -sum(gradient[i] * s for i, s in zip(free, step))
 

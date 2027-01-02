@@ -534,49 +534,39 @@ _PARTITIONED_MATCH_TABLES = frozenset({"match_actions", "opta_shot_aggregates", 
 # attendance alone moves its version and not its date (reconcile.reconcile_matches).
 _UNTOLD_SINCE = """NOT EXISTS (SELECT 1 FROM ops.resource_versions v
                                WHERE v.resource_kind = 'match' AND v.resource_id = m.id AND v.updated_at >= %s)"""
-
-
-def _settled_historical_matches(conn, recent_days: int | None, *, sync_started_at=None) -> set[int]:
-    """Return finished match IDs older than `recent_days` and untouched since `sync_started_at`."""
-    if not recent_days or int(recent_days) <= 0:
-        return set()
-    rows = conn.execute(
-        f"""SELECT m.id FROM core.matches m
-           WHERE m.status = 'finished'
+_SETTLED_CUTOFF = f"""WHERE m.status = 'finished'
              AND m.match_date IS NOT NULL
              AND m.match_date < current_date - (%s::integer)
              AND m.updated_at < %s
-             AND {_UNTOLD_SINCE}""",
-        (int(recent_days), sync_started_at, sync_started_at),
-    ).fetchall()
-    return {int(r[0]) for r in rows}
+             AND {_UNTOLD_SINCE}"""
 
 
-def _settled_skip_mids_by_provenance(
-    conn,
-    recent_days: int | None,
-    family: str,
-    *,
-    sync_started_at=None,
+def _settled_historical_matches(
+    conn, recent_days: int | None, *, sync_started_at=None, family: str | None = None
 ) -> set[int]:
-    """Return finished historical match IDs that ALREADY carry Opta provenance for `family`."""
+    """Old finished matches untouched during this sync. A supplied family requires Opta provenance.
+    Loaders without a family check their own tables for coverage."""
     if not recent_days or int(recent_days) <= 0:
         return set()
-    rows = conn.execute(
-        f"""SELECT m.id
+    cutoff = (int(recent_days), sync_started_at, sync_started_at)
+    if family is None:
+        rows = conn.execute(
+            f"""SELECT m.id FROM core.matches m
+           {_SETTLED_CUTOFF}""",
+            cutoff,
+        )
+    else:
+        rows = conn.execute(
+            f"""SELECT m.id
            FROM core.matches m
            JOIN ops.family_provenance fp
              ON fp.match_id = m.id
             AND fp.family = %s::ops.fetch_family
             AND fp.provider = 'opta'::core.provider
-           WHERE m.status = 'finished'
-             AND m.match_date IS NOT NULL
-             AND m.match_date < current_date - (%s::integer)
-             AND m.updated_at < %s
-             AND {_UNTOLD_SINCE}""",
-        (family, int(recent_days), sync_started_at, sync_started_at),
-    ).fetchall()
-    return {int(r[0]) for r in rows}
+           {_SETTLED_CUTOFF}""",
+            (family, *cutoff),
+        )
+    return {int(r[0]) for r in rows.fetchall()}
 
 
 def _mark_present_in_partitioned_table(
@@ -1226,7 +1216,7 @@ def load_lineups(
         return pf.metadata.num_rows, 0
     # PN-119. A deferred identity can predate the write window. Pass 2 stays incremental.
     identity_matches = match_map if recover_identities else None
-    skip_mids = _settled_skip_mids_by_provenance(conn, recent_days, "lineups", sync_started_at=sync_started_at)
+    skip_mids = _settled_historical_matches(conn, recent_days, family="lineups", sync_started_at=sync_started_at)
     if skip_mids:
         match_map = {k: v for k, v in match_map.items() if v[0] not in skip_mids}
     aliases = {}
@@ -1597,7 +1587,7 @@ def load_events(
     sync_started_at=None,
 ) -> tuple[int, int]:
     match_map = _opta_effective_match_map(conn)
-    skip_mids = _settled_skip_mids_by_provenance(conn, recent_days, "events", sync_started_at=sync_started_at)
+    skip_mids = _settled_historical_matches(conn, recent_days, family="events", sync_started_at=sync_started_at)
     if skip_mids:
         match_map = {k: v for k, v in match_map.items() if v[0] not in skip_mids}
     team_map = _opta_team_map(conn)
@@ -2099,7 +2089,7 @@ def load_shot_events(
     from .native_identity import withheld_opta_matches
 
     match_map = _opta_effective_match_map(conn)
-    skip_mids = _settled_skip_mids_by_provenance(conn, recent_days, "shots", sync_started_at=sync_started_at)
+    skip_mids = _settled_historical_matches(conn, recent_days, family="shots", sync_started_at=sync_started_at)
     skip_mids = skip_mids | withheld_opta_matches(conn)
     if skip_mids:
         match_map = {k: v for k, v in match_map.items() if v[0] not in skip_mids}
@@ -2990,7 +2980,7 @@ def load_player_stats(
     match_map = _opta_effective_match_map(conn)
     # Same identity scope as load_lineups. Keep settled facts out of the write pass.
     identity_matches = match_map if recover_identities else None
-    skip_mids = _settled_skip_mids_by_provenance(conn, recent_days, "player_stats", sync_started_at=sync_started_at)
+    skip_mids = _settled_historical_matches(conn, recent_days, family="player_stats", sync_started_at=sync_started_at)
     if skip_mids:
         match_map = {k: v for k, v in match_map.items() if v[0] not in skip_mids}
     aliases = {}

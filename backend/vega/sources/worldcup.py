@@ -77,13 +77,11 @@ def scopes(now):
 def verify(files, pins=None):
     """The digest of the files read, each being the pinned one; a missing or different file stops the reading."""
     pins = FILES if pins is None else pins
-    found = {}
     for name, pin in pins.items():
         text = files.get(name)
         if not isinstance(text, str) or hashlib.sha256(text.encode("utf-8")).hexdigest() != pin:
             raise SourceError("SOURCE_CHANGED")
-        found[name] = pin
-    return hashlib.sha256("".join(f"{name}:{found[name]}\n" for name in sorted(found)).encode()).hexdigest()
+    return hashlib.sha256("".join(f"{name}:{pins[name]}\n" for name in sorted(pins)).encode()).hexdigest()
 
 
 # --- Values ------------------------------------------------------------------------------------------------------------

@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 
 from .. import scope
-from ..power import is_non_league_competition
+from ..power import is_non_league_competition, parse_formation
 from ..seasons import sporting_season
 
 REPO = "peteowen1/pannadata"
@@ -321,23 +321,6 @@ OPTA_SUB_POSITION_ID = {
     "striker": 3,
     "forward": 3,
 }
-
-
-def parse_formation(formation: str | None) -> list[int]:
-    """Parse dashed ('4-2-3-1') or compact ('4231', '41212', '343') formations into positive line counts summing to 10."""
-    raw = (formation or "").strip()
-    if not raw:
-        return []
-    if "-" in raw:
-        parts = raw.split("-")
-        if 3 <= len(parts) <= 5 and all(len(p) == 1 and "1" <= p <= "9" for p in parts):
-            lines = [int(p) for p in parts]
-            return lines if sum(lines) == 10 else []
-        return []
-    if 3 <= len(raw) <= 5 and all("1" <= ch <= "9" for ch in raw):
-        lines = [int(ch) for ch in raw]
-        return lines if sum(lines) == 10 else []
-    return []
 
 
 def opta_position_id(

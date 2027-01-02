@@ -125,8 +125,6 @@ def downloader(*, timeout=20, commons_interval=0.3):
                     raise MediaError("TOO_LARGE")
                 fully_read = True
                 return body
-            except MediaError:
-                raise
             except (urllib3.exceptions.HTTPError, TimeoutError, OSError):
                 raise MediaError("TRANSPORT_ERROR") from None
             finally:
@@ -155,10 +153,7 @@ def s3_writer(bucket, client=None):
         sha256_digest = hashlib.sha256(body).digest()
         sha256_b64 = base64.b64encode(sha256_digest).decode("ascii")
         try:
-            try:
-                head = s3.head_object(Bucket=bucket, Key=name, ChecksumMode="ENABLED") or {}
-            except TypeError:
-                head = s3.head_object(Bucket=bucket, Key=name) or {}
+            head = s3.head_object(Bucket=bucket, Key=name, ChecksumMode="ENABLED") or {}
             if head.get("ChecksumSHA256") is not None:
                 if head.get("ChecksumSHA256") != sha256_b64 or head.get("ContentLength") not in (None, len(body)):
                     raise MediaError("STORAGE_CHECKSUM")
@@ -170,11 +165,6 @@ def s3_writer(bucket, client=None):
         except ClientError as error:
             if error.response.get("Error", {}).get("Code") not in ("404", "NoSuchKey", "NotFound"):
                 raise MediaError("STORAGE_ERROR") from None
-        except Exception as error:
-            if isinstance(error, MediaError):
-                raise
-            if "404" not in str(error) and "NotFound" not in str(error) and "NoSuchKey" not in str(error):
-                raise
         md5 = hashlib.md5(body).digest()
         result = s3.put_object(
             Bucket=bucket, Key=name, Body=body, ContentType=content_type,

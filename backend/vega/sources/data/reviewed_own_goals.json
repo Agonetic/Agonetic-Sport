@@ -318,5 +318,48 @@
       ["home","8x9sjvxpxxwm4rp9ofcbkdpzp",94,29,"extra_time"]
     ],
     "sources": ["https://www.scottishfa.co.uk/en/matches/match/troon-f-c-v-caledonian-braves-fc-60682976","https://www.skysports.com/football/troon-vs-edusport-academy/live/578681"]
+  },
+  {
+    "match": "7s0la0sgs9ud81k2eg7hz95g",
+    "competition": "KNVB_Beker",
+    "season": "2026-2027",
+    "date": "2026-09-02",
+    "clubs": ["bn4lclhluhsjtmqq3rio3uvrw","41r8usfvyenxt0d2sggjmize6"],
+    "cup": "open-matchday:NED_CUP_knvb-beker:2026/2027",
+    "half": [1,0],
+    "regular": [1,1],
+    "final": [2,2],
+    "penalties": [4,3],
+    "own": ["home","5lx1p9msdgz3nqgrc2ol8a8lw",103,0],
+    "goals": [
+      ["home","3jzdv9ae0z34h789y86vc2sr8",3,0,"first_half"],
+      ["away","2wumzplddikamnf39wyoyayuh",86,0,"second_half"],
+      ["home","5lx1p9msdgz3nqgrc2ol8a8lw",103,0,"extra_time"],
+      ["home","c2za6o8539bvoozegkziu9t9m",111,0,"extra_time"]
+    ],
+    "sources": ["https://www.svzw.nl/423/196/bekeravontuur-eindigt-in-hoogeveen/","https://www.twentefm.nl/artikel/6288594/svzw-verliest-na-strafschoppen"]
+  },
+  {
+    "match": "5ev6ymgyjx7xxotk74q2a6fis",
+    "competition": "Polish_Cup",
+    "season": "2025-2026",
+    "date": "2026-04-09",
+    "clubs": ["1sxaf8l7fknmucd72fdretogm","e4282tj4jnq8h2to6sjr08jl"],
+    "half": [0,2],
+    "regular": [3,3],
+    "final": [4,4],
+    "penalties": [4,2],
+    "own": ["away","4k6q76mgnuplycboirg98tzh1",112,0],
+    "goals": [
+      ["away","8fgscsdgytvhw5y6mlthxtrdh",21,0,"first_half"],
+      ["away","bhkhtg8t4nguiqfkr5un61rrp",41,0,"first_half"],
+      ["home","58dyik26pd4vb9biime1mw2y1",47,0,"second_half"],
+      ["home","2gdzp0ijdj23owec5rprnn696",49,0,"second_half"],
+      ["home","db32f79l8p19q2g45g885t7xm",67,0,"second_half"],
+      ["away","6gio220jnnpvfcfkqpo53gxjp",93,0,"second_half"],
+      ["away","4k6q76mgnuplycboirg98tzh1",112,0,"extra_time"],
+      ["away","4w0adddkbx4642lkebbcmxbzd",116,0,"extra_time"]
+    ],
+    "sources": ["https://www.laczynaspilka.pl/biblioteka/mecze/rakow-czestochowa-gks-katowice-44-k-4-2-09042026","https://gieksa.pl/krew-pot-glownie-lzy/"]
   }
 ]

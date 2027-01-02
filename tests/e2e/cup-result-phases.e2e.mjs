@@ -159,6 +159,25 @@ try {
     assert.match(stale, /1 – 1/);
     assert.match(awarded, /3 – 0/);
     assert.doesNotMatch(stale + awarded, /prolongation|90′/);
+    await page.evaluate(() => document.fonts.ready);
+    const lines = await games
+      .nth(2)
+      .locator(".cup-match-notes")
+      .first()
+      .evaluate((note) => {
+        const text = document.createTreeWalker(note, NodeFilter.SHOW_TEXT);
+        for (let node; (node = text.nextNode());) {
+          const score = /90′\s*1\s*–\s*1/.exec(node.data);
+          if (!score) continue;
+          const range = document.createRange();
+          range.setStart(node, score.index);
+          range.setEnd(node, score.index + score[0].length);
+          return new Set([...range.getClientRects()].map((rect) => rect.top))
+            .size;
+        }
+        return 0;
+      });
+    assert.equal(lines, 1, `90-minute score split at ${width}px`);
     console.log("International score and decision", width, "OK");
     await page.close();
   }

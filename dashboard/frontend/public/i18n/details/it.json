@@ -3161,11 +3161,5 @@
   "match.story.reds": "Cartellino rosso: {names}.",
   "match.story.turn": "{goal} cambia la partita: {team} passa dal {from}% al {to}%.",
   "match.story.main": "Il gol più importante: {goal}. {team} passa dal {from}% al {to}%.",
-  "match.story.level": "{goal} pareggia.",
-  "club.line.xg": "occasioni create",
-  "club.line.xga": "occasioni concesse",
-  "club.line.fieldTilt": "quota di gioco nella metà avversaria",
-  "club.line.xgSet": "occasioni create",
-  "club.line.worse": "peggio",
-  "club.line.better": "meglio"
+  "match.story.level": "{goal} pareggia."
 }

@@ -1,11 +1,10 @@
-# Three blocks that say what they show, on the beta (2 January 2027, `claude/trois-blocs`)
+# The title race to its end, and a match that says its story (2 January 2027, `claude/trois-blocs`)
 
-The owner chose them on before-and-after images, after the review of every chart, to be tried on the beta first. No Deploy.
+After the review of every chart, the owner tried three blocks on the beta and kept two. No Deploy.
 
 - **Title race (home).** It stopped at the last match played and named the leader. It now goes to the last matchday, dotted, with a sentence and a column for the end: in three leagues of seven the leader of the day is not the club we see first. Under two projected points apart, the two are said to be level.
 - **A match's summary.** One sentence above the curve: the lead lost, the players sent off, the goal that decided. The page opens on that goal instead of the best chance, and the red cards are named in the banner and on the curve.
-- **A club's profile (/clubs).** A wheel of eleven percentiles became four lines: rank in the league and every club's place, its name under the pointer.
-- Not done: the line for pressing of the first images. Balls won near the other goal exist for a match, not in the clubs' season: it needs the worker and a Deploy.
+- **Refused: a club's profile in four lines (/clubs).** The owner keeps the wheel of percentiles. Do not propose the lines again.
 - The projection is asked after the page: its place is held, and given back when there is none.
 
 # The MCP server can no longer be used to copy the data (1 January 2027, `claude/mcp-anti-copie`)

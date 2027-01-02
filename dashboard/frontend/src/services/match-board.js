@@ -34,7 +34,7 @@ export function boardClock(row, extra = false) {
 
 const CARDS = { yellowcard: "yellow", secondyellow: "red", redcard: "red" };
 
-export { wentToExtraTime as boardExtraTime };
+export const boardExtraTime = wentToExtraTime;
 
 // Use the same settled timeline as the summary when shots are absent or cannot account for the score.
 // Never count a goal in both families, or claim a shot location for a goal from the event log.
@@ -67,7 +67,7 @@ export function boardMoments(
   match,
   review,
   events,
-  extra = wentToExtraTime(review, events),
+  extra = boardExtraTime(review, events),
 ) {
   const sideOf = (id) =>
     id == null

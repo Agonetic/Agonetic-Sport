@@ -70,13 +70,7 @@ def _parse_provider_key(spec: str, valid_providers: set[str]) -> tuple[str, str]
 
 
 def _dedupe_preserve(items: Iterable) -> list:
-    out = []
-    seen = set()
-    for item in items:
-        if item not in seen:
-            seen.add(item)
-            out.append(item)
-    return out
+    return list(dict.fromkeys(items))
 
 
 def _resolve_active_root(
@@ -293,9 +287,8 @@ def _apply_ops_links_phases(
 
     q_map: dict[tuple[str, str], str] = {}
     for prov, key, q_reason in quarantine_ops:
-        if (prov, key) in q_map and q_map[(prov, key)] != q_reason:
+        if q_map.setdefault((prov, key), q_reason) != q_reason:
             raise ValueError(f"Conflicting quarantine_reason for ({prov}, {key})")
-        q_map[(prov, key)] = q_reason
 
     for prov, key in sorted(set(pl_rebind_map) | set(q_map)):
         if (prov, key) in q_map:
@@ -333,25 +326,14 @@ def _apply_ops_links_phases(
             # Transition directly to quarantined without double-counting as superseded (R2-P2-2)
             q_reason = q_map[(prov, key)]
             q_new_eid = rebind_map[(prov, key)][0] if (prov, key) in rebind_map else None
-            if q_new_eid is not None:
-                rc = conn.execute(
-                    """UPDATE ops.reep_links
-                       SET entity_id = %s,
-                           status = 'quarantined',
-                           status_reason = %s,
-                           updated_at = now()
-                       WHERE entity_type = %s AND target_provider = %s AND target_key = %s""",
-                    (q_new_eid, q_reason, entity_type, prov, key),
-                ).rowcount
-            else:
-                rc = conn.execute(
-                    """UPDATE ops.reep_links
-                       SET status = 'quarantined',
-                           status_reason = %s,
-                           updated_at = now()
-                       WHERE entity_type = %s AND target_provider = %s AND target_key = %s""",
-                    (q_reason, entity_type, prov, key),
-                ).rowcount
+            # Keep entity_id out of the SET list for quarantine-only updates.
+            owner, prefix = ("", ()) if q_new_eid is None else ("entity_id = %s, ", (q_new_eid,))
+            rc = conn.execute(
+                f"""UPDATE ops.reep_links
+                    SET {owner}status = 'quarantined', status_reason = %s, updated_at = now()
+                    WHERE entity_type = %s AND target_provider = %s AND target_key = %s""",
+                (*prefix, q_reason, entity_type, prov, key),
+            ).rowcount
             reep_quarantined += int(rc or 0)
             continue
 
@@ -431,6 +413,26 @@ def _apply_ops_links_phases(
     return reep_superseded, reep_quarantined
 
 
+def _enrich_candidates(conn, entity_type, ids, details):
+    """Add current and retired keys and names without introducing missing candidates."""
+    for eid, prov, pk, is_cur in conn.execute(
+        """SELECT entity_id, provider::text, provider_key, is_current
+           FROM core.provider_ids
+           WHERE entity_type = %s AND entity_id = ANY(%s)
+           ORDER BY entity_id, provider, is_current DESC, provider_key""",
+        (entity_type, ids),
+    ):
+        if eid in details:
+            details[eid]["provider_ids"].append(f"{prov}:{pk}" + ("" if is_cur else "(old)"))
+    for eid, name in conn.execute(
+        """SELECT entity_id, name FROM core.entity_names
+           WHERE entity_type = %s AND entity_id = ANY(%s) ORDER BY entity_id, kind, name""",
+        (entity_type, ids),
+    ):
+        if eid in details:
+            details[eid]["entity_names"].append(name)
+
+
 def list_identity_reviews(
     conn,
     *,
@@ -498,21 +500,7 @@ def list_identity_reviews(
                 "id": tid, "name": name, "country_code": country, "is_national": is_nat,
                 "merged_into": merged, "provider_ids": [], "entity_names": [], "matches": 0,
             }
-        for tid, prov, pk, is_cur in conn.execute(
-            """SELECT entity_id, provider::text, provider_key, is_current
-               FROM core.provider_ids
-               WHERE entity_type = 'team' AND entity_id = ANY(%s)
-               ORDER BY entity_id, provider, is_current DESC, provider_key""",
-            (team_cand_ids,),
-        ):
-            if tid in team_details:
-                team_details[tid]["provider_ids"].append(f"{prov}:{pk}" + ("" if is_cur else "(old)"))
-        for tid, ename in conn.execute(
-            "SELECT entity_id, name FROM core.entity_names WHERE entity_type = 'team' AND entity_id = ANY(%s) ORDER BY entity_id, kind, name",
-            (team_cand_ids,),
-        ):
-            if tid in team_details:
-                team_details[tid]["entity_names"].append(ename)
+        _enrich_candidates(conn, "team", team_cand_ids, team_details)
         for tid, cnt in conn.execute(
             """SELECT team_id, count(*) FROM (
                  SELECT home_team_id AS team_id FROM core.matches WHERE home_team_id = ANY(%s)
@@ -535,21 +523,7 @@ def list_identity_reviews(
                 "country_code": country, "merged_into": merged,
                 "provider_ids": [], "entity_names": [], "matches": 0,
             }
-        for pid, prov, pk, is_cur in conn.execute(
-            """SELECT entity_id, provider::text, provider_key, is_current
-               FROM core.provider_ids
-               WHERE entity_type = 'player' AND entity_id = ANY(%s)
-               ORDER BY entity_id, provider, is_current DESC, provider_key""",
-            (player_cand_ids,),
-        ):
-            if pid in player_details:
-                player_details[pid]["provider_ids"].append(f"{prov}:{pk}" + ("" if is_cur else "(old)"))
-        for pid, ename in conn.execute(
-            "SELECT entity_id, name FROM core.entity_names WHERE entity_type = 'player' AND entity_id = ANY(%s) ORDER BY entity_id, kind, name",
-            (player_cand_ids,),
-        ):
-            if pid in player_details:
-                player_details[pid]["entity_names"].append(ename)
+        _enrich_candidates(conn, "player", player_cand_ids, player_details)
         for pid, cnt in conn.execute(
             "SELECT player_id, count(*) FROM core.player_match_stats WHERE player_id = ANY(%s) GROUP BY 1",
             (player_cand_ids,),
@@ -645,29 +619,33 @@ def resolve_identity_review(
     def _fetch_review(*, lock: bool) -> tuple:
         lock_sql = " FOR UPDATE" if lock else ""
         if review_id is not None:
-            row = conn.execute(
-                f"""SELECT id, entity_type::text, provider::text, provider_key, provider_name,
-                           context, status, resolved_entity_id, xmin::text
-                    FROM ops.identity_review
-                    WHERE id = %s{lock_sql}""",
-                (review_id,),
-            ).fetchone()
+            where, args = "id = %s", (review_id,)
         else:
-            row = conn.execute(
-                f"""SELECT id, entity_type::text, provider::text, provider_key, provider_name,
-                           context, status, resolved_entity_id, xmin::text
-                    FROM ops.identity_review
-                    WHERE entity_type = %s AND provider = %s AND provider_key = %s{lock_sql}""",
-                (entity_type, provider, provider_key),
-            ).fetchone()
+            where = "entity_type = %s AND provider = %s AND provider_key = %s"
+            args = (entity_type, provider, provider_key)
+        row = conn.execute(
+            f"""SELECT id, entity_type::text, provider::text, provider_key, provider_name,
+                       context, status, resolved_entity_id, xmin::text
+                FROM ops.identity_review
+                WHERE {where}{lock_sql}""",
+            args,
+        ).fetchone()
         if row is None:
             raise ValueError("Matching ops.identity_review row not found")
         return row
 
-    def _lock_and_verify_review(expected: tuple) -> None:
+    def _resolve_locked(expected: tuple, status: str, entity_id: int | None) -> None:
         # The provider name, country, candidates or reason can change while a review stays pending.
+        rid = expected[0]
         if _fetch_review(lock=True) != expected:
-            raise ValueError(f"Concurrent identity change on review id={expected[0]}")
+            raise ValueError(f"Concurrent identity change on review id={rid}")
+        conn.execute(
+            """UPDATE ops.identity_review
+               SET status = %s, resolved_entity_id = %s, resolved_by = %s,
+                   resolved_at = now(), updated_at = now()
+               WHERE id = %s""",
+            (status, entity_id, resolved_by, rid),
+        )
 
     def _run_body() -> dict:
         # Read unlocked upfront for fast-fail & dry-run parity; ops.identity_review is locked strictly in Phase 4 (R2-P2-1)!
@@ -680,14 +658,7 @@ def resolve_identity_review(
 
         if action == "ignore":
             if not dry_run:
-                _lock_and_verify_review(observed)
-                conn.execute(
-                    """UPDATE ops.identity_review
-                       SET status = 'ignored', resolved_entity_id = NULL,
-                           resolved_by = %s, resolved_at = now(), updated_at = now()
-                       WHERE id = %s""",
-                    (resolved_by, rid),
-                )
+                _resolve_locked(observed, "ignored", None)
             return {
                 "status": "ok", "dry_run": dry_run, "review_id": rid,
                 "entity_type": et, "provider": prov, "provider_key": pkey,
@@ -722,14 +693,7 @@ def resolve_identity_review(
                     (et, prov, pkey, new_id),
                 )
                 # Phase 4: lock & update ops.identity_review (rolls back Phase 1 if concurrently modified)
-                _lock_and_verify_review(observed)
-                conn.execute(
-                    """UPDATE ops.identity_review
-                       SET status = 'created', resolved_entity_id = %s, resolved_by = %s,
-                           resolved_at = now(), updated_at = now()
-                       WHERE id = %s""",
-                    (new_id, resolved_by, rid),
-                )
+                _resolve_locked(observed, "created", new_id)
                 # Phase 5: ops.resource_versions
                 _bump_resource_version(conn, et, new_id)
             return {
@@ -848,14 +812,7 @@ def resolve_identity_review(
                 )
 
             # Phase 4: lock & update ops.identity_review strictly AFTER Phases 1-3 (R2-P2-1)
-            _lock_and_verify_review(observed)
-            conn.execute(
-                """UPDATE ops.identity_review
-                   SET status = 'linked', resolved_entity_id = %s, resolved_by = %s,
-                       resolved_at = now(), updated_at = now()
-                   WHERE id = %s""",
-                (active_id, resolved_by, rid),
-            )
+            _resolve_locked(observed, "linked", active_id)
             # Phase 5: ops.resource_versions
             if et in ("team", "player", "match"):
                 _bump_resource_version(conn, et, active_id)
@@ -931,21 +888,14 @@ def manage_entity_alias(
                 raise ValueError(f"name_kind must be one of {_VALID_NAME_KINDS}, got {k!r}")
         if raw_kinds and not raw_add_names:
             raise ValueError("--name-kind requires --add-name")
-    if not raw_add_names:
-        add_name_pairs: list[tuple[str, str]] = []
-    elif raw_kinds is None or len(raw_kinds) == 0:
-        paired_raw = [(nm, name_kind) for nm in raw_add_names]
-        add_name_pairs = _dedupe_preserve(paired_raw)
-    elif len(raw_kinds) == 1:
-        paired_raw = [(nm, raw_kinds[0]) for nm in raw_add_names]
-        add_name_pairs = _dedupe_preserve(paired_raw)
-    elif len(raw_kinds) == len(raw_add_names):
-        paired_raw = list(zip(raw_add_names, raw_kinds))
-        add_name_pairs = _dedupe_preserve(paired_raw)
-    else:
+    kinds = raw_kinds or [name_kind]
+    if len(kinds) == 1:
+        kinds = kinds * len(raw_add_names)
+    elif len(kinds) != len(raw_add_names):
         raise ValueError(
-            f"--name-kind count ({len(raw_kinds)}) must be 1 or match --add-name count ({len(raw_add_names)})"
+            f"--name-kind count ({len(kinds)}) must be 1 or match --add-name count ({len(raw_add_names)})"
         )
+    add_name_pairs = _dedupe_preserve(zip(raw_add_names, kinds, strict=True))
 
     seen_norm_kinds: dict[str, str] = {}
     for nm, k in add_name_pairs:

@@ -3333,12 +3333,11 @@ def reconcile_matches(
                     ),
                 )
             dirty_editions.update(e for e, _t in metadata_teams if e)
-            dirty_teams = sorted({t for _e, t in dirty_team_editions | metadata_teams if t})
             ver_pairs = sorted(
                 {("home", 1)}
                 | {("match", m) for m in dirty_matches}
                 | {("competition_season", e) for e in dirty_editions}
-                | {("team", t) for t in dirty_teams}
+                | {("team", t) for _e, t in dirty_team_editions | metadata_teams if t}
             )
             cur.execute(
                 """INSERT INTO ops.resource_versions(resource_kind, resource_id)

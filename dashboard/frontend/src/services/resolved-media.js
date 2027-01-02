@@ -41,24 +41,16 @@ export function directMediaCopy(value) {
       /[?#]/.test(value)
     )
       return "";
-    if (url.hostname === "cdn.pitchapi.dev") {
-      const file =
-        /^\/images\/[a-z0-9_-]+\/([a-f0-9]{64})\.(webp|png|jpe?g)$/.exec(
-          url.pathname,
-        );
-      return file
-        ? `${API_ORIGIN}/data/sources/v2/images/${file[1]}.${file[2] === "jpeg" ? "jpg" : file[2]}`
-        : "";
-    }
-    if (url.hostname === "media.vega.invalid") {
-      const file = /^\/sha256\/([a-f0-9]{64})\.(png|jpg|webp)$/.exec(
-        url.pathname,
-      );
-      return file
-        ? `${API_ORIGIN}/data/sources/v2/images/${file[1]}.${file[2]}`
-        : "";
-    }
-    return "";
+    const pattern =
+      url.hostname === "cdn.pitchapi.dev"
+        ? /^\/images\/[a-z0-9_-]+\/([a-f0-9]{64})\.(webp|png|jpe?g)$/
+        : url.hostname === "media.vega.invalid"
+          ? /^\/sha256\/([a-f0-9]{64})\.(png|jpg|webp)$/
+          : null;
+    const file = pattern?.exec(url.pathname);
+    return file
+      ? `${API_ORIGIN}/data/sources/v2/images/${file[1]}.${file[2] === "jpeg" ? "jpg" : file[2]}`
+      : "";
   } catch {
     return "";
   }

@@ -4,7 +4,7 @@ import useImageIntent from "../hooks/useImageIntent.js";
 import ApiImage from "./ApiImage.jsx";
 import DirectMediaImage from "./DirectMediaImage.jsx";
 import { directMediaCopy } from "../services/resolved-media.js";
-import { dialogOpener } from "../services/dialog-opener.js";
+import { closeOnBackdrop, dialogOpener } from "../services/dialog-opener.js";
 import { useHydrated } from "../hooks/useStaticRender.js";
 import mediaStyles from "./Media.module.css";
 import React, { useEffect, useRef, useState } from "react";
@@ -422,18 +422,7 @@ export function Modal({
       className={`modal ${className}`}
       aria-label={label}
       onCancel={onClose}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          const r = e.currentTarget.getBoundingClientRect();
-          if (
-            e.clientX < r.left ||
-            e.clientX > r.right ||
-            e.clientY < r.top ||
-            e.clientY > r.bottom
-          )
-            onClose();
-        }
-      }}
+      onClick={closeOnBackdrop(onClose)}
     >
       <div className={`modal-header${header ? " modal-custom-header" : ""}`}>
         {header || <h2>{label}</h2>}

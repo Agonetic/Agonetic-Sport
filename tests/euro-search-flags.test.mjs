@@ -76,6 +76,8 @@ test("all 24 Euro 2024 countries resolve to locally available flags", async () =
   }
   assert.equal(nationalFlagCode("Espagne", "2024"), "es");
   assert.equal(nationalFlagCode("Géorgie", "2024"), "ge");
+  assert.equal(nationalFlagCode("Bosnia-Herzegovina", "2024"), "ba");
+  assert.equal(nationalFlagCode("Bosnia & Herzegovina", "2024"), "ba");
   assert.equal(nationalFlagCode("Yugoslavia", "1998"), "yu-1992");
   assert.equal(nationalFlagCode("Serbia and Montenegro", "2006"), "yu-1992");
   // The old editions have their flags too (18 Nov 2026): the star of 1946–1991 here.

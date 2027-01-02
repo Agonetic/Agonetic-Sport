@@ -27,7 +27,6 @@ for (const [name, code] of Object.entries({
   Czechia: "cz",
   "Republic of Ireland": "ie",
   "Bosnia-Herzegovina": "ba",
-  "Bosnia & Herzegovina": "ba",
   "Cape Verde": "cv",
   "Ivory Coast": "ci",
   "DR Congo": "cd",

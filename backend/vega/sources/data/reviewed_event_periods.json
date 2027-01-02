@@ -571,5 +571,558 @@
       ["substitution","away","arn2aod2z88n7k1cxgmdw44yc","dg4g3ko09sru1gg5qh7d3np5g",98,0,"extra_time"]
     ],
     "sources": ["https://www.voetbalprimeur.nl/wedstrijden/2024-09-04/juliana-31-vs-geldrop","https://abseits.at/spiel/juliana-31-geldrop-2024-09-04/","https://voetbaluitslagen.be/wedstrijd/knvb-beker/2024/708903/"]
+  },
+  {
+    "match": "e813llw25fexq4jilegoilvro",
+    "season": 2026,
+    "date": "2026-10-18",
+    "clubs": ["a4hzxqvnwxe9frlt8fvxfmppa","2f40cprg8nv4stxq2o4yxpx54"],
+    "competition": "Taca_de_Portugal",
+    "half": [0,0],
+    "result": ["2-0","0-0","2-0",null],
+    "cup": "open-matchday:POR_CUP_taca-de-portugal:2026/2027",
+    "clocks": [
+      ["substitution","away","eyhvr45vc1n690dxobcthmndh","36rbkku1r9d53v83js3gry7mc",96,0,"extra_time"]
+    ],
+    "sources": ["https://www.academiadasapostas.com/stats/match/portugal/taca-de-portugal/tondela/alverca/oJqmnR0AnmxNr/live","https://b24.pt/jogo/52111/tondela-vs-fc-alverca"]
+  },
+  {
+    "match": "9dzxpcpznr3qrsnii5pnkq710",
+    "season": 2026,
+    "date": "2026-11-20",
+    "clubs": ["66bsnl0zjb7l5akwo00h0y5me","y24w9got73fwjja30v5fcxk1"],
+    "competition": "Taca_de_Portugal",
+    "half": [1,0],
+    "result": ["1-1","1-1","1-1","3-1"],
+    "cup": "open-matchday:POR_CUP_taca-de-portugal:2026/2027",
+    "clocks": [
+      ["substitution","away","cb8564s5xfpdumr1h25jk5mqy","8q4vyfjrbrx2q6nc0t03h72dx",91,0,"extra_time"]
+    ],
+    "sources": ["https://centroderesultados-as-prd.azurewebsites.net/Match/GetMatchInformation?matchId=2719138","https://www.abola.pt/futebol/jogo/fc-porto-paredes-12332843/liveblog"]
+  },
+  {
+    "match": "9fyr6yo6pvhu7px53cqf8g5xw",
+    "season": 2026,
+    "date": "2026-11-22",
+    "clubs": ["7aed9mbrjr6bktnm3y581eb43","9g1860n6nqdyc4hyehcngv9m3"],
+    "competition": "Taca_de_Portugal",
+    "half": [0,1],
+    "result": ["4-2","2-2","4-2",null],
+    "cup": "open-matchday:POR_CUP_taca-de-portugal:2026/2027",
+    "clocks": [
+      ["yellow_card","home","2nsr7537x6w7bnih3dogh5g8a",null,91,0,"second_half"]
+    ],
+    "sources": ["https://centroderesultados-as-prd.azurewebsites.net/Match/GetMatchInformation?matchId=2719146","https://www.academiadasapostas.com/stats/match/portugal/taa-de-portugal/unio-leiria/lea/LPBY64Nqkm2OG/live","https://lecafutebolclube.com/prolongamento-travou-leca-em-leiria/","https://www.regiaodeleiria.pt/2026/11/uniao-de-leiria-elimina-leca-e-recebe-fc-porto-nos-oitavos/","https://diadejogo.pt/uniao-de-leiria/22-11-2026-leca-taca-de-portugal","https://www.soccerzz.com/live/2026-11-22-ud-leiria-leca-fc/12799254"]
+  },
+  {
+    "match": "92jlpg3pmw2swgqy96k92fg9g",
+    "season": 2026,
+    "date": "2026-12-16",
+    "clubs": ["cas9rav00gffxhppz6230rgwv","daortff1fx6p7a89f5mktme24"],
+    "competition": "Taca_de_Portugal",
+    "half": [0,0],
+    "result": ["0-0","0-0","0-0","3-5"],
+    "cup": "open-matchday:POR_CUP_taca-de-portugal:2026/2027",
+    "clocks": [
+      ["substitution","home","du632lk02jg752x0nklutfggk","v3ewnaetjlc7hx4993m01qtw",98,0,"extra_time"]
+    ],
+    "sources": ["https://centroderesultados-as-prd.azurewebsites.net/Match/GetMatchInformation?matchId=2719158","https://www.abola.pt/futebol/jogo/vianense-mafra-12365555/liveblog","https://www.zerozero.gr/live-ao-minuto/2026-12-16-vianense-cd-mafra/12799314","https://www.fotmob.com/matches/vianense-vs-mafra/kipd1y"]
+  },
+  {
+    "match": "2tkr0oxwzhk7v4xp6kxhbfbbo",
+    "season": 2024,
+    "date": "2024-08-13",
+    "clubs": ["7fqhid43axyzp47bihoqhqdbf","5qkdtvpyv4wikybmruo7u17qh"],
+    "competition": "AFC_Champions_League_Elite",
+    "half": [1,1],
+    "result": ["1-1","1-1","1-1","4-3"],
+    "clocks": [
+      ["substitution","home","b9cgj62n2tyygcl0aiiffbdw4","11d9ufxgf31zgft2h1nzboxec",98,0,"extra_time"]
+    ],
+    "sources": ["https://www.the-afc.com/en/matches/afc-champions-league-elite/20242025/2449019","https://sport24.ua/ru/football/matchcenter/193713-shandun-tajshan-nastojashhij-bangkok-junajted/live","https://www.aiscore.com/en/match-shandong-taishan-fc-bangkok-united-fc/j374oio95r4cgqo"]
+  },
+  {
+    "match": "f5audavox71jzg8r8c5vd0ljo",
+    "season": 2026,
+    "date": "2026-09-06",
+    "clubs": ["9tee3rqxeucgpgqow6152ywsf","9pn4d8sj6pmqidrhhlvev437k"],
+    "competition": "Austrian_Cup",
+    "half": [0,0],
+    "result": ["2-2","1-1","2-2","4-5"],
+    "clocks": [
+      ["yellow_card","home","5yoeim3n6r2ox50chxpcgy0b8",null,93,0,"second_half"]
+    ],
+    "sources": ["https://www.austriasoccer.at/data/spiele/2026/20260906sc_ewolf1.htm","https://www-origin.matchendirect.fr/live-score/parndorf-wolfsberger-ac_f5audavox71jzg8r8c5vd0ljo.html","https://sc-esv-parndorf.at/cms/index.php/termineergebnisse/kampfmannschaft/oefb-cup/matchreport/155-oefb-uniqa-cup-2026/10186"]
+  },
+  {
+    "match": "80uwv1virambuv21v804wjsb8",
+    "season": 2026,
+    "date": "2026-10-17",
+    "clubs": ["ax2o8wwf8nud1bqp692yvfgl","920raeoumft3q2wmvc296uceo"],
+    "competition": "Belgian_Cup",
+    "half": [0,0],
+    "result": ["0-1","0-0","0-1",null],
+    "clocks": [
+      ["yellow_card","away","9r62za5c8wuxzvj6u81jjdgyc",null,92,0,"second_half"],
+      ["yellow_card","home","d48p4idu81elmdrhucky52evp",null,92,0,"second_half"]
+    ],
+    "sources": ["https://www.voetbalprimeur.be/wedstrijden/2026-10-17/raec-mons-vs-sporting-charleroi/opstelling","https://infosports.dhnet.be/football/coupe-belgique/1-16-de-finale/match/548960/mons-sporting-charleroi","https://sportpremi.com/match/albert-quevy-mons-vs-charleroi-1643109","https://www.besoccer.com/match/genly-quevy/sporting-charleroi/2027244592/events"]
+  },
+  {
+    "match": "5jv95gssbdnekz8t727ghqjh0",
+    "season": 2023,
+    "date": "2023-11-18",
+    "clubs": ["7d4jkzyg502336g6n18jb2fl6","620oifon8r1yizlkquq9h4gz1"],
+    "competition": "Bulgarian_Cup",
+    "half": [1,0],
+    "result": ["2-3","2-2","2-3",null],
+    "clocks": [
+      ["second_yellow","away","2ghprjoaurmnu47hju9hqholx",null,98,0,"extra_time"],
+      ["substitution","away","53c4960h8bpvkkqqel9r54nsa","8jtxyqeqq7hwgnac0zz8l0phw",99,0,"extra_time"]
+    ],
+    "sources": ["https://en.bulgarian-football.com/season-2023-2024/stats/kb-2.html","https://4score.ru/events/chernomorets-1919-burgas-etar-18-11-2023/","https://trud.bg/a/articles/%D0%B5%D1%82%D1%8A%D1%80-%D0%B5-%D0%BE%D1%81%D0%BC%D0%B8%D0%BD%D0%B0%D1%84%D0%B8%D0%BD%D0%B0%D0%BB%D0%B8%D1%81%D1%82-%D0%B7%D0%B0-%D0%BA%D1%83%D0%BF%D0%B0%D1%82%D0%B0-%D1%81%D0%BB%D0%B5%D0%B4-%D0%BE%D0%B1%D1%80%D0%B0%D1%82-%D0%BD%D0%B0%D0%B4-%D1%87%D0%B5%D1%80%D0%BD%D0%BE%D0%BC%D0%BE%D1%80%D0%B5%D1%86"]
+  },
+  {
+    "match": "5i1qr4u0b2tswypqbipfqgi6s",
+    "season": 2023,
+    "date": "2023-11-18",
+    "clubs": ["xo0ez59u85buofcsowdvv6bx","a4wlpee3xss8dpq53asz12plz"],
+    "competition": "Bulgarian_Cup",
+    "half": [0,0],
+    "result": ["1-2","1-1","1-2",null],
+    "clocks": [
+      ["yellow_card","away","7y230sh2afu3hesvbthul5o2c",null,91,0,"second_half"],
+      ["yellow_card","home","679sc2c9cm1jxjhdvdwvvz2i2",null,91,0,"second_half"],
+      ["substitution","away","e3xsrspideqsbd098pkvr0bqi","daeywpyuycbdccd0hijiqxzx0",97,0,"extra_time"]
+    ],
+    "sources": ["https://en.bulgarian-football.com/season-2023-2024/stats/kb-2.html","https://4score.ru/events/bdin-beroe-18-11-2023/","https://www.kotasport.com/beroe-otselya-vav-vidin-i-si-uredi-sreshta-s-tsska-1948-za-kupata-na-balgaria/"]
+  },
+  {
+    "match": "aqqmfzbi5krkbr6hqkkdwfjtg",
+    "season": 2024,
+    "date": "2024-11-14",
+    "clubs": ["7vu5ae6ucrmfxy2fdbk1xvfo4","a4wlpee3xss8dpq53asz12plz"],
+    "competition": "Bulgarian_Cup",
+    "half": [1,2],
+    "result": ["3-3","3-3","3-3","2-4"],
+    "clocks": [
+      ["second_yellow","away","fp8qf6bri3yy14i9i7dyto9g",null,102,0,"extra_time"]
+    ],
+    "sources": ["https://gong.bg/bg-football/kupa-na-bulgaria/multimedia/video/beroe-prodylzhava-napred-za-kupata-sled-drama-s-duzpi-817592","https://bntnews.bg/news/beroe-otstrani-fratriya-sled-duzpi-i-se-klasira-za-osminafinalite-za-kupata-na-balgariya-1300772news.html","https://bulgarian-football.com/archive/2024-2025/stats/kb-2.html","https://allszg.com/2024/11/14/55820/","https://www.budnavarna.com/2024/11/16/fratriya-otpadna-za-kupata-sled-drama-s-duzpi/"]
+  },
+  {
+    "match": "dk1gd5t3f3bhtmptvhmf2k26s",
+    "season": 2024,
+    "date": "2024-08-15",
+    "clubs": ["dov4tu4y70u1l4gc47280fxlu","303582z192rnbr2x28o2t7u38"],
+    "competition": "Conference_League",
+    "half": [1,1],
+    "result": ["2-1","2-1","2-1","3-4"],
+    "clocks": [
+      ["yellow_card","away","5i4hanhs1igx4grc5rt6cj4oa",null,92,0,"second_half"],
+      ["substitution","away","4cooeu9zahategmvpj3zdr6xh","7cfvfo7j1hdln0ef4skv57my1",93,0,"second_half"]
+    ],
+    "sources": ["https://as.com/resultados/futbol/conference_league/2024_2025/directo/tercera_ronda_a_2_488386/","https://m.archive.eurolivescores.com/match/index/date/2024-08-15/id/459621"]
+  },
+  {
+    "match": "qawocgvuakr546z0d0o49bf8",
+    "season": 2024,
+    "date": "2024-08-15",
+    "clubs": ["a226arvd7ujft5jacs8ooc1p7","e2eyddqxo12gs0dhbsb7l5pua"],
+    "competition": "Conference_League",
+    "half": [1,0],
+    "result": ["3-1","2-0","3-1","12-11"],
+    "clocks": [
+      ["substitution","away","2jvbo8qpcd0ror8hvqdtkafh1","eqcjn90gfhj319bzxm3d0j7jd",92,0,"second_half"]
+    ],
+    "sources": ["https://www.skysports.com/football/wisla-krakow-vs-fc-spartak-trnava/teams/520866","https://archive.lajfy.com/match/index/date/2024-08-15/id/459617/type/all"]
+  },
+  {
+    "match": "8pe8ysho1hyxtt0pd5i88bkt0",
+    "season": 2024,
+    "date": "2024-10-30",
+    "clubs": ["39xymygjz4fkcgqqiri9fh34t","959m69bwnvxwr9uta2as4hwdh"],
+    "competition": "Copa_del_Rey",
+    "half": [0,0],
+    "result": ["0-0","0-0","0-0","4-5"],
+    "clocks": [
+      ["yellow_card","away","bknd1hqotjixighalk48690tm",null,96,0,"extra_time"]
+    ],
+    "sources": ["https://cadenaser.com/resultados/futbol/copa_del_rey/2024_2025/directo/primera_eliminatoria_a_1_510538/"]
+  },
+  {
+    "match": "42ohdasr0th7rsdj9sp0holxw",
+    "season": 2026,
+    "date": "2026-08-19",
+    "clubs": ["cxtb6nen0sr9wru318ie3ozro","d214bd0eszclkugg0hvkkg863"],
+    "competition": "Cupa_Romaniei",
+    "half": [1,0],
+    "result": ["1-2","1-1","1-2",null],
+    "clocks": [
+      ["substitution","away","erexdfzvnisyn1xeax2ue7jtg","9k9if14ygoyk6u4b5o9s4qck4",91,0,"extra_time"],
+      ["yellow_card","home","9pozx8itjcnzqencr9dv7u4no",null,92,0,"second_half"],
+      ["yellow_card","home","bpdp4pwznen27m5jp3ar2ywb8",null,101,0,"extra_time"]
+    ],
+    "sources": ["https://www.camel1.tv/pt-BR/football/usv-iasi-vs-sporting-liesti/k82rekhg5v1lrep","https://www.ziaruldeiasi.ro/stiri/prima-rusine-majora-provocata-orasului-de-pepenii-verzi-iasul-a-fost-batut-de-liesti-in-copou--1885649.html","https://es.besoccer.com/partido/usv-lasi/sporting-lie-ti/2027169801"]
+  },
+  {
+    "match": "60zm6yq68t2uide3kcshcyj9w",
+    "season": 2023,
+    "date": "2023-12-06",
+    "clubs": ["1v75g4bk8vzrvu0jmaro6lila","8kpapuorr6hf0vosnovbreqqd"],
+    "competition": "Czech_Cup",
+    "half": [0,0],
+    "result": ["0-2","0-0","0-2",null],
+    "clocks": [
+      ["substitution","away","1zrqqif7sapaypdyrau1mauei","8jf9kxs1i8hh3ttx24nfpp695",101,0,"extra_time"]
+    ],
+    "sources": ["https://www.slavia.cz/cze/online/5488","https://www.fchk.cz/match/4254"]
+  },
+  {
+    "match": "7aszd80npmnbm6e7c3cxq13is",
+    "season": 2025,
+    "date": "2025-11-05",
+    "clubs": ["bqcrqg0367eqzrt4vjb5apu6g","2qui2adwsi022vu84b8gdw4z0"],
+    "competition": "Czech_Cup",
+    "half": [0,0],
+    "result": ["0-0","0-0","0-0","4-5"],
+    "clocks": [
+      ["substitution","home","3rdx0lehyw5wnfh3anefcjnkk","bzx67izp5novcgm1zupcbieqc",91,0,"extra_time"]
+    ],
+    "sources": ["https://archive.onlajny.com/match/index/date/2025-11-05/id/511483","https://bohemians.cz/match/9026-Bohemka-opousti-MOL-Cup-v-osmifinale"]
+  },
+  {
+    "match": "2kez3423cfh28ff5dhtqh1wyc",
+    "season": 2025,
+    "date": "2025-10-01",
+    "clubs": ["7e71adqzojmrgvpewuasx9307","1v75g4bk8vzrvu0jmaro6lila"],
+    "competition": "Czech_Cup",
+    "half": [0,2],
+    "result": ["3-4","3-3","3-4",null],
+    "clocks": [
+      ["substitution","home","ewcmdu5f1stpugqr063iimiqy","1momaiouibgweqsm67539xrzd",100,0,"extra_time"]
+    ],
+    "sources": ["https://isport.blesk.cz/fotbal/mol-cup-2025-2026/trinec-hr-kralove/online-prenos?match=374944","https://fktrinec.cz/match/5215"]
+  },
+  {
+    "match": "uku4mt25miikfith09es104",
+    "season": 2025,
+    "date": "2026-03-03",
+    "clubs": ["2qui2adwsi022vu84b8gdw4z0","5ocdn3a6s75u0d0dy0rbou0xc"],
+    "competition": "Czech_Cup",
+    "half": [0,0],
+    "result": ["0-0","0-0","0-0","4-2"],
+    "clocks": [
+      ["yellow_card","away","447xbdl414dk1mbi68hr37ris",null,101,0,"extra_time"]
+    ],
+    "sources": ["https://m.archive.onlajny.com/match/index/date/2026-03-03/id/518639/type/all"]
+  },
+  {
+    "match": "ej6q15cuorhdzdo0voair3pck",
+    "season": 2026,
+    "date": "2026-09-16",
+    "clubs": ["a11y8du6wbyxi1mklfsgcinai","bfwi3pjyg3whbn0tpsz19e8hq"],
+    "competition": "DBU_Pokalen",
+    "half": [0,0],
+    "result": ["1-1","0-0","1-1","2-3"],
+    "clocks": [
+      ["yellow_card","away","2lvlyvfvdoz7kyqtib6jm9btg",null,92,27,"second_half"],
+      ["substitution","away","dv0suyzy1i57u7x1l1rm94bv8","2lvlyvfvdoz7kyqtib6jm9btg",92,58,"second_half"],
+      ["substitution","away","186mdd3akww1wyxdc9ouw6kno","4qyfoq5fjiochtj89w426lm21",93,52,"extra_time"]
+    ],
+    "sources": ["https://kampene.dk/ligaer/dbu-pokalen/2026/horsholm-usserod-aarhus-fremad","https://www.futbol24.com/match/2026/09/16/national/denmark/dbus-landspokal/2026-2027/round-3/hui/vs/aarhus-fremad","https://www.dbusjaelland.dk/resultater/kamp/486250_508655/kampinfo","https://campo.dk/match/h%C3%B8rsholm-usser%C3%B8d-ik-aarhus-fremad-2026-09-16/"]
+  },
+  {
+    "match": "3oa0cdnhppc3ed81hi322972s",
+    "season": 2024,
+    "date": "2024-11-02",
+    "clubs": ["6xhqd6it53k2s5n7veo817ga4","62od12kfpmvbst8xu69i3kvgd"],
+    "competition": "FA_Cup",
+    "half": [0,0],
+    "result": ["1-1","1-1","1-1","5-4"],
+    "clocks": [
+      ["yellow_card","away","c12zj3bk440btpusvn3ggzuok",null,92,5,"second_half"],
+      ["yellow_card","home","4hluwl02zz4eoq67tafz2neac",null,94,18,"second_half"]
+    ],
+    "sources": ["https://campaigns.supersport.com/football/match/e9a24a08-28df-4aaa-81ba-0aaa0d41cbf2","https://www.skysports.com/football/stevenage-vs-guiseley/teams/522938"]
+  },
+  {
+    "match": "8nbu870yk7xtsaz7p96aviluc",
+    "season": 2025,
+    "date": "2025-11-01",
+    "clubs": ["6m5s30n9ej0dqfk1hfyrlkhdw","9ws3x82yqn7svjq6onvtunpst"],
+    "competition": "FA_Cup",
+    "half": [1,0],
+    "result": ["1-2","1-1","1-2",null],
+    "clocks": [
+      ["red_card","away","ech3uul4ir5vnsylgfavbal7t",null,96,51,"second_half"]
+    ],
+    "sources": ["https://www.skysports.com/football/rotherham-united-vs-swindon-town/549413","https://www.footymetrics.com/fixtures/5877850-fa-cup-rotherham-united-swindon-town"]
+  },
+  {
+    "match": "bhsaa8mmzbmvsp53hdbc4lyj8",
+    "season": 2023,
+    "date": "2023-10-11",
+    "clubs": ["3vq2zbcq7oobbfjs7fah0xz12","dozhxtpww3paixmvttljtduge"],
+    "competition": "Greek_Cup",
+    "half": [1,1],
+    "result": ["1-1","1-1","1-1","3-4"],
+    "clocks": [
+      ["yellow_card","home","7p0604qlucu9colbxfeisz0fd",null,99,0,"extra_time"]
+    ],
+    "sources": ["https://4score.ru/events/diagoras-panaitolikos-11-10-2023/","https://www.sofascore.com/ro/football/match/panetolikos-gs-diagoras-rodou/QOcsePc","https://ua.tribuna.com/uk/football/match/diagoras-vs-panetolikos/broadcast/"]
+  },
+  {
+    "match": "9p5q78pezl1uox5da3g3m5zpw",
+    "season": 2023,
+    "date": "2024-01-27",
+    "clubs": ["salasr5qer65t60k1e4c0vxf","dq9befnig99iaanszmf03n62e"],
+    "competition": "Israeli_Cup",
+    "half": [0,0],
+    "result": ["3-1","1-1","3-1",null],
+    "clocks": [
+      ["yellow_card","away","7pmtio9gcdcr0m5gxw2n8qep5",null,94,0,"extra_time"]
+    ],
+    "sources": ["https://www.ynet.co.il/sport/article/one454400"]
+  },
+  {
+    "match": "2hx3esly5l5svdjvsxfvaag44",
+    "season": 2025,
+    "date": "2025-09-03",
+    "clubs": ["9vhelzbvhxg1btudewt2wgu89","42z6zx5srcry835cc5mgq31vf"],
+    "competition": "KNVB_Beker",
+    "half": [1,2],
+    "result": ["3-3","3-3","3-3","5-6"],
+    "clocks": [
+      ["yellow_card","home","1ud2bk3f434yog98zi81ra1p0",null,92,0,"second_half"]
+    ],
+    "sources": ["https://es.besoccer.com/partido/groene-ster/heino/2026147366","https://www.scorebat.com/groene-ster-vs-heino-live-stream/","https://www.fcupdate.nl/voetbalcompetities/nederland/toto-knvb-beker/programma-uitslagen/2025-2026/vv-heino-groene-ster-03-09/opstellingen"]
+  },
+  {
+    "match": "9frn2a242f0but10fpwl14u1g",
+    "season": 2023,
+    "date": "2023-09-27",
+    "clubs": ["egar5at8at2420452hx8k5toy","145oko43h2g50ck9kn3d51xae"],
+    "competition": "Polish_Cup",
+    "half": [1,2],
+    "result": ["2-3","2-2","2-3",null],
+    "clocks": [
+      ["substitution","home","cjh25lfl1oekzmvwy4s4bhmac","by59oe762o5tetq4ic7w59edw",96,0,"second_half"]
+    ],
+    "sources": ["https://sportowefakty.wp.pl/pilka-nozna/relacja-na-zywo/153283/sokol-kleczew-zaglebie-lubin-live","https://www.livesoccertv.com/match/zaglebie-lubin-vs-sokol-kleczew/uxioi","https://www.zaglebie.com/Aktualnosci/Pierwszy-zespol/pucharowe-zwyciestwo-po-dogrywce_n15753"]
+  },
+  {
+    "match": "1kbfneu8n9ae09xsiboqz5ez8",
+    "season": 2023,
+    "date": "2023-11-08",
+    "clubs": ["7v64e9geq8aijrta5nuw4xt6z","3ail506t69cxr60r1p6wlfqmb"],
+    "competition": "Polish_Cup",
+    "half": [0,0],
+    "result": ["2-4","2-2","2-4",null],
+    "clocks": [
+      ["substitution","home","emd1ihvb3yj7ejcg4v0138uay","cd6xw1ktcmqz356u5u12nwyl0",93,0,"second_half"]
+    ],
+    "sources": ["https://gazetakrakowska.pl/garbarnia-krakow-stal-mielec-na-zywo-online-relacja-live-z-meczu-116-finalu-pucharu-polski/ar/c2-18050669","https://igol.pl/mecz/669693/garbarnia-krakow-stal-mielec/","https://www.polskapilka.net/aktualnosci/46591/pp-stal-mocniejsza-od-garbarnii/"]
+  },
+  {
+    "match": "8ma3eaxyjasujpuwcbxgtvkes",
+    "season": 2024,
+    "date": "2024-12-03",
+    "clubs": ["27f5i7xxwz5jorbxppx0052oq","a226arvd7ujft5jacs8ooc1p7"],
+    "competition": "Polish_Cup",
+    "half": [0,2],
+    "result": ["3-2","2-2","3-2",null],
+    "clocks": [
+      ["yellow_card","away","bft3zzbzpx1ig0n4tcxwpx5ud",null,102,0,"extra_time"]
+    ],
+    "sources": ["https://radiokrakow.pl/sport/puchar-polski-polonia-warszawa-wisla-krakow-relacja-live/162661","https://kspolonia.pl/mecze/polonia-warszawa-wisla-krakow-3/"]
+  },
+  {
+    "match": "9xo8re0oxborhwokc87gx39xw",
+    "season": 2025,
+    "date": "2025-12-04",
+    "clubs": ["1nz3m1b5arxhz0jaorsjtfeyp","2l1pdpvptdw9ois9qkrs9xi3c"],
+    "competition": "Polish_Cup",
+    "half": [0,0],
+    "result": ["1-1","1-1","1-1","4-3"],
+    "clocks": [
+      ["red_card","away","cnfd8zz5wu72nqik1i2c5h0mi",null,97,0,"second_half"]
+    ],
+    "sources": ["https://www.laczynaspilka.pl/biblioteka/mecze/chojniczanka-chojnice-korona-kielce-11-k-4-3-04122025"]
+  },
+  {
+    "match": "2cmwbvpe11rf3dm3ttnyc5a1g",
+    "season": 2025,
+    "date": "2025-09-20",
+    "clubs": ["988hdd0jedgyvm4978w95vma9","dty3ktxspuo8ayudnf0egkvx5"],
+    "competition": "Schweizer_Pokal",
+    "half": [0,0],
+    "result": ["1-1","0-0","1-1","1-3"],
+    "clocks": [
+      ["substitution","home","43clnrsbccwnfvpm6486f2syc","e7g0v8huk1dt3cmzh73x7fkve",99,0,"extra_time"]
+    ],
+    "sources": ["https://www.football.ch/en/schweizer-cup/spiele-resultate/spiele.aspx/tg-4237161/","https://fcwil.ch/2025/09/25/verflucht-aus-nach-heroischem-kampf/"]
+  },
+  {
+    "match": "3n2y6r2fg763f0aacw7ejn28k",
+    "season": 2024,
+    "date": "2024-08-18",
+    "clubs": ["759fhii7hsnldanli06j5jmf6","enzoyc121va61wtmjf4cm7p3d"],
+    "competition": "Scottish_League_Cup",
+    "half": [0,0],
+    "result": ["1-0","0-0","1-0",null],
+    "clocks": [
+      ["yellow_card","away","2707xag1w0czgk17kz84632ms",null,94,3,"extra_time"],
+      ["yellow_card","away","d4413buihazrqn4yfs2b2zro5",null,94,53,"second_half"]
+    ],
+    "sources": ["https://www.skysports.com/football/motherwell-vs-kilmarnock/teams/520787","https://www.sportsmole.co.uk/football/motherwell/scottish-league-cup/preview/motherwell-vs-kilmarnock-prediction-team-news-lineups_550533.html"]
+  },
+  {
+    "match": "b2ue8ufdxguf9zuk6ytumln2s",
+    "season": 2023,
+    "date": "2023-11-26",
+    "clubs": ["6hxhi2nw2sl4jtcw7bao01oo6","cmbqc74mshg77ra7mywec2a6b"],
+    "competition": "Taca_de_Portugal",
+    "half": [0,0],
+    "result": ["1-1","0-0","1-1","1-4"],
+    "clocks": [
+      ["yellow_card","home","7fywu5btj4w3h7qdkfxpppbai",null,98,0,"second_half"]
+    ],
+    "sources": ["https://linhasdeelvas.pt/2023/11/26/taca-de-portugal-santa-clara-sofre-para-eliminar-o-elvas/"]
+  },
+  {
+    "match": "b4kdgqebrvi2t449m3ku7ih3o",
+    "season": 2023,
+    "date": "2023-11-25",
+    "clubs": ["99xu9ofwhlbp0lg1j4eiplgrg","ewsf6evtguu9j7k6js4tlgl89"],
+    "competition": "Taca_de_Portugal",
+    "half": [0,0],
+    "result": ["0-0","0-0","0-0","6-5"],
+    "clocks": [
+      ["yellow_card","home","955yw97qoi7rsgbwqq5mm86sq",null,96,0,"extra_time"]
+    ],
+    "sources": ["https://centroderesultados-as-prd.azurewebsites.net/Match/GetMatchInformation?matchId=2048287"]
+  },
+  {
+    "match": "4rlozovddw0wwy9plxamlx5as",
+    "season": 2023,
+    "date": "2023-10-22",
+    "clubs": ["5eeu6qlcwbnbhxw4z5bzm4qqy","alyavx3ad35bp1xuwmqk7sgev"],
+    "competition": "Taca_de_Portugal",
+    "half": [0,0],
+    "result": ["0-0","0-0","0-0","5-3"],
+    "clocks": [
+      ["yellow_card","home","9jrdwfop65q2b1tsq1391we6t",null,98,0,"second_half"],
+      ["yellow_card","home","as3m5m715h0bobc9gs5zn7zyt",null,98,0,"extra_time"]
+    ],
+    "sources": ["https://www.foot-direct.com/live/1106532357222045324-canelas-2010-vs-chaves","https://www.record.pt/futebol/futebol-nacional/taca-de-portugal/detalhe/canelas-elimina-chaves-da-taca-de-portugal-nos-penaltis"]
+  },
+  {
+    "match": "89ppqx24ljqxjco8gp4funlec",
+    "season": 2024,
+    "date": "2024-10-20",
+    "clubs": ["6hxhi2nw2sl4jtcw7bao01oo6","b4s4r679ggaejqjn6xcweh1qx"],
+    "competition": "Taca_de_Portugal",
+    "half": [2,1],
+    "result": ["3-2","2-2","3-2",null],
+    "clocks": [
+      ["substitution","away","8g1g0ssh8m3lvxjuquov5nk0k","8jncnpkifnmg84s5qysuk4y96",92,0,"second_half"]
+    ],
+    "sources": ["https://www.academiadasapostasangola.com/stats/match/portugal/taca-de-portugal/o-elvas/torreense/aBgZE0GqeYE2J/live","https://gioscore.com/football/match/o-elvas-torreense/19314166","https://es.besoccer.com/partido/torreense/o-elvas/2025193058"]
+  },
+  {
+    "match": "4admm3ew44n7mis9ualbxpic4",
+    "season": 2025,
+    "date": "2025-11-23",
+    "clubs": ["a4hzxqvnwxe9frlt8fvxfmppa","1giygu4504lmkkjco8ccfrobm"],
+    "competition": "Taca_de_Portugal",
+    "half": [0,0],
+    "result": ["0-0","0-0","0-0","5-6"],
+    "clocks": [
+      ["substitution","away","704fuounlk824cjiwb8jywfkl","bs0cm4yr5bwgoab88hr6ojowl",92,0,"second_half"]
+    ],
+    "sources": ["https://www.academiadasapostas.com/stats/match/portugal/taca-de-portugal/tondela/caldas/qxeZPN8KBQroL/live","https://jornaldascaldas.pt/2025/11/27/caldas-recebe-o-braga-nos-oitavos-de-final-depois-de-eliminar-o-tondela-em-jogo-memoravel/"]
+  },
+  {
+    "match": "5pay1ogjsknth7alsq5qal3bo",
+    "season": 2025,
+    "date": "2025-10-18",
+    "clubs": ["b4s4r679ggaejqjn6xcweh1qx","2f2jgmx67g80rseiraqud9krw"],
+    "competition": "Taca_de_Portugal",
+    "half": [0,1],
+    "result": ["1-1","1-1","1-1","5-4"],
+    "clocks": [
+      ["yellow_card","away","4o7sj20uuv1up4abixsdyma22",null,94,0,"second_half"],
+      ["yellow_card","away","5oar3xnvb7qpiq5tz7j48u09h",null,94,0,"second_half"],
+      ["yellow_card","home","8535b50trr70zrcs7lnmg1b10",null,101,0,"extra_time"]
+    ],
+    "sources": ["https://centroderesultados-as-prd.azurewebsites.net/Match/GetMatchInformation?matchId=2421664","https://www.rtp.pt/noticias/futebol-nacional/torreense-elimina-oliveirense-nos-penaltis-e-segue-em-frente-na-taca-de-portugal_d1692139"]
+  },
+  {
+    "match": "36w5vfytjjnqcrf7fi226z8yc",
+    "season": 2021,
+    "date": "2022-05-26",
+    "clubs": ["c8ns6z3u8kxldv1zh1evu10rv","f432akygffyamal3h6poig65t"],
+    "competition": "Turkish_Cup",
+    "half": [1,0],
+    "result": ["2-3","1-1","2-3",null],
+    "clocks": [
+      ["yellow_card","away","9f29ixunvhlsc99t4et1u8j4l",null,94,40,"extra_time"]
+    ],
+    "sources": ["https://www.tff.org/Default.aspx?macId=234246&pageId=29","https://kayserispor.tr/mac-2021-2022-t-kupasi-kayserispor-sivasspor-2510.html"]
+  },
+  {
+    "match": "1gubxmi5rthaf7vfow0khin10",
+    "season": 2023,
+    "date": "2023-10-11",
+    "clubs": ["dukrvz7r1o31bsdllv8p58nl6","caq53ur8c56l4nejkzag10qwl"],
+    "competition": "Turkish_Cup",
+    "half": [1,1],
+    "result": ["6-3","3-3","6-3",null],
+    "clocks": [
+      ["substitution","away","7gb27s8y4tdx1ptuvlfjohb10","bqc54gxnozgg4mpsxnfch57h0",95,0,"second_half"],
+      ["substitution","away","bqc54gxnozgg4mpsxnfch57h0","3ebbbv3qhx7g2jt2xr3pzzywa",98,0,"extra_time"],
+      ["substitution","home","a1c85ysiuk7u7u7vh4b7atnje","4lp4fiwetq1a17r172l764x2i",99,0,"extra_time"]
+    ],
+    "sources": ["https://www.tff.org/Default.aspx?macId=253691&pageID=29","https://voetbaluitslagen.be/wedstrijd/turkish-cup/2023/604725/","https://sporzip.com/mac/arnavutkoy-belediyespor-silivrispor/219887"]
+  },
+  {
+    "match": "4sezk5jtamppklvllpr97ezh0",
+    "season": 2024,
+    "date": "2025-04-02",
+    "clubs": ["93vmx55l1tyvrb8v60qmhsbje","6473hce9r52khyh9ptc6i385c"],
+    "competition": "Ukrainian_Cup",
+    "half": [0,0],
+    "result": ["0-1","0-0","0-1",null],
+    "clocks": [
+      ["yellow_card","home","e6wccw1chzvjqzklnpuo0zdux",null,91,0,"second_half"]
+    ],
+    "sources": ["https://www.upl.ua/en/report/view/14691?id=14691","https://sport24.ua/uk/football/matchcenter/156176-veres-polissya-zhytomyr"]
+  },
+  {
+    "match": "f02lwj2615b6asmchqx453ims",
+    "season": 2026,
+    "date": "2026-07-24",
+    "clubs": ["1npzfhrq40yb5umuaewywy87o","5z4worzp3ahwy7w7o6q0z3fk"],
+    "competition": "Austrian_Cup",
+    "half": [0,0],
+    "result": ["1-2","1-1","1-2",null],
+    "clocks": [
+      ["substitution","home","4957ru3a47cg39s9dmu7x6yqy","6w78w2ks9kswyete03hkii0pg",92,0,"second_half"]
+    ],
+    "sources": ["https://m.aiscore.com/match-sv-tillmitsch-skn-st-polten/ezk96i3r48oh1kn","https://www.sofascore.com/de/football/match/sv-tillmitsch-skn-st-polten/uRsnFyc"]
+  },
+  {
+    "match": "9605uwyx94qspke8s32io8t90",
+    "season": 2021,
+    "date": "2021-10-16",
+    "clubs": ["cud4wllxnak5zcd7oei6xrj25","9ldqu49smv1xg2va0n2cy28zl"],
+    "competition": "Taca_de_Portugal",
+    "half": [0,1],
+    "result": ["1-2","1-1","1-2",null],
+    "clocks": [
+      ["substitution","home","3y3q3novm3ddi8qqwo6prts2y","bieo7sqzdulo07jngz6mux5nt",97,0,"extra_time"]
+    ],
+    "sources": ["https://www.slbenfica.pt/pt-pt/agora/noticias/2021/10/16/direto-futebol-trofense-benfica-3-eliminatoria-taca-portugal","https://en.serbenfiquista.com/node/246993"]
   }
 ]

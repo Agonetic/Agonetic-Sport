@@ -291,16 +291,61 @@ class ReviewedClocks(unittest.TestCase):
         seat_events(self.db, 2023, [mid])
         self.assertEqual(self.snapshot(), published)
 
+    def test_a_correction_cannot_cross_an_unidentified_event_which_keeps_its_slot(self):
+        from vega.panna.halves import RawHalves, settle_opta_halves
+
+        mid, home, booked, striker = self.final_with_a_second_restart()
+        self.x("""UPDATE core.match_events SET seq=seq*10,minute=CASE WHEN minute=106 THEN 107 ELSE minute END
+                   WHERE season_id=2021 AND match_id=%s""", (mid,))
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period)
+                  VALUES (2021,%s,55,%s,'substitution',106,'extra_time')""", (mid, home))
+        published = self.snapshot()
+        # Sorting by rank alone swaps both named players across the unknown change.
+        raw = RawHalves(whole=False)
+        raw.add(17, 801, home, booked, 108, 4)
+        raw.add(16, 802, home, striker, 107, 3)
+        self.assertEqual(settle_opta_halves(self.db, {(2021, mid): raw})["matches"], 0)
+        self.assertEqual(self.snapshot(), published)
+
+    def test_an_independent_late_swap_needs_the_right_substitution_roles(self):
+        from vega.panna.halves import RawHalves, settle_opta_halves
+
+        mid, home, off, on = self.final_with_a_second_restart()
+        away, scorer = self.x("""SELECT team_id,player_id FROM core.match_events
+                                 WHERE season_id=2021 AND match_id=%s AND minute=112""", (mid,)).fetchone()
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period,
+                         player_id,related_player_id) VALUES (2021,%s,8,%s,'substitution',110,'extra_time',%s,%s)""",
+               (mid, home, off, on))
+        published = self.snapshot()
+        for out_type, in_type in [(18, 18), (19, 18), (18, 19)]:
+            raw = RawHalves(whole=False)
+            raw.add(out_type, 901, home, off, 110, 4, 22)
+            raw.add(in_type, 902, home, on, 110, 4, 22)
+            raw.add(16, 903, away, scorer, 112, 4, 48)
+            result = settle_opta_halves(self.db, {(2021, mid): raw})
+            if (out_type, in_type) != (18, 19):
+                self.assertEqual(result["matches"], 0)
+                self.assertEqual(self.snapshot(), published)
+            else:
+                self.assertEqual(result["matches"], 1)
+                self.assertEqual(self.x("""SELECT minute FROM core.match_events WHERE season_id=2021
+                               AND match_id=%s AND minute>=105 ORDER BY seq""", (mid,)).fetchall(),
+                                 [(108,), (106,), (110,), (112,)])
+
     def test_a_late_append_is_still_seated_among_the_other_events(self):
         from vega.panna.halves import seat_events
 
         mid, home, _, _ = self.final_with_a_second_restart()
-        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period)
-                  VALUES (2021,%s,8,%s,'substitution',101,'extra_time')""", (mid, home))
-        seat_events(self.db, 2021, [mid])
+        for seq, minute in [(8, 101), (9, 110), (10, 107)]:
+            self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period)
+                      VALUES (2021,%s,%s,%s,'substitution',%s,'extra_time')""", (mid, seq, home, minute))
+        seat_events(self.db, 2021, [mid], inserted={mid: {8, 9, 10}})
         self.assertEqual(self.x("""SELECT minute FROM core.match_events WHERE season_id=2021
                          AND match_id=%s AND minute>100 ORDER BY seq""", (mid,)).fetchall(),
-                         [(101,), (108,), (106,), (112,)])
+                         [(101,), (108,), (106,), (107,), (110,), (112,)])
+        published = self.snapshot()
+        seat_events(self.db, 2021, [mid], appended=False)
+        self.assertEqual(self.snapshot(), published)
 
     def austria_with_stoppages(self):
         # 91:19, 91:24, then play resumes at 91:16. At the next break

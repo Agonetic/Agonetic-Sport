@@ -676,3 +676,13 @@ test("number and date formats use the requested options in either call order", (
       assert.equal(formatLocaleDate(at, lang, options), new Intl.DateTimeFormat(locale, options).format(new Date(at)));
   }
 });
+
+test("server dictionaries share a cold read across regional spellings of a language", async () => {
+  const { loadServerDetails } = await import("../dashboard/frontend/src/i18n/details-server.js?cold");
+  const { loadServerCoreMessages, loadServerExtraMessages } = await import("../dashboard/frontend/src/i18n/server-messages.js?cold");
+  for (const load of [loadServerCoreMessages, loadServerExtraMessages, loadServerDetails]) {
+    const [pt, region, alias] = await Promise.all(["pt", "PT-BR", "pt_BR"].map(load));
+    assert.notEqual(pt, await load("fr"));
+    assert.ok(pt === region && region === alias && pt === (await load("pt")));
+  }
+});

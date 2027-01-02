@@ -537,13 +537,13 @@ const WIKI_COPY = Object.freeze({
 
 export function wikiCopy(lang = DEFAULT_LANGUAGE) {
   const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
-  return WIKI_COPY[code] || WIKI_COPY.fr;
+  return WIKI_COPY[code];
 }
 
 /** Build the complete, localized payload passed from the Wiki Server Component to WikiExplorer. */
 export function buildWikiData(lang = DEFAULT_LANGUAGE) {
   const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
-  const copy = wikiCopy(code);
+  const copy = WIKI_COPY[code];
   const contentLang = code === "fr" ? "fr" : "en";
 
   const categories = WIKI_CATEGORY_ORDER.map((id) => ({

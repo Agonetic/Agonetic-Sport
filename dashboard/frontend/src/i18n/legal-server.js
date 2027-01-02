@@ -565,37 +565,10 @@ const REGION_LABELS = Object.freeze({
   },
 });
 
-const SIBLING_TITLES = Object.freeze({
-  "/confidentialite/": {
-    fr: "Confidentialité",
-    en: "Privacy",
-    es: "Privacidad",
-    de: "Datenschutz",
-    it: "Privacy",
-    nl: "Privacy",
-    pt: "Privacidade",
-    ru: "Конфиденциальность",
-  },
-  "/conditions-utilisation/": {
-    fr: "Conditions d’utilisation",
-    en: "Terms of use",
-    es: "Condiciones de uso",
-    de: "Nutzungsbedingungen",
-    it: "Condizioni d’uso",
-    nl: "Gebruiksvoorwaarden",
-    pt: "Termos de uso",
-    ru: "Условия использования",
-  },
-  "/conditions-generales-de-vente/": {
-    fr: "Conditions générales de vente",
-    en: "Terms of sale",
-    es: "Condiciones de venta",
-    de: "Verkaufsbedingungen",
-    it: "Condizioni di vendita",
-    nl: "Verkoopvoorwaarden",
-    pt: "Termos de venda",
-    ru: "Условия продажи",
-  },
+const FRENCH_TITLES = Object.freeze({
+  "/confidentialite/": "Confidentialité",
+  "/conditions-utilisation/": "Conditions d’utilisation",
+  "/conditions-generales-de-vente/": "Conditions générales de vente",
 });
 
 export function legalChrome(lang = DEFAULT_LANGUAGE) {
@@ -616,7 +589,9 @@ export function legalRegionLabels(lang = DEFAULT_LANGUAGE) {
 
 export function legalSiblingTitle(path, fallback, lang = DEFAULT_LANGUAGE) {
   const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
-  return SIBLING_TITLES[path]?.[code] || fallback;
+  if (!Object.hasOwn(FRENCH_TITLES, path)) return fallback;
+  if (code === "fr") return FRENCH_TITLES[path];
+  return PAGES[path.slice(0, -1)]?.[code]?.title || fallback;
 }
 
 export function formatLegalDate(iso, lang = DEFAULT_LANGUAGE) {

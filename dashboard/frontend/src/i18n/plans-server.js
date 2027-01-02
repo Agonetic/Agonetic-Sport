@@ -2230,5 +2230,5 @@ const COPY = {
 };
 
 export function plansCopy(lang) {
-  return COPY[normalizeLanguage(lang) || DEFAULT_LANGUAGE] || COPY.fr;
+  return COPY[normalizeLanguage(lang) || DEFAULT_LANGUAGE];
 }

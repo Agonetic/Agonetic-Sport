@@ -284,7 +284,8 @@ const Timeline = memo(function Timeline({ points, moments, end, width }) {
 function Controls({ match, points, moments, end, head, score }) {
   const { w } = useWords();
   const [box, width] = useWidth(1100);
-  const place = LEFT + (head.now / end) * (width - LEFT - 6);
+  // Keep the marker inside the track even before its first resize callback.
+  const place = `calc(${LEFT}px + (100% - ${LEFT + 6}px) * ${head.now / end})`;
   return (
     <section className={`${s.tile} ${s.controls}`}>
       <div className={s.clock}>

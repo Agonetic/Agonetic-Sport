@@ -1,3 +1,4 @@
+import "../assistant-styles.js";
 import { notFound } from "next/navigation";
 import PlansPage, {
   plansMetadata,

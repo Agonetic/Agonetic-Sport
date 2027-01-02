@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { elevenWord, knockoutRows, matchForecastReading, probabilityLines, projectionRows, share, shareTriplet, withLive } from "../dashboard/frontend/src/services/forecasts.js";
 import { timeline } from "../dashboard/shared/inplay.js";
-import { forecastPercentages, percentageLabel, previewChances } from "../dashboard/frontend/src/services/cup-matches.js";
+import { forecastPercentages, percentageLabel, previewChances } from "../dashboard/frontend/src/services/chances.js";
 
 test("shares read as the site writes them", () => {
   assert.deepEqual([0, null, 0.004, 0.005, 0.5, 0.994, 0.999, 1].map(share), ["—", "—", "< 1 %", "1 %", "50 %", "99 %", "> 99 %", "100 %"]);

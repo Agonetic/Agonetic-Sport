@@ -21,6 +21,8 @@ export default {
   "nav.styles": "Стили игры",
   "nav.calendar": "Календарь",
   "nav.matches": "Матчи",
+  "nav.assistant": "Agon, ассистент",
+  "nav.ask": "Спросить Agon",
   "nav.backTo": "Назад: {label}",
   "nav.segmentAllCompetitions": "Все",
   "nav.segmentAllPlayers": "Все",

@@ -28,6 +28,8 @@ export function publicPathname(pathname) {
     if (listingMatch) return listingMatch[1];
     // A season of a player's matches (services/player-matches-page.js).
     if (/^\/joueurs\/matchs\/e\/[^/]+$/.test(clean)) return "/joueurs/matchs";
+    // The assistant where it is closed (services/assistant-country.js).
+    if (clean === "/agon/closed") return "/agon";
     // The plans of a country with an offer of its own (services/visitor-offer.js).
     if (/^\/offres\/[a-z]{2}$/.test(clean)) return "/offres";
   }
@@ -79,16 +81,23 @@ export function routeExists(pathname) {
 }
 export const ACCOUNT_ROUTES = new Set(["/connexion", "/compte"]);
 /**
- * Static pages: the legal texts (src/views/LegalPage.jsx), the withdrawal (src/views/WithdrawalPage.jsx), the Wiki (src/views/WikiPage.jsx) and the plans
- * (src/views/PlansPage.jsx, not found while the paywall is off).
+ * Static pages: the legal texts (src/views/LegalPage.jsx), the withdrawal (src/views/WithdrawalPage.jsx), the Wiki (src/views/WikiPage.jsx), the plans
+ * (src/views/PlansPage.jsx, not found while the paywall is off) and the assistant (src/views/AssistantPage.jsx, not found
+ * while it is off), the plugins' help (src/views/PluginsPage.jsx) and the agreement given to one (src/views/AuthorizePage.jsx),
+ * both not found while the MCP server is off, and a match dossier (src/views/DossierPage.jsx), as the assistant.
  * They render outside the data providers, so the server's HTML carries the whole page and nothing
  * waits for the API or the account switch.
  */
 export const STATIC_PAGES = new Set([
+  "/agon",
+  "/autoriser",
+  "/autoriser/connexion",
   "/confidentialite",
   "/conditions-utilisation",
   "/conditions-generales-de-vente",
+  "/dossiers/[id]",
   "/offres",
+  "/plugins",
   "/retractation",
   // The regional versions of the terms of sale (src/content/legal-regions.js).
   "/conditions-generales-de-vente/royaume-uni",

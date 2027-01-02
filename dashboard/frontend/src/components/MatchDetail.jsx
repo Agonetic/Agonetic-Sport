@@ -17,6 +17,7 @@ import MatchSummary, {
   SummaryBanner,
   useSummaryReview,
 } from "./MatchSummary.jsx";
+import AskLink from "./AskLink.jsx";
 import TopBarDetailActions from "./TopBarDetailActions.jsx";
 import { editionArtworkUrl } from "../services/competition-artwork.js";
 import React, {
@@ -1002,6 +1003,13 @@ export default function MatchDetail({ match: initialMatch }) {
   const competition = f.allCompetitions.find((c) => c.id === match.leagueId);
   const homeName = match.home.name ?? td("match.teamUnknown");
   const awayName = match.away.name ?? td("match.teamUnknown");
+  const about = match.home.name &&
+    match.away.name && {
+      home: homeName,
+      away: awayName,
+      date: match.date,
+      next: upcoming && 1,
+    };
   const liveScore = running
     ? live.status === "abandoned" &&
       live.score?.home == null &&
@@ -1340,7 +1348,7 @@ export default function MatchDetail({ match: initialMatch }) {
           {sectionStyles}
         </style>
       )}
-      <TopBarDetailActions bookmark={bookmark} report={report} />
+      <TopBarDetailActions bookmark={bookmark} report={report} about={about} />
       <MatchNav
         renderBanner={
           review
@@ -1420,6 +1428,7 @@ export default function MatchDetail({ match: initialMatch }) {
                 now={now}
               />
             )}
+            {about && <AskLink about={about} />}
           </>
         }
       />

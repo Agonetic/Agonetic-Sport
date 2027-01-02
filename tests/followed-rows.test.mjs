@@ -39,7 +39,7 @@ const { FollowedOwner, useNear, usePlayerNotes } = await compile("hooks/useFollo
   "./FootballContext.jsx": {
     useFootballData: () => ({ manifest: { defaultSeason: React.useContext(Season) } }),
   },
-  "../services/account-onboarding.js": {},
+  "../services/suggested-items.js": {},
   "../services/followed.js": followed,
   "../services/player-pages.js": await src("services/player-pages.js"),
   "../services/global-search-client.js": {},
@@ -312,7 +312,7 @@ test("F14 a row keeps the grades and crest after the profile is freed", async (t
   const watches = observe(t);
   const load = tree({
     "hooks/FootballContext.jsx": { useFootballData: () => ({ season: "2026/2027" }) },
-    "services/account-onboarding.js": {},
+    "services/suggested-items.js": {},
     "services/global-search-client.js": {},
   });
   const { usePlayerNotes } = load("hooks/useFollowed.js");

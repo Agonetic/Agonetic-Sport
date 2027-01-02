@@ -21,8 +21,8 @@ const pageRoutes = [
         if (rel[0] === "home" || rel[0] === "home-dynamic" || rel[0] === "home-shell") return "/";
         // Entity ISR (`/e/[id]`), a tool's view (`/v/[view]`), soft-nav shell (`/s`), and dynamic override (`/d`) map to
         // their public directory route.
-        // The plans of a country with an offer of its own (`/[country]`) are /offres.
-        const own = rel.findIndex((part, i) => i > 0 && ["e", "v", "d", "s", "[country]"].includes(part));
+        // The plans of a country with an offer of its own (`/[country]`) are /offres, the assistant where it is closed (`/closed`) is /agon.
+        const own = rel.findIndex((part, i) => i > 0 && ["e", "v", "d", "s", "[country]", "closed"].includes(part));
         const pub = own > 0 ? rel.slice(0, own) : rel;
         return "/" + pub.join("/");
       })
@@ -52,10 +52,11 @@ test("every page of the app directory keeps its data providers", (t) => {
       );
 });
 
-// The legal pages (/confidentialite, /conditions-utilisation, /conditions-generales-de-vente), /offres and /wiki
+// The legal pages (/confidentialite, /conditions-utilisation, /conditions-generales-de-vente), /offres, /agon and /wiki
 // are static content pages: they render outside the data providers, so the server's HTML carries the
 // whole page and nothing waits for the football API or depends on the account switch.
 test("the static pages render without the data providers, with accounts on or off", (t) => {
+  assert.ok(STATIC_PAGES.has("/agon"));
   for (const route of STATIC_PAGES)
     assert.ok(pageRoutes.includes(route), `${route}: no page.jsx in the app directory`);
   restoreAccountsAfter(t);

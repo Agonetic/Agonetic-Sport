@@ -21,6 +21,8 @@ export default {
   "nav.styles": "Estilos de jogo",
   "nav.calendar": "Calendário",
   "nav.matches": "Jogos",
+  "nav.assistant": "Agon, o assistente",
+  "nav.ask": "Perguntar ao Agon",
   "nav.backTo": "Voltar: {label}",
   "nav.segmentAllCompetitions": "Todas",
   "nav.segmentAllPlayers": "Todos",

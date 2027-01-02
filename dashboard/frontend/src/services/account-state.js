@@ -21,7 +21,12 @@ import { accountsOn, accountSyncOn } from "./account-switch.js";
 import { LEVELS } from "../../../shared/plan-access.js";
 import { signInHref } from "./account-links.js";
 import { authClient } from "./auth-client.js";
-import { clearHint, hasHint, setHint } from "./account-hint.js";
+import {
+  clearHint,
+  forgetConversation,
+  hasHint,
+  setHint,
+} from "./account-hint.js";
 import {
   failedReturnHref,
   hasVerifier,
@@ -199,7 +204,10 @@ function take(answer, accountId) {
   if (Object.keys(patch).length) set(patch);
   return held;
 }
-function readLevel(api = current?.api ?? createAccountApi()) {
+/** The client of the account API: the one that saves, once the account is attached. */
+export const accountApi = () => current?.api ?? createAccountApi();
+
+function readLevel(api = accountApi()) {
   const accountId = state.user?.id;
   if (!accountId) return Promise.resolve(null);
   if (asking?.accountId === accountId) return asking.answer;
@@ -242,7 +250,7 @@ export async function openWeeklyMatch(match) {
   if (!accountId) return { ok: false };
   const started = sessionVersion;
   try {
-    const api = current?.api ?? createAccountApi();
+    const api = accountApi();
     const answer = await api.openMatch(match);
     if (started !== sessionVersion) return { ok: false };
     // A session read started before this choice can still report an unused week.
@@ -331,7 +339,7 @@ export function backFromPortal() {
 export async function openPayment(order, back, { change, hasTrial } = {}) {
   if (!accountSyncOn()) return { ok: false, code: "PAYMENTS_UNAVAILABLE" };
   try {
-    const api = current?.api ?? createAccountApi();
+    const api = accountApi();
     const page = await (order ? api.checkout(order) : api.portal(change));
     // Both the price and the first payment date belong to the approved order.
     // A changed answer, even a new trial after a refusal, needs a fresh review.
@@ -378,6 +386,7 @@ export function provideLocalPreferences(read) {
 
 function signedOut(why = null) {
   detach();
+  forgetConversation();
   if (waits) setPreferencesSync(null);
   waits = false;
   apart = why;
@@ -531,14 +540,13 @@ async function finishSignOut(accountId, clearLocal) {
 }
 
 /** « Exporter mes données »: the export's JSON, or a thrown AccountApiError. */
-export const exportAccount = () =>
-  (current?.api ?? createAccountApi()).exportData();
+export const exportAccount = () => accountApi().exportData();
 
 /** Reads the account's live billing & grant status (/api/account/billing; `fresh`: from Stripe), or null when it could not be read. */
 export async function fetchAccountBilling(fresh) {
   if (!accountSyncOn() || state.status !== "signed-in") return null;
   try {
-    return await (current?.api ?? createAccountApi()).getBilling(fresh);
+    return await accountApi().getBilling(fresh);
   } catch {
     return null;
   }
@@ -595,7 +603,7 @@ export async function completeOnboarding({
 export async function eraseAccount() {
   const accountId = state.user?.id;
   try {
-    await (current?.api ?? createAccountApi()).erase();
+    await accountApi().erase();
   } catch (error) {
     // Found at Stripe and written on the account just now: the page then shows where to cancel it.
     if (error?.code === "SUBSCRIPTION_ACTIVE") refreshLevel();

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agonetic-sport": {
+      "type": "http",
+      "url": "https://app.agonetic.com/mcp"
+    }
+  }
+}

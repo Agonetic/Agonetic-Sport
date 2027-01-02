@@ -58,6 +58,16 @@ test("the account routes, exactly", () => {
     withdrawal: ["POST"],
     preferences: ["GET", "PUT"],
     export: ["GET"],
+    assistant: ["GET"],
+    conversations: ["GET"],
+    "conversations/open": ["POST"],
+    "conversations/delete": ["POST"],
+    alerts: ["GET"],
+    "alerts/delete": ["POST"],
+    keys: ["GET", "POST"],
+    "keys/revoke": ["POST"],
+    apps: ["POST"],
+    "apps/remove": ["POST"],
     "": ["DELETE"],
   });
 });

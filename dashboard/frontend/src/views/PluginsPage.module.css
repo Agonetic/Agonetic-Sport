@@ -1,0 +1,151 @@
+/* /plugins: one row an application (its name, what to do, its link), hairlines and no frame. */
+.page {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 56px 0 72px;
+}
+.page :where(h1, h2, p, ul, ol) {
+  margin: 0;
+}
+.page h1,
+.app h2,
+.more h2 {
+  color: var(--ink-strong);
+  font-weight: 550;
+  letter-spacing: -0.02em;
+}
+/* The legal pages' title (legal.css). */
+.page h1:not(:empty) {
+  font-size: 60px;
+  font-weight: 480;
+  letter-spacing: -0.04em;
+  line-height: 1.04;
+  text-wrap: balance;
+}
+.lead {
+  max-width: 620px;
+  padding: 20px 0 40px;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.55;
+}
+.app {
+  display: grid;
+  grid-template-columns: 210px 1fr auto;
+  align-items: start;
+  gap: 12px 28px;
+  padding: 26px 0;
+  border-top: 1px solid var(--border);
+}
+.app h2,
+.more h2 {
+  font-size: 20px;
+  line-height: 1.3;
+}
+.app small {
+  display: block;
+  padding-top: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.app code {
+  display: block;
+  padding-top: 8px;
+  color: var(--ink-strong);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.app ol {
+  padding-left: 1.3em;
+  color: var(--ink-strong);
+  font-size: 15px;
+  line-height: 1.5;
+}
+.app li + li {
+  padding-top: 6px;
+}
+.app li::marker {
+  color: var(--muted);
+}
+.more {
+  padding-top: 40px;
+  border-top: 1px solid var(--border);
+}
+.more + .more {
+  margin-top: 40px;
+}
+.more ul {
+  padding: 14px 0 0;
+  list-style: none;
+}
+.more :is(li, p) {
+  max-width: 620px;
+  padding-top: 10px;
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.55;
+}
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+.links a {
+  color: var(--ink-strong);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--pill-quiet);
+  color: var(--pill-quiet-ink);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pill:hover {
+  background: var(--pill-quiet-hover);
+  color: var(--pill-quiet-ink);
+}
+.page .main {
+  background: var(--pill-fill);
+  color: var(--pill-ink);
+}
+.page :is(a, button):focus-visible {
+  outline: 2px solid var(--pill-focus);
+  outline-offset: 2px;
+}
+@media (max-width: 760px) {
+  .page {
+    padding: 32px 0 48px;
+  }
+  /* Over the phone's 22px page titles (phone-density.css), as the legal pages. */
+  :root .page.page h1:not(:empty) {
+    font-size: 34px;
+    letter-spacing: -0.03em;
+    line-height: 1.1;
+  }
+  .app {
+    grid-template-columns: 1fr;
+  }
+  .actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .app .pill {
+    height: 40px;
+  }
+}

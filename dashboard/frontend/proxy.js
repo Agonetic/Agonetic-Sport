@@ -12,6 +12,13 @@ import {
   HOME_STATE_COOKIE,
   decodeHomeState,
 } from "./src/services/home-bootstrap-preferences.js";
+import { MCP_PATHS, mcpOn } from "./src/services/account-switch.js";
+import { isAssistantClosed } from "./src/services/assistant-country.js";
+import {
+  ASSISTANT_PATH,
+  conversationAt,
+  dossierAt,
+} from "./src/services/assistant-path.js";
 import {
   playerMatchesQuery,
   playerMatchesSegment,
@@ -23,7 +30,10 @@ import { OFFER_COOKIE, hasOwnOffer } from "./src/services/visitor-offer.js";
 const INTERNAL_PREFIX = "/loc";
 const PUBLIC_ROUTES = new Set([
   "/",
+  "/agon",
   "/archives",
+  "/autoriser",
+  "/autoriser/connexion",
   "/classement-joueurs",
   "/clubs",
   "/competitions",
@@ -41,6 +51,7 @@ const PUBLIC_ROUTES = new Set([
   "/matchs",
   "/nations",
   "/offres",
+  "/plugins",
   "/power-ranking",
   "/rapport",
   "/retractation",
@@ -99,6 +110,11 @@ function resolveInternalTarget(
   searchParams,
   { lang, country, homeCookie, isRsc = false },
 ) {
+  const isPast = conversationAt(cleanPath) !== null;
+  if ((isPast || cleanPath === ASSISTANT_PATH) && isAssistantClosed(country))
+    return `${INTERNAL_PREFIX}/${lang}/agon/closed`;
+  if (isPast) return `${INTERNAL_PREFIX}/${lang}/agon/e`;
+  if (dossierAt(cleanPath)) return `${INTERNAL_PREFIX}/${lang}${cleanPath}`;
   if (!PUBLIC_ROUTES.has(cleanPath)) {
     return `${INTERNAL_PREFIX}/${lang}/not-found-page`;
   }
@@ -183,6 +199,12 @@ export function proxy(request) {
   const pathname = request.nextUrl?.pathname || "/";
   const cleanPath = pathname === "/" ? "/" : pathname.replace(/\/+$/, "");
 
+  // The MCP server's requests: no page, no language (src/server/mcp-proxy.js).
+  if (mcpOn() && MCP_PATHS.includes(cleanPath)) return NextResponse.next();
+  // OpenAI's proof of the domain, a 404 without its setting (app/.well-known/openai-apps-challenge).
+  if (cleanPath === "/.well-known/openai-apps-challenge")
+    return NextResponse.next();
+
   // Never expose internal `/loc/<lang>/...` URLs externally.
   if (
     cleanPath === INTERNAL_PREFIX ||
@@ -217,6 +239,8 @@ export function proxy(request) {
       stripped = "/joueurs/matchs";
       for (const [name, value] of query || [])
         redirectUrl.searchParams.set(name, value);
+    } else if (/^\/agon\/(?:e|closed)$/.test(stripped)) {
+      stripped = "/agon";
     } else if (/^\/offres\/[a-z]{2}$/.test(stripped)) {
       stripped = "/offres";
     } else if (/^\/(joueurs|clubs|matchs)\/(?:d|s)$/.test(stripped)) {

@@ -164,6 +164,8 @@ export function createAccountApi({
     putPreferences,
     exportData: () => call("GET", "/export"),
     erase: () => call("DELETE", ""),
+    /** What one page alone asks for (the assistant's, the keys'): this file is in every page. */
+    call,
   };
 }
 

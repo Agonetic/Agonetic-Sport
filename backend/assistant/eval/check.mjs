@@ -68,24 +68,41 @@ function hasStatistic(text, { player, metric, value }) {
   });
 }
 
-/** `rival`: in an answer about one club, the other one, whose line needs no more than its name and the score from either side. */
+/** A list about one club can leave out its name. When both clubs are named, their order still decides the result. */
 function hasResult(text, { home, away, score, rival = null }) {
-  const side = (names) => "(?<![\\p{L}\\p{N}])(?:" + names.map(escaped).join("|") + ")(?![\\p{L}\\p{N}])";
+  const side = (names) => "(?<![\\p{L}\\p{N}])(?:" + names.map(escaped).join("|").replaceAll(" ", "(?: de)? ") + ")(?![\\p{L}\\p{N}])";
   const separator = "[\\s|:–—-]*";
   const [a, b] = score.split(" ")[0].split("-");
-  if (rival) {
-    const either = new RegExp(`(?<!\\d)(?:${a}\\s*[-:–—]\\s*${b}|${b}\\s*[-:–—]\\s*${a})(?!\\d)`);
-    return text.split(/\n|;/).some((line) => new RegExp(side(rival), "u").test(line) && either.test(line));
-  }
   // « AS Monaco », « Rennais FC »: the short words around a name the base writes without them.
   const word = "[\\p{L}\\d.]{1,3}";
   const result = (first, second, x, y) => {
     const goals = "(?<!\\d)" + x + "\\s*(?:[-:–—]|a)\\s*" + y + "(?!\\d)";
     const left = `${side(first)}(?:\\s+${word}){0,2}`, right = `(?:${word}\\s+){0,2}${side(second)}`;
     // Either team-score-team, or team-team followed by their score on that row.
-    return new RegExp(left + separator + "(?:" + goals + separator + right + "|" + right + separator + goals + ")", "u").test(text);
+    return new RegExp(left + separator + "(?:" + goals + separator + right + "|" + right + separator + goals + ")", "u");
   };
-  return result(home, away, a, b) || result(away, home, b, a);
+  if (!rival) return result(home, away, a, b).test(text) || result(away, home, b, a).test(text);
+
+  // “Madrid” alone cannot identify Atlético in a list of Real Madrid's results.
+  const own = home[0] === rival[0] ? away : home;
+  const opponent = rival.filter((name) => !own.some((one) => fold(name) === fold(one)));
+  if (!opponent.length) return false;
+  const named = new RegExp(side(opponent), "u");
+  const subject = new RegExp(side(own), "u");
+  const [first, second] = own === away ? [opponent, own] : [own, opponent];
+  const forward = result(first, second, a, b), reverse = result(second, first, b, a);
+  // Only accept an abbreviated result next to this opponent. A different
+  // match in the same sentence cannot supply the score or the other team.
+  const either = `(?<!\\d)(?:${a}\\s*[-:–—]\\s*${b}|${b}\\s*[-:–—]\\s*${a})(?!\\d)`;
+  const end = "\\s*[).!]*(?:$|\\|)";
+  const after = new RegExp(named.source + separator + "\\(?" + either + end, "u");
+  const before = new RegExp("(?:^|[|:•(–—-]|\\b(?:victoria|derrota|empate|gano|perdio|empato))\\s*" +
+    either + separator + "(?:(?:en casa de|en|ante|contra|vs\\.?|a)(?:l| el)?\\s+)?" + named.source + end, "u");
+  return text.split(/[\n;,]/).some((line) => {
+    if (!named.test(line)) return false;
+    if (subject.test(line.replace(named, ""))) return forward.test(line) || reverse.test(line);
+    return after.test(line) || before.test(line);
+  });
 }
 
 

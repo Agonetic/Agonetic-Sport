@@ -65,7 +65,7 @@ import {
 } from "../services/calendar-week.js";
 import Icon from "./Icon.jsx";
 import { Media } from "./UI.jsx";
-import { matchForecast } from "../services/cup-matches.js";
+import { matchForecast } from "../services/chances.js";
 import { clubLabel } from "./HomeCommon.jsx";
 import CalendarCentre, {
   CalendarBadge,

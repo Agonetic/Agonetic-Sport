@@ -199,6 +199,7 @@ page as an event, from the read itself: the model sees a few of them, and types 
 | G7 | Raising the minutes empties the chart. | The slider stops while three lines are left, ten when the list is longer than the chart. |
 | G8 | « 1 » above « 0,75 » and « 1,125 »; an order that changes from one drawing to the next. | One number of decimals for a measure; at the same figure, first the one who played the least. |
 | G9 | A measure or a round has no name in a language. | Checked for the 8. |
+| G10 | A small chance becomes impossible or a near certainty becomes certain. A change from 100% disappears or runs off the chart. | The tools retain the numeric probability near either end. The site, shared picture and embedded chart show a bound where the percentage needs more precision. Both labels fit on a phone. |
 
 ## 8. The conversation kept in the account
 

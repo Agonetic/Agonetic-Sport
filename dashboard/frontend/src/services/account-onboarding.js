@@ -7,36 +7,16 @@
  */
 import { normalizeText } from "../model.js";
 import { cleanEntry } from "./research-storage.js";
-import { ACCOUNT_PATH, SIGN_IN_PATH } from "./account-links.js";
-import { STATIC_PAGES } from "./route-data.js";
 
-/** Pages where the onboarding popup never opens (auth flow, account management, legal notices). */
-export const ONBOARDING_EXCLUDED_PATHS = new Set([
-  SIGN_IN_PATH,
-  ACCOUNT_PATH,
-  ...STATIC_PAGES,
-]);
-
-const CLUB_ID = /^t_[A-Za-z0-9]+$/;
-const PLAYER_ID = /^p_[A-Za-z0-9]+$/;
-const IMAGE_URL = /^https:\/\//;
-
-const barePath = (pathname) =>
-  typeof pathname === "string" ? pathname.replace(/\/+$/, "") || "/" : "/";
-
-const safeImage = (value) =>
-  typeof value === "string" && IMAGE_URL.test(value) ? value : "";
-
-/** B1: whether the onboarding popup should open right now. */
-export function shouldShowOnboarding({
-  pathname,
-  status,
-  isOnboarded,
-  syncOn,
-} = {}) {
-  if (!syncOn || status !== "signed-in" || isOnboarded !== false) return false;
-  return !ONBOARDING_EXCLUDED_PATHS.has(barePath(pathname));
-}
+export {
+  ONBOARDING_EXCLUDED_PATHS,
+  shouldShowOnboarding,
+} from "./onboarding-gate.js";
+export {
+  normalizeSuggestedClubs,
+  normalizeSuggestedNations,
+  normalizeSuggestedPlayers,
+} from "./suggested-items.js";
 
 /** B11: whether a club is already followed, in any list (chosen at sign-up, or before the account). */
 export const followsClub = (research) =>
@@ -112,98 +92,6 @@ export function competitionPatch({
     favoriteLeagueIds: ids,
     onboardingComplete: true,
   };
-}
-
-function dedupeItems(rows, mapRow) {
-  if (!Array.isArray(rows)) return [];
-  const seen = new Set();
-  const out = [];
-  for (const row of rows) {
-    const item = mapRow(row);
-    if (!item || seen.has(item.id)) continue;
-    seen.add(item.id);
-    out.push(item);
-  }
-  return out;
-}
-
-/** B7: normalizes rows from /api/rankings/power?kind=clubs or /api/search (`clubs`). */
-export function normalizeSuggestedClubs(body) {
-  const rows = Array.isArray(body) ? body : (body?.rows ?? body?.clubs);
-  return dedupeItems(rows, (row) => {
-    const id = row?.teamId || row?.id;
-    const name = row?.team || row?.name;
-    if (
-      typeof id !== "string" ||
-      !CLUB_ID.test(id) ||
-      typeof name !== "string" ||
-      !name.trim()
-    )
-      return null;
-    return {
-      id,
-      kind: "clubs",
-      name: name.trim(),
-      subtitle:
-        typeof (row.league || row.meta || row.country) === "string"
-          ? (row.league || row.meta || row.country).trim()
-          : "",
-      imageUrl: safeImage(row.imageUrl || row.teamImageUrl),
-    };
-  });
-}
-
-/** B7, B12: normalizes rows from /api/nations, which wraps them in `data`. */
-export function normalizeSuggestedNations(body) {
-  const own = body?.data ?? body;
-  const rows = Array.isArray(own) ? own : (own?.nations ?? own?.rows);
-  return dedupeItems(rows, (row) => {
-    const id = row?.id || row?.teamId;
-    const name = row?.name || row?.team;
-    if (
-      typeof id !== "string" ||
-      !CLUB_ID.test(id) ||
-      typeof name !== "string" ||
-      !name.trim()
-    )
-      return null;
-    return {
-      id,
-      kind: "nations",
-      name: name.trim(),
-      subtitle:
-        typeof (row.confederation || row.country || row.meta) === "string"
-          ? (row.confederation || row.country || row.meta).trim()
-          : "",
-      imageUrl: safeImage(row.imageUrl),
-    };
-  });
-}
-
-/** B7: normalizes rows from /api/rankings/power?kind=players or /api/search (`players`). */
-export function normalizeSuggestedPlayers(body) {
-  const rows = Array.isArray(body) ? body : (body?.rows ?? body?.players);
-  return dedupeItems(rows, (row) => {
-    const id = row?.playerId || row?.id;
-    const name = row?.name;
-    if (
-      typeof id !== "string" ||
-      !PLAYER_ID.test(id) ||
-      typeof name !== "string" ||
-      !name.trim()
-    )
-      return null;
-    return {
-      id,
-      kind: "players",
-      name: name.trim(),
-      subtitle:
-        typeof (row.team || row.meta) === "string"
-          ? (row.team || row.meta).trim()
-          : "",
-      imageUrl: safeImage(row.imageUrl),
-    };
-  });
 }
 
 /** Accent-insensitive, case-insensitive local filter over normalized items. */

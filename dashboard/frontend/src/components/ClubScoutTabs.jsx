@@ -25,7 +25,7 @@ import {
   isProvisionalFallbackWindow,
 } from "../services/live-client.js";
 import { liveTickState } from "../services/match-live.js";
-import { matchForecast } from "../services/cup-matches.js";
+import { matchForecast } from "../services/chances.js";
 import ClubInformation from "./ClubInformation.jsx";
 import TeamHero, { TeamFigures, TeamIdentity } from "./TeamHero.jsx";
 import { TeamFiguresSkeleton } from "./ClubSkeleton.jsx";

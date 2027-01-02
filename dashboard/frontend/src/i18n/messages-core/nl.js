@@ -21,6 +21,8 @@ export default {
   "nav.styles": "Speelstijlen",
   "nav.calendar": "Programma",
   "nav.matches": "Wedstrijden",
+  "nav.assistant": "Agon, de assistent",
+  "nav.ask": "Vraag het Agon",
   "nav.backTo": "Terug: {label}",
   "nav.segmentAllCompetitions": "Alle",
   "nav.segmentAllPlayers": "Alle",

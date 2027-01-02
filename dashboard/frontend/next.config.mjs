@@ -2,7 +2,11 @@ import path from "node:path";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { securityHeaders } from "./security-headers.mjs";
-import { buildFlags, paywallProblem } from "./src/services/account-switch.js";
+import {
+  accountFeatures,
+  buildFlags,
+  paywallProblem,
+} from "./src/services/account-switch.js";
 import { feedbackConfigured } from "./src/server/feedback.js";
 import { textsVersion } from "./src/server/texts-version.js";
 import { RELAY_PATH, relayedOrigin } from "./src/services/relay.js";
@@ -23,7 +27,7 @@ const config = {
   poweredByHeader: false,
   // The site never uses next/image: its resizing address, /_next/image, stays shut (each new size asked there is billed).
   images: { unoptimized: true },
-  // Accounts (VI-38): two flags frozen into the bundle, never a setting's value (account-switch.js).
+  // Accounts (VI-38): flags frozen into the bundle, never a setting's value (account-switch.js).
   env: {
     ...buildFlags(),
     // Ship only the eligible IDs. The archived names and totals load on those matches alone.
@@ -49,6 +53,10 @@ const config = {
     const base = [
       { source: "/methode", destination: "/", permanent: false },
       { source: "/calendrier", destination: "/matchs", permanent: false },
+      // The assistant's first address, before its name.
+      ...(accountFeatures().assistant
+        ? [{ source: "/assistant", destination: "/agon", permanent: false }]
+        : []),
       {
         source: "/site.webmanifest",
         destination: "/manifest.webmanifest",
@@ -166,19 +174,19 @@ const config = {
   // own their freshness; this does not enable new route prefetch requests.
   experimental: {
     staleTimes: { dynamic: 240 },
-    // Keep small entries from paying for the styles of the match and scouting panels.
+    // Share styles across the assistant routes while keeping the full match board lazy.
     cssChunking: {
       type: "graph",
-      requestCost: 24_000,
+      requestCost: 105_000,
       weightDistribution: 0.1,
     },
     // Balance entry requests and shared chunks against the site-wide gzip
     // budget. Check both the home page and lazy match and scouting panels.
     turbopackChunking: {
       firstPageLoadPriority: 0.1,
-      requestCost: 12_000,
-      minChunkSize: 7_000,
-      maxMergeChunkSize: 5_500,
+      requestCost: 11_000,
+      minChunkSize: 7_500,
+      maxMergeChunkSize: 3_000,
     },
   },
   devIndicators: false,

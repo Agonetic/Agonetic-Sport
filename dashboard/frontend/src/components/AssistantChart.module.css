@@ -1,0 +1,253 @@
+/* The chart of an answer: bars of one ink on no frame, the figure at the end of its bar. */
+.chart {
+  position: relative;
+  margin: 22px 0 0;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.4;
+}
+.chart figcaption {
+  padding-right: 48px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.chart strong {
+  display: block;
+  color: var(--ink-strong);
+  font-size: 16px;
+  font-weight: 600;
+}
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 24px;
+  margin-top: 14px;
+}
+.measures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chart button {
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--pill-quiet);
+  color: var(--pill-quiet-ink);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.chart button:hover {
+  background: var(--pill-quiet-hover);
+}
+.chart button[aria-pressed="true"] {
+  background: var(--pill-fill);
+  color: var(--pill-ink);
+}
+.controls label {
+  display: flex;
+  flex: 0 1 340px;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Over the site's own fields (styles.css), which have a fill and a border. */
+.controls input[type="range"]:is(*, :hover, :focus-visible) {
+  flex: 1;
+  min-width: 90px;
+  height: 24px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  appearance: none;
+  background: linear-gradient(
+      to right,
+      var(--ink-strong) var(--at),
+      var(--border-strong) var(--at)
+    )
+    center / 100% 2px no-repeat;
+  cursor: pointer;
+}
+.controls input::-webkit-slider-thumb {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: 50%;
+  appearance: none;
+  background: var(--ink-strong);
+  box-shadow: 0 0 0 3px var(--bg);
+}
+.controls input::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ink-strong);
+  box-shadow: 0 0 0 3px var(--bg);
+}
+.controls input[type="range"]:focus-visible {
+  outline: 2px solid var(--pill-focus);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.chart ol {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.chart li {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
+  align-items: center;
+  gap: 0 16px;
+  min-height: 34px;
+  margin: 0;
+}
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.name,
+.name a {
+  color: var(--ink-strong);
+  text-decoration: none;
+}
+.name a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.name small {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bar::before {
+  content: "";
+  flex: none;
+  width: calc((100% - var(--figure, 56px)) * var(--share));
+  height: 10px;
+  border-radius: 0 4px 4px 0;
+  background: var(--ink-strong);
+}
+/* « Et si… » : a line where the figure was before; what is lost stays, pale, up to it. */
+.bar[data-was] {
+  --figure: 132px;
+  --end: max(var(--share), var(--was), 0.001);
+  position: relative;
+  height: 20px;
+}
+.bar[data-was]::before {
+  width: calc((100% - var(--figure)) * var(--end));
+  background: linear-gradient(
+    to right,
+    var(--ink-strong) calc(100% * var(--share) / var(--end)),
+    var(--border-strong) 0
+  );
+}
+.bar[data-was] b {
+  white-space: nowrap;
+}
+.bar[data-percent] {
+  --figure: 5.5em;
+  white-space: nowrap;
+}
+.bar[data-percent][data-was] {
+  --figure: 12em;
+}
+.bar[data-was]::after {
+  content: "";
+  position: absolute;
+  left: calc((100% - var(--figure)) * var(--was));
+  width: 2px;
+  height: 20px;
+  background: var(--muted);
+  box-shadow: 0 0 0 1.5px var(--bg);
+}
+.bar b {
+  color: var(--ink-strong);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.chart [data-open] li:not([data-on]) .bar::before {
+  opacity: 0.3;
+}
+.chart [role="tooltip"] {
+  position: absolute;
+  z-index: 3;
+  right: 0;
+  bottom: calc(100% - 1px);
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-pop);
+  color: var(--ink-strong);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.chart .more {
+  margin-top: 12px;
+}
+.chart .share {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+}
+.share svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.share:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* A phone: the name over its bar. Nothing moves there. */
+@media (max-width: 640px) {
+  .chart li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+    padding: 7px 0;
+  }
+  .chart button {
+    height: 36px;
+  }
+  .controls label {
+    flex: 1 1 100%;
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .bar::before {
+    transition:
+      width 0.25s ease,
+      opacity 0.15s ease;
+  }
+}

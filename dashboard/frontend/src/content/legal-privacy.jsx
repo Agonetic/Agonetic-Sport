@@ -13,11 +13,14 @@ import {
   legalRefs,
 } from "../components/Legal.jsx";
 import { SITE_URL } from "../brand-config.js";
+import { assistantOn, mcpOn } from "../services/account-switch.js";
 
 const Ref = legalRefs(() => privacy.sections);
 const Name = () => <LegalPublisher />;
 const Address = () => <LegalField name="publisherAddress" before=", " />;
 const Email = () => <LegalField name="contactEmail" />;
+/** What is said only while the feature is on (services/account-switch.js). */
+const when = (isOn, ...entries) => (isOn ? entries : []);
 
 export const privacy = {
   path: "/confidentialite",
@@ -214,9 +217,10 @@ export const privacy = {
             ]}
           />
           <p>
-            Nos serveurs AWS ne gardent ni votre adresse e-mail, ni votre nom,
-            ni votre mot de passe. Votre mot de passe n'est jamais visible par
-            le site : il est traité par Neon Auth.
+            Nos serveurs AWS ne gardent ni votre adresse e-mail
+            {assistantOn() ? " (sauf si vous créez une alerte avec Agon)" : ""},
+            ni votre nom, ni votre mot de passe. Votre mot de passe n'est jamais
+            visible par le site : il est traité par Neon Auth.
           </p>
           <p>
             À votre première connexion, les choix déjà faits dans ce navigateur
@@ -330,6 +334,118 @@ export const privacy = {
         </>
       ),
     },
+    ...when(assistantOn() || mcpOn(), {
+      id: "assistant",
+      title: "Avec Agon, l'assistant, et les clés d'accès",
+      short: "Agon",
+      body: (
+        <>
+          {assistantOn() && (
+            <>
+              <p>
+                Agon, l'assistant du site, est facultatif et demande un compte.
+                Ses réponses sont écrites par une intelligence artificielle,
+                Claude, de l'entreprise américaine Anthropic. Quand vous posez
+                une question, le site lui envoie votre question, les six
+                derniers échanges de la conversation au plus, la langue du site,
+                les noms de vos clubs, sélections et joueurs favoris (cinq,
+                trois et dix au plus) et les données de football utiles à la
+                réponse. Il ne lui envoie ni votre nom, ni votre adresse e-mail,
+                ni votre identifiant.
+              </p>
+              <p>
+                Votre compte garde vos conversations avec Agon, pour que vous
+                puissiez les retrouver et les continuer : vos questions, les
+                réponses, ce qu'il a consulté et leurs graphiques. Chacune a son
+                adresse, qui ne s'ouvre que dans votre compte. Vous supprimez
+                celles que vous voulez à tout moment, avec ou sans offre
+                payante. Il en garde 200 au plus, et moins si elles sont très
+                longues ; au-delà, celle que vous avez laissée le plus longtemps
+                est effacée.
+              </p>
+              <p>
+                Vous pouvez demander à Agon de vous prévenir quand un joueur
+                remplit une condition. Votre compte garde alors votre alerte, ce
+                qu'elle a trouvé, la langue du site et votre adresse e-mail,
+                chiffrée, pour vous écrire. Aucune intelligence artificielle ne
+                participe à cette surveillance. Vous supprimez une alerte à tout
+                moment, à côté de vos conversations ou dans « Mon compte » ;
+                avec la dernière, votre adresse est effacée de nos serveurs AWS.
+              </p>
+              <p>
+                Anthropic efface ce qu'elle reçoit sous 30 jours, sauf si la loi
+                ou la lutte contre les abus lui demande de le garder plus
+                longtemps. N'écrivez pas de données personnelles dans vos
+                questions.
+              </p>
+            </>
+          )}
+          <LegalTable
+            caption="Données d'Agon et des clés d'accès"
+            columns={["Donnée", "Pourquoi", "Où", "Durée"]}
+            nowrap={[2]}
+            rows={[
+              ...when(assistantOn(), [
+                "Conversations avec Agon : questions, réponses, lectures, graphiques et dates",
+                "Vous permettre de les retrouver et de les continuer",
+                "AWS",
+                "Jusqu'à ce que vous les supprimiez, ou jusqu'à la suppression du compte",
+              ]),
+              ...when(assistantOn(), [
+                "Alertes : leur titre, leur condition, leurs dates, les joueurs et les matchs trouvés, la langue et votre adresse e-mail chiffrée",
+                "Vous écrire quand votre condition est remplie",
+                "AWS",
+                "Jusqu'à ce que vous supprimiez l'alerte (l'adresse : la dernière alerte), ou jusqu'à la suppression du compte",
+              ]),
+              ...when(assistantOn(), [
+                "Nombre de questions par jour, quantité de texte traitée et ce qu'elle a coûté",
+                "Appliquer les limites de votre offre, suivre les coûts",
+                "AWS",
+                "Jusqu'à la suppression du compte",
+              ]),
+              ...when(
+                mcpOn(),
+                [
+                  "Clés d'accès : nom donné, date de création, jour de la dernière utilisation et empreinte, jamais la clé elle-même",
+                  "Ouvrir les données à l'assistant que vous avez choisi",
+                  "AWS",
+                  "Jusqu'à la révocation de la clé ou la suppression du compte",
+                ],
+                [
+                  "Applications que vous avez autorisées (Claude, ChatGPT, Gemini) : leur nom, leur adresse, votre accord, sa date et le jour de la dernière utilisation",
+                  "Leur ouvrir les données de votre offre, avec votre compte",
+                  "Neon, AWS",
+                  "Jusqu'à leur déconnexion dans « Mon compte » ou la suppression du compte",
+                ],
+                [
+                  "Nombre d'appels par heure",
+                  "Appliquer les limites de votre offre",
+                  "AWS",
+                  "Jusqu'à la suppression du compte",
+                ],
+                [
+                  "Nombre de joueurs, clubs et matchs différents reçus par jour, compté sans noter lesquels",
+                  "Empêcher la copie automatique de nos données",
+                  "AWS",
+                  "Jusqu'à la première utilisation du mois suivant ou la suppression du compte",
+                ],
+              ),
+            ]}
+          />
+          {mcpOn() && (
+            <p>
+              Quand vous ajoutez Agonetic Sport à Claude, ChatGPT, Gemini ou une
+              autre application, c'est elle qui interroge le site, avec votre
+              accord ou avec votre clé. Agonetic Sport reçoit ce qu'elle cherche
+              (un joueur, un club, un match), jamais votre conversation, et n'en
+              garde que le nombre d'appels et le nombre de joueurs, de clubs et
+              de matchs différents reçus. Ce que vous écrivez à cette
+              application relève de ses propres règles.
+            </p>
+          )}
+        </>
+      ),
+    }),
     {
       id: "e-mails",
       title: "E-mails envoyés",
@@ -350,8 +466,11 @@ export const privacy = {
             Ces e-mails sont préparés par Neon Auth et envoyés par le site,
             depuis une adresse en <code>@agonetic.com</code>, avec le service
             d'envoi Resend. Avec un abonnement s'ajoutent les e-mails de la{" "}
-            <Ref to="abonnement" />. Le site n'envoie ni lettre d'information ni
-            publicité.
+            <Ref to="abonnement" />
+            {assistantOn()
+              ? " et, si vous en demandez à Agon, ceux de vos alertes, trois par jour au plus"
+              : ""}
+            . Le site n'envoie ni lettre d'information ni publicité.
           </p>
         </>
       ),
@@ -389,7 +508,7 @@ export const privacy = {
               ["Google", "Connexion avec Google, si vous la choisissez", "—"],
               [
                 "Resend",
-                "Envoi des codes de connexion, des e-mails liés à l'abonnement et des accusés de réception des rétractations",
+                `Envoi des codes de connexion, des e-mails liés à l'abonnement${assistantOn() ? ", de vos alertes" : ""} et des accusés de réception des rétractations`,
                 "États-Unis",
               ],
               [
@@ -397,6 +516,11 @@ export const privacy = {
                 "Paiement des abonnements, factures, espace client, lutte contre la fraude",
                 "États-Unis et Irlande",
               ],
+              ...when(assistantOn(), [
+                "Anthropic",
+                "Réponses d'Agon, l'assistant, si vous l'utilisez",
+                "États-Unis",
+              ]),
               [
                 "unpkg et OpenFreeMap",
                 "Carte 3D du stade, quand vous l'ouvrez sur une fiche club",
@@ -405,10 +529,10 @@ export const privacy = {
             ]}
           />
           <p>
-            Vercel, Neon, Amazon Web Services, Resend et Stripe sont des
-            entreprises américaines, et vos données sont traitées aux
-            États-Unis. Chacune publie ses propres engagements en matière de
-            protection des données.
+            Vercel, Neon, Amazon Web Services, Resend
+            {assistantOn() ? ", Anthropic" : ""} et Stripe sont des entreprises
+            américaines, et vos données sont traitées aux États-Unis. Chacune
+            publie ses propres engagements en matière de protection des données.
           </p>
           <p>
             Les images de clubs et de joueurs viennent de nos propres serveurs.
@@ -640,6 +764,18 @@ export const privacy = {
                 "Filtres, saisons, pages visitées, onglet en cours",
                 "Fermeture de l'onglet",
               ],
+              ...when(assistantOn(), [
+                <code>vega.assistant</code>,
+                "Stockage de session",
+                "Conversation ouverte avec Agon",
+                "Déconnexion ou fermeture de l'onglet",
+              ]),
+              ...when(mcpOn(), [
+                <code>vega.authorize</code>,
+                "Stockage de session",
+                "Demande d'une application, le temps de vous connecter",
+                "Connexion faite ou fermeture de l'onglet",
+              ]),
               [
                 <code>vega.signin-step</code>,
                 "Stockage de session",

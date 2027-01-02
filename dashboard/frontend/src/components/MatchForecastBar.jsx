@@ -1,7 +1,7 @@
 "use client";
 import React from "react";
 import { shareTriplet } from "../services/forecasts.js";
-import { matchForecast } from "../services/cup-matches.js";
+import { matchForecast } from "../services/chances.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
 /**

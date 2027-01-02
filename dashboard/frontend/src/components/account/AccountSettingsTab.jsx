@@ -1,7 +1,7 @@
 "use client";
 // « Paramètres »: everything of the account that is not football, on one page. The former tabs' addresses lead to
 // their part (docs/COMPTES_SITE.md, F11).
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Laptop, Smartphone, Tablet } from "lucide-react";
 import { pluralKey } from "../../i18n/engine.js";
@@ -26,7 +26,11 @@ import { useAfterReturn } from "../../hooks/useAfterReturn.js";
 import { saleTermsPath, saleTermsRegion } from "../../content/legal-regions.js";
 import { openPayment } from "../../services/account-state.js";
 import { PLANS_PATH, paywallMode } from "../../services/plan-access.js";
+import { assistantOn, mcpOn } from "../../services/account-switch.js";
 import { fetchVisitorCountry } from "../../services/visitor-country.js";
+
+const AccountKeys = lazy(() => import("./AccountKeys.jsx"));
+const AccountAlerts = lazy(() => import("./AccountAlerts.jsx"));
 
 const PARTS = [
   ["parametres", "account.display", Display],
@@ -404,17 +408,41 @@ function Plan({ page }) {
 
 function Assistants() {
   const { t } = useI18n();
-  return AI_CONNECTIONS.map((one) => (
-    <Row key={one.id} icon={<AssistantMark id={one.id} />} title={one.name}>
-      {one.status === "ready" ? (
-        <button type="button" className="account-btn-outline">
-          {t("account.ai.connectAction")}
-        </button>
-      ) : (
-        <span className="settings-tag">{t("account.ai.comingSoon")}</span>
+  const wait = (
+    <div className="settings-row">
+      <Skeleton label={t("account.loading")} lines={1} />
+    </div>
+  );
+  return (
+    <>
+      {assistantOn() && (
+        <Suspense>
+          <AccountAlerts />
+        </Suspense>
       )}
-    </Row>
-  ));
+      {mcpOn() ? (
+        <Suspense fallback={wait}>
+          <AccountKeys />
+        </Suspense>
+      ) : (
+        AI_CONNECTIONS.map((one) => (
+          <Row
+            key={one.id}
+            icon={<AssistantMark id={one.id} />}
+            title={one.name}
+          >
+            {one.status === "ready" ? (
+              <button type="button" className="account-btn-outline">
+                {t("account.ai.connectAction")}
+              </button>
+            ) : (
+              <span className="settings-tag">{t("account.ai.comingSoon")}</span>
+            )}
+          </Row>
+        ))
+      )}
+    </>
+  );
 }
 
 function Data({ page }) {

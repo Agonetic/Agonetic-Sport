@@ -18,7 +18,7 @@ import {
   matchForecast,
   lineupForecast,
   percentageLabel,
-} from "./cup-matches.js";
+} from "./chances.js";
 import { clockOf, minuteOf, periodKey } from "./match-clock.js";
 import { forecastKey, winProbabilityKey } from "./match-page-reads.js";
 import {

@@ -21,7 +21,7 @@ import {
   percentageLabel,
   lineupForecast,
   matchForecast,
-} from "../services/cup-matches.js";
+} from "../services/chances.js";
 import { regulationMinute } from "../../../shared/inplay.js";
 import {
   GRADE_SEASON_MINUTES,

@@ -70,6 +70,17 @@ The owner asked for the wrong figures first, on the public site. All of it is th
 - Tried on tonight's real players in Ligue 2, and on the crests of its 18 clubs. Not seen yet: a real e-mail in a mailbox, and how each e-mail program draws it.
 - To put online: the site's part on `main` first or together, since e-mail programs cannot read a picture on the beta, then a Deploy.
 
+# Agon finds a player, and explains a club (31 December 2026, `claude/agent-ia-et-mcp`)
+
+- Question (owner): « permettre à Agon de faire des trucs sympas et poussés », then « lance les 5 points alors ». These are the first and the fourth.
+- A player to find: several statistics at once, each placed among the players of the same position, with an age, a position, a club or a player to replace; who looks like him; a comparison of two to six. The page draws every criterion with its bar.
+- Why a club concedes, scores or wins less: its figures against its championship and its season before, the gap in goals shared out among its causes, when and how the goals come, the matches that weigh most. The instructions ask for the fact first, then the cause that weighs most, then what the figures do not say.
+- Rennes, on the real figures: 2.14 goals conceded a match for 1.46 on average, as many shots as the others, chances a little better, and above all keepers who stop less than expected.
+- Found on the way: a list of more than a hundred rows failed when the data moved on between two pages, for up to a minute. It starts over now.
+- Match hours are the reader's own, no longer UTC.
+- Both open with Plus. Not seen yet: the real model with these tools, and what they cost a reader.
+- To put online: the common Deploy with the four other threads, then the page on the beta.
+
 # Agon goes further, the server half (31 December 2026, `claude/agon-serveur-5-points`)
 
 - Question (owner): « permettre à Agon de faire des trucs sympas et poussés », then « lance les 5 points alors ». The pages stay on `claude/agent-ia-et-mcp` (#654), shown on the private beta alone.
@@ -90,6 +101,44 @@ The owner asked for the wrong figures first, on the public site. All of it is th
 - ChatGPT takes a picture in the form that adds a server by hand (PNG, 10 KB at most), and the listing's logo from its store.
 - Not seen yet in either application. To put online: a Deploy.
 
+# Agon answers « et si… ? » (31 December 2026, `claude/agon-et-si`)
+
+- Question (owner): five ideas for Agon, « lance les 5 points alors ». This is the third: « Et si Marseille gagne ses 3 prochains matchs ? », « Et si Mbappé signait à Arsenal ? », answered by our own models.
+- A season: the results asked are imposed, the rest is played again 10,000 times, and each club has its points, its rank and its chances before and after, with the chance that all of it happens. A transfer: what the site's « S'il signe là » and its swap already give, then the season of the club he joins and of the one he leaves; without a club, his own club without him.
+- « Before » is always the figure of the site's page. Our replay was compared with it on 32 competitions: half a point apart at most in every simple league. Liga MX, two tournaments a year, is refused.
+- The base: seven to ten reads the site already makes and keeps, no new statement, no migration, no change of the read API. The computation takes less than half a second here.
+- The chart says « before → after », a line marks what it was, and what is lost stays pale. The same in the shared image and in Claude or ChatGPT.
+- Chances of each place are in Plus, transfers in Pro, as on the site; a free account in Claude or ChatGPT gets points and rank.
+- Not seen yet: the real model with these two tools (five questions added to the trial series), what they cost a reader, and a transfer on the real figures, which needs a Pro account.
+- To put online: with the other three points, one Deploy, then the page on the beta.
+
+# Agon is closed in Russia, for good (31 December 2026, `claude/agon-russie`)
+
+- hugo: « je ne pense pas que l'on puisse fournir de l'IA pour la Russie », then « même quand Agon sera live, il ne sera pas dispo en Russie ». Anthropic does not serve its models to a person who is there (https://www.anthropic.com/legal/supported-regions).
+- `/agon` and a past conversation say so, in the reader's language; every link to them is hidden before the page is drawn; `/offres` seen from Russia has no line of Agon nor of the plugins. The question itself is refused by the site's server (`/api/assistant`, 451 `COUNTRY_CLOSED`) before the session is read: a tab left open when a VPN goes off gets there.
+- The function on AWS is unchanged, so no Deploy: only the site's server holds the session's token, so nobody reaches it another way from a browser.
+- The list is `ASSISTANT_CLOSED` (`dashboard/shared/assistant-plans.js`), Russia alone. The plugins stay open: the model is the reader's own, and their requests come from its maker's servers, without the reader's country.
+- hugo is in Moscow: without a VPN he no longer sees Agon on the beta either.
+
+# A match dossier read again on real ones (1 January 2027, `claude/dossiers-match`)
+
+Two dossiers written by Agon on the beta (Brest – Marseille, Lens – PSG) were checked figure by figure: none was wrong. What was:
+
+- The shots came from other matches than the form beside them: an own goal, without xG, took its match out. Both now take the same six; a cup match without the clubs' xG takes that of its shots (`backend/assistant/FAILURE_MODES.md`, D14).
+- « Trophee Champions », « 1 janvier », « qu'1 but », « victoires de Auxerre », straight apostrophes: written as French does.
+- On a phone, a share of 20 % touched the next one; a first place hid the start of its axis.
+
+# Agon prepares a match: a page to share (31 December 2026, `claude/dossiers-match`)
+
+- Question (owner): five ideas to make Agon do more, « lance les 5 points ». This is the second: « Prépare-moi Brest – Marseille » gives a real page to share, with the form, the absent, the key players, the shots on the pitch and the forecast.
+- `/dossiers/<id>`: an address drawn at random, open to whoever has it, kept out of search engines. Its figures and texts never change; who is absent and the final score are read at each visit.
+- It holds only what everybody can read on the site, whatever the plan of whoever asked. Having one written stays with Plus and Pro.
+- The figures come from the site's own reads. The model writes a title, a lead and one short text a part, and each figure of a text is checked against the data before anyone sees it. Who is absent never goes to the model.
+- Three paid to the real model: $0.045 to $0.050 each, 15 to 20 s. Corrected from that reading: a cup played elsewhere said to be « on this ground », a figure without its club, a whole dossier written again for one text.
+- The site's weight: past some number of files, the bundler gives each module a sixth digit, and every page gains about 900 bytes. Given back by taking the sign-up popup's own code out of the pages that never open it (`onboarding-gate.js`, `suggested-items.js`). The same step waits for any branch that adds files.
+- Not seen yet: the real model since those corrections.
+- To put online: a whole Deploy (account migration 013), then the page on the beta.
+
 # The plugin's first real try: Claude drew its own chart (31 December 2026, `claude/graphique-annonce`)
 
 - Question (owner): the plugin is connected in Claude on the beta, check it. Sign-in and five calls went through, no error. « Montre-moi les meilleurs buteurs de Ligue 1 en graphique » gave the right figures in a chart drawn by Claude, not ours.
@@ -97,6 +146,36 @@ The owner asked for the wrong figures first, on the public site. All of it is th
 - Now the list names the page, the server says that it draws, and each result names the page again. The site's address leaves the server's own card: nothing read it, and the author of another connector saw Claude stop drawing with it (modelcontextprotocol/ext-apps, issue 671).
 - Not seen yet: that Claude then opens the page. A `resources/read` in the log after a `tools/call` tells.
 - To put online: a Deploy; nothing of the site.
+# Agon: its name, its address, its reasoning shown, and what comes next (31 December 2026, `claude/agent-ia-et-mcp`)
+
+- Question (owner): the assistant takes a name, « Agon »; it knows the favourite clubs and players; two or three questions to go on with; the names it writes open their pages; its reasoning shown as at Claude or ChatGPT, tools included; the address follows the name.
+- `/agon` is a new conversation, `/agon/<name>` a past one, for its account alone. `/assistant` leads there. The tab no longer reopens the last conversation by itself: its address does, and the list.
+- While it works: each read as it is done, with the names it found. Once the answer is there, one line (« Calendrier · Pronostic du match · 4 s »), opened by a click. What it reads, not its thoughts: the model does not give them.
+- Names: linked by the server from what the tools gave, the first time each is written; nothing when a name means two pages. The model's own links stay.
+- Favourites: the account hands over five clubs, three national teams and ten players at most with the question. The privacy page says that their names go to Anthropic.
+- The 62 questions asked again one at a time: one false (a list cut among equals), four awkward, corrected in the tools and the rules. One reader waits 3.8 s (median).
+- Not seen yet: the real model with the favourites, the questions to go on with and the new rules.
+- To put online: a whole Deploy, then the page on the beta. The page works before it, without the steps' names nor the questions.
+
+# Ask the assistant from a match or a player, share a chart, and fewer turns before an answer (31 December 2026, `claude/agent-ia-et-mcp`)
+
+- Question (owner): of five ideas for the assistant, the third, fourth and fifth: are its figures right with charts too, can it answer sooner, and can it be asked from a match or a player, with a chart shared as an image.
+- « Demander à l'IA » on both pages, an icon in the phone's bar: it opens the assistant with the question written, never sent. The address carries the names alone; the assistant's page writes the sentence in the reader's language. A question that comes this way begins its own conversation.
+- A chart's image shows what is on the screen, and names its measure, its minutes and Agonetic: the phone's share sheet, a file on a computer. Drawn in the browser, nothing is sent.
+- Sooner: the tools take « PSG » or « Kylian Mbappé » themselves, where the model first had to look each name up, one more turn every time.
+- Fixed on the way: a club's name could give its women's team (« Manchester City »), whose power rank is counted apart.
+- 62 questions now, charts included, and `--against` to have another copy of the code answer them at the same moment. Asked to the real model on 31 December, before and after, as a free account: every answer read again against its own reads, no wrong score, date, total, player or club. 15 answers had a clumsy sentence or an invented link.
+- Corrected from that reading: a list of matches or a ranking gives its competition's page; a change of Elo says since when; a ranking that falls back to last season says so; a player's club tells namesakes apart; what the tools cannot read is no longer said to be missing from the site.
+- To put online: the page alone for the buttons and the image; a whole Deploy for the tools.
+
+# Charts in the assistant's answers, and the conversations it keeps (31 December 2026, `claude/agent-ia-et-mcp`)
+
+- Question (owner): an interactive chart when the question suits one, on the example « best scorers with more than 34 minutes, Champions League alone, from the quarter-finals on ». Then: find one's questions again, on the side as at OpenAI, and go back to them.
+- Charts: the tools draw them from the rows they read, the model writes none of their figures. Total or per 90 minutes, a slider for the least minutes, a line's own figures on hover or touch. The rankings of players now take a first round and a least number of minutes.
+- Conversations: kept by the account when an answer ends (migration 011, two tables), 200 at most. A column beside the page on a computer, a panel on a phone. Opened, gone on with, deleted one by one; they leave with the account and are in its export. The privacy page says so.
+- Whoever leaves a paid plan still reads and deletes theirs.
+- To put online: a whole Deploy, then the page. The other way round, the assistant refuses every question (`backend/assistant/DEPLOYMENT.md`, section 5).
+- Not seen yet: the real model with charts.
 
 # Agon, the server half: names linked, favourites known, questions to go on with (31 December 2026, `claude/assistant-outils`)
 
@@ -154,6 +233,27 @@ The owner asked for the wrong figures first, on the public site. All of it is th
 - Their licence is their own: a product may use them, nobody may offer them again as components. The notice stays in `DotLoader.module.css`.
 - Not touched: the grey shapes of the pages (skeletons), which Dot Matrix does not have, and the dots of a live match, which are no wait.
 - Fixed on the way: under the mouse, « Actualiser » of the fantasy page was dark on dark.
+
+# The assistant and the MCP server (25 to 30 December 2026, `claude/agent-ia-et-mcp`)
+
+## Goal
+A reader asks Agonetic's data in their own words: on the site (assistant, a paid plan), or in the Claude, ChatGPT or Gemini they already use (plugin, any account).
+
+## Decisions
+- One folder, `backend/assistant`: twelve reading tools shared by two functions, so that the site goes on when either stops.
+- A tool reads the public API with a pass at the reader's own level: the gate refuses it what it refuses a browser.
+- Quotas in one file, `dashboard/shared/assistant-plans.js`: 50 questions a month in Plus, 150 in Pro, none for a free account; the MCP server for every account, more calls as the plan rises.
+- The plugin holds no code and no key: the server's address, a skill, a listing (`plugins/`). The person signs in with their account, on Neon Auth's OAuth server, and agrees on `/autoriser`.
+- Conversations are kept in the account since 31 December (entry above); before, counts alone.
+- Left out of every tool: odds, market values, contracts, football-data.co.uk's archives. The MCP server also drops what a licence does not let us redistribute.
+- Off by default: two SSM switches, two site variables, and Neon Auth's OAuth server. Merging changes nothing for visitors.
+- The new pages went over the site's JavaScript budget. The build copies a small module into every chunk that needs it, so three of them (a shot's reading, a league's docked points, the leagues with a table) are named in `src/shared-modules.js`, and `shared/inplay.js`, needed by live matches alone, no longer is: the site's total is 7 KB under its budget with the new pages in it.
+
+## Checks
+Suites of the three parts, a production build of the site with both on, fifty questions read by eye on three models (`eval/`), and the whole sign-in of an application on one machine: a real OAuth server, a real MCP client, free, Plus and Pro accounts (`tests/e2e/accounts/plugin.e2e.mjs`). Nothing has met AWS, Neon's own OAuth server nor a store.
+
+## Next
+`backend/assistant/DEPLOYMENT.md` then `plugins/README.md`: the Anthropic key and its cap, PitchAPI's written agreement before the MCP server opens, Neon's OAuth server, the stores.
 
 # The assistant's server, switched off (31 December 2026, `claude/assistant-serveur`)
 
@@ -590,6 +690,13 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - « S'il signe là » needed nothing more: its example takes 0.25 s since the short list kept on 29 December, 2.8 s before.
 - Left out: longer copies of a list (older figures, and the « rechargez la première page » error lasts as long as the copy), and rewriting the big groups' reads (less than half of their time).
 - To put online: a Deploy of the worker, which stops the live scores for some minutes. Not during matches.
+
+# The plugins sign in with the account (31 December 2026, `claude/connexion-plugins`)
+
+- « Mon compte » lists the applications the account let in, each with « Déconnecter ». The list decides: a token of an application that is not on it opens nothing, since Neon keeps a refresh token good after its agreement is erased.
+- Five questions ready to pick in Claude, « Prépare-moi le match de ce soir » first, and the site's chart shown inside Claude and ChatGPT. Their rules allow it. The chart travels beside the figures, so the model reads no more than before.
+- The private beta stands behind Vercel's sign-in, which no application passes: there the server is reached at its function's own address, and the Deploy now accepts it.
+- To put online: a Deploy (one empty table, everything still off for the public), then the beta's site, then Neon's OAuth server, which touches the live sign-in: hugo's agreement first.
 
 # Prices in roubles for visitors in Russia (31 December 2026, `claude/offre-russie`)
 

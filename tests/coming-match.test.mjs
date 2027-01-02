@@ -71,7 +71,7 @@ async function hooks(answer, responses) {
   const from = async (file, ...others) => {
     return compile(`services/${file}`, await imports(...others));
   };
-  const forecasts = await from("forecasts.js", "./public-half.js", "./fixtures.js", "../model.js", "../../../shared/inplay.js", "./cup-matches.js", "./match-clock.js", "./match-page-reads.js", "./match-live.js");
+  const forecasts = await from("forecasts.js", "./public-half.js", "./fixtures.js", "../model.js", "../../../shared/inplay.js", "./chances.js", "./match-clock.js", "./match-page-reads.js", "./match-live.js");
   forecasts.useMatchForecast(MATCH.id);
   (await from("match-preview-insights.js", ...insightImports)).useMatchPreviewInsights(MATCH.id);
   return { loaders, forecasts };

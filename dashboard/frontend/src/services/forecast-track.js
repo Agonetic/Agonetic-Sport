@@ -1,5 +1,5 @@
 // A percentage's own record (docs/FAILURE_MODES_TOOLS.md, FR-9): all a match page needs of it.
-import { previewChances } from "./cup-matches.js";
+import { previewChances } from "./chances.js";
 const NEARBY = 5,
   ENOUGH = 100;
 /** By whole percentage: how many chances were said within five points of it, and came true. */

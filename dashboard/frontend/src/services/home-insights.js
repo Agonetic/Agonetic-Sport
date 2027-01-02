@@ -13,7 +13,7 @@ import {
   EUROPE_FOCUS_IDS,
   FIVE_IDS,
 } from "../../../shared/competition-scope.js";
-import { forecastPercentages, matchForecast } from "./cup-matches.js";
+import { forecastPercentages, matchForecast } from "./chances.js";
 import { byClock, halfOf, placeOf } from "./match-clock.js";
 import {
   onPitch,

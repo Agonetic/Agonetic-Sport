@@ -1,0 +1,122 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "agonetic-sport",
+  "version": "1.0.0",
+  "description": "Football data and season projections in your AI: players, clubs, matches, standings and rankings from Agonetic Sport, with your own account.",
+  "author": {
+    "name": "Agonetic",
+    "url": "https://agonetic.com"
+  },
+  "homepage": "https://app.agonetic.com/plugins",
+  "license": "MIT",
+  "keywords": [
+    "football",
+    "soccer",
+    "sports-data",
+    "statistics",
+    "standings",
+    "fixtures"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Agonetic Sport",
+        "shortDescription": "Football data and projections",
+        "longDescription": "Agonetic Sport answers football questions with its own data: a player's season and recent matches, a club or a national team, fixtures and results, official standings, player rankings on a statistic, and where a season is heading according to Agonetic's model.\n\nYou sign in with your Agonetic Sport account, and you read what your account opens on the website. Everything is read-only.\n\nGood for fans, writers and analysts who want a figure with its source. Projections are statistical estimates, not betting advice, and the plugin gives no odds. It does not cover other sports or live text commentary.",
+        "developerName": "Agonetic",
+        "category": "Sports",
+        "capabilities": [
+          "Read football players, clubs and national teams",
+          "Read fixtures, results and standings",
+          "Rank players on a statistic",
+          "Read season projections"
+        ],
+        "websiteURL": "https://app.agonetic.com",
+        "supportURL": "https://app.agonetic.com/plugins",
+        "privacyPolicyURL": "https://app.agonetic.com/confidentialite",
+        "termsOfServiceURL": "https://app.agonetic.com/conditions-utilisation",
+        "defaultPrompt": [
+          "Get me ready for tonight's match",
+          "Who has scored the most in Ligue 1 this season?",
+          "Compare Ousmane Dembélé and Bukayo Saka this season"
+        ],
+        "brandColor": "#121517",
+        "brandColorDark": "#FFFFFF",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png"
+      },
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Top scorers of a league",
+              "prompt": "Who has scored the most in Ligue 1 this season?",
+              "tools_triggered": [
+                "meilleurs_joueurs"
+              ],
+              "expected_behavior": "A list of players of Ligue 1 with their goals and minutes this season, in descending order."
+            },
+            {
+              "description": "Standings",
+              "prompt": "Show me the Premier League table",
+              "tools_triggered": [
+                "classement"
+              ],
+              "expected_behavior": "Every club of the Premier League with its rank, points, wins, draws and losses."
+            },
+            {
+              "description": "A player's season",
+              "prompt": "How is Ousmane Dembélé's season going?",
+              "tools_triggered": [
+                "fiche_joueur"
+              ],
+              "expected_behavior": "The player is found by name, then his season totals and his last five matches are given, with a link to his page."
+            },
+            {
+              "description": "Next match of a club",
+              "prompt": "When is Arsenal's next match?",
+              "tools_triggered": [
+                "calendrier"
+              ],
+              "expected_behavior": "The club is found by name, then its next match is given with the opponent, the date and the competition."
+            },
+            {
+              "description": "Season projection",
+              "prompt": "Where does Agonetic's model see Arsenal finishing this season?",
+              "tools_triggered": [
+                "prevision_saison"
+              ],
+              "expected_behavior": "The projected points of the clubs of the Premier League, Arsenal's place among them, presented as an estimate."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Betting advice",
+              "prompt": "Which football bets should I place this weekend?"
+            },
+            {
+              "description": "Another sport",
+              "prompt": "Who won the last NBA finals?"
+            },
+            {
+              "description": "A question without data",
+              "prompt": "Write a short poem about autumn"
+            }
+          ]
+        },
+        "demo_recording_url": "",
+        "commerce": false
+      },
+      "publication": {
+        "countries": [],
+        "release_notes": "First version: twelve read-only tools on football players, clubs, national teams, matches, standings and projections.",
+        "translations": {
+          "fr-FR": {
+            "subtitle": "Données et projections foot",
+            "description": "Agonetic Sport répond à vos questions de football avec ses propres données : la saison d'un joueur, un club, une sélection, le calendrier et les résultats, les classements, les meilleurs joueurs sur une statistique, et la projection d'une saison par le modèle d'Agonetic.\n\nVous vous connectez avec votre compte Agonetic Sport et vous lisez ce que votre compte ouvre sur le site. Rien n'est modifié.\n\nLes projections sont des estimations statistiques, pas un conseil de pari, et le plugin ne donne aucune cote."
+          }
+        }
+      }
+    }
+  }
+}

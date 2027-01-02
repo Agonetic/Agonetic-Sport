@@ -1,5 +1,5 @@
 // Our forecast beside the bookmakers' odds, for a coming match. Failure modes: docs/FAILURE_MODES_TOOLS.md section 13.
-import { matchForecast } from "./cup-matches.js";
+import { matchForecast } from "./chances.js";
 
 export const comparableOdds = (vega, market) =>
   Boolean(matchForecast(vega) && matchForecast(market));

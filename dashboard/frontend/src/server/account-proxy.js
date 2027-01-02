@@ -21,8 +21,31 @@ export const ACCOUNT_ROUTES = Object.freeze({
   withdrawal: ["POST"],
   preferences: ["GET", "PUT"],
   export: ["GET"],
+  assistant: ["GET"],
+  conversations: ["GET"],
+  "conversations/open": ["POST"],
+  "conversations/delete": ["POST"],
+  alerts: ["GET"],
+  "alerts/delete": ["POST"],
+  keys: ["GET", "POST"],
+  "keys/revoke": ["POST"],
+  apps: ["POST"],
+  "apps/remove": ["POST"],
   "": ["DELETE"],
 });
+/** The POSTs that carry something to read: the others send an empty body. */
+const WITH_BODY = new Set([
+  "checkout",
+  "portal",
+  "match",
+  "keys",
+  "keys/revoke",
+  "apps",
+  "apps/remove",
+  "conversations/open",
+  "conversations/delete",
+  "alerts/delete",
+]);
 /** What asks Stripe several times over before it answers: giving up early would say « failed » of a deletion that goes on. */
 const isSlow = ({ method, path }) =>
   method === "DELETE" ||
@@ -63,12 +86,30 @@ const CODES = {
   ],
   PAYMENTS_UNAVAILABLE: [503, false, "Pas de paiement sur la version bêta."],
   ACCOUNT_UNREACHABLE: [502, true, "Le serveur des comptes ne répond pas."],
+  COUNTRY_CLOSED: [451, false, "Agon n'est pas disponible dans ce pays."],
+  ASSISTANT_UNREACHABLE: [502, true, "L'assistant ne répond pas."],
 };
 
-function failure(code, headers = {}, message, extra) {
+export function failure(code, headers = {}, message, extra) {
   const [status, retry, text] = CODES[code];
   const error = { code, message: message ?? text, retry };
   return jsonFailure(status, headers, error, extra);
+}
+
+/** A write comes from the site's own pages, with a JSON body: null, or the refusal (P4). */
+export function refuseWrite(request, changes = false) {
+  const { headers } = request;
+  const site = headers.get("sec-fetch-site");
+  const origin = headers.get("origin");
+  const own = ownOrigin(request, new URL(request.url));
+  const sameOrigin =
+    site !== null
+      ? site === "same-origin" && (origin === null || origin === own)
+      : origin === own;
+  if (!sameOrigin) return failure("ORIGIN_REFUSED");
+  return changes || JSON_TYPE.test(headers.get("content-type") ?? "")
+    ? null
+    : failure("UNSUPPORTED_MEDIA_TYPE");
 }
 
 /** The route of a request, or a refusal (P1 to P4). No session read, no body read. */
@@ -92,18 +133,10 @@ export function decideAccountRequest(request) {
   const headers = request.headers;
   let changes = false;
   if (WRITES.has(request.method)) {
-    const site = headers.get("sec-fetch-site");
-    const origin = headers.get("origin");
-    const own = ownOrigin(request, url);
-    const sameOrigin =
-      site !== null
-        ? site === "same-origin" && (origin === null || origin === own)
-        : origin === own;
-    if (!sameOrigin) return { refuse: failure("ORIGIN_REFUSED") };
     changes =
       path === "preferences" && headers.get("content-type") === CHANGES_TYPE;
-    if (!changes && !JSON_TYPE.test(headers.get("content-type") ?? ""))
-      return { refuse: failure("UNSUPPORTED_MEDIA_TYPE") };
+    const refuse = refuseWrite(request, changes);
+    if (refuse) return { refuse };
   }
   let ifMatch;
   if (request.method === "PUT" && headers.get("if-match") !== null) {
@@ -130,7 +163,7 @@ export function decideAccountRequest(request) {
     method: request.method,
     withBody:
       request.method === "PUT" ||
-      ["checkout", "portal", "match"].includes(path),
+      (request.method === "POST" && WITH_BODY.has(path)),
     ifMatch,
     createOnly,
     changes,

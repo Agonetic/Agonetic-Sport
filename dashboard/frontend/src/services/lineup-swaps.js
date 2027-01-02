@@ -1,7 +1,7 @@
 // What a missing starter changes: each player's rate as the forecast's line-up model reads it
 // (/api/forecasts/swap), and the Elo his club loses with a substitute of the same role.
 // Failure modes: tests/lineup-swaps.test.mjs.
-import { pool } from "./pool.js";
+import { pool } from "./request-pool.js";
 
 /** The API gives no estimate under these minutes over two seasons (SWAP_MIN_MINUTES). */
 const MIN_MINUTES = 450;

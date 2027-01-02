@@ -21,6 +21,8 @@ export default {
   "nav.styles": "Playing styles",
   "nav.calendar": "Schedule",
   "nav.matches": "Matches",
+  "nav.assistant": "Agon, the assistant",
+  "nav.ask": "Ask Agon",
   "nav.backTo": "Back: {label}",
   "nav.segmentAllCompetitions": "All",
   "nav.segmentAllPlayers": "All",

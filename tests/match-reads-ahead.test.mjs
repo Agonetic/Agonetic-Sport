@@ -58,7 +58,7 @@ test("U1 the addresses are those of the page's own reads", async () => {
     };
     const forecasts = await hooks(
       "forecasts.js",
-      "./public-half.js", "./fixtures.js", "../model.js", "../../../shared/inplay.js", "./cup-matches.js", "./match-clock.js", "./match-page-reads.js", "./match-live.js",
+      "./public-half.js", "./fixtures.js", "../model.js", "../../../shared/inplay.js", "./chances.js", "./match-clock.js", "./match-page-reads.js", "./match-live.js",
     );
     forecasts.useMatchForecast(MATCH.id);
     const insights = await hooks(

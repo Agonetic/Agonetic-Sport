@@ -598,6 +598,7 @@ test("FM-W2.9: proxy.js routes default-state vega.home.v1 and Header Logo focus=
   const { routeResponses, makeReq, defaultHome } = await import("./support/proxy.mjs");
   const i18nConfig = await import("../dashboard/frontend/src/i18n/config.js");
   const homePrefs = await import("../dashboard/frontend/src/services/home-bootstrap-preferences.js");
+  const accountSwitch = await import("../dashboard/frontend/src/services/account-switch.js");
   const NextResponseMock = {
     next: () => ({ headers: new Headers(), cookies: { set() {} } }),
     ...routeResponses(),
@@ -606,7 +607,10 @@ test("FM-W2.9: proxy.js routes default-state vega.home.v1 and Header Logo focus=
     "next/server": { NextResponse: NextResponseMock },
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
+    "./src/services/account-switch.js": accountSwitch,
     "./src/services/player-matches-page.js": await import("../dashboard/frontend/src/services/player-matches-page.js"),
+    "./src/services/assistant-country.js": await import("../dashboard/frontend/src/services/assistant-country.js"),
+    "./src/services/assistant-path.js": await import("../dashboard/frontend/src/services/assistant-path.js"),
     "./src/services/relay.js": await import("../dashboard/frontend/src/services/relay.js"),
     "./src/services/view-pages.js": await import("../dashboard/frontend/src/services/view-pages.js"),
     "./src/services/visitor-offer.js": await import("../dashboard/frontend/src/services/visitor-offer.js"),

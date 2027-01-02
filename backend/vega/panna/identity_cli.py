@@ -727,7 +727,6 @@ def resolve_identity_review(
                     f"Key ({et}, {prov}, {pkey}) is already owned by different entity_id={ex_root} (raw {ex_eid}); refusing hijack"
                 )
 
-        # Check active_id's current keys for this provider (before mutation)
         cur_keys = [
             r[0]
             for r in conn.execute(
@@ -1238,6 +1237,81 @@ def manage_entity_alias(
         return _run_body()
 
 
+def _current_team_key(conn, provider: str, team_id: int):
+    return conn.execute(
+        """SELECT provider_key FROM core.provider_ids
+           WHERE entity_type = 'team' AND provider = %s AND entity_id = %s AND is_current""",
+        (provider, team_id),
+    ).fetchone()
+
+
+def _existing_meeting(conn, c_id: int, d_id: int):
+    return conn.execute(
+        """SELECT id FROM core.matches
+           WHERE (home_team_id = %s AND away_team_id = %s)
+              OR (home_team_id = %s AND away_team_id = %s)
+           LIMIT 1""",
+        (c_id, d_id, d_id, c_id),
+    ).fetchone()
+
+
+def _all_team_keys(conn, team_id: int) -> list[tuple[str, str]]:
+    """Include historical keys before provider IDs are rebound."""
+    return [
+        (str(provider), str(key))
+        for provider, key in conn.execute(
+            """SELECT provider::text, provider_key
+               FROM core.provider_ids
+               WHERE entity_type = 'team' AND entity_id = %s
+               ORDER BY provider, provider_key""",
+            (team_id,),
+        ).fetchall()
+    ]
+
+
+def _add_official_opta_name(conn, team_id: int, name: str | None) -> None:
+    if name and name.strip():
+        conn.execute(
+            """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
+               VALUES ('team', %s, %s, %s, 'official', 'opta')
+               ON CONFLICT DO NOTHING""",
+            (team_id, name, team_name_key(name)),
+        )
+
+
+def _move_team_provider_links(conn, dup_id: int, targets: dict[tuple[str, str], int], *, lock_only=()) -> None:
+    """Acquire one ordered set before Reep updates, including quarantined bridge rows."""
+    keys = set(targets).union(lock_only)
+    keys.update(
+        (str(provider), str(key))
+        for provider, key in conn.execute(
+            """SELECT provider::text, provider_key
+               FROM ops.provider_links
+               WHERE entity_type = 'team' AND entity_id = %s AND rule = 'reep_bridge'
+               ORDER BY provider::text, provider_key""",
+            (dup_id,),
+        ).fetchall()
+    )
+    for provider, key in sorted(keys):
+        if (provider, key) in targets:
+            new_id = targets[provider, key]
+            conn.execute(
+                """UPDATE ops.provider_links
+                   SET entity_id = %s
+                   WHERE entity_type = 'team' AND provider = %s AND provider_key = %s
+                     AND rule = 'reep_bridge' AND quarantined_at IS NULL
+                     AND entity_id IS DISTINCT FROM %s""",
+                (new_id, provider, key, new_id),
+            )
+        else:
+            conn.execute(
+                """SELECT 1 FROM ops.provider_links
+                   WHERE entity_type = 'team' AND provider = %s AND provider_key = %s
+                   FOR UPDATE""",
+                (provider, key),
+            )
+
+
 def unhijack_team(
     conn,
     *,
@@ -1328,40 +1402,20 @@ def _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_con
             raise ValueError(f"Duplicate team id={d_id} is already merged into {dup_merged}")
 
         # Fail closed if dup holds a current pitchapi key (never merge two distinct PitchAPI clubs)
-        dup_pitch = conn.execute(
-            """SELECT provider_key FROM core.provider_ids
-               WHERE entity_type = 'team' AND provider = 'pitchapi' AND entity_id = %s AND is_current""",
-            (d_id,),
-        ).fetchone()
+        dup_pitch = _current_team_key(conn, "pitchapi", d_id)
         if dup_pitch is not None:
             raise ValueError(
                 f"Refusing unhijack: dup team id={d_id} holds active pitchapi key {dup_pitch[0]!r}"
             )
 
-        # Fail closed if canon and dup ever played head-to-head
-        h2h = conn.execute(
-            """SELECT id FROM core.matches
-               WHERE (home_team_id = %s AND away_team_id = %s)
-                  OR (home_team_id = %s AND away_team_id = %s)
-               LIMIT 1""",
-            (c_id, d_id, d_id, c_id),
-        ).fetchone()
+        h2h = _existing_meeting(conn, c_id, d_id)
         if h2h is not None:
             raise ValueError(
                 f"Refusing unhijack: teams {c_id} and {d_id} played head-to-head in match id={h2h[0]}"
             )
 
-        # Both teams MUST hold distinct current opta keys
-        canon_opta = conn.execute(
-            """SELECT provider_key FROM core.provider_ids
-               WHERE entity_type = 'team' AND provider = 'opta' AND entity_id = %s AND is_current""",
-            (c_id,),
-        ).fetchone()
-        dup_opta = conn.execute(
-            """SELECT provider_key FROM core.provider_ids
-               WHERE entity_type = 'team' AND provider = 'opta' AND entity_id = %s AND is_current""",
-            (d_id,),
-        ).fetchone()
+        canon_opta = _current_team_key(conn, "opta", c_id)
+        dup_opta = _current_team_key(conn, "opta", d_id)
         if canon_opta is None or dup_opta is None:
             raise ValueError(
                 f"Both canon id={c_id} and dup id={d_id} must hold current opta keys "
@@ -1372,16 +1426,8 @@ def _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_con
 
         # Detach opta always; also detach fbref when BOTH teams hold distinct current fbref keys
         detach_provs: list[str] = ["opta"]
-        canon_fbref = conn.execute(
-            """SELECT provider_key FROM core.provider_ids
-               WHERE entity_type = 'team' AND provider = 'fbref' AND entity_id = %s AND is_current""",
-            (c_id,),
-        ).fetchone()
-        dup_fbref = conn.execute(
-            """SELECT provider_key FROM core.provider_ids
-               WHERE entity_type = 'team' AND provider = 'fbref' AND entity_id = %s AND is_current""",
-            (d_id,),
-        ).fetchone()
+        canon_fbref = _current_team_key(conn, "fbref", c_id)
+        dup_fbref = _current_team_key(conn, "fbref", d_id)
         if canon_fbref is not None and dup_fbref is not None and canon_fbref[0] != dup_fbref[0]:
             detach_provs.append("fbref")
 
@@ -1492,25 +1538,10 @@ def _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_con
                      AND (lower(trim(name)) = %s OR normalized IN (%s, %s))""",
                 (c_id, old_low, old_low, team_name_key(old_canon_name)),
             )
-        if am_name and am_name.strip():
-            conn.execute(
-                """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                   VALUES ('team', %s, %s, %s, 'official', 'opta')
-                   ON CONFLICT DO NOTHING""",
-                (amateur_tid, am_name, team_name_key(am_name)),
-            )
+        _add_official_opta_name(conn, amateur_tid, am_name)
 
         # 1b) Restore canonical team name/country & collect dup's provider keys before moving
-        dup_all_keys = [
-            (str(r[0]), str(r[1]))
-            for r in conn.execute(
-                """SELECT provider::text, provider_key
-                   FROM core.provider_ids
-                   WHERE entity_type = 'team' AND entity_id = %s
-                   ORDER BY provider, provider_key""",
-                (d_id,),
-            ).fetchall()
-        ]
+        dup_all_keys = _all_team_keys(conn, d_id)
         conn.execute(
             """UPDATE core.teams
                SET name = %s,
@@ -1519,13 +1550,7 @@ def _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_con
                WHERE id = %s""",
             (restored_name, dup_country, c_id),
         )
-        if restored_name and restored_name.strip():
-            conn.execute(
-                """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                   VALUES ('team', %s, %s, %s, 'official', 'opta')
-                   ON CONFLICT DO NOTHING""",
-                (c_id, restored_name, team_name_key(restored_name)),
-            )
+        _add_official_opta_name(conn, c_id, restored_name)
 
         _rebind_provider_ids(conn, "team", d_id, c_id)
         _merge_entity_names(conn, "team", d_id, c_id)
@@ -1548,41 +1573,9 @@ def _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_con
         )
 
         # === PHASE 2: ALL ops.provider_links locks & updates BEFORE ops.reep_links (ascending key order) ===
-        pl_updates: dict[tuple[str, str], int] = {}
-        for prov, key in moved_detached_keys:
-            pl_updates[(prov, key)] = amateur_tid
-        for prov, key in dup_all_keys:
-            pl_updates[(prov, key)] = c_id
-        # Pre-lock any remaining reep_bridge ops.provider_links rows on dup_id (incl. quarantined) before Phase 3
-        extra_dup_pl = [
-            (str(r[0]), str(r[1]))
-            for r in conn.execute(
-                """SELECT provider::text, provider_key
-                   FROM ops.provider_links
-                   WHERE entity_type = 'team' AND entity_id = %s AND rule = 'reep_bridge'
-                   ORDER BY provider::text, provider_key""",
-                (d_id,),
-            ).fetchall()
-        ]
-        all_pl_keys = sorted(set(pl_updates) | set(extra_dup_pl))
-        for prov, key in all_pl_keys:
-            if (prov, key) in pl_updates:
-                new_eid = pl_updates[(prov, key)]
-                conn.execute(
-                    """UPDATE ops.provider_links
-                       SET entity_id = %s
-                       WHERE entity_type = 'team' AND provider = %s AND provider_key = %s
-                         AND rule = 'reep_bridge' AND quarantined_at IS NULL
-                         AND entity_id IS DISTINCT FROM %s""",
-                    (new_eid, prov, key, new_eid),
-                )
-            else:
-                conn.execute(
-                    """SELECT 1 FROM ops.provider_links
-                       WHERE entity_type = 'team' AND provider = %s AND provider_key = %s
-                       FOR UPDATE""",
-                    (prov, key),
-                )
+        pl_updates = dict.fromkeys(moved_detached_keys, amateur_tid)
+        pl_updates.update(dict.fromkeys(dup_all_keys, c_id))
+        _move_team_provider_links(conn, d_id, pl_updates)
 
         # === PHASE 3: ops.reep_links updates ===
         if _has_reep_links_table(conn):
@@ -2983,26 +2976,12 @@ def rotate_team_key(
         if c_country and d_country and c_country != d_country:
             raise ValueError(f"Refusing team rotation: country_code mismatch ({c_country!r} vs {d_country!r})")
 
-        h2h = conn.execute(
-            """SELECT id FROM core.matches
-               WHERE (home_team_id = %s AND away_team_id = %s)
-                  OR (home_team_id = %s AND away_team_id = %s)
-               LIMIT 1""",
-            (c_id, d_id, d_id, c_id),
-        ).fetchone()
+        h2h = _existing_meeting(conn, c_id, d_id)
         if h2h is not None:
             raise ValueError(f"Refusing team rotation: teams {c_id} and {d_id} played head-to-head in match id={h2h[0]}")
 
-        canon_pk = conn.execute(
-            """SELECT provider_key FROM core.provider_ids
-               WHERE entity_type = 'team' AND provider = %s AND entity_id = %s AND is_current""",
-            (prov, c_id),
-        ).fetchone()
-        dup_pk = conn.execute(
-            """SELECT provider_key FROM core.provider_ids
-               WHERE entity_type = 'team' AND provider = %s AND entity_id = %s AND is_current""",
-            (prov, d_id),
-        ).fetchone()
+        canon_pk = _current_team_key(conn, prov, c_id)
+        dup_pk = _current_team_key(conn, prov, d_id)
         if canon_pk is None or (dup_pk is None and not two_sources):
             raise ValueError(
                 f"Both canon id={c_id} and dup id={d_id} must hold current {prov} keys "
@@ -3200,7 +3179,6 @@ def rotate_team_key(
                         "SELECT pg_advisory_xact_lock(hashtextextended('fixture_ed:' || e::text, 0)) FROM unnest(%s::integer[]) AS e",
                         (sorted_lock_eds,),
                     )
-                # Lock ALL matches touching c_id or d_id in ascending ID order BEFORE locking core.teams!
                 locked_m_rows = conn.execute(
                     """SELECT id, season_id, competition_season_id, home_team_id, away_team_id, match_date
                        FROM core.matches
@@ -3228,16 +3206,8 @@ def rotate_team_key(
                 if two_sources and match_sources() != told:
                     raise ValueError("Concurrent match source change. Recheck the overlapping fixtures before retrying.")
 
-                lk_canon_pk = conn.execute(
-                    """SELECT provider_key FROM core.provider_ids
-                       WHERE entity_type = 'team' AND provider = %s AND entity_id = %s AND is_current""",
-                    (prov, c_id),
-                ).fetchone()
-                lk_dup_pk = conn.execute(
-                    """SELECT provider_key FROM core.provider_ids
-                       WHERE entity_type = 'team' AND provider = %s AND entity_id = %s AND is_current""",
-                    (prov, d_id),
-                ).fetchone()
+                lk_canon_pk = _current_team_key(conn, prov, c_id)
+                lk_dup_pk = _current_team_key(conn, prov, d_id)
                 if (not lk_canon_pk or str(lk_canon_pk[0]) != canon_key) or (str(lk_dup_pk[0]) if lk_dup_pk else None) != dup_key:
                     raise RuntimeError("CONCURRENT_PROVIDER_KEY_CHANGE_RETRY: team provider keys changed before lock")
 
@@ -3259,16 +3229,7 @@ def rotate_team_key(
                         touched_editions.add(int(cr[2]))
 
                 # 1b) Collect dup keys before rebinding, then perform two-step provider_ids rotation
-                dup_all_keys = [
-                    (str(r[0]), str(r[1]))
-                    for r in conn.execute(
-                        """SELECT provider::text, provider_key
-                           FROM core.provider_ids
-                           WHERE entity_type = 'team' AND entity_id = %s
-                           ORDER BY provider, provider_key""",
-                        (d_id,),
-                    ).fetchall()
-                ]
+                dup_all_keys = _all_team_keys(conn, d_id)
                 if promote_dup_key:
                     # Demote canon's old provider key FIRST (keeping it as is_current=false historical alias!)
                     conn.execute(
@@ -3334,40 +3295,11 @@ def rotate_team_key(
                     (c_id, d_id, d_id),
                 )
 
-                # 1e) ALL ops.provider_links locks & updates (incl. extra_dup_pl!) BEFORE ops.reep_links (ascending key order)
-                dup_key_set = set(dup_all_keys)
-                extra_dup_pl = [
-                    (str(r[0]), str(r[1]))
-                    for r in conn.execute(
-                        """SELECT provider::text, provider_key
-                           FROM ops.provider_links
-                           WHERE entity_type = 'team' AND entity_id = %s AND rule = 'reep_bridge'
-                           ORDER BY provider::text, provider_key""",
-                        (d_id,),
-                    ).fetchall()
-                ]
-                pl_keys = sorted(
-                    dup_key_set
-                    | set(extra_dup_pl)
-                    | ({(prov, canon_key)} if promote_dup_key else set())
+                # 1e) Lock provider links before touching Reep links.
+                _move_team_provider_links(
+                    conn, d_id, dict.fromkeys(dup_all_keys, c_id),
+                    lock_only={(prov, canon_key)} if promote_dup_key else (),
                 )
-                for p_item, k_item in pl_keys:
-                    if (p_item, k_item) in dup_key_set:
-                        conn.execute(
-                            """UPDATE ops.provider_links
-                               SET entity_id = %s
-                               WHERE entity_type = 'team' AND provider = %s AND provider_key = %s
-                                 AND rule = 'reep_bridge' AND quarantined_at IS NULL
-                                 AND entity_id IS DISTINCT FROM %s""",
-                            (c_id, p_item, k_item, c_id),
-                        )
-                    else:
-                        conn.execute(
-                            """SELECT 1 FROM ops.provider_links
-                               WHERE entity_type = 'team' AND provider = %s AND provider_key = %s
-                               FOR UPDATE""",
-                            (p_item, k_item),
-                        )
                 if _has_reep_links_table(conn):
                     if promote_dup_key:
                         rebind_reep_link_key(

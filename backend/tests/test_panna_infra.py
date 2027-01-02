@@ -24,14 +24,12 @@ IGNORE = (ROOT / "backend/Dockerfile.dockerignore").read_text()
 FAKE_AWS = r"""#!/usr/bin/env python3
 import json, os, sys
 state_path = os.environ["FAKE_AWS_STATE"]
-state = json.load(open(state_path)) if os.path.exists(state_path) else {"params": {}, "calls": []}
+state = json.load(open(state_path)) if os.path.exists(state_path) else {"params": {}}
 args = sys.argv[1:]
-state["calls"].append(args[:2] + [a for a in args if a.startswith("/vega/")])
 def opt(name):
     return args[args.index(name) + 1] if name in args else None
 if args[:2] == ["ssm", "get-parameter"]:
     name = opt("--name")
-    json.dump(state, open(state_path, "w"))
     if name not in state["params"]:
         sys.stderr.write("An error occurred (ParameterNotFound) when calling the GetParameter operation\n")
         sys.exit(254)
@@ -45,10 +43,8 @@ if args[:2] == ["ssm", "put-parameter"]:
     json.dump(state, open(state_path, "w"))
     sys.exit(0)
 if args[:2] == ["cloudformation", "describe-stacks"]:
-    json.dump(state, open(state_path, "w"))
     print("vega-football-db-postgres.example.us-east-2.rds.amazonaws.com")
     sys.exit(0)
-json.dump(state, open(state_path, "w"))
 sys.exit(1)
 """
 
@@ -60,7 +56,7 @@ def block(text, name):
 
 
 class PannaDeployWiringTest(unittest.TestCase):
-    def run_secrets(self, panna):
+    def test_off_creates_nothing_of_panna(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / "aws"
             fake.write_text(FAKE_AWS)
@@ -70,15 +66,9 @@ class PannaDeployWiringTest(unittest.TestCase):
             env.pop("VEGA_PANNA", None)
             env.pop("VEGA_ACCOUNT", None)
             env.pop("PITCHAPI_API_KEY", None)
-            if panna:
-                env["VEGA_PANNA"] = "on"
             done = subprocess.run(["bash", str(AWS / "ci/secrets.sh")], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(done.returncode, 0, done.stderr)
             params = json.loads(state.read_text())["params"]
-            return params, done.stdout + done.stderr
-
-    def test_off_creates_nothing_of_panna(self):
-        params, out = self.run_secrets(False)
         self.assertFalse([name for name in params if "panna" in name])
         self.assertIn("/vega/v2/password-collect", params)
 

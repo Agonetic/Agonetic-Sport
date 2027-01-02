@@ -44,7 +44,6 @@ def changed(rows, at, new):
     return [r if r[:len(at)] != at else new for r in rows if r[:len(at)] != at or new is not None]
 
 
-@unittest.skipUnless(DSN and psycopg and pq, "VEGA_V2_PANNADATA_E2E_DSN not set")
 class UnchangedFilesTest(OptaFilesCase):
     def setUp(self):
         super().setUp()
@@ -735,13 +734,13 @@ class UnchangedFilesTest(OptaFilesCase):
     def test_a_stale_row_of_a_line_up_goes_and_says_so(self):
         """N4: a forecast eleven held one more starter; Opta's eleven is the file's."""
         rows = self.eleven("m1", 11)
-        self.night(but=tuple(k for k in FILES if k != "lineups"), lineups=rows)
+        self.sync(lineups=rows)
         stale = self.db.execute("INSERT INTO core.players(name) VALUES ('forecast') RETURNING id").fetchone()[0]
         self.db.execute("INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter) VALUES (2026, %s, %s, %s, true)",
                         (self.m1, self.team[H], stale))
         self.db.execute("DELETE FROM ops.dirty_scopes")
         published = self.published()
-        self.night(but=tuple(k for k in FILES if k != "lineups"), lineups=rows)
+        self.sync(lineups=rows)
         self.assertEqual(self.db.execute("SELECT count(*), count(*) FILTER (WHERE player_id = %s) FROM core.lineup_players WHERE match_id = %s",
                                          (stale, self.m1)).fetchone(), (11, 0))
         self.assert_published(published, self.m1)
@@ -764,14 +763,14 @@ class UnchangedFilesTest(OptaFilesCase):
     def test_a_twelfth_starter_corrected_by_the_events_says_so(self):
         """N13: the events say that he came on: he is no starter."""
         rows = self.eleven("m1", 12)
-        self.night(but=tuple(k for k in FILES if k != "lineups"), lineups=rows)
+        self.sync(lineups=rows)
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.lineup_players WHERE match_id = %s AND is_starter", (self.m1,)).fetchone(), (12,))
         events = [("m1", "substitution", 60, 0, H, "x1", "x12")]
-        self.night(but=tuple(k for k in FILES if k != "events"), events=events)
+        self.sync(events=events)
         self.db.execute("UPDATE core.lineup_players SET is_starter = true WHERE match_id = %s", (self.m1,))
         self.db.execute("DELETE FROM ops.dirty_scopes")
         published = self.published()
-        self.night(but=tuple(k for k in FILES if k != "events"), events=events)  # the events themselves are the same
+        self.sync(events=events)  # the events themselves are the same
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.lineup_players WHERE match_id = %s AND is_starter", (self.m1,)).fetchone(), (11,))
         self.assert_published(published, self.m1)
 
@@ -840,7 +839,7 @@ class UnchangedFilesTest(OptaFilesCase):
         for file, rows in (("figures", changed(FIGURES, ("m1", H, "h2"), ("m1", H, "h2", 0, 1))),
                            ("raw", changed(RAW, ("m1", 9), ("m1", 9, CARD, 1, 31, 0, A, "a1")))):
             with self.subTest(file), self.db.transaction(force_rollback=True):
-                self.night(but=tuple(k for k in FILES if k != file), **{file: rows})
+                self.sync(**{file: rows})
                 self.assertEqual(self.queued(), set(self.team.values()))
 
     def test_coach_names_survive_case_and_non_latin_letters_across_batches(self):
@@ -980,15 +979,14 @@ class UnchangedFilesTest(OptaFilesCase):
 
     def test_the_halves_told_by_the_order_of_the_file(self):
         """N18: without a raw file they were lost and found again, and the match published twice, every night."""
-        bare = tuple(k for k in FILES if k != "shots")
-        self.night(bare, shots=[r for r in self.BY_ORDER if r[1] > 4])
+        self.sync(shots=[r for r in self.BY_ORDER if r[1] > 4])
         published = self.published()
-        self.night(bare, shots=self.BY_ORDER)
+        self.sync(shots=self.BY_ORDER)
         self.assertEqual({k: half for k, (_no, half) in self.shots(self.m1).items()}, self.HALVES)
         self.assertEqual((self.published() - published)[("match", self.m1)], 1)
         self.db.execute("DELETE FROM ops.dirty_scopes")
         rows, published = self.rows(self.m1), self.published()
-        self.night(bare, shots=self.BY_ORDER)
+        self.sync(shots=self.BY_ORDER)
         self.assertEqual(self.rows(self.m1), rows)
         self.assertEqual(self.published(), published)
         self.assertEqual(self.queued(), set())
@@ -1056,8 +1054,8 @@ class UnchangedFilesTest(OptaFilesCase):
         }
         for name, load in loaders.items():
             with self.subTest(name):
-                self.night(but=tuple(k for k in FILES if k != "events"), events=files["events"])
-                self.night(but=tuple(k for k in FILES if k != "shots"), shots=files["shots"])
+                self.sync(events=files["events"])
+                self.sync(shots=files["shots"])
                 # What is left to say: the score after extra time, and something of m2.
                 self.db.execute("""UPDATE core.matches SET home_score = 1, away_score = 1, home_score_90 = NULL, away_score_90 = NULL, home_score_et = NULL,
                                    away_score_et = NULL WHERE id = %s""", (self.m1,))

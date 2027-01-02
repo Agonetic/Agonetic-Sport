@@ -263,8 +263,7 @@ class OutsideTest(unittest.TestCase):
 class HeavyReadTest(unittest.TestCase):
     def test_whole_selections_have_a_limit_of_their_own(self):
         t = waf()
-        rule = next((r for r in rules(t) if r.startswith("vega-v2-heavy-per-ip\n")), None)
-        self.assertTrue(rule, "no rule for the whole selections")
+        rule = rule_named(t, "vega-v2-heavy-per-ip")
         # Decoded first: %77hole=1 is the same read.
         match = "ByteMatchStatement: {FieldToMatch: {QueryString: {}}, PositionalConstraint: CONTAINS, SearchString: whole=, TextTransformations: [{Priority: 0, Type: URL_DECODE}]}"
         self.assertEqual(rule.count(match), 2, "with the site's key and without")

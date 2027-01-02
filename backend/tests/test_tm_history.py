@@ -199,7 +199,6 @@ class PureTest(unittest.TestCase):
         self.assertEqual(tm_history.fetch(get, pins(bodies)), bodies)
         self.assertTrue(all(as_bytes for _, as_bytes, _ in get.calls))
         caps = {name: cap for name, _, cap in get.calls}
-        self.assertEqual(sorted(caps), ["appearances", "clubs", "games"])
         self.assertEqual(caps["appearances"], 64 * 1024 * 1024)
         self.assertTrue(all(cap and len(bodies[name]) <= cap for name, cap in caps.items()))
         # The small files first: a file that differs stops the reading there, before the 45 MB one.

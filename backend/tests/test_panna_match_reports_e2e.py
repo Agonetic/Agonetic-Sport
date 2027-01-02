@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
 from template_base import plan_nodes
-from test_panna_halves_e2e import A, CARD, DSN, GOAL, H, MISS, TODAY, OptaFilesCase, raw_file  # noqa: F401
+from test_panna_halves_e2e import A, CARD, DSN, GOAL, H, MISS, TODAY, OptaFilesCase
 from vega import match_reports as mr
 from vega import transfermarkt as tm
 
@@ -21,26 +21,26 @@ HOME, AWAY = "371", "208"
 TYPES = {"goal": ("GOAL", 202), "own": ("GOAL", 206), "card": ("CARD", 301), "sub": ("SUBSTITUTE", 400), "in": ("SHOOTOUT", 601), "out": ("SHOOTOUT", 602)}
 
 
-def listed(key, day, score=(1, 0), home=HOME, away=AWAY, ending="none", minutes=90, winner=None):
+def listed(key, day, score=(1, 0), *, ending="none", minutes=90):
     return {"gameId": key, "id": key, "baseDetails": {"seasonId": 2026, "competitionId": "FR1", "date": {"dateTimeUTC": f"{day}T18:00:00+00:00"}},
-            "extendedDetails": {"duration": minutes}, "homeClub": {"clubId": home}, "awayClub": {"clubId": away},
-            "score": {"home": score[0], "away": score[1], "additionType": ending, "knockoutWinnerClubId": winner}, "isFinished": True}
+            "extendedDetails": {"duration": minutes}, "homeClub": {"clubId": HOME}, "awayClub": {"clubId": AWAY},
+            "score": {"home": score[0], "away": score[1], "additionType": ending, "knockoutWinnerClubId": None}, "isFinished": True}
 
 
-def report(key, actions, score=(1, 0), minutes=90, ending="none", home=HOME, away=AWAY):
+def report(key, actions, score=(1, 0), minutes=90, ending="none"):
     """actions: (kind, home side?, minute, added time)."""
-    return {"id": key, "homeClub": {"clubId": home}, "awayClub": {"clubId": away}, "extendedDetails": {"duration": minutes},
+    return {"id": key, "homeClub": {"clubId": HOME}, "awayClub": {"clubId": AWAY}, "extendedDetails": {"duration": minutes},
             "score": {"home": score[0], "away": score[1], "additionType": ending},
             "actions": [{"actionId": 77790, "minute": 90, "addedTime": 0, "type": "PLACEHOLDER"}, *(
-                {"type": TYPES[kind][0], "actionId": TYPES[kind][1], "actionReasonId": 0, "clubId": home if side else away,
+                {"type": TYPES[kind][0], "actionId": TYPES[kind][1], "actionReasonId": 0, "clubId": HOME if side else AWAY,
                  "minute": minute, "addedTime": added, "activePlayerId": "9"} for kind, side, minute, added in actions)]}
 
 
 class Provider:
     """The provider's API: the answers by path, and what was asked."""
 
-    def __init__(self, lists=None, games=None):
-        self.lists, self.games, self.asked = lists or {}, games or {}, []
+    def __init__(self, lists, games):
+        self.lists, self.games, self.asked = lists, games, []
 
     def __call__(self, path, params=()):
         params, parts = dict(params), path.strip("/").split("/")
@@ -66,8 +66,11 @@ class PureTest(unittest.TestCase):
 
         facts = Facts(1, 2, at_90=(1, 0), final=(1, 0))
         goal = mr.Action("goal", True, 10, 0)
-        ask = lambda minute, *actions, team=1, kind="yellow_card": mr.halves(  # noqa: E731
-            [Row(kind, minute, None, team, 7)], [goal, *(mr.Action("substitution" if kind == "substitution" else "card", *a) for a in actions)], facts)[0]
+
+        def ask(minute, *actions, kind="yellow_card"):
+            action = "substitution" if kind == "substitution" else "card"
+            return mr.halves([Row(kind, minute, None, 1, 7)], [goal, *(mr.Action(action, *a) for a in actions)], facts)[0]
+
         self.assertEqual(ask(47, (True, 45, 2)), "first_half")
         self.assertEqual(ask(47, (True, 45, 3)), "first_half")  # Opta 47:20, the report's 48th minute
         self.assertEqual(ask(47, (True, 48, 0)), "second_half")
@@ -129,20 +132,15 @@ class MatchReportsTest(OptaFilesCase):
         super().setUp()
         for team, club in ((H, HOME), (A, AWAY)):
             self.key("team", club, self.team[team], "transfermarkt")
-        limit = mock.patch.object(tm, "REPORTS_PER_HOUR", 1000)
-        limit.start()
-        self.addCleanup(limit.stop)
+        self.enterContext(mock.patch.object(tm, "REPORTS_PER_HOUR", 1000))
 
-    def read(self, provider, turns=20, *, clock=None):
+    def read(self, provider, *, clock=None):
         """The reader's own loop: plan, then a unit at a time. Its other pages (players, clubs) are not found here."""
         self.db.execute("UPDATE ops.transfermarkt_state SET planned_at = NULL")
         reader = tm.Reader(self.db, provider, clock=clock, interval=0, jitter=0, sleep=lambda s: None, log=lambda *a, **k: None)
-        said = []
-        for _ in range(turns):
-            said.append(reader.step())
-            if said[-1] == "idle":
+        for _ in range(20):
+            if reader.step() == "idle":
                 break
-        return said
 
     def halves(self, mid):
         return [(kind, minute, period) for kind, minute, period, _p in self.events(mid)]
@@ -154,8 +152,8 @@ class MatchReportsTest(OptaFilesCase):
     AFTER = [("yellow_card", 47, "first_half"), ("substitution", 50, "first_half"), ("goal", 47, "second_half"),
              ("yellow_card", 47, "second_half"), ("yellow_card", 52, None)]
 
-    def provider(self, **kw):
-        return Provider({"FR1:2026": [listed("4646290", self.DAY)]}, {"4646290": report("4646290", self.ACTIONS, **kw)})
+    def provider(self, *, score=(1, 0)):
+        return Provider({"FR1:2026": [listed("4646290", self.DAY)]}, {"4646290": report("4646290", self.ACTIONS, score)})
 
     def _quarantine_away(self):
         self.db.execute("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,
@@ -304,7 +302,7 @@ class MatchReportsTest(OptaFilesCase):
         self.sync(events=self.EVENTS)
         self._dispute("reep", self.team[H], "99999")
         with mock.patch.dict(mr.CODES, {"Ligue_1": ()}):
-            provider = Provider()
+            provider = Provider({}, {})
             self.read(provider)
             self.assertNotIn(f"{HOME}:2026", provider.asked)
             self.assertIn(f"{AWAY}:2026", provider.asked)
@@ -333,7 +331,7 @@ class MatchReportsTest(OptaFilesCase):
         other = self.db.execute("INSERT INTO core.teams(name) VALUES('Other') RETURNING id").fetchone()[0]
         self.match("om", score=(1, 0), away_team_id=other)
         self.sync(events=self.EVENTS)
-        provider = Provider()
+        provider = Provider({}, {})
         with mock.patch.dict(mr.CODES, {"Ligue_1": ()}):
             self.read(provider)
         self.assertNotIn(f"{AWAY}:2026", provider.asked)

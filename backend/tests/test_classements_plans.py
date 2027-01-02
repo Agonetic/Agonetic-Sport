@@ -140,7 +140,7 @@ class Plans(unittest.TestCase):
         """The scans of core.standings_official in the route's statement without an edition condition, and the
         function scans of the whole-table rank check; with `view`, api.standings replaced by it (rolled back)."""
         sql = route_sql() if generic else route_sql().replace("$1", "%s").replace("$2::text", "%s::text")
-        with self.db.transaction():
+        with self.db.transaction(force_rollback=True):
             if view:
                 self.db.execute(view)
             plan = explain(self.db, sql, ("l_3Ci5Cg", None), generic=generic)
@@ -153,7 +153,6 @@ class Plans(unittest.TestCase):
                     loose += "competition_season_id" not in conditions
             whole = [n.get("Function Call") for n in every if n.get("Function Name") == "standings_rank_conflicts"
                      or n.get("Function Call", "").replace(" ", "").endswith("standings_withheld()")]
-            raise psycopg.Rollback()  # the replaced view goes; the with block swallows it
         return loose, whole
 
     def test_43t_the_standings_statement_reads_no_more_than_150_did(self):

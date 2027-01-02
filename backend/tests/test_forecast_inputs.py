@@ -69,8 +69,8 @@ class GroupTest(unittest.TestCase):
 
     def played(self):
         """Two leagues that meet twenty times, and ten amateurs who lose to the first one's clubs."""
-        rows = [row(i, f"P{i % 8}", f"P{(i + 1 + i // 8) % 8}") for i in range(56) if (1 + i // 8) % 8]
-        rows += [row(100 + i, f"Q{i % 8}", f"Q{(i + 1 + i // 8) % 8}", OTHER) for i in range(56) if (1 + i // 8) % 8]
+        rows = [row(i, f"P{i % 8}", f"P{(i + 1 + i // 8) % 8}") for i in range(56)]
+        rows += [row(100 + i, f"Q{i % 8}", f"Q{(i + 1 + i // 8) % 8}", OTHER) for i in range(56)]
         rows += [row(200 + i, f"P{i % 8}", f"Q{(i * 3) % 8}", WAFU, (i % 3, 1)) for i in range(20)]
         return rows, [row(300 + i, f"A{i % 10}", f"P{i % 8}", CUP, (0, 3)) for i in range(40)]
 

@@ -424,7 +424,6 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
             ? "clubs-kept"
             : ""
       }
-      loader={id ? <ClubSkeleton /> : undefined}
     >
       {!selected && !fromStandings && (
         <ClubsViewSwitch

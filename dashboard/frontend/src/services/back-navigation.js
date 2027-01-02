@@ -10,7 +10,7 @@
  * The name shown is the page's main heading, read when the visitor left it and
  * kept for the tab's session under the history entry's key.
  */
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { pages } from "../../../shared/pages.js";
 
 const ITEM_PARAMS = ["id", "m", "cdm", "clubLeague", "clubSeason", "clubTeam"];
@@ -128,4 +128,57 @@ export function rememberCurrentPage() {
 
 export function goBack(steps) {
   window.history.go(-steps);
+}
+
+// The phone keeps a report heading as the visitor saw it.
+const PAGE_TITLE_KEYS = Object.freeze({
+  "Vue d’ensemble": "nav.home",
+  Compétitions: "nav.competitions",
+  Archives: "nav.archives",
+  Clubs: "nav.clubs",
+  Nations: "nav.nations",
+  Joueurs: "nav.players",
+  "Power Ranking": "nav.powerRanking",
+  Calendrier: "nav.calendar",
+  "Classement Ballon d’Or": "nav.playerRanking",
+});
+
+export function useBackLink(path, t, { search, phone = false, onFallback }) {
+  const [previous, setPrevious] = useState(null);
+  useEffect(() => {
+    const update = () => setPrevious(previousPage());
+    // On the phone, read the first entry after the router finishes its insertion effect.
+    let timer = phone ? setTimeout(update, 0) : undefined;
+    if (!phone) update();
+    const later = () => {
+      clearTimeout(timer);
+      timer = setTimeout(update, 0);
+    };
+    const navigation = window.navigation;
+    navigation?.addEventListener?.("currententrychange", later);
+    return () => {
+      clearTimeout(timer);
+      navigation?.removeEventListener?.("currententrychange", later);
+    };
+  }, [path, search, phone]);
+
+  const title = previous?.label;
+  const key =
+    !phone && title === "Rapport" ? "report.title" : PAGE_TITLE_KEYS[title];
+  function onClick(event) {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    if (previous) {
+      event.preventDefault();
+      goBack(previous.steps);
+    } else onFallback?.(event);
+  }
+  return { previous, label: key ? t(key) : title, onClick };
 }

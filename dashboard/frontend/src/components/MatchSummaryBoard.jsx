@@ -40,7 +40,6 @@ function Chances({ match, replay, start, action, without, active }) {
       td("match.review.without", { time: minute(active) }),
       without,
     ]);
-  if (!scenarios.length) return null;
   const results = ["home", "draw", "away"];
   return (
     <section className="ms-baseline">

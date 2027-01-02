@@ -236,8 +236,7 @@ export default function TitleRace({ tables, competitions, initial }) {
     };
   }, [tables]);
   const table = tables.find((tbl) => tbl.leagueId === league) || tables[0];
-  const taken = usePointsTaken(table?.leagueId, f.season);
-  if (!table) return null;
+  const taken = usePointsTaken(table.leagueId, f.season);
   const topTeams = (taken ? officialRace(table, taken) : table.rows).slice(
       0,
       RACE_SIZE,

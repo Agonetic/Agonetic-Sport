@@ -994,12 +994,7 @@ export default function Networks({
               aria-pressed={!compare && current.side === side}
               onClick={() => setChoice(side)}
             >
-              <Media
-                url={club.imageUrl}
-                name={club.name}
-                kind="club"
-                size={18}
-              />
+              <Media url={club.imageUrl} name={club.name} kind="club" />
               <span>{clubLabel(club.name)}</span>
             </button>
           ))}

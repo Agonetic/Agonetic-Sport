@@ -292,23 +292,13 @@ export function PlayerOfTheWeek({
         <span className="home-potw-ghost" aria-hidden="true">
           {lastName(p.name)}
         </span>
-        {p.playerId ? (
-          <Link
-            className="home-potw-id"
-            href={f.href("/joueurs/", { id: p.playerId, q: "" })}
-            prefetch={false}
-          >
-            {identity}
-          </Link>
-        ) : (
-          <button
-            type="button"
-            className="home-potw-id"
-            onClick={() => f.setPlayer(p.id)}
-          >
-            {identity}
-          </button>
-        )}
+        <Link
+          className="home-potw-id"
+          href={f.href("/joueurs/", { id: p.playerId, q: "" })}
+          prefetch={false}
+        >
+          {identity}
+        </Link>
         <FollowPlayer player={{ ...p, season: f.season }} />
       </div>
       <div className="home-potw-big">
@@ -440,7 +430,6 @@ export function PlayerOfTheWeek({
 export function AlsoShone({ performances, matches, period }) {
   const f = useFootballData();
   const { lang, t } = useI18n();
-  if (!performances.length) return null;
   const sub = `${
     period
       ? `${weekPeriodLabel(period, lang)}${period.current ? "" : t("common.archivesSuffix")}`
@@ -483,18 +472,12 @@ export function AlsoShone({ performances, matches, period }) {
           );
           return (
             <li key={p.id}>
-              {p.playerId ? (
-                <Link
-                  href={f.href("/joueurs/", { id: p.playerId, q: "" })}
-                  prefetch={false}
-                >
-                  {body}
-                </Link>
-              ) : (
-                <button type="button" onClick={() => f.setPlayer(p.id)}>
-                  {body}
-                </button>
-              )}
+              <Link
+                href={f.href("/joueurs/", { id: p.playerId, q: "" })}
+                prefetch={false}
+              >
+                {body}
+              </Link>
             </li>
           );
         })}

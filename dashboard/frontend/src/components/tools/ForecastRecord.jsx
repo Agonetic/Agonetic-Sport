@@ -3,7 +3,7 @@
 // failure modes: docs/FAILURE_MODES_TOOLS.md § 3.
 import React, { useDeferredValue, useMemo, useState } from "react";
 import Link from "next/link";
-import { EUROPE_FOCUS } from "../../../../shared/competition-scope.js";
+import { FIVE as LEAGUES } from "../../../../shared/competition-scope.js";
 import { useFootballData } from "../../hooks/FootballContext.jsx";
 import { formatDayMonthIso } from "../../i18n/details-client.js";
 import useToolState from "../../hooks/useToolState.js";
@@ -40,7 +40,6 @@ import {
 
 const SPLIT = "2026-07-01";
 const ROUNDS = 5;
-const LEAGUES = EUROPE_FOCUS.slice(0, 5);
 const SHAPE = {
   saison: ["all", "last", "now"],
   ligue: ["all", ...LEAGUES.map((l) => l.id)],

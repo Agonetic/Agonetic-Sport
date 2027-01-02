@@ -525,7 +525,6 @@ function CompareWithReference({ reference, candidate, season }) {
           };
         });
         if (full) return research.setMessage(td("player.repl.limitReached"));
-        research.setComparisonKind("players");
         research.setComparing(true);
       }}
       data-compare-with-reference=""

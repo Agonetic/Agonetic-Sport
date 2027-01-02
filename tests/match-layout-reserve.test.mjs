@@ -73,8 +73,7 @@ async function heldPreview(state) {
     "../services/forecasts.js": {
       useMatchForecast: () => (asked.push("forecast"), null),
       useMatchWinProbability: () => (asked.push("probability"), null),
-      useMatchOdds: (id, upcoming) => (asked.push(upcoming ? "odds" : "no odds"), null),
-      isUpcomingForOdds: () => true,
+      useMatchOdds: (game, upcoming = true) => (asked.push(game === match && upcoming ? "odds" : "no odds"), null),
     },
     "../services/match-preview-insights.js": {
       useMatchPreviewInsights: () => (asked.push("insights"), state.insights ?? SETTLED),

@@ -3,10 +3,10 @@ import React from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { line } from "./skeleton-line.jsx";
 
-const pill = (width, part = "top-pill") => (
+const pill = (width) => (
   <span
     className="skeleton-line skeleton-pill match-skeleton-pill"
-    data-skeleton-part={part}
+    data-skeleton-part="top-pill"
     style={{ width }}
   />
 );
@@ -31,9 +31,8 @@ function Team({ away = false }) {
  * matchday's strip between two round buttons, the score's head, the five figures on their 22 px card, the tabs and
  * the first cards. Finished or to come, the page keeps that frame; only the cards' words change.
  */
-export default function MatchSkeleton({ label }) {
+export default function MatchSkeleton() {
   const { t } = useI18n();
-  const text = label ?? t("skeleton.match");
   return (
     <div
       className="match-skeleton"
@@ -41,7 +40,7 @@ export default function MatchSkeleton({ label }) {
       aria-busy="true"
       data-page-loading=""
     >
-      <span className="sr-only">{text}</span>
+      <span className="sr-only">{t("skeleton.match")}</span>
       <div className="match-skeleton-top" aria-hidden="true">
         <span className="match-skeleton-group">
           {pill("94px")}

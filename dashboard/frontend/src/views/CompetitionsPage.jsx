@@ -388,7 +388,6 @@ export default function CompetitionsPage() {
       path="/competitions/"
       hideHeading={Boolean(selected)}
       className="competitions-page"
-      loader={<CompetitionSkeleton />}
       title={
         followsHome ? t("competitions.myCompetitions") : t("nav.competitions")
       }

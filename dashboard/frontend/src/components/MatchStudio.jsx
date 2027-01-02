@@ -183,12 +183,7 @@ export function ActivityMap({ heat, activity, match, images, onPlayer }) {
                     key={p.id}
                     onClick={() => onPlayer(p.id)}
                   >
-                    <Media
-                      kind="player"
-                      name={p.name}
-                      url={images.get(p.id)}
-                      size={26}
-                    />
+                    <Media kind="player" name={p.name} url={images.get(p.id)} />
                     <span>{p.name}</span>
                     <b>{number(p.n)}</b>
                     <Icon name="external" />
@@ -390,12 +385,7 @@ export function ImpactPlot({ points, match, images, onPlayer }) {
             onClick={() => onPlayer(p.id)}
             data-club={p.side}
           >
-            <Media
-              name={p.name}
-              url={images.get(p.id)}
-              kind="player"
-              size={46}
-            />
+            <Media name={p.name} url={images.get(p.id)} kind="player" />
             <span>
               <b>{p.name}</b>
               <small>
@@ -456,12 +446,7 @@ export function ImpactPlot({ points, match, images, onPlayer }) {
               aria-pressed={q === p}
               onClick={() => select(q.id)}
             >
-              <Media
-                kind="player"
-                name={q.name}
-                url={images.get(q.id)}
-                size={26}
-              />
+              <Media kind="player" name={q.name} url={images.get(q.id)} />
               <span>{q.name}</span>
               <b>{signed(q.xt)}</b>
             </button>

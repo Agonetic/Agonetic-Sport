@@ -14,6 +14,7 @@ import {
 import { duelHref } from "../services/duel.js";
 import { fantasyProviderFromListId } from "../services/fantasy-squads.js";
 import { number } from "../services/format.js";
+import { tabKeyIndex } from "../services/tab-start.js";
 import { useTabStart } from "../hooks/useTabStart.js";
 import { Empty, Media, Modal } from "./UI.jsx";
 import PageFeedback from "./PageFeedback.jsx";
@@ -155,12 +156,7 @@ export function ResearchTabs({
             choose(key);
           }}
           onKeyDown={(event) => {
-            let next;
-            if (event.key === "ArrowRight") next = (i + 1) % items.length;
-            if (event.key === "ArrowLeft")
-              next = (i + items.length - 1) % items.length;
-            if (event.key === "Home") next = 0;
-            if (event.key === "End") next = items.length - 1;
+            const next = tabKeyIndex(event.key, i, items.length);
             if (next !== undefined) {
               event.preventDefault();
               positionIndicator(next);
@@ -362,18 +358,11 @@ export function ComparePlayerButton({ profile, season, compact = false }) {
   );
 }
 
-export function ResearchComparisonTray({ performanceComparison = false }) {
+export function ResearchComparisonTray() {
   const { t } = useI18n();
   const r = useResearch(),
     f = useFootball();
-  if (
-    !r.data.comparison.length ||
-    r.comparing ||
-    (performanceComparison &&
-      f.comparison.length &&
-      r.comparisonKind === "performances")
-  )
-    return null;
+  if (!r.data.comparison.length || r.comparing) return null;
   return (
     <aside
       className="compare-tray research-compare-tray"

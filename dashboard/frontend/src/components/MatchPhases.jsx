@@ -65,7 +65,6 @@ export function Teams({ match, team, setTeam, both = false }) {
             name={match[side].name}
             url={match[side].imageUrl}
             kind="club"
-            size={18}
           />
           <span>{clubLabel(match[side].name)}</span>
         </button>

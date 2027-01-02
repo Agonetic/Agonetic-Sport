@@ -12,7 +12,6 @@ import BallonDorIcon from "./BallonDorIcon.jsx";
 export default function BallonDorRace({ ranking }) {
   const f = useFootballData();
   const { t } = useI18n();
-  if (!ranking || ranking.length < 3) return null;
   const at = (rank) => ranking.find((e) => e.rank === rank);
   const podium = (p, rank) =>
     p && (

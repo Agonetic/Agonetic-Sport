@@ -24,9 +24,7 @@ export default function ClubPassingTriangle({ id, season }) {
           const label =
             fact.label === "Triangle le plus utilisé"
               ? td("club.passing.triangle")
-              : fact.label === "Duo le plus lié"
-                ? td("club.passing.pair")
-                : fact.label;
+              : td("club.passing.pair");
           return (
             <div key={fact.label}>
               <dt>{label}</dt>

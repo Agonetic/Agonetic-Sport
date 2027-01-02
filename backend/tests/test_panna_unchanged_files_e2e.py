@@ -926,13 +926,12 @@ class UnchangedFilesTest(OptaFilesCase):
             for name, rows in files.items():
                 with self.subTest(name):
                     path = raw_file(self.dir / f"{name}.parquet", rows)
-                    before = self.rows(self.m2)["match_actions"]
                     ingest.load_match_actions(self.db, path)
                     stored = self.db.execute(
                         "SELECT match_id, ordinal, event_id, minute FROM core.match_actions WHERE season_id = 2026 ORDER BY 1, 2").fetchall()
                     expected = [(mid, i, r[1], r[4]) for key, mid in (("m1", self.m1), ("m2", self.m2)) for i, r in enumerate(x for x in rows if x[0] == key)]
                     self.assertEqual(stored, expected)
-                    if name in ("middle", "last", "shorter", "same", "one left", "again") and before:
+                    if name in ("middle", "last", "shorter", "same", "one left", "again"):
                         published = self.published()
                         self.assertEqual(ingest.load_match_actions(self.db, path), (len(rows), 0))
                         self.assertEqual(self.published(), published)

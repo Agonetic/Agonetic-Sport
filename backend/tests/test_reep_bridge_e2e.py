@@ -179,7 +179,7 @@ def _build_reep_release_dir(
 class ReepBridgeE2ETest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from template_base import fresh, is_disposable_local_dsn
+        from template_base import is_disposable_local_dsn
 
         if not is_disposable_local_dsn(
             DSN,
@@ -187,15 +187,17 @@ class ReepBridgeE2ETest(unittest.TestCase):
             prefixes=("vega_v2_reep_", "vega_v2_panna_", "vega_v2_tc_"),
         ):
             raise RuntimeError("Disposable local Panna/Reep test database required")
-        cls.db = fresh(DSN)
+        cls.db = None
 
     @classmethod
     def tearDownClass(cls):
-        if hasattr(cls, "db"):
-            cls.db.execute("RESET ROLE")
-            for schema in ("api", "ops", "agg", "core"):
-                cls.db.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
-            cls.db.close()
+        if cls.db is not None and not cls.db.closed:
+            try:
+                cls.db.execute("RESET ROLE")
+                for schema in ("api", "ops", "agg", "core"):
+                    cls.db.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+            finally:
+                cls.db.close()
 
     def setUp(self):
         from template_base import fresh

@@ -7,6 +7,7 @@
 // The store runs as the group role vega_account (the production login's group), not as the owner.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { ContractError } from "../src/contract.mjs";
 import { createStore, createPool } from "../src/store.mjs";
 import { createStoreClient, localInvoker, lambdaInvoker, StoreRefusal, StoreUnavailable, MAX_PAYLOAD } from "../src/store-client.mjs";
 import { DSN, skipDb as skip, freshBase, rowsOf, contract } from "./support.mjs";
@@ -123,6 +124,18 @@ test("D6: a write that fails in the base changes nothing, the account row includ
   const broken = createStore({ pool, hooks: { beforeDocument: () => { throw new Error("connection lost"); } } });
   await assert.rejects(broken.handle({ command: "putPreferences", accountId: "d6", preferences: contract() }));
   assert.deepEqual(await rowsOf(db, "d6"), NONE);
+});
+
+test("D6: a document refused inside the transaction rolls back before the refusal reaches the caller", { skip }, async () => {
+  for (const [error, code, message] of [
+    [new ContractError("CONTRACT_LIMIT", "too large"), "CONTRACT_LIMIT", "too large"],
+    [Object.assign(new Error("jsonb"), { code: "22P05" }), "CONTRACT_INVALID", "the preferences hold text the base cannot store"],
+  ]) {
+    const failing = createStore({ pool, hooks: { beforeDocument() { throw error; } } });
+    const result = await failing.handle({ command: "putPreferences", accountId: "d6-refused", preferences: contract() });
+    assert.deepEqual(result, { ok: false, code, message });
+    assert.deepEqual(await rowsOf(db, "d6-refused"), NONE);
+  }
 });
 
 test("D9: two writes at once for one account: each its revision, one document whole", { skip }, async () => {

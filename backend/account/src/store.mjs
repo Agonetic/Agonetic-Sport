@@ -85,6 +85,7 @@ const refuse = (code, message, details = {}) => ({ ok: false, code, message, ...
 const lost = (error) =>
   error.code === "57P05" || (!error.severity && (["ECONNRESET", "EPIPE", "ETIMEDOUT"].includes(error.code) || /Connection terminated|connection.*(closed|ended)/i.test(error.message || "")));
 const iso = (value) => (value instanceof Date ? value.toISOString() : value);
+const onboardingOf = (row) => ({ isOnboarded: row.is_onboarded, onboardedAt: iso(row.onboarded_at) });
 
 /** The command if it is one, else null. */
 function checked(command) {
@@ -304,7 +305,6 @@ export function createStore({ pool, hooks = {}, limits = null }) {
       } catch (error) {
         if (!lost(error)) await client.query("ROLLBACK").catch(() => {});
         if (error instanceof Refusal) return refuse(error.code, error.message, error.details);
-        if (error instanceof ContractError) return refuse(error.code, error.message);
         // A string jsonb cannot hold, should one pass the document's check (C5).
         if (error.code === "22P05") return refuse("CONTRACT_INVALID", "the preferences hold text the base cannot store");
         throw error;
@@ -362,10 +362,7 @@ export function createStore({ pool, hooks = {}, limits = null }) {
           "INSERT INTO account.accounts (account_id, is_onboarded, onboarded_at) VALUES ($1, true, now()) ON CONFLICT DO NOTHING RETURNING is_onboarded, onboarded_at",
           [id],
         );
-        if (inserted.rowCount) {
-          const row = inserted.rows[0];
-          return { isOnboarded: row.is_onboarded, onboardedAt: iso(row.onboarded_at) };
-        }
+        if (inserted.rowCount) return onboardingOf(inserted.rows[0]);
         // Idempotent: no row write when already onboarded (D16).
         const updated = await client.query(
           "UPDATE account.accounts SET is_onboarded = true, onboarded_at = coalesce(onboarded_at, now()) WHERE account_id = $1 AND NOT is_onboarded RETURNING is_onboarded, onboarded_at",
@@ -374,7 +371,7 @@ export function createStore({ pool, hooks = {}, limits = null }) {
         const row = updated.rowCount
           ? updated.rows[0]
           : (await client.query("SELECT is_onboarded, onboarded_at FROM account.accounts WHERE account_id = $1", [id])).rows[0];
-        return { isOnboarded: row.is_onboarded, onboardedAt: iso(row.onboarded_at) };
+        return onboardingOf(row);
       }, { write: true }),
     // Single read-only statement (PERF-ACC-2: 4 -> 1 SQL round-trip, no BEGIN/COMMIT overhead).
     getBilling: (id) =>

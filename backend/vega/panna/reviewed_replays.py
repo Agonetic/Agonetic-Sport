@@ -45,6 +45,10 @@ class Replays:
         names = {("player", key) for items in actors.values() for key, _ in items}
         owners = reviewed_own_goals.confirmed_owners(conn, names)
         held = {mid for mid, items in actors.items() if any(owners.get(("player", k)) != p for k, p in items)}
+        conversions = {m: picked[m][1] for m in signed if own_reviews[m].scored_penalties}
+        if conversions:
+            from . import reviewed_clocks
+            held.update(reviewed_clocks.held_conversions(conn, conversions, lock=lock))
         # A reviewed score gives no authority over another provider's events.
         held.update(mid for mid, in conn.execute(
             """SELECT match_id FROM ops.family_provenance WHERE match_id=ANY(%s)
@@ -67,7 +71,7 @@ class Replays:
                     # The consolidated Opta file cannot reproduce the original
                     # minute or running score. Keep the complete archive list.
                     sheets[mid] = None
-                elif sheets[mid] is not None and (mid not in signed or event[1] != "goal"):
+                elif sheets[mid] is not None and (mid not in signed or event[1] != "goal" or event[-1]):
                     sheets[mid].events[tuple(event)] += 1
         for mid in archives - applied - signed:
             if sheets[mid] is not None:
@@ -110,7 +114,7 @@ def permits(sheets, mid, events, facts):
     if sheet.result and not within_scores(((e[2], e[5], e[4]) for e in events if e[3] == "goal"), facts):
         return False
     stored = sheet.events
-    incoming = Counter(e[2:10] for e in events if not sheet.signed_goals or e[3] != "goal")
+    incoming = Counter(e[2:10] for e in events if not sheet.signed_goals or e[3] != "goal" or e[9])
     # Sequence numbers are reassigned by the file. Match exact occurrences first
     # so a named actor cannot also fill an anonymous goal at the same minute.
     additions = incoming - stored

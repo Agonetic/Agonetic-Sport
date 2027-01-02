@@ -173,14 +173,15 @@ def load(conn, mids, facts, *, incoming=None):
 
         own = local(r["own"])
         beneficiary = away if own[0] == home else home
+        penalties = frozenset(local(g) for g in r.get("scored_penalties", ()))
         # A credited goal names the beneficiary. A file with no such flag
         # cannot overturn another decision, even for the very same scorer.
-        if conn.execute(
-            """SELECT 1 FROM core.match_events WHERE season_id=%s AND match_id=%s AND event_type='goal'
-                 AND ((player_id=%s AND minute=%s AND is_penalty)
-                      OR (is_own_goal AND (team_id,player_id,minute) IS DISTINCT FROM (%s,%s,%s)))
-               LIMIT 1""", (sid, mid, own[1], own[2], beneficiary, own[1], own[2]),
-        ).fetchone():
+        if any((penalty and (team, player, minute) not in penalties)
+               or (credited and (team, player, minute) != (beneficiary, own[1], own[2]))
+               for team, player, minute, credited, penalty in conn.execute(
+                   """SELECT team_id,player_id,minute,is_own_goal,is_penalty FROM core.match_events
+                      WHERE season_id=%s::smallint AND match_id=%s AND event_type='goal'
+                        AND (is_own_goal OR is_penalty)""", (sid, mid))):
             continue
         # A reviewed list vouches for the goals only. Neither replacing reader
         # may drop the cards or substitutions that the previous file contained.
@@ -189,16 +190,19 @@ def load(conn, mids, facts, *, incoming=None):
                WHERE season_id=%s AND match_id=%s AND event_type<>'goal'""",
             (sid, mid),
         )) if incoming is not None else Counter()
-        penalties = frozenset(local(g) for g in r.get("scored_penalties", ()))
         # A miss and a rebound are different shots. Never turn the latter into a
         # penalty, even if a report and a scoring shot use the same minute.
-        if penalties and any(
-            (team, player, minute) in penalties and (situation != "penalty" or is_own)
-            for team, player, minute, situation, is_own in conn.execute(
-                """SELECT team_id,player_id,minute,situation::text,is_own_goal FROM core.shots
+        periods = {local(g): g[4] for g in r["goals"]}
+        if penalties:
+            kicks = {(team, minute) for team, _, minute in penalties}
+            shots = conn.execute(
+                """SELECT team_id,player_id,minute,situation::text,is_own_goal,period::text FROM core.shots
                    WHERE season_id=%s::smallint AND match_id=%s AND outcome='goal'
                      AND period IS DISTINCT FROM 'penalties'""", (sid, mid))
-        ):
-            continue
-        out[mid] = Review({local(g): g[4] for g in r["goals"]}, own, others, penalties)
+            if any((team, minute) in kicks and (
+                    (team, player, minute) not in penalties or situation != "penalty" or is_own
+                    or phase not in (None, periods[team, player, minute]))
+                   for team, player, minute, situation, is_own, phase in shots):
+                continue
+        out[mid] = Review(periods, own, others, penalties)
     return out

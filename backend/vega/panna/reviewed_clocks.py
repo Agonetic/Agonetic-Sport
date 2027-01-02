@@ -46,6 +46,30 @@ def sheets():
                 raise ValueError("Ambiguous event clock")
             seen.add(signature)
         book[key] = r | {"result": (final, regular, extra, penalties)}
+    # A conversion is already tied to the complete scorer list. Derive its
+    # clock here so the two readers and the explicit repair use one source.
+    for key, report in reviewed_own_goals.reports().items():
+        if not report.get("scored_penalties"):
+            continue
+        fixture = {name: report[name] for name in ("match", "date", "competition", "clubs", "half", "cup")
+                   if name in report}
+        fixture["season"] = int(report["season"][:4])
+        fixture["result"] = tuple(tuple(report[k] or (None, None)) for k in ("final", "regular", "final", "penalties"))
+        sheet = book.setdefault(key, dict(fixture, sources=report["sources"], clocks=[]))
+        if any(sheet.get(k) != v for k, v in fixture.items()) or sheet.get("cup") != report.get("cup"):
+            raise ValueError("Mismatched conversion report")
+        # Include the complete underlying evidence, including its sources and
+        # original seconds, in the same approval as the actual edits.
+        sheet["goal_report"] = report
+        for side, actor, minute, second, period in report["goals"]:
+            if [side, actor, minute, second] not in report["scored_penalties"]:
+                continue
+            row = ["goal", side, actor, None, minute, second, period]
+            existing = next((c for c in sheet["clocks"] if c[:5] == row[:5]), None)
+            if existing is None:
+                sheet["clocks"].append(row)
+            elif existing != row:
+                raise ValueError("Conflicting conversion clock")
     return book
 
 
@@ -133,7 +157,7 @@ class Penalty(NamedTuple):
     before: bool | None
 
 
-def plan(conn, changes, held, *, lock):
+def plan(conn, changes, held, *, lock, replay=False):
     """The published result must already be exact, including the half-time split."""
     lookup = _bind(conn, changes)
     grouped = defaultdict(dict)
@@ -174,8 +198,12 @@ def plan(conn, changes, held, *, lock):
             (mids, sid, sid))}
         for mid, c in games.items():
             game, original = facts[mid], stored.get(mid, [])
-            if mid not in eligible or mid not in lookup or not original:
+            if mid not in eligible or mid not in lookup or not original and not replay:
                 held[c.key] = "clock_identity"
+                continue
+            if not original:
+                # First import. The complete file, not a stored list, must pass
+                # the scorer, second and score checks in the normal reader.
                 continue
             rows = [halves.Row(e.kind, e.minute, None, e.scorer(game), e.player, e.period, own=bool(e.own))
                     for e in original]
@@ -204,6 +232,15 @@ def plan(conn, changes, held, *, lock):
             if pairs or mid in penalties:
                 events.setdefault(sid, {})[mid] = pairs
     return events, penalties
+
+
+def held_conversions(conn, selected, *, lock):
+    """Revalidate the same fixture, event and shot checks on a file replacement."""
+    if not selected:
+        return set()
+    changes, held, _ = results._plan(conn, {key: sheets()[key] for key in selected.values()}, False)
+    plan(conn, changes, held, lock=lock, replay=True)
+    return selected.keys() - {c.mid for c in changes if c.key not in held and selected.get(c.mid) == c.key}
 
 
 def mark_penalties(conn, sid, mid, pending):

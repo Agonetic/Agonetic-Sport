@@ -33,7 +33,6 @@ import psycopg
 from .. import normalize as vega_normalize
 from .. import power as _power_mod
 from .. import scope
-from ..normalize import NormalizationError
 from ..pitchapi import STREAM_READ_TIMEOUT, PitchClient, PitchError
 from ..sources import normalize as normalize_name
 from . import link
@@ -647,14 +646,8 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
         home_score, away_score = away_score, home_score
         home_penalty_score, away_penalty_score = away_penalty_score, home_penalty_score
 
-    # 4. Lineup squads (for own_goal Tier 1 beneficiary side guard).
-    raw_lineups = data.get("lineups") if isinstance(data.get("lineups"), dict) else None
-    if raw_lineups is not None and flipped:
-        lineups = {"home": raw_lineups.get("away"), "away": raw_lineups.get("home")}
-    else:
-        lineups = raw_lineups
-    home_squad_ids, home_squad_names = _extract_squad(lineups, "home")
-    away_squad_ids, away_squad_names = _extract_squad(lineups, "away")
+    # 4. The two lineups are only needed to resolve own goals.
+    squads = None
 
     def resolve_event_side(team_id_val):
         if not isinstance(team_id_val, str) or not team_id_val.strip():
@@ -727,12 +720,16 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
             # Own-goal Tier 1 beneficiary side check using lineups.
             og_resolved = False
             if mapped_type == "own_goal":
-                in_home = (p_key is not None and p_key in home_squad_ids) or (
-                    p_name is not None and normalize_name(p_name) in home_squad_names and normalize_name(p_name) not in away_squad_names
-                )
-                in_away = (p_key is not None and p_key in away_squad_ids) or (
-                    p_name is not None and normalize_name(p_name) in away_squad_names and normalize_name(p_name) not in home_squad_names
-                )
+                if squads is None:
+                    lineups = data.get("lineups")
+                    squads = (
+                        _extract_squad(lineups, "away" if flipped else "home"),
+                        _extract_squad(lineups, "home" if flipped else "away"),
+                    )
+                (home_ids, home_names), (away_ids, away_names) = squads
+                name = normalize_name(p_name) if p_name is not None else None
+                in_home = p_key in home_ids or (name in home_names and name not in away_names)
+                in_away = p_key in away_ids or (name in away_names and name not in home_names)
                 if in_home and not in_away:
                     ev_side = "away"
                     og_resolved = True
@@ -741,7 +738,6 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
                     og_resolved = True
 
             record = {
-                "idx": idx,
                 "event_type": mapped_type,
                 "minute": ev_min,
                 "minute_added": ev_added,
@@ -756,7 +752,7 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
             if mapped_type == "own_goal" and not og_resolved:
                 ambiguous_own_goals.append(record)
             parsed_events.append(record)
-        except (LiveError, ValueError, TypeError) as err:
+        except (ValueError, TypeError) as err:
             if log:
                 log(f"live provider=pitchapi fixture={fixture.key} outcome=event_skipped idx={idx} reason={err}")
 
@@ -766,11 +762,10 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
         if og["side"] in ("home", "away") and og["period"] != "penalties":
             other_h = sum(1 for e in parsed_events if e is not og and e["event_type"] in ("goal", "own_goal", "penalty_goal") and e["period"] != "penalties" and e["side"] == "home")
             other_a = sum(1 for e in parsed_events if e is not og and e["event_type"] in ("goal", "own_goal", "penalty_goal") and e["period"] != "penalties" and e["side"] == "away")
-            cur_pair = (other_h + (1 if og["side"] == "home" else 0), other_a + (1 if og["side"] == "away" else 0))
             flip_side = _flip_side(og["side"])
             flip_pair = (other_h + (1 if flip_side == "home" else 0), other_a + (1 if flip_side == "away" else 0))
             target_pair = (home_score, away_score)
-            if flip_pair == target_pair and cur_pair != target_pair:
+            if flip_pair == target_pair:
                 og["side"] = flip_side
 
     # Identifiable-player dismissal dedup within snapshot (NEVER dedup two anonymous red cards!).
@@ -792,23 +787,7 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
                     continue
         deduped.append(rec)
 
-    events_tuple = tuple(
-        Event(
-            provider_event_id=f"raw:{i}",
-            event_type=r["event_type"],
-            minute=r["minute"],
-            minute_added=r["minute_added"],
-            period=r["period"],
-            side=r["side"],
-            player_key=r["player_key"],
-            related_player_key=r["related_player_key"],
-            player_name=r["player_name"],
-            related_player_name=r["related_player_name"],
-            is_cancelled=False,
-            unclassified_penalty=r["unclassified_penalty"],
-        )
-        for i, r in enumerate(deduped, 1)
-    )
+    events_tuple = tuple(Event(provider_event_id=f"raw:{i}", **record) for i, record in enumerate(deduped, 1))
 
     # 6. Team stats (allowlisted, per-field fault boundary, strict string key guard, flipped coherently, zero ratings).
     raw_stats = data.get("stats")
@@ -836,7 +815,7 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
                 parsed_val = _parse_stat_value(target, stat[side_key], fmt)
                 if parsed_val is not None:
                     bucket[target] = parsed_val
-            except (NormalizationError, ValueError, TypeError) as err:
+            except (ValueError, TypeError) as err:
                 if log:
                     log(f"live provider=pitchapi fixture={fixture.key} outcome=stat_skipped key={raw_key} side={side_key} reason={err}")
 
@@ -846,7 +825,7 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
     if away_stats:
         stats_list.append(TeamStats(side="away", values=away_stats))
 
-    if "live" not in data or not isinstance(data.get("live"), bool):
+    if not isinstance(data.get("live"), bool):
         raise LiveError("INVALID_LIVE_FLAG")
     raw_stale = data.get("stale")
     if raw_stale is not None and not isinstance(raw_stale, bool):
@@ -1338,13 +1317,14 @@ class PitchApiLiveAdapter(LiveAdapter):
                 core_source,
                 is_neutral,
                 is_current_season,
-            ) = row[:12]
-            core_status = row[12] if len(row) > 12 else None
-            comp_tier = row[13] if len(row) > 13 else None
-            comp_kind = row[14] if len(row) > 14 else None
-            comp_country = row[15] if len(row) > 15 else None
-            comp_key = row[16] if len(row) > 16 else None
-            if comp_kind != "international" and not (len(row) > 17 and row[17]) and scope.excluded(comp_country):
+                core_status,
+                comp_tier,
+                comp_kind,
+                comp_country,
+                comp_key,
+                is_international,
+            ) = row
+            if comp_kind != "international" and not is_international and scope.excluded(comp_country):
                 continue
             eff_kickoff = _when(kickoff_at)
             if eff_kickoff is None:
@@ -1386,12 +1366,12 @@ class PitchApiLiveAdapter(LiveAdapter):
         ).fetchall()
         out = {}
         for row in rows:
-            mid, pkey, status, kickoff_at, h_canon, a_canon, source, is_neutral, is_current_season, eligible = row[:10]
-            comp_tier = row[10] if len(row) > 10 else None
-            comp_kind = row[11] if len(row) > 11 else None
-            comp_country = row[12] if len(row) > 12 else None
-            comp_key = row[13] if len(row) > 13 else None
-            if comp_kind != "international" and not (len(row) > 17 and row[17]) and scope.excluded(comp_country):
+            (
+                mid, pkey, status, kickoff_at, h_canon, a_canon, source,
+                is_neutral, is_current_season, eligible, comp_tier, comp_kind,
+                comp_country, comp_key, revision, events, team_stats, is_international,
+            ) = row
+            if comp_kind != "international" and not is_international and scope.excluded(comp_country):
                 eligible = False
             out[mid] = {
                 "provider_key": pkey,
@@ -1407,7 +1387,7 @@ class PitchApiLiveAdapter(LiveAdapter):
                 "competition_kind": comp_kind,
                 "competition_country": comp_country,
                 "competition_key": comp_key,
-                "core_mark": (status, *row[14:17]) if len(row) > 16 else None,  # what the hand-over reads (handoff.core_mark)
+                "core_mark": (status, revision, events, team_stats),  # what the hand-over reads (handoff.core_mark)
             }
         return out
 
@@ -1970,7 +1950,7 @@ class PitchApiLiveAdapter(LiveAdapter):
             delta = (now - kickoff).total_seconds()
             if delta < 0:
                 return None  # PL-67: 0 automatic REST calls before kickoff
-            if 0 <= delta <= 180:
+            if delta <= 180:
                 if self._is_detail_hot(state, now) or self._stream_comp_tier(state) <= 1:
                     return 15.0  # PL-47 / PL-67: fast kickoff detection for HOT / Big-5 / UCL
                 return 30.0
@@ -3068,7 +3048,7 @@ class PitchApiLiveAdapter(LiveAdapter):
                     self.log(f"live provider=pitchapi fixture={fixture.key} outcome=db_query_timeout scope=normalize backoff_s={int(round(delay))}")
                     if is_current_round:
                         collect((state, None, err), fut)
-                except (LiveError, ValueError, TypeError) as err:
+                except (ValueError, TypeError) as err:
                     if is_current_round:
                         collect((state, None, err), fut)
             self._fetch_meta.pop(fut, None)
@@ -3807,7 +3787,7 @@ class PitchApiLiveAdapter(LiveAdapter):
         except psycopg.errors.QueryCanceled as err:
             _unwind_conn(self.conn)
             return None, err
-        except (LiveError, ValueError, TypeError) as err:
+        except (ValueError, TypeError) as err:
             return None, err
         self._mark_match_healthy(slot.fixture, now)
         return snap, None

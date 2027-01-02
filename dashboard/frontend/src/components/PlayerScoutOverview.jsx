@@ -579,12 +579,8 @@ function formItem(row, match) {
   };
 }
 
-function RecentForm({ profile, matches, onTab }) {
+function RecentForm({ profile, index, onTab }) {
   const { td, locale } = useI18n();
-  const index = useMemo(
-    () => new Map((matches || []).map((match) => [match.id, match])),
-    [matches],
-  );
   const recent = [...profile.rows]
     .filter((row) => Number.isFinite(row.grade))
     .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")))
@@ -627,7 +623,7 @@ function RecentForm({ profile, matches, onTab }) {
 // The same selected appearance is highlighted in both the timeline and the log.
 const ProductionTimeline = React.memo(function ProductionTimeline({
   subject,
-  matches,
+  index,
   mode,
   actual,
   onActual,
@@ -636,7 +632,6 @@ const ProductionTimeline = React.memo(function ProductionTimeline({
   onChoose,
 }) {
   const { t, td, locale } = useI18n();
-  const index = new Map((matches || []).map((m) => [m.id, m]));
   const f = useFootball();
   const group = subject.role?.group;
   // What a plan opens gives its place to the nearest figure everyone reads.
@@ -683,9 +678,7 @@ const ProductionTimeline = React.memo(function ProductionTimeline({
         Number.isFinite(row[k])
           ? mode === "total"
             ? row[k]
-            : row.minutes > 0
-              ? (row[k] * 90) / row.minutes
-              : null
+            : (row[k] * 90) / row.minutes
           : null,
       );
       const numbers = values.map((v, i) =>
@@ -714,16 +707,10 @@ const ProductionTimeline = React.memo(function ProductionTimeline({
   const href = selected?.matchId?.startsWith("m_")
     ? gameHref(f, selected)
     : null;
-  const max = Math.max(
-    1,
-    ...games.flatMap((g) => g.values.filter(Number.isFinite)),
-  );
+  const finite = games.flatMap((g) => g.values.filter(Number.isFinite));
+  const max = Math.max(1, ...finite);
   const step = max <= 2 ? 0.5 : Math.ceil(max / 4);
-  const floor =
-    Math.floor(
-      Math.min(0, ...games.flatMap((g) => g.values.filter(Number.isFinite))) /
-        step,
-    ) * step;
+  const floor = Math.floor(Math.min(0, ...finite) / step) * step;
   const scale = Math.ceil(max / step) * step - floor;
   const baseline = (-floor / scale) * 100;
   return (
@@ -866,10 +853,9 @@ function gameHref(f, row) {
     sourceSeason: row.season || f.season,
   });
 }
-function PerformanceTables({ subject, matches, onTab, chosen }) {
+function PerformanceTables({ subject, index, onTab, chosen }) {
   const f = useFootball();
   const { t, td, locale } = useI18n();
-  const index = new Map((matches || []).map((m) => [m.id, m]));
   const recent = [...subject.rows]
     .sort((a, b) => String(b.date).localeCompare(String(a.date)))
     .slice(0, 7);
@@ -1028,16 +1014,21 @@ export default function PlayerScoutOverview({
   onChoose,
 }) {
   const { t, td, locale } = useI18n();
-  const matches = useMemo(
-    () => [...(fixtures || []), ...(collected || [])],
+  const matchIndex = useMemo(
+    () =>
+      new Map(
+        [...(fixtures || []), ...(collected || [])].map((match) => [
+          match.id,
+          match,
+        ]),
+      ),
     [fixtures, collected],
   );
   const group = profile.role?.group;
   const metrics = useMemo(() => {
-    const keys = new Set([
-      ...(PIZZA_KEYS[group] || PIZZA_KEYS.O),
-      ...scoutFamilies(group).flatMap((section) => section.keys),
-    ]);
+    const keys = new Set(
+      scoutFamilies(group).flatMap((section) => section.keys),
+    );
     const result = new Map();
     for (const key of keys) {
       const metric = advancedMetric(profile, key, cohorts);
@@ -1143,7 +1134,7 @@ export default function PlayerScoutOverview({
         <ProductionTimeline
           subject={subject}
           mode={mode}
-          matches={matches}
+          index={matchIndex}
           actual={actual}
           onActual={setActual}
           onTab={onTab}
@@ -1202,14 +1193,12 @@ export default function PlayerScoutOverview({
         />
       </div>
       {detail === "performance" && (
-        <>
-          <PerformanceTables
-            subject={subject}
-            matches={matches}
-            chosen={active}
-            onTab={onTab}
-          />
-        </>
+        <PerformanceTables
+          subject={subject}
+          index={matchIndex}
+          chosen={active}
+          onTab={onTab}
+        />
       )}
       {detail === "info" && (
         <>
@@ -1222,7 +1211,7 @@ export default function PlayerScoutOverview({
       {detail === "role" && (
         <>
           <div className={s.block}>
-            <RecentForm profile={subject} matches={matches} onTab={onTab} />
+            <RecentForm profile={subject} index={matchIndex} onTab={onTab} />
           </div>
           <PlanGate
             feature="playerStats"
@@ -1322,10 +1311,9 @@ export default function PlayerScoutOverview({
 // The badge's shade by the grade's tail share of full matches (grades.js): 10 to 90.
 const gradeShade = (grade) => [10, 30, 50, 70, 90][gradeTone(grade) - 1];
 
-/** Version C match log: Agonetic grade curve and one row per published appearance. */
 /**
  * The Matchs tab. « Par compétition » sums the profile's (finished) matches; the period's table and
- * its grade plot list `logRows`, every played observation (VI-23 stage 6, §15).
+ * its grade plot use every played observation in aggregateSeason's newest-first order (VI-23 stage 6, §15).
  */
 export function PlayerGames({
   profile,
@@ -1352,9 +1340,9 @@ export function PlayerGames({
     () => new Map((matches || []).map((match) => [match.id, match])),
     [matches],
   );
-  const rows = logRows
-    .filter((r) => competition === "all" || r.league === competition)
-    .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  const rows = logRows.filter(
+    (r) => competition === "all" || r.league === competition,
+  );
   const selected = rows.find((r) => r.matchId === chosen) || rows[0];
   const group = profile.role?.group;
   const attack = !["M", "D", "G"].includes(group);
@@ -1729,10 +1717,7 @@ export function PlayerScoutStats({ profile, cohorts, mode, ready }) {
           }),
         );
   const passes = profile.rows.filter(
-    (r) =>
-      r.minutes > 0 &&
-      Number.isFinite(r.passesAttempted) &&
-      Number.isFinite(r.xa),
+    (r) => Number.isFinite(r.passesAttempted) && Number.isFinite(r.xa),
   );
   const sum = (k) => passes.reduce((v, r) => v + r[k], 0);
   const volume = sum("passesAttempted");

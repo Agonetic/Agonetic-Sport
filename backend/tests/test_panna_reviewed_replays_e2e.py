@@ -147,14 +147,28 @@ class ReviewedReplays(unittest.TestCase):
         self.x("UPDATE ops.family_provenance SET provider='pitchapi' WHERE family='events' AND match_id=%s", (self.mid,))
         self.untouched([*GOALS, CARD])
 
-    def test_a_changed_fixture_is_not_frozen_by_the_previous_review(self):
+    def test_a_changed_fixture_with_reviewed_clocks_cannot_lose_the_whole_sheet(self):
+        # Bdin now also has a separately approved event timeline.
         self.review()
         self.x("UPDATE core.matches SET match_date=match_date+1 WHERE id=%s", (self.mid,))
+        self.untouched([(KEY, "yellow_card", 68, 0, HOME, "home-player", None)])
+
+    def test_a_changed_fixture_is_not_frozen_by_the_previous_review(self):
+        # Keep the result-only contract independent of new event reviews.
+        key, home, *_ = fixture.KARSIYAKA
+        mid, _, h, a = self.game(fixture.KARSIYAKA)
+        plan = self.command("--dry-run", "--provider-key", key)
+        self.assertEqual(self.apply(plan, "--provider-key", key)["updated"], 1)
+        self.assertEqual(self.read(mid), (1, 1, 0, 0, 1, 1, 4, 3))
+        for n, team, player in [(1, h, self.p1), (2, a, self.p2)]:
+            self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period,player_id)
+                      VALUES(2024,%s,%s,%s,'goal',%s,'extra_time',%s)""", (mid, n, team, 95+n, player))
+        self.x("UPDATE core.matches SET match_date=match_date+1 WHERE id=%s", (mid,))
         self.x("DELETE FROM ops.resource_versions WHERE resource_kind='player'")
-        path = events_file(self.path, [(KEY, "yellow_card", 68, 0, HOME, "home-player", None)])
+        path = events_file(self.path, [(key, "yellow_card", 68, 0, home, "home-player", None)])
         self.assertEqual(ingest.load_events(self.db, path), (1, 1))
         self.assertEqual(self.x("SELECT event_type::text FROM core.match_events WHERE match_id=%s",
-                                (self.mid,)).fetchall(), [("yellow_card",)])
+                                (mid,)).fetchall(), [("yellow_card",)])
         self.assertEqual(self.x("SELECT resource_id FROM ops.resource_versions WHERE resource_kind='player' ORDER BY 1").fetchall(),
                          [(self.p1,), (self.p2,)], "also invalidate the scorer who left the sheet")
 

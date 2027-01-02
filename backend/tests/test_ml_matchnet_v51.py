@@ -26,7 +26,6 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -501,15 +500,7 @@ class Filtration(unittest.TestCase):
 class Postgres(CliFixture, LedgerReleaseFixture):
     @classmethod
     def setUpClass(cls):
-        from template_base import fresh
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_agg_test":
-            raise RuntimeError("dedicated local agg DB required")
-        cls.db = fresh(DSN)
-        cls.addClassCleanup(cls.db.close)
-        cls.addClassCleanup(cls.db.execute, "DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
-        cls.secret = os.urandom(32)
-        cls.db.execute("INSERT INTO ml_shadow.receipt_keys(key_id,secret) VALUES ('adapter',%s)", (cls.secret,))
+        cls.open_ledger(DSN, "adapter")
         cls.db.execute("INSERT INTO core.players(id,name) SELECT p,'player'||p FROM generate_series(10100,10210) p")
         cls.db.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,updated_at)
             SELECT 'player','opta',side||lpad(i::text,23,'0'),base+i,now()-interval '30 days'

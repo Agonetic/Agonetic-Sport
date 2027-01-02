@@ -96,6 +96,52 @@ class ReviewedClocks(unittest.TestCase):
                                    WHERE season_id=2025 AND match_id=%s AND minute=91 ORDER BY seq""", (mid,)).fetchall(),
                          [(p[OSWALD], "second_half"), (p[HRSTIC], "extra_time")])
 
+    def test_two_home_bookings_at_the_same_second_straddle_the_restart_in_a_goalless_match(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        match = ("4rlozovddw0wwy9plxamlx5as", "5eeu6qlcwbnbhxw4z5bzm4qqy", "alyavx3ad35bp1xuwmqk7sgev",
+                 2023, "2023-10-22", (0, 0, 0, 0, 0, 0, 5, 3))
+        carvalho, bastos = "9jrdwfop65q2b1tsq1391we6t", "as3m5m715h0bobc9gs5zn7zyt"
+        mid, _, _, people = self.stage(match, "Taca_de_Portugal", [
+            ("H", "yellow_card", 98, None, bastos), ("H", "yellow_card", 98, None, carvalho)], is_penalty=False)
+        self.verified_change(match, mid)
+        self.assertEqual(self.x("""SELECT player_id,period::text FROM core.match_events
+                                  WHERE season_id=2023 AND match_id=%s ORDER BY seq""", (mid,)).fetchall(),
+                         [(people[carvalho], "second_half"), (people[bastos], "extra_time")])
+        before = self.snapshot()
+        with TemporaryDirectory() as work:
+            path = Path(work) / "opta_events.parquet"
+            for actors in ((bastos, carvalho), (carvalho, bastos), (bastos,), (carvalho, carvalho)):
+                rows = [dict(match_id=match[0], competition="Taca_de_Portugal", season="2023-2024",
+                             team_id=match[1], event_type="yellow_card", minute=98, second=0, player_id=p,
+                             player_off_id="", player_on_id="") for p in actors]
+                pq.write_table(pa.Table.from_pylist(rows), path)
+                self.assertEqual(repair_opta_events(self.db, path, dry_run=True)["matches_needing_repair"], 0)
+                self.assertEqual(load_events(self.db, path)[1], 0)
+                self.assertEqual(self.snapshot()[:4], before[:4])
+
+    def test_a_booked_substitute_can_enter_in_added_time_before_an_earlier_clock_in_extra_time(self):
+        match = ("ej6q15cuorhdzdo0voair3pck", "a11y8du6wbyxi1mklfsgcinai", "bfwi3pjyg3whbn0tpsz19e8hq",
+                 2026, "2026-09-16", (1, 1, 0, 0, 1, 1, 2, 3))
+        pisani = "2lvlyvfvdoz7kyqtib6jm9btg"
+        mid, _, _, p = self.stage(match, "DBU_Pokalen", [
+            ("H", "substitution", 91, "extra_time", "first-off", "first-on"),
+            ("A", "yellow_card", 92, None, pisani),
+            ("H", "yellow_card", 92, "extra_time", "another-player"),
+            ("A", "substitution", 92, None, "dv0suyzy1i57u7x1l1rm94bv8", pisani),
+            ("A", "substitution", 93, None, "186mdd3akww1wyxdc9ouw6kno", "4qyfoq5fjiochtj89w426lm21"),
+            ("H", "goal", 106, "extra_time", "33onkygkk6d0blfojce1qgq38"),
+            ("A", "goal", 115, "extra_time", "9nafz0c0x2qvmo5ldm0djmcq1"),
+        ])
+        self.verified_change(match, mid)
+        result = self.x("""SELECT minute,period::text,player_id,related_player_id FROM core.match_events
+                            WHERE season_id=2026 AND match_id=%s ORDER BY seq""", (mid,)).fetchall()
+        self.assertEqual([z[:2] for z in result], [(92, "second_half"), (92, "second_half"),
+                                                   *((m, "extra_time") for m in (91, 92, 93, 106, 115))])
+        self.assertEqual((result[0][2], result[1][3]), (p[pisani], p[pisani]))
+
     def austria_with_stoppages(self):
         # 91:19, 91:24, then play resumes at 91:16. At the next break
         # 105:49 comes before the substitution recorded as 105:00.

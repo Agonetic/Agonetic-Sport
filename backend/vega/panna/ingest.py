@@ -1568,7 +1568,16 @@ def _with_kept_halves(evs: list[tuple], kept: KeptHalves, vmid: int) -> list[tup
         evs = [(*r[:9], True, *r[10:]) if r[3] == "goal" and (r[2], r[6], r[4]) in review.scored_penalties
                else r for r in evs]
     # In the file's order: a side credited must not move two goals of one second.
-    order = sorted(zip(evs, told), key=lambda t: (kept.rank(vmid, t[0][3], t[0][4], t[0][6], t[1][0]), _ev_sort_key((*t[0][:5], t[1][0], *t[0][6:]))))
+    clocks = kept.clocks.get(vmid)
+    def position(pair):
+        r, (half, _, _) = pair
+        key = _ev_sort_key((*r[:5], half, *r[6:]))
+        if clocks:
+            stamp = clocks.get((r[3], r[2], r[6], r[7], r[4]))
+            # Never break a reviewed tie by internal team or player ID.
+            key = (key[0], stamp.order if stamp and stamp.order is not None else key[1], *key[2:])
+        return kept.rank(vmid, r[3], r[4], r[6], half), key
+    order = sorted(zip(evs, told), key=position)
     ordered = [(*r[:2], team, *r[3:5], half, *r[6:8], own, *r[9:]) for r, (half, team, own) in order]
     facts = kept.facts.get(vmid)
     if facts is None:
@@ -1614,6 +1623,8 @@ def load_events(
             vmid, sid = match_map[omid]
             event = _opta_event(cols, i, team_map, player_map)
             if event is not None:
+                if omid in replays.clocks.keys:
+                    replays.clocks.observe(omid, event[3], cols, i)
                 if event[3] == "goal":
                     reviewed_own_goals.observe(observed_goals, omid, cols, i)
                     replays.goal(omid, cols, i, event[6])
@@ -1636,7 +1647,7 @@ def load_events(
                                     kept.own_reviews, lock=True)
             kept.fixed_duration = {m for m, sheet in sheets.items() if sheet and sheet.result}
             for (sid, vmid, omid), evs in chunk:
-                if (omid, vmid) not in live_cur_pairs:
+                if (omid, vmid) not in live_cur_pairs or not replays.clocks.permits(omid):
                     continue
                 evs = _with_kept_halves(evs, kept, vmid)
                 if evs is None or not reviewed_replays.permits(sheets, vmid, evs, kept.facts.get(vmid)):
@@ -5552,7 +5563,9 @@ def repair_opta_events(
         want_cols = [
             "match_id", "event_type", "minute", "second", "team_id",
             "player_id", "player_off_id", "player_on_id",
-        ] + (["event_id"] if has_ev_id else []) + [c for c in ("competition", "season") if c in schema_names]
+        ] + (["event_id"] if has_ev_id else []) + [c for c in (
+            "competition", "season", "player_name", "related_player_id", "assist_player_id",
+            "player_off_name", "player_on_name") if c in schema_names]
 
         # Bound peak RAM on 4 GiB Fargate by partitioning large backfills into waves of <= 30,000 matches
         # ordered by (season_id, match_id) so each 500-match chunk also prunes core.match_events partitions!
@@ -5575,6 +5588,8 @@ def repair_opta_events(
                     vmid, sid, ed_id = wave_map[omid]
                     event = _opta_event(cols, i, team_map, player_map)
                     if event is not None:
+                        if omid in replays.clocks.keys:
+                            replays.clocks.observe(omid, event[3], cols, i)
                         if event[3] == "goal":
                             reviewed_own_goals.observe(observed_goals, omid, cols, i)
                             replays.goal(omid, cols, i, event[6])
@@ -5607,6 +5622,8 @@ def repair_opta_events(
                 for key in chunk_keys:
                     sid, vmid, omid, ed_id = key
                     raw_evs = by_match.pop(key)
+                    if not replays.clocks.permits(omid):
+                        continue
                     evs_sorted = _with_kept_halves(raw_evs, kept, vmid)
                     if evs_sorted is None or not reviewed_replays.permits(sheets, vmid, evs_sorted, kept.facts.get(vmid)):
                         continue

@@ -274,10 +274,7 @@ const COPY = {
         "Profil statistique",
         "Les rôles qui lui vont, ses qualités et ce qu’un recruteur en retient",
       ],
-      level: [
-        "Son niveau selon l’âge",
-        "Comparé aux meilleurs à son poste",
-      ],
+      level: ["Son niveau selon l’âge", "Comparé aux meilleurs à son poste"],
       reliability: [
         "Fiabilité",
         "Ce que valent ses chiffres une fois la chance écartée",
@@ -534,10 +531,7 @@ const COPY = {
         "Statistical profile",
         "The roles that suit them, their strengths and what a scout would note",
       ],
-      level: [
-        "Level by age",
-        "Compared with the best at their position",
-      ],
+      level: ["Level by age", "Compared with the best at their position"],
       reliability: [
         "Reliability",
         "What their figures are worth once luck is set aside",
@@ -779,7 +773,10 @@ const COPY = {
         "Perfil estadístico",
         "Los roles que le van, sus cualidades y lo que anotaría un ojeador",
       ],
-      level: ["Su nivel según la edad", "Comparado con los mejores de su puesto"],
+      level: [
+        "Su nivel según la edad",
+        "Comparado con los mejores de su puesto",
+      ],
       reliability: [
         "Fiabilidad",
         "Lo que valen sus datos una vez descartada la suerte",
@@ -1039,7 +1036,10 @@ const COPY = {
         "Statistikprofil",
         "Passende Rollen, Stärken und was ein Scout notieren würde",
       ],
-      level: ["Niveau nach Alter", "Im Vergleich mit den Besten auf seiner Position"],
+      level: [
+        "Niveau nach Alter",
+        "Im Vergleich mit den Besten auf seiner Position",
+      ],
       reliability: [
         "Verlässlichkeit",
         "Was seine Zahlen ohne das Glück wert sind",
@@ -1798,10 +1798,7 @@ const COPY = {
         "Perfil estatístico",
         "As funções que combinam com ele, suas qualidades e o que um olheiro anotaria",
       ],
-      level: [
-        "Seu nível por idade",
-        "Comparado com os melhores da posição",
-      ],
+      level: ["Seu nível por idade", "Comparado com os melhores da posição"],
       reliability: ["Confiabilidade", "O que valem seus números sem a sorte"],
       contexts: [
         "Contextos",
@@ -2043,10 +2040,7 @@ const COPY = {
         "Статистический профиль",
         "Подходящие роли, сильные стороны и выводы скаута",
       ],
-      level: [
-        "Уровень по возрасту",
-        "В сравнении с лучшими на его позиции",
-      ],
+      level: ["Уровень по возрасту", "В сравнении с лучшими на его позиции"],
       reliability: [
         "Надёжность",
         "Чего стоят его показатели без учёта везения",

@@ -28,10 +28,7 @@ import {
   shareTriplet,
   winProbabilityResource,
 } from "../services/forecasts.js";
-import {
-  ActivityMap,
-  Views,
-} from "./MatchStudio.jsx";
+import { ActivityMap, Views } from "./MatchStudio.jsx";
 import MatchPhases, { useEventWindows } from "./MatchPhases.jsx";
 import { useSearchParams } from "next/navigation";
 import {

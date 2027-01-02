@@ -489,9 +489,7 @@ function PlayerLevel({
                   })}
                 </span>
               </div>
-              {attempts.some(
-                (s) => shotSituation(s.situation) === "other",
-              ) && (
+              {attempts.some((s) => shotSituation(s.situation) === "other") && (
                 <p className="an-note">
                   {td("analysis.player.unclassifiedShots")}
                 </p>

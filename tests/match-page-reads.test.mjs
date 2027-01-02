@@ -77,7 +77,7 @@ test("PR-2 a page without the one answer", () => {
   const boot = (kind, match = MATCH) => ({ entityReady: { kind, id: MATCH.id }, resources: { manifest, [matchResourceKey(manifest, "summary", MATCH.id)]: match } });
   assert.equal(matchPageAhead(boot("match")), PAGE);
   assert.equal(matchPageAhead(boot("club")), null);
-  assert.equal(matchPageAhead(boot("match", undefined)), PAGE);
+  assert.equal(matchPageAhead(boot("match", null)), null);
   assert.equal(matchPageAhead({ entityReady: { kind: "match", id: "m_other1" }, resources: { manifest } }), null);
   assert.equal(matchPageAhead(null), null);
 });

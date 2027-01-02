@@ -3,14 +3,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  positionLine, readRecent, recentForm, recentParams, RECENT_MATCHES, RECENT_PAGES,
+} from "../dashboard/frontend/src/services/player-recent.js";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const { positionLine, readRecent, recentForm, recentParams, RECENT_MATCHES, RECENT_PAGES } = await import(
-  pathToFileURL(path.join(root, "dashboard/frontend/src/services/player-recent.js")).href
-);
-const reads = JSON.parse(fs.readFileSync(path.join(root, "tests/fixtures/player-recent-psg-roma.json"), "utf8"));
+const reads = JSON.parse(fs.readFileSync(new URL("./fixtures/player-recent-psg-roma.json", import.meta.url), "utf8"));
 // The API lists appearances by match id, not by date.
 const body = (id) => ({ ...reads[id], appearances: [...reads[id].appearances].sort((a, b) => a.matchId.localeCompare(b.matchId)) });
 const MATCH = "m_36394c";

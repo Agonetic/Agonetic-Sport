@@ -289,10 +289,7 @@ export default function MatchSummary({
       .sort((a, b) => (windowed.vega ? b.shotXg - a.shotXg : b.xg - a.xg))[0] ||
     rows.find((row) => row.point) ||
     rows[0];
-  function pick(row) {
-    if (period !== "all" && row.period !== period) change("all");
-    setPicked(row.id);
-  }
+  const pick = (row) => setPicked(row.id);
   const onPlayer = (id) => {
     if (id) f.setPlayer(`${match.id}:${id}`);
   };

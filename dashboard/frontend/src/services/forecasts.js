@@ -4,6 +4,7 @@
  */
 import { withoutResult } from "./fixtures.js";
 import { useResource, json } from "./resources.js";
+import { nullOn404 } from "./resource-cache.js";
 import { useHalves } from "../hooks/useHalves.js";
 import { publicForecast, publicProjection } from "./public-half.js";
 import { seasonLabel } from "../model.js";
@@ -25,13 +26,9 @@ import {
   inExtraTime,
   liveRunning,
   liveShootout,
+  scorePair,
 } from "./match-live.js";
 import { useEffect, useReducer } from "react";
-
-const none = (error) =>
-  error?.status === 404 || /\bHTTP 404\b/.test(error?.message || "")
-    ? null
-    : Promise.reject(error);
 
 /** Canonical /api/forecasts/season URL with the site's season ("YYYY/YYYY"), or null if ineligible. */
 export function seasonProjectionUrl(competitionId, season) {
@@ -51,7 +48,9 @@ export function seasonProjectionResource(competitionId, season, depth = "") {
     `season-projection:${competitionId || "none"}:${normalized || "none"}${depth && ":" + depth}`,
     ({ signal } = {}) =>
       url
-        ? json(depth ? `${url}&depth=${depth}` : url, { signal }).catch(none)
+        ? json(depth ? `${url}&depth=${depth}` : url, { signal }).catch(
+            nullOn404,
+          )
         : Promise.resolve(null),
   ];
 }
@@ -88,7 +87,7 @@ export function useMatchForecast(matchId, enabled = true) {
           "/api/forecasts/match?" +
             new URLSearchParams({ match: matchId, ...(depth && { depth }) }),
           { signal },
-        ).catch(none),
+        ).catch(nullOn404),
     ],
     publicForecast,
     on,
@@ -155,16 +154,6 @@ function hasShootoutScore(live) {
   );
 }
 
-function reportedReds(live) {
-  const { home, away } = live.reds || {};
-  return Number.isInteger(home) &&
-    home >= 0 &&
-    Number.isInteger(away) &&
-    away >= 0
-    ? [home, away]
-    : null;
-}
-
 /**
  * Live win/draw/loss probabilities for ticker and calendar cards (GH #399, LP-06):
  * carries the match's pre-match expected-goal rates (`rates: { home, away }`) forward with
@@ -195,11 +184,8 @@ export function liveForecast(
     return null;
   }
   if (!liveRunning(liveData)) return { ...base, isLive: false };
-  const sh = liveData.score?.home;
-  const sa = liveData.score?.away;
-  if (!Number.isInteger(sh) || sh < 0 || !Number.isInteger(sa) || sa < 0) {
-    return { ...base, isLive: false };
-  }
+  const score = scorePair(liveData.score);
+  if (!score) return { ...base, isLive: false };
   const rh = rates?.home;
   const ra = rates?.away;
   const profile = inplayModel?.profile;
@@ -223,7 +209,7 @@ export function liveForecast(
   );
   const minute = liveClock(liveData, events, extra, now, minMinute);
   if (minute === null) return { ...base, isLive: false };
-  let reds = reportedReds(liveData);
+  let reds = scorePair(liveData.reds);
   if (!reds) {
     reds = [0, 0];
     for (const e of events) {
@@ -234,7 +220,7 @@ export function liveForecast(
     rh,
     ra,
     minute,
-    [sh, sa, ...reds],
+    [...score, ...reds],
     inplayModel,
     inplayModel.rho ?? 0,
     extra,
@@ -503,7 +489,7 @@ export function withLive(
     answer.rho ?? 0,
     last,
     extra,
-    { live: running, reds: running ? reportedReds(live) : null },
+    { live: running, reds: running ? scorePair(live.reds) : null },
   );
   if (finished) {
     const end = points.at(-1),
@@ -532,7 +518,7 @@ export const winProbabilityResource = (matchId) => [
   ({ signal } = {}) =>
     json("/api/forecasts/live?" + new URLSearchParams({ match: matchId }), {
       signal,
-    }).catch(none),
+    }).catch(nullOn404),
 ];
 
 /** Whether the live model knows a match well enough for « Banc de touche »: goal rates, and ninety minutes. */
@@ -659,7 +645,7 @@ export function useMatchOdds(match, enabled = isUpcomingForOdds(match)) {
     ({ signal } = {}) =>
       json("/api/forecasts/odds?" + new URLSearchParams({ match: matchId }), {
         signal,
-      }).catch(none),
+      }).catch(nullOn404),
     on,
   );
   const odds = on && !resource.error ? resource.value : null;

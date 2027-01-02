@@ -5,7 +5,7 @@ import { withoutCompanionReds } from "../../../shared/player-discipline.js";
 
 import { byClock, halfOf } from "./match-clock.js";
 
-const finite = (value) => typeof value === "number" && Number.isFinite(value);
+const finite = Number.isFinite;
 
 /* -------------------------------------------------------------- places */
 

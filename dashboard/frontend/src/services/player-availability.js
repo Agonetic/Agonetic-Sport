@@ -4,11 +4,8 @@
  * availability. A player without any has none (HTTP 404 or an empty list: null).
  */
 import { useResource, json } from "./resources.js";
+import { nullOn404 } from "./resource-cache.js";
 
-const missing = (error) =>
-  error?.status === 404 || /\bHTTP 404\b/.test(error?.message || "")
-    ? null
-    : Promise.reject(error);
 const DAY = 86400000;
 const parse = (iso) => Date.parse(`${iso}T00:00:00Z`);
 
@@ -19,7 +16,7 @@ export const playerInjuriesResource = (id) => [
   ({ signal } = {}) =>
     json(`/api/players/${id}/injuries`, { signal })
       .then((body) => body?.data?.injuries || [])
-      .catch(missing),
+      .catch(nullOn404),
 ];
 
 export function usePlayerInjuries(id) {
@@ -35,7 +32,7 @@ export function usePowerHistory(id) {
         { signal },
       )
         .then((body) => body?.seasons || null)
-        .catch(missing),
+        .catch(nullOn404),
     Boolean(id),
   );
 }

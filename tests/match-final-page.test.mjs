@@ -7,7 +7,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { compile, React, renderToStaticMarkup, root, src } from "./support/render-component.mjs";
-import { openPage } from "./support/drive-component.mjs";
+import { elements, openPage } from "./support/drive-component.mjs";
 
 const h = React.createElement;
 const KICKOFF = Date.parse("2026-12-26T19:00:00Z"), MINUTE = 60_000;
@@ -157,17 +157,7 @@ async function open(t, { endpoints = false, fallback, minutes = 113, feed = null
     return h(Shown, { key: pageKey(match), match, at: wake });
   };
   await page.place()(h(Page));
-  const all = (test) => {
-    const found = [];
-    const walk = (node) => {
-      if (Array.isArray(node)) return node.forEach(walk);
-      if (!React.isValidElement(node)) return;
-      if (test(node)) found.push(node);
-      walk(node.props.children);
-    };
-    walk(drawn);
-    return found;
-  };
+  const all = (test) => elements(drawn, test);
   const text = (className) => {
     const [node] = all((e) => String(e.props.className || "").startsWith(className));
     return node ? renderToStaticMarkup(node).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() : null;

@@ -23,6 +23,8 @@ const walk = function* (node) {
   }
 };
 
+export const elements = (tree, test) => [...walk(tree)].filter(test);
+
 /** The elements that draw `text`. */
 export const says = (text) => (element) => renderToStaticMarkup(element).includes(text);
 
@@ -55,7 +57,7 @@ export function openPage(t) {
       let drawn = null;
       const Probe = (given) => ((drawn = Component(given)), null);
       await render(React.createElement(Probe, props));
-      const all = (test) => [...walk(drawn)].filter(test);
+      const all = (test) => elements(drawn, test);
       return {
         all,
         find: (test) => all(test)[0] ?? null,

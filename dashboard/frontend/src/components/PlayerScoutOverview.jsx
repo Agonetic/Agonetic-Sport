@@ -2175,7 +2175,12 @@ export function PlayerScoutCompare({ profile, cohorts, ready, sample }) {
           <PercentileTable columns={columns} keys={keys} />
         </section>
       ) : (
-        <SideBySide profile={profile} cohorts={cohorts} columns={columns} />
+        <SideBySide
+          profile={profile}
+          cohorts={cohorts}
+          columns={columns}
+          shared={shared}
+        />
       )}
       {selected[0] && (
         <Link
@@ -2272,7 +2277,7 @@ function PercentileTable({ columns, keys }) {
 }
 
 /** « Côte à côte »: every family of indicators, one column per profile. */
-function SideBySide({ profile, cohorts, columns }) {
+function SideBySide({ profile, cohorts, columns, shared }) {
   const { t, td, lang, locale } = useI18n();
   const glossary = useGlossary(lang);
   const families = scoutFamilies(profile.role?.group)
@@ -2283,9 +2288,6 @@ function SideBySide({ profile, cohorts, columns }) {
       ),
     }))
     .filter((family) => family.keys.length);
-  const shared = families
-    .flatMap((f) => f.keys)
-    .filter((key) => columns.every((c) => c.values[key] != null));
   const averages = columns.map((column) =>
     averageScore(shared.map((key) => column.values[key])),
   );

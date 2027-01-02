@@ -9,9 +9,7 @@ function textFact(label, raw) {
   return value && { label, value };
 }
 const positive = (value) =>
-  typeof value === "number" && Number.isFinite(value) && value > 0
-    ? value
-    : null;
+  Number.isFinite(value) && value > 0 ? value : null;
 const frenchDate = ({ year, month, day }) =>
   `${String(day).padStart(2, "0")}/${String(month).padStart(2, "0")}/${year}`;
 

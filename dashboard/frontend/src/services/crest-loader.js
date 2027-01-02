@@ -133,8 +133,12 @@ async function fetchCorsColours(
  *  2. Single cache-safe CORS fetch retry (`cache: "reload"`) on `onerror` or canvas `SecurityError`.
  *  3. Same-origin `/api/crest/...` fallback so crests never break even behind CORS-stripping proxies.
  */
-export async function loadCrestColours(
-  resolved,
+export function loadCrestColours(resolved, options = {}) {
+  return loadTarget(crestTarget(resolved), options);
+}
+
+async function loadTarget(
+  target,
   {
     ImageImpl = globalThis.Image,
     documentImpl = globalThis.document,
@@ -143,7 +147,6 @@ export async function loadCrestColours(
     URLImpl = globalThis.URL,
   } = {},
 ) {
-  const target = crestTarget(resolved);
   if (!target) return [];
 
   const direct = await loadImageColours(target.direct, {
@@ -184,7 +187,7 @@ export function cachedCrestColours(resolved) {
     const oldest = read.keys().next().value;
     read.delete(oldest);
   }
-  const promise = loadCrestColours(key);
+  const promise = loadTarget(target);
   read.set(key, promise);
   return promise;
 }

@@ -25,12 +25,9 @@ export default function useCrestColours(home, away, { charts = true } = {}) {
   useEffect(() => {
     let live = true;
     const read = async () => {
-      const { cachedCrestColours, clubColour, crestTarget, matchColours } =
-        await load();
+      const { cachedCrestColours, clubColour, matchColours } = await load();
       const [h, a] = await Promise.all(
-        [homeUrl, awayUrl].map((url) =>
-          cachedCrestColours(crestTarget(url)?.direct || ""),
-        ),
+        [homeUrl, awayUrl].map(cachedCrestColours),
       );
       if (!live) return;
       if (alone) {

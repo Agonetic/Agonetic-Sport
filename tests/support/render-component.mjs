@@ -149,3 +149,9 @@ export async function compile(file, stubs) {
   );
 }
 export const src = (file) => import(path.join(root, "dashboard/frontend/src", file));
+
+export async function serviceModules(...names) {
+  return Object.fromEntries(await Promise.all(
+    names.map(async (name) => [`../services/${name}.js`, await src(`services/${name}.js`)]),
+  ));
+}

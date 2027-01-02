@@ -56,8 +56,7 @@ test("PS1 the season before the one shown, none after the last or for an unknown
 
 test("PS2 the season tapped is asked at once, once, under the page's own name", async () => {
   const id = "p_Ab12C1";
-  let settle;
-  const pending = new Promise((resolve) => (settle = resolve));
+  const { promise: pending, resolve: settle } = Promise.withResolvers();
   const reads = await asked(
     page(id),
     () => {

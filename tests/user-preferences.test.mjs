@@ -193,11 +193,6 @@ function harness() {
   return { sync, timers, log, fire, set };
 }
 const tick = () => new Promise((r) => setTimeout(r, 0));
-function deferred() {
-  let resolve, reject;
-  const promise = new Promise((a, b) => ((resolve = a), (reject = b)));
-  return { promise, resolve, reject };
-}
 
 test("Y1 no adapter: nothing happens", () => {
   const h = harness();
@@ -232,7 +227,7 @@ test("Y2–Y3 debounced, serialized, last write wins", async () => {
     load: async () => null,
     save: (value) => {
       active++, (peak = Math.max(peak, active));
-      const d = deferred();
+      const d = Promise.withResolvers();
       saving.push({ value, done: () => (active--, d.resolve()) });
       return d.promise;
     },
@@ -303,7 +298,7 @@ test("Y5 a failed save never throws and is retried on the next change", async ()
 
 test("Y6 no save before load; a failed load retried; null or invalid writes nothing", async () => {
   let h = harness(), saves = 0, loads = 0;
-  const pending = deferred();
+  const pending = Promise.withResolvers();
   h.sync.setAdapter({ load: () => (loads++, pending.promise), save: async () => saves++ });
   h.set({ theme: "dark" }), h.sync.changed(), h.fire();
   await tick();
@@ -396,7 +391,7 @@ test("S5 a change made during the in-flight save is saved next, on top of the re
   h.sync.setAdapter({
     load: async () => null,
     save: (value) => {
-      const d = deferred();
+      const d = Promise.withResolvers();
       saving.push({ value, answer: d.resolve });
       return d.promise;
     },

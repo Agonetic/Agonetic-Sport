@@ -395,10 +395,7 @@ test("FM-W2.6: mutations (POST/PUT/DELETE) always bypass singleflight coalescing
   const jwtGet = makeJwt({ sub: "user-A", kind: "get", exp: Math.floor(Date.now() / 1000) + 600 });
   const jwtMut = makeJwt({ sub: "user-A", kind: "mut", exp: Math.floor(Date.now() / 1000) + 600 });
 
-  let releaseGet;
-  const getGate = new Promise((r) => {
-    releaseGet = r;
-  });
+  const { promise: getGate, resolve: releaseGet } = Promise.withResolvers();
   let tokenCalls = 0;
   const sentTokens = [];
 
@@ -489,10 +486,7 @@ test("FM-W2.7: concurrent same-session GETs coalesce onto 1 flight, isolate user
   let callsA = 0;
   let callsB = 0;
   let callsNoCookie = 0;
-  let releaseAll;
-  const gate = new Promise((r) => {
-    releaseAll = r;
-  });
+  const { promise: gate, resolve: releaseAll } = Promise.withResolvers();
 
   const makeGet = (pathname, cookie, onToken) =>
     handleAccountRequest(
@@ -558,19 +552,13 @@ test("FM-W2.7: concurrent same-session GETs coalesce onto 1 flight, isolate user
   assert.equal(coalescer.inflightSize, 0, "inflight map must be empty immediately after settlement");
 
   // 2. Sign-out / DELETE / Set-Cookie eviction detaches active in-flight GET for that user only
-  let releaseFirst;
-  const firstGate = new Promise((r) => {
-    releaseFirst = r;
-  });
+  const { promise: firstGate, resolve: releaseFirst } = Promise.withResolvers();
   let secondGetCalls = 0;
   const firstFlight = coalescer.resolve(cookieA, async () => {
     await firstGate;
     return { token: jwtA1 };
   });
-  let releaseB;
-  const bGate = new Promise((r) => {
-    releaseB = r;
-  });
+  const { promise: bGate, resolve: releaseB } = Promise.withResolvers();
   const bFlight = coalescer.resolve(cookieB, async () => {
     await bGate;
     return { token: jwtB };
@@ -607,10 +595,7 @@ test("FM-W2.7: concurrent same-session GETs coalesce onto 1 flight, isolate user
   );
 
   // DELETE /api/account also detaches active in-flight GET for that user
-  let releaseDelGet;
-  const delGetGate = new Promise((r) => {
-    releaseDelGet = r;
-  });
+  const { promise: delGetGate, resolve: releaseDelGet } = Promise.withResolvers();
   const preDeleteGet = coalescer.resolve(cookieA, async () => {
     await delGetGate;
     return { token: jwtA1 };

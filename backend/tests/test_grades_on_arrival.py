@@ -524,6 +524,8 @@ class GradesOnArrivalTest(unittest.TestCase):
             self.assertStatPlan(sql, params, 1600)
 
     def test_69d_the_matches_the_step_leaves_alone(self):
+        # race(OLD) removes grades outside M. Restore the whole edition, including its sums.
+        self.addCleanup(self.restore_year_run)
         for mid in (self.LIVE, self.PENDING, self.OLD):
             self.race(mid)
         with self.db.transaction():

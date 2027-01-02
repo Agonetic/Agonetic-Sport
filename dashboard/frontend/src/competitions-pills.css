@@ -307,6 +307,9 @@ html[data-theme="dark"]
 :root :is(.competitions-page, .match-table-view) .match-row:hover {
   background: var(--pill-quiet);
 }
+.cup-regulation {
+  white-space: nowrap;
+}
 :root :is(.competitions-page, .match-table-view) .match-row .score {
   padding: 3px 12px;
   border: 0;

@@ -15,6 +15,7 @@ from template_base import fresh, is_disposable_local_dsn
 
 REPORTS = json.loads((Path(__file__).parents[1] / "vega/sources/data/reviewed_own_goals.json").read_text())
 AUSTRIA = next(r for r in REPORTS if r["match"] == "baf0ainwubsrc6j30rs0al1qs")
+POLAND = next(r for r in REPORTS if r["match"] == "5ev6ymgyjx7xxotk74q2a6fis")
 BAUMGARTNER = "8uwb90ngooahfijdm2z17pihh"
 
 
@@ -201,6 +202,69 @@ class ReviewedOwnGoals(unittest.TestCase):
                     self.assertEqual(self.state(), before)
                     self.assertEqual(self.x("SELECT count(*) FROM core.match_events WHERE match_id=%s AND is_own_goal",
                                             (mid,)).fetchone()[0], 1)
+
+    def test_scored_penalty_is_not_a_rebound_or_a_shootout_kick(self):
+        import test_panna_reviewed_results_e2e as fixture
+
+        mid = self.seed(POLAND, credited=True)
+        args = ("--provider-key", POLAND["match"])
+        mode = "repair-reviewed-event-periods"
+
+        def preview():
+            return fixture.ReviewedResults.command(self, "--dry-run", *args, mode=mode)
+
+        initial = self.state()
+        report = preview()
+        self.assertEqual(self.state(), initial)
+        self.assertEqual((report["matches"], report["events"], report["held"]), (1, 1, {}))
+        self.assertFalse(any(report["phases"].values()))
+        self.x("UPDATE core.match_events SET is_penalty=true WHERE season_id=2025 AND match_id=%s AND minute=41", (mid,))
+        already = self.state()
+        command = ("--at-most", "1", "--plan-sha256", report["plan"], *args)
+        fixture.ReviewedResults.command(self, *command, mode=mode, status="changed")
+        self.assertEqual(preview()["matches"], 0)
+        self.assertEqual(self.state(), already)
+        self.x("UPDATE core.match_events SET is_penalty=false WHERE season_id=2025 AND match_id=%s AND minute=41", (mid,))
+        self.assertEqual(fixture.ReviewedResults.command(self, *command, mode=mode)["updated"], 1)
+        self.assertEqual(self.x("""SELECT minute,team_id,player_id,is_penalty,is_own_goal FROM core.match_events
+                                   WHERE season_id=2025 AND match_id=%s AND minute IN (41,67,112) ORDER BY seq""",
+                                (mid,)).fetchall(), [
+            (41, self.ids[POLAND["clubs"][1]], self.ids["bhkhtg8t4nguiqfkr5un61rrp"], True, False),
+            (67, self.ids[POLAND["clubs"][0]], self.ids["db32f79l8p19q2g45g885t7xm"], False, False),
+            (112, self.ids[POLAND["clubs"][0]], self.ids["4k6q76mgnuplycboirg98tzh1"], False, True),
+        ])
+        self.assertEqual(fixture.ReviewedResults.read(self, mid), (4, 4, 3, 3, 4, 4, 4, 2))
+        done = self.state()
+        self.assertEqual(preview()["matches"], 0)
+        self.assertEqual(self.state(), done)
+
+    def test_replacing_a_complete_file_keeps_its_documented_penalty_and_own_goal(self):
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        mid = self.seed(POLAND, credited=True)
+        self.x("UPDATE core.match_events SET is_penalty=true WHERE season_id=2025 AND match_id=%s AND minute=41", (mid,))
+        goals = POLAND["goals"]
+        path = self.file(POLAND, goals[::-1])
+        for reader in (load_events, repair_opta_events):
+            with self.subTest(reader=reader.__name__), self.db.transaction(force_rollback=True):
+                before = self.state()
+                reader(self.db, path)
+                self.assertEqual(self.state(), before)
+
+    def test_a_conflicting_scoring_shot_prevents_an_inferred_penalty(self):
+        import test_panna_reviewed_results_e2e as fixture
+
+        mid = self.seed(POLAND, credited=True)
+        self.x("""INSERT INTO core.shots(season_id, match_id, team_id, player_id, shot_no, minute, period,
+                                        situation, outcome, provider_shot_key)
+                  VALUES(2025,%s,%s,%s,1,41,'first_half','regular_play','goal','971')""",
+               (mid, self.ids[POLAND["clubs"][1]], self.ids["bhkhtg8t4nguiqfkr5un61rrp"]))
+        before = self.state()
+        plan = fixture.ReviewedResults.command(self, "--dry-run", "--provider-key", POLAND["match"],
+                                                mode="repair-reviewed-event-periods")
+        self.assertEqual(plan["matches"], 0)
+        self.assertIn(POLAND["match"], plan["held"])
+        self.assertEqual(self.state(), before)
 
     def test_a_new_dispute_between_planning_and_repair_blocks_the_credit(self):
         from unittest.mock import patch

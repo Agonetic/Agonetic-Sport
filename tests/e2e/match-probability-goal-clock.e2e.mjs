@@ -29,6 +29,7 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
     "adjacent",
     "adjacent-shift",
     "adjacent-red",
+    "unknown-half",
   ].entries()) {
     const id = "m_v0970" + String(180 + i);
     const home = { id: "t_41iFW3", name: "Domicile", score: 1 };
@@ -89,6 +90,8 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
       for (const goal of [events[2], periods[2].shots[0]])
         Object.assign(goal, { team_id: home.id, is_own_goal: true });
     if (scenario === "wrong-draw") match.regulation = [2, 2];
+    if (scenario === "unknown-half")
+      periods[0].period = events[0].period = "Unassigned";
     const points = Array.from({ length: 121 }, (_, minute) => ({
       minute,
       score: [
@@ -179,6 +182,30 @@ await onScreens(root, out, async ({ page, open, name, capture }) => {
       const relative = (changes[2] - changes[1]) / (changes[1] - changes[0]);
       if (Math.abs(relative - 15 / 76) > 0.001)
         failures.push([name, "markers", changes]);
+      const svg = zoom.locator("[data-chart=win-probability]");
+      const box = await svg.boundingBox();
+      const tick = (changes[1] - changes[0]) / 76;
+      for (const [x, label, away] of [
+        [changes[1], "90+6′ · 1–1", 33],
+        [changes[2] - tick, "104′ · 1–1", 33],
+        [changes[2], "105′ · 1–2", 81],
+      ]) {
+        await svg.dispatchEvent("pointermove", {
+          clientX: box.x + x,
+          clientY: box.y + 60,
+        });
+        const readout = zoom.locator("[data-readout]");
+        await readout
+          .getByText(label, { exact: true })
+          .waitFor({ timeout: 2500 });
+        const head = await readout.locator("p").innerText();
+        const value = await zoom
+          .locator("[data-readout] dd")
+          .last()
+          .innerText();
+        if (head !== label || parseInt(value, 10) !== away)
+          failures.push([name, "cursor", label, head, value]);
+      }
       await page.keyboard.press("Escape");
       await zoom.waitFor({ state: "detached" });
       await page.getByRole("tab", { name: "Tableau" }).click();

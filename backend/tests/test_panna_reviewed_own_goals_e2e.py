@@ -1,6 +1,6 @@
 """Credit a documented own goal only when the complete fixture, scorer and other goals still agree.
 
-The 16 historical reports cover 71 goals. In the Austrian match one player scored once for each side.
+Every report accounts for the complete score. In the Austrian match one player scored once for each side.
 Protect existing credits against missing or duplicated goals, a changed second, a retired alias,
 disputed identities, an adjudication and another source's events. Never credit another goal by position.
 """
@@ -49,8 +49,8 @@ class ReviewedOwnGoals(unittest.TestCase):
             self.link("competition", code, self.x("""INSERT INTO core.competitions(name,country_code,kind)
                                                    VALUES(%s,'FRA','cup') RETURNING id""", (code,)).fetchone()[0])
         if (code, sid) not in self.editions:
-            self.editions[code, sid] = self.x("""INSERT INTO core.competition_seasons(competition_id,season_id)
-                                               VALUES(%s,%s) RETURNING id""", (self.ids[code], sid)).fetchone()[0]
+            self.editions[code, sid] = self.x("""INSERT INTO core.competition_seasons(competition_id,season_id,cup_key)
+                                               VALUES(%s,%s,%s) RETURNING id""", (self.ids[code], sid, r.get("cup"))).fetchone()[0]
         for club in r["clubs"]:
             if club not in self.ids:
                 self.link("team", club, self.x("INSERT INTO core.teams(name,country_code) VALUES(%s,'FRA') RETURNING id",
@@ -87,9 +87,11 @@ class ReviewedOwnGoals(unittest.TestCase):
     def test_all_reports_under_the_collector_then_a_second_pass(self):
         from vega.panna.own_goals import repair_opta_own_goals
 
-        for r in REPORTS:
-            self.seed(r)
-        self.assertEqual((len(REPORTS), self.x("SELECT count(*) FROM core.match_events").fetchone()[0]), (15, 65))
+        expected_goals = {self.seed(r): sum(r["final"]) for r in REPORTS}
+        self.assertGreaterEqual(len(expected_goals), 16)
+        self.assertEqual(len(expected_goals), len(REPORTS))
+        self.assertEqual(dict(self.x("""SELECT match_id,count(*) FROM core.match_events
+                                        WHERE event_type='goal' GROUP BY match_id""").fetchall()), expected_goals)
         self.x("SET ROLE vega_collect")
         before = self.state()
         preview = repair_opta_own_goals(self.db, dry_run=True)

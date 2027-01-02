@@ -120,9 +120,9 @@ def load(conn, mids, facts, *, incoming=None):
     candidates = conn.execute(
         """SELECT p.provider_key,m.id,m.season_id,m.match_date,cs.competition_id,m.home_team_id,m.away_team_id,
                   m.home_score_ht,m.away_score_ht,m.home_score,m.away_score,m.home_score_90,m.away_score_90,
-                  m.home_score_et,m.away_score_et,m.home_penalty_score,m.away_penalty_score,
+                  m.home_score_et,m.away_score_et,m.home_penalty_score,m.away_penalty_score,cs.cup_key,
                   (m.source='opta' AND m.status='finished' AND m.archive_key IS NULL
-                   AND cs.archive_key IS NULL AND cs.cup_key IS NULL AND m.computed_shootout IS NULL
+                   AND cs.archive_key IS NULL AND m.computed_shootout IS NULL
                    AND NOT EXISTS (SELECT 1 FROM core.provider_ids a WHERE a.entity_type='match'
                                    AND a.provider='pitchapi' AND a.entity_id=m.id)
                    AND NOT EXISTS (SELECT 1 FROM ops.family_provenance f WHERE f.match_id=m.id
@@ -152,10 +152,10 @@ def load(conn, mids, facts, *, incoming=None):
         out[mid] = None
         if incoming is not None and Counter(incoming.get(key, ())) != Counter(tuple(g[:4]) for g in r["goals"]):
             continue
-        scores, allowed = rest[:-1], rest[-1]
+        scores, cup, allowed = rest[:-2], rest[-2], rest[-1]
         before = [*r["regular"], *([None] * 6)]
         after = [*r["final"], *r["regular"], *r["final"], *(r["penalties"] or [None, None])]
-        if (not allowed or day != date.fromisoformat(r["date"]) or sid != int(r["season"][:4])
+        if (not allowed or cup != r.get("cup") or day != date.fromisoformat(r["date"]) or sid != int(r["season"][:4])
                 or scores[:2] != r["half"] or scores[2:] not in (before, after)
                 or f.at_break != tuple(r["half"]) or f.at_90 != tuple(r["regular"])
                 or not f.extra or f.shoot_out != bool(r["penalties"]) or (f.home, f.away) != (home, away)

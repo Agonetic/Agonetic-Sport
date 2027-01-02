@@ -2967,7 +2967,7 @@ def reconcile_matches(
     # A verified match may come back with either its 90-minute or its full score.
     # Inferred results must still yield to a corrected file (PN-153).
     from . import reviewed_results
-    result_keys = reviewed_results.reports().keys() & linked.keys()
+    result_keys = reviewed_results.reviewed_keys() & linked.keys()
     confirmed_results = reviewed_results.applied(conn, [linked[key][0] for key in result_keys])
 
     def summary_metadata(mid, row, preserve_source):

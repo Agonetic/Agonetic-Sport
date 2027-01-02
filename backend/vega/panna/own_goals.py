@@ -8,6 +8,8 @@ goals to turn over; a match they do not settle stays as the file gives it.
 from collections import Counter
 from typing import NamedTuple
 
+from ._repair_lock import repair_lock
+
 
 class Evidence(NamedTuple):
     """What the base says of a match's goals: the own-goal shots and the ordinary goal shots, (team, player, minute); by
@@ -142,11 +144,10 @@ def repair_opta_own_goals(conn, *, dry_run: bool = False, chunk_size: int = 500)
     from .ingest import _bump_matches_tx
     from .reconcile import _run_tx_with_retry
 
-    lock = "hashtextextended('vega_v2_panna_sync', 0)"
-    if not conn.execute(f"SELECT pg_try_advisory_lock({lock})").fetchone()[0]:
-        return {"status": "skipped_locked", "dry_run": dry_run}
-    total: Counter = Counter(matches_read=0, matches=0, own_goals=0, by_shots=0, by_figures=0, by_score=0, unproven=0, miscounted=0)
-    try:
+    with repair_lock(conn) as acquired:
+        if not acquired:
+            return {"status": "skipped_locked", "dry_run": dry_run}
+        total: Counter = Counter(matches_read=0, matches=0, own_goals=0, by_shots=0, by_figures=0, by_score=0, unproven=0, miscounted=0)
         for (sid,) in conn.execute("SELECT id FROM core.seasons ORDER BY id").fetchall():
             season = [mid for mid, in conn.execute(_OPTA_MATCHES, (sid,)).fetchall()]
             total["matches_read"] += len(season)
@@ -174,6 +175,3 @@ def repair_opta_own_goals(conn, *, dry_run: bool = False, chunk_size: int = 500)
 
                 total.update(_run_tx_with_retry(conn, _credit, label=f"repair_opta_own_goals:{sid}:{start}"))
         return {"status": "ok", "dry_run": dry_run, **total}
-    finally:
-        if not conn.closed:
-            conn.execute(f"SELECT pg_advisory_unlock({lock})")

@@ -24,7 +24,6 @@ const WorldCupArchiveMatch = lazy(
   () => import("../components/WorldCupArchiveMatch.jsx"),
 );
 import CalendarPage from "../components/CalendarPage.jsx";
-import CalendarSkeleton from "../components/CalendarSkeleton.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 // The calendar and the in-app shell load a match's code when one is opened. A match's own page brings it
 // (MatchPage.jsx): loaded apart, it sent the page already drawn back to its skeleton for one to four seconds.
@@ -125,7 +124,6 @@ export default function MatchesPage({ Detail = DeferredDetail }) {
         title={t("nav.calendar")}
         hideHeading
         className="calendar-page"
-        loader={<CalendarSkeleton />}
       >
         <CalendarPage saved={saved} record={tab === "record"} />
       </Layout>
@@ -136,7 +134,6 @@ export default function MatchesPage({ Detail = DeferredDetail }) {
       title={t("nav.calendar")}
       hideHeading
       className="match-workspace"
-      loader={archived ? undefined : <MatchSkeleton />}
     >
       {archived ? (
         <Suspense fallback={<MatchSkeleton />}>

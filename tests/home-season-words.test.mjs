@@ -4,6 +4,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { React, compile, renderToStaticMarkup, src } from "./support/render-component.mjs";
+import { setActiveLocale, translate } from "../dashboard/frontend/src/i18n/engine.js";
+import russian from "../dashboard/frontend/src/i18n/messages-core/ru.js";
 
 const h = React.createElement;
 const { clubLabel } = await src("services/club-names.js");
@@ -19,12 +21,41 @@ const stubs = {
   "../services/player-leaderboard.js": { playerLeaderboardHref: () => "#" },
   "../i18n/formatters.js": { formatClock: () => "20:45", useVisitorTimeZone: () => "Europe/Paris" },
   "./HomeCommon.jsx": { Kicker: ({ children }) => children, clubLabel, ordinal: (n) => `${n}e`, relativeDay: () => "dimanche", shortDay: () => "27 déc.", fixtureHref: () => "#next" },
-  "./HomeGrade.jsx": { GradePill: () => null, countLabel: String, tally: () => [] },
+  "./HomeGrade.jsx": await compile("components/HomeGrade.jsx", {
+    "../services/grades.js": await src("services/grades.js"),
+    "../services/format.js": await src("services/format.js"),
+  }),
 };
 const { default: SeasonTables } = await compile("components/HomeSeasonTables.jsx", stubs);
 const { default: YourPlayers } = await compile("components/HomeYourPlayers.jsx", stubs);
 
 const streak = { id: "t_1D0RwI", name: "Paris Saint-Germain FC", leagueId: "l_3FJFUl", streak: 11, rank: 1, points: 35, played: 14 };
+
+test("the home defence caption counts conceded goals independently of matches", () => {
+  const defence = { ...streak, played: 5, goalsAgainst: 0, perGame: 0, cleanSheets: 5 };
+  const html = renderToStaticMarkup(h(SeasonTables, {
+    defence,
+    defences: [defence, ...[1, 2].map(n => ({ ...defence, id: "team" + n, goalsAgainst: n, perGame: n / 5 }))],
+    competitions: new Map(),
+  }));
+  assert.match(html, />1 but · 5 matchs</);
+  assert.match(html, />2 buts · 5 matchs</);
+});
+
+test("the streak label follows the Russian win count, including teens and 21", async (t) => {
+  t.after(() => setActiveLocale("fr"));
+  setActiveLocale("ru");
+  const { default: Tables } = await compile("components/HomeSeasonTables.jsx", {
+    ...stubs,
+    "../i18n/I18nProvider.jsx": { useI18n: () => ({ t: (key, vars) => translate(russian, key, vars), lang: "ru", locale: "ru-RU" }) },
+  });
+  for (const [wins, word] of [[3, "победы"], [5, "побед"], [11, "побед"], [21, "победа"]]) {
+    const html = renderToStaticMarkup(h(Tables, {
+      streak: { ...streak, streak: wins, played: wins, points: wins * 3 }, defences: [], competitions: new Map(),
+    }));
+    assert.ok(html.includes(word + " подряд"), wins + " " + word);
+  }
+});
 const drawn = (home, away) =>
   renderToStaticMarkup(h(SeasonTables, { streak, streakNext: { time: 0, fixture: { home_team: { name: home }, away_team: { name: away } } }, defences: [], competitions: new Map(), now: 0 }));
 

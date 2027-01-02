@@ -2,11 +2,11 @@ import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { useFootball } from "../hooks/FootballContext.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { dayMonthFormatter } from "../i18n/formatters.js";
 import {
   formatLocalizedNumber as fmt,
   localizePeerGroup,
 } from "../i18n/details-client.js";
-import { alignedGames } from "../services/duel-profile.js";
 import {
   impactComparison,
   impactGames,
@@ -59,11 +59,7 @@ function MatchStrip({
   const number = (n) => fmt(n, 2, locale);
   const date =
     row.date && Number.isFinite(Date.parse(row.date))
-      ? new Intl.DateTimeFormat(locale, {
-          day: "numeric",
-          month: "short",
-          timeZone: "UTC",
-        }).format(new Date(row.date))
+      ? dayMonthFormatter(locale).format(new Date(row.date))
       : null;
   const opponent =
     [row.opponentName, date].filter(Boolean).join(" · ") || row.league;
@@ -246,7 +242,7 @@ function Attribution({ sides, effects, samples, fields, metric, format }) {
   );
 }
 
-export default function DuelImpact({ samples, gameLogs, cohorts, withMedian }) {
+export default function DuelImpact({ samples, logs, cohorts, withMedian }) {
   const { td, label, locale } = useLabels();
   const [metric, setMetric] = useState(() =>
     samples.every((s) => s.profile.role?.group === "G")
@@ -258,13 +254,6 @@ export default function DuelImpact({ samples, gameLogs, cohorts, withMedian }) {
   const [scope, setContext] = useState("all");
   const [shared, pickShared] = useState(null);
   const [mode, setMode] = useState("games");
-  const logs = useMemo(
-    () =>
-      samples.map((sample, i) =>
-        alignedGames(sample.profile, sample.gameRows || gameLogs.value?.[i]),
-      ),
-    [samples, gameLogs.value],
-  );
   const data = useMemo(() => impactGames(logs, metric), [logs, metric]);
   const { peers, medians } = useMemo(
     () =>

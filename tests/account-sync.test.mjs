@@ -25,6 +25,7 @@
 // And through the real seam (setPreferencesSync): a 409 merge re-applied to the stores.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { memoryStorage } from "./support/memory-storage.mjs";
 import {
   AccountApiError,
   MERGED_KEY,
@@ -49,16 +50,6 @@ const club = (id) => ({ id, kind: "clubs", name: id, season: "", imageUrl: "" })
 const withClubs = (...clubs) => contract({ lists: [{ id: "main", name: "Ma sélection", entries: clubs.map(club) }] });
 const clubsOf = (c) => c.lists.flatMap((l) => l.entries.map((e) => e.id));
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
-
-function memoryStorage() {
-  const map = new Map();
-  return {
-    getItem: (k) => (map.has(k) ? map.get(k) : null),
-    setItem: (k, v) => map.set(k, String(v)),
-    removeItem: (k) => map.delete(k),
-    map,
-  };
-}
 
 /** The account API as the store answers it: one document, revisions, If-Match → 409 STALE with the current one. */
 function fakeServer(initial = null) {

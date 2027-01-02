@@ -32,6 +32,7 @@ import {
   readResponse,
   readValidator,
   resolveEditions,
+  seasonTtl,
   scopeVersion,
   versionGate,
   versionParam,
@@ -234,11 +235,6 @@ export function clubReadRecord(row, analysis) {
     stats: Object.fromEntries(Object.entries(row.stats || {}).filter(([, value]) => value.count > 0)),
   };
 }
-
-const seasonTtl = (season, now) => {
-  const endYear = Number(String(season || "").slice(-4));
-  return Number.isFinite(endYear) && endYear > 0 && endYear < new Date(now).getUTCFullYear() ? 3600 : 120;
-};
 
 export function createClubReadRoute(read, clock = Date.now) {
   return async (req, path, params) => {

@@ -8,10 +8,12 @@
 //  P6 The coming match's channels were drawn as bare links, taken away, and drawn again (0.10 with the strip under them).
 //  P7 The waits of the line-ups and of a player's advanced figures were a few lines tall, with a card under them (0.34, 0.24).
 // What a test cannot see without a browser, the size of a place, was measured: the pull request gives the figures.
+import { installGlobals } from "./support/globals.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { matchDetailStubs } from "./support/match-detail-stubs.mjs";
 import { compile, React, renderToStaticMarkup, root, src } from "./support/render-component.mjs";
 import { prepareEntityBootstrap } from "../dashboard/frontend/src/server/entity-bootstrap.js";
 
@@ -146,20 +148,10 @@ async function matchHeader(match, now) {
   for (const [, name] of (await read(file)).matchAll(/from "(\.\.?\/[^"]+)"/g))
     if (!name.includes("i18n/")) stubs[name] = name.includes("/hooks/") ? partly({ FINAL_READS: { first: [0] } }, {}) : name.endsWith(".jsx") ? partly() : await src(path.join("components", name));
   const { default: MatchDetail } = await compile(file, {
-    ...stubs,
-    "next/link": { __esModule: true, default: ({ prefetch, ...props }) => h("a", props) },
-    "next/navigation": { useSearchParams: () => new URLSearchParams("id=" + match.id) },
+    ...matchDetailStubs(stubs, match, now),
     // The channels' code is on its way: what a browser shows until it comes.
     "./MatchBroadcast.jsx": { MatchBroadcastStrip: () => h("i", { "data-channels": "" }) },
     "./MatchReserved.jsx": await compile("components/MatchReserved.jsx", {}),
-    "../hooks/FootballContext.jsx": { useFootball: () => ({ href: () => "/", data: { appearances: [] }, allCompetitions: [], manifest: {}, client: {}, season: match.season }) },
-    "../hooks/useLiveMatch.js": { useLiveMatchState: (id, open) => ({ data: null, settling: open }) },
-    "../hooks/useStaticRender.js": { useStaticQuery: (query) => query, useStaticTime: () => now },
-    "../services/forecasts.js": { useMatchWinProbability: () => null },
-    "../services/match-preview.js": { ...stubs["../services/match-preview.js"], useCompetitionTable: () => ({}) },
-    "../services/match-reserve.js": { ...stubs["../services/match-reserve.js"], useHoldWindow: () => false },
-    "../services/match-grades.js": { ...stubs["../services/match-grades.js"], useMatchGrades: () => null },
-    "../services/resources.js": { ...stubs["../services/resources.js"], useResource: () => ({ data: null }), useResourceState: () => ({ data: null }) },
   });
   return renderToStaticMarkup(h(MatchDetail, { match }));
 }
@@ -174,8 +166,8 @@ test("P6 the channels' row has its place while its code or the live feed is on i
   assert.doesNotMatch(await matchHeader({ ...match, status: "finished", home: { ...match.home, score: 1 }, away: { ...match.away, score: 0 } }, NOW + 600 * MIN), place);
   // Where the server drew the row, its place has its height, two lines included.
   const { BroadcastPlace } = await compile("components/MatchReserved.jsx", {});
-  globalThis.document = { querySelector: (q) => (q === "[data-match-broadcast]" ? { offsetHeight: 74 } : null) };
-  try { assert.match(renderToStaticMarkup(h(BroadcastPlace)), /style="height:74px"/); } finally { delete globalThis.document; }
+  const restore = installGlobals({ document: { querySelector: (q) => (q === "[data-match-broadcast]" ? { offsetHeight: 74 } : null) } });
+  try { assert.match(renderToStaticMarkup(h(BroadcastPlace)), /style="height:74px"/); } finally { restore(); }
   assert.doesNotMatch(renderToStaticMarkup(h(BroadcastPlace)), /style/);
   // The server draws the row itself: its style comes with the page, not with the code of the row.
   assert.match(await read("components/MatchDetail.jsx"), /^import "\.\/MatchBroadcast\.module\.css";$/m);

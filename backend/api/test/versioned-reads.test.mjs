@@ -1,9 +1,9 @@
 // The reads validated by the version of what they are made from when they name no
 // publication: a league's season (/api/read/league) and a competition's pool matches
 // (/api/clubs/europe/matches).
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
+import { registerOwner } from "./owner.mjs";
 import { context, get, skip } from "./context.mjs";
 
 const league = "/api/read/league?season=2025/2026&league=l_3FJFUl&detail=summary&limit=100";
@@ -12,12 +12,7 @@ const cup = "/api/clubs/europe/matches?season=2025/2026&league=l_0bfbkO";
 const queries = (response) => Number(/desc="(\d+) quer/.exec(response.headers.get("server-timing"))[1]);
 
 let owner;
-before(async () => {
-  if (skip) return;
-  owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-});
-after(() => owner?.end());
+registerOwner(skip, (client) => { owner = client; });
 
 const bumpEdition = (id) =>
   owner.query(

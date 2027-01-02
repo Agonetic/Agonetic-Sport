@@ -6,18 +6,9 @@
 // club's appearances (and their ids on each record) with `appearances`, the club's version fencing the next pages.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import { compileSource } from "./support/compile.mjs";
-
-const root = fileURLToPath(new URL("../", import.meta.url)),
-  requireLocal = createRequire(path.join(root, "dashboard/package.json")),
-  React = requireLocal("react"),
-  { renderToStaticMarkup } = requireLocal("react-dom/server");
-const SERVICES = path.join(root, "dashboard/frontend/src/services");
+import { React, renderToStaticMarkup } from "./support/render-component.mjs";
+import { tree } from "./support/render-tree.mjs";
+import { shotListFor } from "./support/club-scout.mjs";
 
 const SEASON = "2026/2027",
   GENERATION = "25853209",
@@ -91,16 +82,7 @@ function statList(n) {
     pair("corners", 6, 3),
   ];
 }
-function shotList(id, home, away, [hs, as]) {
-  const shot = (teamId, k, goal) => ({
-    id: `${id}:${teamId}:${k}`, teamId, minute: 5 + k * 7, isGoal: goal, isOwnGoal: false, situation: k % 3 ? "regular_play" : "set_piece",
-    xg: 0.05 + (k % 4) / 20, x: 80 + (k % 10), y: 30 + (k % 20), isOnTarget: goal || k % 2 === 0,
-  });
-  return [
-    ...Array.from({ length: 9 }, (_, k) => shot(home, k, k < hs)),
-    ...Array.from({ length: 6 }, (_, k) => shot(away, k, k < as)),
-  ];
-}
+const shotList = shotListFor({ homeShots: 9, baseXg: 0.05, baseX: 80 });
 /** The club's sheet of a match: eleven starters, three substitutes on, two who stayed on the bench. */
 function squad(matchId, leagueId, day) {
   return Array.from({ length: 16 }, (_, k) => {
@@ -236,29 +218,13 @@ function readApi(fixtures, { combinedTooLargePage, forecasts = false } = {}) {
 /** club-scout.js and compact-reads.js with their real code: the football context gives `context`, the network is `api`. */
 function loadSite(api, context) {
   const network = { publicApiFetch: (url) => api.fetch(url), wasPublicApiThrottle: () => false };
-  const stubs = {
-    "club-scout.js": { react: React, "../hooks/FootballContext.jsx": { useFootball: () => context }, "./public-api-fetch.js": network },
-    "compact-reads.js": { "./public-api-fetch.js": network },
-  };
-  const cache = new Map();
-  const load = (file) => {
-    if (cache.has(file)) return cache.get(file).exports;
-    const mod = { exports: {} };
-    cache.set(file, mod);
-    const code = compileSource(fs.readFileSync(file, "utf8"), file);
-    const own = stubs[path.basename(file)] || {};
-    vm.runInThisContext("(function(require,module,exports,process){" + code + "\n})", { filename: file })(
-      (name) => {
-        if (name in own) return own[name];
-        if (name === "react") return React;
-        if (!name.startsWith(".")) return requireLocal(name);
-        return load(path.resolve(path.dirname(file), name));
-      },
-      mod, mod.exports, process,
-    );
-    return mod.exports;
-  };
-  return { scout: load(path.join(SERVICES, "club-scout.js")), compact: load(path.join(SERVICES, "compact-reads.js")) };
+  const load = tree({}, {
+    from: {
+      "services/club-scout.js": { "../hooks/FootballContext.jsx": { useFootball: () => context }, "./public-api-fetch.js": network },
+      "services/compact-reads.js": { "./public-api-fetch.js": network },
+    },
+  });
+  return { scout: load("services/club-scout.js"), compact: load("services/compact-reads.js") };
 }
 
 /** The dossier the page gets: started as the data provider starts it, then read by the profile's hook. */
@@ -319,13 +285,18 @@ const earliestToCome = (fixtures, count) =>
 
 /* ------------------------------------------------------------------ cases */
 
+async function scenario(fixtures, { versioned = true, ...options } = {}) {
+  const api = readApi(fixtures, options);
+  const context = { manifest: MANIFEST(versioned), season: SEASON };
+  const site = loadSite(api, context);
+  const dossier = await pageDossier(site.scout, api, context);
+  return { api, site, dossier };
+}
+
 test("GH138-a/b: 42 fixtures, two pages: one read per page with both families, the dossier the separate reads gave", async () => {
   // 26 to come, then 16 finished: the 5th latest without its details, the 9th without statistics or shots.
   const fixtures = clubSeason({ coming: 26, played: 16, bare: [5], blank: [9] });
-  const api = readApi(fixtures),
-    context = { manifest: MANIFEST(true), season: SEASON },
-    site = loadSite(api, context);
-  const dossier = await pageDossier(site.scout, api, context);
+  const { api, site, dossier } = await scenario(fixtures);
   const reads = historyReads(api.log);
   assert.deepEqual(
     reads.map((r) => r.query),
@@ -372,10 +343,7 @@ test("GH138-a/b: 42 fixtures, two pages: one read per page with both families, t
 
 test("GH138-c: 60 fixtures, the first two pages to come only: three reads, every page and fixture", async () => {
   const fixtures = clubSeason({ coming: 50, played: 10 });
-  const api = readApi(fixtures),
-    context = { manifest: MANIFEST(true), season: SEASON },
-    site = loadSite(api, context);
-  const dossier = await pageDossier(site.scout, api, context);
+  const { api, dossier } = await scenario(fixtures);
   const reads = historyReads(api.log);
   assert.deepEqual(reads.map((r) => [r.query.include, r.query.limit, r.query.page, r.query.v]), [
     ["appearances,shots", "25", "1", undefined],
@@ -390,10 +358,7 @@ test("GH138-c: 60 fixtures, the first two pages to come only: three reads, every
 
 test("GH138-d: a club with matches to come only, read pinned to the publication", async () => {
   const fixtures = clubSeason({ coming: 30, played: 0 });
-  const api = readApi(fixtures),
-    context = { manifest: MANIFEST(false), season: SEASON },
-    site = loadSite(api, context);
-  const dossier = await pageDossier(site.scout, api, context);
+  const { api, dossier } = await scenario(fixtures, { versioned: false });
   const reads = historyReads(api.log);
   assert.deepEqual(reads.map((r) => [r.query.include, r.query.page, r.query.generation, r.query.v]), [
     ["appearances,shots", "1", GENERATION, undefined],
@@ -408,10 +373,7 @@ test("GH138-d: a club with matches to come only, read pinned to the publication"
 
 test("GH138-e: an oversized combined page reloads both complete reads", async () => {
   const fixtures = clubSeason({ coming: 26, played: 16 });
-  const api = readApi(fixtures, { combinedTooLargePage: "2" });
-  const context = { manifest: MANIFEST(true), season: SEASON };
-  const site = loadSite(api, context);
-  const dossier = await pageDossier(site.scout, api, context);
+  const { api, dossier } = await scenario(fixtures, { combinedTooLargePage: "2" });
   const query = historyReads(api.log).map((r) => r.query);
   assert.deepEqual(query.slice(0, 2).map((q) => [q.include, q.page, q.v]), [
     ["appearances,shots", "1", undefined],
@@ -435,10 +397,7 @@ test("GH138-e: an oversized combined page reloads both complete reads", async ()
 test("GH139-j: the next six matches keep the club read's forecasts, in the 413 fallback too", async () => {
   for (const combinedTooLargePage of [undefined, "2"]) {
     const fixtures = clubSeason({ coming: 26, played: 16 });
-    const api = readApi(fixtures, { combinedTooLargePage, forecasts: true }),
-      context = { manifest: MANIFEST(true), season: SEASON },
-      site = loadSite(api, context);
-    const dossier = await pageDossier(site.scout, api, context);
+    const { dossier } = await scenario(fixtures, { combinedTooLargePage, forecasts: true });
     const given = new Map(fixtures.map((f) => [f.id, f.forecast]));
     assert.deepEqual(dossier.upcoming.map((m) => [m.id, m.forecast]), earliestToCome(fixtures, 6).map((id) => [id, given.get(id)]));
     assert.ok(dossier.upcoming.some((m) => m.forecast === null) && dossier.upcoming.some((m) => m.forecast?.draw === 0.25));

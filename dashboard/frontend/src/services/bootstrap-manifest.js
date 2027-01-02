@@ -24,22 +24,16 @@ function slimChunkMeta(meta) {
   return Object.keys(out).length ? out : undefined;
 }
 
-function slimActiveChunk(chunk) {
+function slimChunk(chunk, detailed) {
   if (!chunk || typeof chunk !== "object") return chunk;
   const out = {};
   if (chunk.leagueId !== undefined) out.leagueId = chunk.leagueId;
   else if (chunk.id !== undefined) out.id = chunk.id;
+  if (!detailed) return out;
   if (chunk.sourceDigest !== undefined) out.sourceDigest = chunk.sourceDigest;
   const meta = slimChunkMeta(chunk.meta);
   if (meta) out.meta = meta;
   return out;
-}
-
-function slimInactiveChunk(chunk) {
-  if (!chunk || typeof chunk !== "object") return chunk;
-  if (chunk.leagueId !== undefined) return { leagueId: chunk.leagueId };
-  if (chunk.id !== undefined) return { id: chunk.id };
-  return {};
 }
 
 /**
@@ -61,11 +55,11 @@ export function slimBootstrapManifest(
     activeSeason || manifest.defaultSeason || manifest.seasons[0]?.id || "";
   const seasons = manifest.seasons.map((season) => {
     if (!season || typeof season !== "object") return season;
-    const chunks = Array.isArray(season.chunks)
-      ? season.id >= targetSeason
-        ? season.chunks.map(slimActiveChunk)
-        : season.chunks.map(slimInactiveChunk)
-      : season.chunks;
+    let { chunks } = season;
+    if (Array.isArray(chunks)) {
+      const detailed = season.id >= targetSeason;
+      chunks = chunks.map((chunk) => slimChunk(chunk, detailed));
+    }
     return { ...season, chunks };
   });
 

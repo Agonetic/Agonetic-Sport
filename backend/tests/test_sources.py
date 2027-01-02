@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from cup_samples import SAMPLES
 import worldcup_samples
 import footballdata_samples
-from template_base import fresh
+from template_base import DropSchemas, fresh, other_connection, require_local_database
 
 try:
     import psycopg
@@ -472,12 +472,10 @@ WORLDCUP_TABLES = ("worldcup_tournaments", "worldcup_teams", "worldcup_stadiums"
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
-class UefaTest(unittest.TestCase):
+class UefaTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
-            raise RuntimeError("dedicated local sources DB required")
+        require_local_database(DSN, "/vega_v2_sources_test", "dedicated local sources DB required")
         from vega.store import Store
 
         cls.db = fresh(DSN)
@@ -492,11 +490,6 @@ class UefaTest(unittest.TestCase):
              SELECT 'team', 'pitchapi', 't_aaaaa' || id, id FROM core.teams""")
         x("INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source) VALUES ('team', 1, 'Lyon', 'lyon', 'alias', 'wikidata')")
         x("SELECT setval(pg_get_serial_sequence('core.teams', 'id'), 100)")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def test_replay_rejects_overlaps_and_unusable_associations_before_replacing_the_edition(self):
         lyon = club(10, "Lyon", "FRA", 1, 80)
@@ -1692,10 +1685,7 @@ class UefaTest(unittest.TestCase):
 
     def slow_base(self, limit="500ms"):
         """A connection with the limit of production (60 s without a statement inside a transaction), here half a second."""
-        from vega.store import connect_local
-
-        db = connect_local(DSN)
-        self.addCleanup(db.close)
+        db = other_connection(self, DSN)
         db.execute("DELETE FROM ops.source_runs WHERE source IN ('uefa', 'fifa', 'wikimedia', 'open_matchday')")
         db.execute(f"SET idle_in_transaction_session_timeout = '{limit}'")
         self.addCleanup(self.db.execute, "DELETE FROM ops.source_runs WHERE source IN ('uefa', 'fifa', 'wikimedia', 'open_matchday')")

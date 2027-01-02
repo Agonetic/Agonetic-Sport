@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { WORLD_CUP_ID, mergeCupCatalog, supplementalCupCatalog, competitionSearchText, normalizeCompetitionQuery } from "../dashboard/frontend/src/services/cup-catalog.js";
+import { OPEN_CUP_CATALOG, WORLD_CUP_ID, mergeCupCatalog, supplementalCupCatalog, competitionSearchText, normalizeCompetitionQuery } from "../dashboard/frontend/src/services/cup-catalog.js";
 import { normalizeOpenCup, normalizeSupplementalCup, filterCupMatches } from "../dashboard/frontend/src/services/cup-matches.js";
 import { parseFranceCup } from "../dashboard/frontend/src/services/openfootball-france-cup.js";
 
@@ -54,7 +54,6 @@ test("French Cup archive separates match and penalty scores", () => {
 });
 
 test("the Euro's selector offers every edition the base holds, 1960 to 2028, latest first", async () => {
-  const { OPEN_CUP_CATALOG } = await import("../dashboard/frontend/src/services/cup-catalog.js");
   const { EURO_HISTORY_FOLDERS } = await import("../dashboard/frontend/src/services/openfootball-euro.js");
   const euro = OPEN_CUP_CATALOG.find((item) => item.id === "open-cup:euro");
   const expected = ["2028", "2024", "2020", ...Object.keys(EURO_HISTORY_FOLDERS).sort().reverse()];

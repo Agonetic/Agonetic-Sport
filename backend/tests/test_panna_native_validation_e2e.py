@@ -18,7 +18,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from template_base import fresh, is_disposable_local_dsn
+from template_base import fresh, is_disposable_local_dsn, plan_nodes
 from test_pannadata_native_e2e import _write_parquet
 
 DSN = os.getenv("VEGA_V2_PANNADATA_E2E_DSN")
@@ -328,12 +328,7 @@ class NativeValidation(unittest.TestCase):
             "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + self.engine.LINEUP_SQL, (self.year, [self.game])
         ).fetchone()[0][0]["Plan"]
 
-        def walk(node):
-            yield node
-            for child in node.get("Plans", []):
-                yield from walk(child)
-
-        for node in walk(plan):
+        for node in plan_nodes(plan):
             if node.get("Relation Name", "").startswith("lineup_players_"):
                 self.assertTrue(node["Relation Name"].endswith(str(self.year)))
 
@@ -519,11 +514,6 @@ class NativeValidation(unittest.TestCase):
         self.historical_files()
         from vega.panna import native_schedule as history
 
-        def walk(node):
-            yield node
-            for child in node.get("Plans", []):
-                yield from walk(child)
-
         def plan(query, args):
             return self.sql("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
         start = self.day - timedelta(days=539)
@@ -533,7 +523,7 @@ class NativeValidation(unittest.TestCase):
             (history.SIDE_SQL,([31001,31002,31003],)),
         ):
             root = plan(query,args)
-            for node in walk(root):
+            for node in plan_nodes(root):
                 name = node.get("Relation Name", "")
                 if name.startswith("match_h2h_meetings"):
                     self.assertTrue(name.endswith(str(self.year)),name)

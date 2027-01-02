@@ -100,7 +100,7 @@ test("SH-1: the substitutes in the order they came on, and a player's moments", 
   assert.deepEqual(view.home.entered.map((p) => p.name), ["w", "y"]);
   const { playerMoments } = await compile("components/PlayerMatchSections.jsx", {
     "../services/match-shots.js": shotDetails,
-    "../hooks/useMatchSection.js": () => null, "./MatchSections.jsx": {}, "./MatchAnalyses.jsx": {}, "./PlayerMatch.module.css": {}, "../services/match-clock.js": clock,
+    "../hooks/useMatchSection.js": () => null, "./MatchSections.jsx": {}, "./MatchAnalyses.jsx": {}, "../services/match-clock.js": clock,
   });
   assert.deepEqual(playerMoments(events, "x").map((m) => m.kind), ["yellow", "off"]);
 });
@@ -326,7 +326,7 @@ test("SH-19: the shoot-out's kicks are no goals on the home page, in the line-up
   const { default: Sections, playerMoments } = await compile("components/PlayerMatchSections.jsx", {
     "../services/match-shots.js": shotDetails,
     "../hooks/useMatchSection.js": (_match, family) => ({ data: family === "events" ? { events: [kick, event(52, "FirstHalf", "yellowcard", H, "x"), event(45, "SecondHalf", "substitution", H, "x"), event(94, "SecondHalf", "goal", H, "y")] } : family === "shots" ? KICKS : null }),
-    "./MatchSections.jsx": { normalizeShots: (rows) => rows.map((s) => ({ ...s, playerId: "x", x: 94, y: 34 })) }, "./MatchAnalyses.jsx": { ZonePitch: () => null }, "./PlayerMatch.module.css": {}, "../services/match-clock.js": clock,
+    "./MatchSections.jsx": { normalizeShots: (rows) => rows.map((s) => ({ ...s, playerId: "x", x: 94, y: 34 })) }, "./MatchAnalyses.jsx": { ZonePitch: () => null }, "../services/match-clock.js": clock,
   });
   assert.deepEqual(playerMoments([kick, event(120, "Penalties", "yellowcard", H, "x")], "x").map((m) => m.kind), ["yellow"]);
   const html = renderToStaticMarkup(React.createElement(Sections, { match: named(1, 1), row: { playerId: "x", teamId: H, starter: true } }));

@@ -1,7 +1,7 @@
 // « Pépites » (docs/FAILURE_MODES_TOOLS.md, FD-1 to FD-4), written before the code.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PROFILES, rate } from "../dashboard/frontend/src/services/finds.js";
+import { PROFILES, cone, rate } from "../dashboard/frontend/src/services/finds.js";
 import { LEVELS } from "../dashboard/frontend/src/services/true-level.js";
 
 const player = (id, minutes, per90) => ({ id, name: id, role: { group: "O" }, minutes, stats: Object.fromEntries(Object.entries(per90).map(([k, v]) => [k, { sum: (v * minutes) / 90, count: Math.ceil(minutes / 90), minutes }])) });
@@ -26,8 +26,7 @@ test("FD-4 a player without the measure is left out of it", () => {
   assert.deepEqual(list.map((r) => r.player.id), ["ok"]);
 });
 
-test("FD-2 the cone of a whole profile narrows too, and is tighter than that of one measure", async () => {
-  const { cone } = await import("../dashboard/frontend/src/services/finds.js");
+test("FD-2 the cone of a whole profile narrows too, and is tighter than that of one measure", () => {
   assert.ok(cone(["shots", "touchesBox", "xg"], "O", 300) > cone(["shots", "touchesBox", "xg"], "O", 2000));
   assert.ok(cone(["shots", "shots"], "O", 900) < cone(["shots"], "O", 900));
   assert.ok(Number.isFinite(cone(["passAccuracy", "duelRate"], "M", 900)));

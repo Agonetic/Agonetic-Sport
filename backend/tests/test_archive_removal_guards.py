@@ -13,14 +13,13 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from vega import archives  # noqa: E402
-from test_archive_deletions import COPY, L, PROVIDER, RU1, RU2, season  # noqa: E402
-from template_base import fresh  # noqa: E402
+from test_archive_deletions import ArchiveCopyFixture, L, RU1, RU2  # noqa: E402
+from template_base import DropSchemas, fresh, other_connection, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -30,18 +29,11 @@ DSN = os.environ.get("VEGA_V2_ARCHIVE_GUARDS_TEST_DSN")
 
 
 @unittest.skipUnless(DSN and psycopg, "requires a disposable local archive guards DB (VEGA_V2_ARCHIVE_GUARDS_TEST_DSN) and psycopg")
-class GuardTest(unittest.TestCase):
+class GuardTest(ArchiveCopyFixture, DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_archive_guards_test":
-            raise RuntimeError("dedicated local archive guards DB required")
+        require_local_database(DSN, "/vega_v2_archive_guards_test", "dedicated local archive guards DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.x = self.db.execute
@@ -49,26 +41,14 @@ class GuardTest(unittest.TestCase):
         self.x("""TRUNCATE core.matches, core.rounds, core.competition_seasons, core.competitions, core.provider_ids, core.teams,
                   core.source_revisions, ops.resource_versions, ops.archive_plans,
                   ops.archive_plan_seasons, ops.archive_removals RESTART IDENTITY CASCADE""")
-        with self.db.transaction():
-            self.assertIsNone(archives._season(self.db, L, season(), PROVIDER, (), {}, write=True)["refused"])
-        self.ids = dict(self.x("SELECT archive_key, id FROM core.matches").fetchall())
-        self.copy = self.ids[f"r:{RU2}:0"]
+        self.seed_copy()
         self.edition = self.x("SELECT id FROM core.competition_seasons WHERE archive_key = %s", (RU2,)).fetchone()[0]
 
     def other(self, role="vega_collect"):
-        from vega.store import connect_local
-
-        conn = connect_local(DSN)
-        self.addCleanup(conn.close)
+        conn = other_connection(self, DSN)
         conn.execute(f"SET ROLE {role}")
         conn.execute("SET lock_timeout = '20s'")
         return conn
-
-    def plan(self, with_copy=False):
-        return archives._season(self.db, L, season(with_copy=with_copy), PROVIDER, COPY, {}, write=False)
-
-    def apply(self, plan, conn=None, with_copy=False):
-        return archives.apply_season(conn or self.db, L, season(with_copy=with_copy), PROVIDER, COPY, plan, {})
 
     def bind_match(self, conn, key):
         conn.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('match', 'vega', %s, %s)",

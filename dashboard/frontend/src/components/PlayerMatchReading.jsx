@@ -73,6 +73,7 @@ function Possessions({ match, row, player }) {
   }[kind];
   const [picked, setPicked] = useState(null);
   const seq = followActions(playerActions, side, row.name || player, kind);
+  const shots = seq.filter((d) => d.shot).length;
   const plays = seq.find((v) => v.action.seq === picked)?.tail || [];
   const count = {
     save: row.saves,
@@ -80,7 +81,8 @@ function Possessions({ match, row, player }) {
     recovery: row.recoveries,
     pass: row.passesAccurate,
   }[kind];
-  const fmt = (n) => String(n).padStart(2, "0");
+  const pad = (n) => String(n).padStart(2, "0");
+  const elapsed = (at) => pad(Math.floor(at / 60)) + ":" + pad(at % 60);
   const caption = td("player.x.after");
   return (
     <details
@@ -104,8 +106,13 @@ function Possessions({ match, row, player }) {
               {Number.isFinite(count) &&
                 count !== seq.length &&
                 " / " + count}{" "}
-              {td("player.x.identified")} · {seq.filter((d) => d.shot).length}{" "}
-              {td("player.x.thenShot")}
+              {td(
+                pluralKey(
+                  "player.x.identified",
+                  Number.isFinite(count) ? count : seq.length,
+                ),
+              )}{" "}
+              · {shots} {td(pluralKey("player.x.thenShot", shots))}
             </p>
             <div className="ps-events">
               {seq.map(({ action: a, shot, next, box }) => (
@@ -116,9 +123,7 @@ function Possessions({ match, row, player }) {
                   aria-pressed={a.seq === picked}
                   onClick={() => setPicked(a.seq === picked ? null : a.seq)}
                 >
-                  <time>
-                    {fmt(Math.floor(a.at / 60))}:{fmt(a.at % 60)}
-                  </time>
+                  <time>{elapsed(a.at)}</time>
                   <svg viewBox="0 0 104 70" width="70" aria-hidden="true">
                     <g
                       stroke="currentColor"
@@ -189,16 +194,7 @@ function Possessions({ match, row, player }) {
             {picked != null && (
               <p aria-live="polite">
                 {plays.length
-                  ? plays
-                      .map(
-                        (x) =>
-                          fmt(Math.floor(x.at / 60)) +
-                          ":" +
-                          fmt(x.at % 60) +
-                          " " +
-                          x.name,
-                      )
-                      .join(" → ")
+                  ? plays.map((x) => elapsed(x.at) + " " + x.name).join(" → ")
                   : td("player.x.sequenceEnd")}
               </p>
             )}
@@ -256,7 +252,7 @@ export default function MatchReading({
       <table className="ps-table">
         <thead>
           <tr>
-            <th>Actions</th>
+            <th>{td("match.actionsLabel")}</th>
             <th>{td("player.x.match")}</th>
             <th>
               {td("player.x.usual")} · {row.minutes}′
@@ -323,7 +319,6 @@ function PassOrigins({ profile, row, match }) {
   const [open, setOpen] = useState(false),
     [zone, pick] = useState(null);
   const { data, read } = useMatchSection(match, "advanced/actions", open);
-  if (!match) return null;
   const passes = passOrigins(
     data?.actions,
     teamSide(match, row),
@@ -334,8 +329,8 @@ function PassOrigins({ profile, row, match }) {
     list.every((p) => Number.isFinite(p.localValue)) && list.length
       ? list.reduce((v, p) => v + p.localValue, 0)
       : null;
-  const fmt = (v) =>
-    v == null ? "—" : formatLocalizedNumber(v, 3, locale, { signed: true });
+  const fmt = (v) => formatLocalizedNumber(v, 3, locale, { signed: true });
+  const color = (p) => (p.complete ? "var(--ps-blue)" : "var(--ps-gold)");
   const ok = list.filter((p) => p.complete).length;
   return (
     <details
@@ -360,18 +355,13 @@ function PassOrigins({ profile, row, match }) {
                     <circle cx="52.5" cy="34" r="9.15" />
                   </g>
                   {list.map((p) => (
-                    <g
-                      key={p.seq}
-                      fill={p.complete ? "var(--ps-blue)" : "var(--ps-gold)"}
-                    >
+                    <g key={p.seq} fill={color(p)}>
                       <line
                         x1={p.x * 1.05}
                         y1={68 - p.y * 0.68}
                         x2={p.ex * 1.05}
                         y2={68 - p.ey * 0.68}
-                        stroke={
-                          p.complete ? "var(--ps-blue)" : "var(--ps-gold)"
-                        }
+                        stroke={color(p)}
                         strokeWidth=".45"
                         strokeDasharray={p.complete ? undefined : "1 1"}
                       />
@@ -395,7 +385,8 @@ function PassOrigins({ profile, row, match }) {
               <div aria-live="polite">
                 <div className="ps-heading">
                   <h3>
-                    {list.length} / {passes.length} {td("player.x.mapped")}
+                    {list.length} / {passes.length}{" "}
+                    {td(pluralKey("player.x.mapped", passes.length))}
                   </h3>
                   <button type="button" onClick={() => pick(null)}>
                     {td("player.x.wholePitch")} →

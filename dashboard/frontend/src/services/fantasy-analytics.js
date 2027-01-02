@@ -19,17 +19,10 @@ import {
 } from "./fantasy-scoring.js";
 import { eventTally } from "./fantasy-live.js";
 import { foldText } from "./fold-text.js";
-import { minuteOf, placeOf } from "./match-clock.js";
+import { minuteOf, placeOf, TERMINAL_STATUSES } from "./match-clock.js";
 import { navRounds } from "./match-nav.js";
 import { playerRows } from "./match-tabs.js";
 
-const TERMINAL_STATUSES = new Set([
-  "finished",
-  "postponed",
-  "canceled",
-  "abandoned",
-  "awarded",
-]);
 const HOME_ELO_BONUS = 65;
 
 /** Normalises names for cross-matching Pulselive market entries against Agonetic Read API rows. */
@@ -278,7 +271,7 @@ export function buildClubFixtureMatrix(
   const byTeam = new Map();
   const upcoming = (Array.isArray(fixtures) ? fixtures : [])
     .filter((m) => {
-      if (!m || TERMINAL_STATUSES.has(m.status)) return false;
+      if (!m || TERMINAL_STATUSES.includes(m.status)) return false;
       const homeId = m.home_team?.id || m.home?.id;
       const awayId = m.away_team?.id || m.away?.id;
       if (!homeId || !awayId) return false;
@@ -602,7 +595,7 @@ export function findTransferUpgrades({
 const DAY_MS = 86_400_000;
 const kickoffOf = (fx) => Date.parse(fx.time_utc || fx.timeUtc || fx.date);
 const isOff = (fx) =>
-  fx.status !== "finished" && TERMINAL_STATUSES.has(fx.status);
+  fx.status !== "finished" && TERMINAL_STATUSES.includes(fx.status);
 // The base's result stands; until then, the live feed's state.
 const liveOf = (fx, liveScores) =>
   fx.status === "finished" ? null : liveScores[fx.id] || null;

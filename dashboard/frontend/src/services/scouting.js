@@ -1,5 +1,5 @@
 import { isCoreStat } from "../../../shared/core-stats.js";
-import { isNumber } from "./format.js";
+import { isNumber, sortedMedian } from "../model.js";
 import { bound, percentile } from "../../../shared/player-profile.js";
 import {
   MIN_SEASON_MINUTES,
@@ -136,15 +136,6 @@ export function profileValue(profile, key, basis = "per90") {
 
 export function median(values) {
   return sortedMedian(values.filter(isNumber).sort((a, b) => a - b));
-}
-
-function sortedMedian(ordered) {
-  const i = Math.floor(ordered.length / 2);
-  return ordered.length
-    ? ordered.length % 2
-      ? ordered[i]
-      : (ordered[i - 1] + ordered[i]) / 2
-    : null;
 }
 
 // A zero measured in every match is a value. A partial measure is not.

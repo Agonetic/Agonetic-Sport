@@ -28,12 +28,12 @@ import s from "./PlanGate.module.css";
 
 export { PlansLink };
 
-export function LockIcon({ size = 11 }) {
+export function LockIcon() {
   return (
     <svg
       className={s.lock}
-      width={size}
-      height={size}
+      width="11"
+      height="11"
       viewBox="0 0 12 12"
       aria-hidden="true"
     >
@@ -62,7 +62,14 @@ export function LockMark({ feature }) {
   return (
     <span className={s.mark} data-plan-mark={feature}>
       <LockIcon />
-      <span className="sr-only">{t("account.plan.only", { plan })}</span>
+      <span className="sr-only">
+        {t(
+          FEATURES[feature].weekly
+            ? "account.plan.weekly"
+            : "account.plan.only",
+          { plan },
+        )}
+      </span>
     </span>
   );
 }
@@ -217,7 +224,7 @@ function Bars({ fit }) {
 }
 const ART = { network: Network, orbit: Orbit, bars: Bars };
 /** `cover`: fills its box, cropped, as the card does; else drawn whole. */
-export function LockArt({ kind = "bars", cover = false }) {
+export function LockArt({ kind, cover = false }) {
   const Art = ART[kind];
   return <Art fit={cover ? "xMidYMid slice" : undefined} />;
 }
@@ -231,14 +238,7 @@ const TWO_LINES = new Set(["physical", "swap", "faced", "gains", "threat"]);
  * The card in the place of a locked block. `title` names what is behind it, `says` is its row on /offres, whose sentence
  * explains it, `parts` the blocks it stands for when there are several. `level` "error": the accounts did not answer, so it offers to ask again instead of selling a plan.
  */
-export function PlanLock({
-  feature,
-  title,
-  says,
-  parts,
-  art = "bars",
-  className,
-}) {
+export function PlanLock({ feature, title, says, parts, art = "bars" }) {
   const { t, locale } = useI18n();
   const { tl } = useTools();
   const heading = useId();
@@ -252,7 +252,7 @@ export function PlanLock({
   const trial = level === 0 && plan === "plus" && offer.isSold;
   return (
     <section
-      className={`${s.card} ${className || ""}`}
+      className={s.card}
       aria-labelledby={heading}
       data-plan-lock={feature}
       data-state={level === "error" ? "error" : "locked"}

@@ -10,9 +10,9 @@ from datetime import date, timedelta
 from typing import NamedTuple
 
 from . import scope
+from .panna._repair_lock import LOCK, repair_lock
 from .transfermarkt_disputes import DISPUTED
 
-LOCK = "hashtextextended('vega_v2_panna_sync', 0)"
 KINDS = {"GOAL": "goal", "CARD": "card", "SUBSTITUTE": "substitution", "SHOOTOUT": "kick"}
 OURS = {"goal": "goal", "substitution": "substitution", "yellow_card": "card", "second_yellow": "card", "red_card": "card"}
 OWN_GOAL, KICK_SCORED = 206, 601  # their actionId
@@ -244,6 +244,13 @@ def pair(games: list[Game], matches: list[tuple], clubs: dict) -> dict[str, int]
 def _agrees(actions, facts) -> bool:
     goals = [a for a in actions if a.kind == "goal"]
     return _sides(goals) == tuple(facts.final) or _sides(a for a in goals if a.minute <= 90) == tuple(facts.at_90)
+
+
+def confirms_extra_time(actions, facts) -> bool:
+    """Revising an existing label needs both scores, unlike filling an empty one."""
+    goals = [a for a in actions if a.kind == "goal"]
+    return (facts.extra and _sides(goals) == tuple(facts.final)
+            and _sides(a for a in goals if a.minute <= 90) == tuple(facts.at_90))
 
 
 def halves(rows, actions, facts) -> list[str | None]:
@@ -628,10 +635,7 @@ def apply_reports(conn, *, dry_run: bool = False, chunk_size: int = 500) -> dict
 
 def settle_match_reports(conn, *, dry_run: bool = False) -> dict:
     """The command `--mode settle-match-reports`."""
-    if not conn.execute(f"SELECT pg_try_advisory_lock({LOCK})").fetchone()[0]:
-        return {"status": "skipped_locked", "dry_run": dry_run}
-    try:
+    with repair_lock(conn, LOCK) as acquired:
+        if not acquired:
+            return {"status": "skipped_locked", "dry_run": dry_run}
         return {"status": "ok", "dry_run": dry_run, **apply_reports(conn, dry_run=dry_run)}
-    finally:
-        if not conn.closed:
-            conn.execute(f"SELECT pg_advisory_unlock({LOCK})")

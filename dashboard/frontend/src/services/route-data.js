@@ -6,9 +6,11 @@ export const rankingTabs = ["clubs", "players", "nations"];
 export const defaultRankingTab = (params) =>
   params.get("role") ? "players" : "clubs";
 
+const cleanPath = (pathname) => (pathname || "/").replace(/\/+$/, "") || "/";
+
 /** Strips internal `/loc/<lang>` proxy rewrite prefixes back to the canonical public pathname. */
 export function publicPathname(pathname) {
-  let clean = (pathname || "/").replace(/\/+$/, "") || "/";
+  let clean = cleanPath(pathname);
   const locMatch = /^\/loc\/[a-z]{2}(\/.*)?$/.exec(clean);
   if (locMatch) {
     clean = locMatch[1] || "/";
@@ -33,42 +35,39 @@ export function publicPathname(pathname) {
   }
   return clean;
 }
+function routeParts(pathname, pattern) {
+  const match = pattern.exec(cleanPath(pathname));
+  if (!match) return [];
+  let slug = match[1];
+  try {
+    slug = decodeURIComponent(slug);
+  } catch {}
+  return slug.split("~");
+}
+
+const routeSeason = (value) =>
+  /^\d{4}-\d{4}$/.test(value) ? value.replace("-", "/") : "";
+
 /** Extracts `{ id, season }` from an internal `/loc/<lang>/{joueurs,clubs,matchs}/e/<id>[~<season>]` segment. */
 export function routeEntitySegment(pathname) {
-  const clean = (pathname || "/").replace(/\/+$/, "") || "/";
-  const match = /^\/loc\/[a-z]{2}\/(?:joueurs|clubs|matchs)\/e\/([^/]+)$/.exec(
-    clean,
+  const [id, season] = routeParts(
+    pathname,
+    /^\/loc\/[a-z]{2}\/(?:joueurs|clubs|matchs)\/e\/([^/]+)$/,
   );
-  if (!match) return null;
-  let decoded = match[1];
-  try {
-    decoded = decodeURIComponent(match[1]);
-  } catch {}
-  const [id = "", rawSeason = ""] = decoded.split("~");
-  const season = /^\d{4}-\d{4}$/.test(rawSeason)
-    ? rawSeason.replace("-", "/")
-    : "";
-  return id ? { id, season } : null;
+  return id ? { id, season: routeSeason(season) } : null;
 }
+
 /** Extracts `{ focus, season }` from an internal `/loc/<lang>/home/<country>[~<focus>~<season>]` segment. */
 export function routeHomeSegment(pathname) {
-  const clean = (pathname || "/").replace(/\/+$/, "") || "/";
-  const match = /^\/loc\/[a-z]{2}\/home\/([^/]+)$/.exec(clean);
-  if (!match) return null;
-  let decoded = match[1];
-  try {
-    decoded = decodeURIComponent(match[1]);
-  } catch {}
-  const [, rawFocus = "", rawSeason = ""] = decoded.split("~");
+  const parts = routeParts(pathname, /^\/loc\/[a-z]{2}\/home\/([^/]+)$/);
+  if (!parts.length) return null;
+  const [, rawFocus, season] = parts;
   const focus = rawFocus === "europe" || rawFocus === "all" ? rawFocus : "";
-  const season = /^\d{4}-\d{4}$/.test(rawSeason)
-    ? rawSeason.replace("-", "/")
-    : "";
-  return { focus, season };
+  return { focus, season: routeSeason(season) };
 }
-const routePath = (pathname) => publicPathname(pathname);
+
 const pageRoutes = new Set([
-  ...pages.map((page) => routePath(page.path)),
+  ...pages.map((page) => publicPathname(page.path)),
   "/joueurs/matchs",
 ]);
 /**
@@ -76,7 +75,7 @@ const pageRoutes = new Set([
  * which reads no data and must not wait behind the data providers.
  */
 export function routeExists(pathname) {
-  const path = routePath(pathname);
+  const path = publicPathname(pathname);
   // The account pages exist only with accounts on (VI-38, account-switch.js); off, they are the 404 page.
   return pageRoutes.has(path) || (accountsOn() && ACCOUNT_ROUTES.has(path));
 }
@@ -109,7 +108,7 @@ export const STATIC_PAGES = new Set([
 
 /** Pages with their own readers must not download a season before mounting. */
 export function routeNeedsSeason(pathname, params) {
-  const path = routePath(pathname);
+  const path = publicPathname(pathname);
   if (
     [
       "/competitions",

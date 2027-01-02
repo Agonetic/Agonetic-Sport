@@ -7,6 +7,7 @@
  * Times are whole seconds since the epoch.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { SEGMENT, ACCOUNT_ID, decode } from "./json-segment.mjs";
 
 /** Levels a pass may carry: 1 free account, 2 Plus, 3 Pro, 4 Fondateur (granted by hand, sql/003).
  * A visitor (0) holds none. */
@@ -20,8 +21,6 @@ export const PASS_WINDOW = 600;
 export const CLOCK_SKEW = 60;
 const MAX_LENGTH = 1024;
 const MIN_KEY_BYTES = 32;
-const SEGMENT = /^[A-Za-z0-9_-]+$/;
-const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const KEY_ID = /^[A-Za-z0-9_-]{1,16}$/;
 /** A match as the site names it. */
 export const MATCH_ID = /^m_(?:[A-Za-z0-9]{6}|v[0-9]{7})$/;
@@ -35,15 +34,6 @@ const validLevel = (level) => Number.isInteger(level) && PASS_LEVELS.includes(le
 const validAccount = (id) => typeof id === "string" && ACCOUNT_ID.test(id);
 const sign = (key, body) => createHmac("sha256", key).update(body).digest();
 const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
-/** The JSON object of a segment, or null. */
-function decode(segment) {
-  try {
-    const value = JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
-    return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * The keys a signer or a verifier holds. `keys`: name -> key (a Buffer, or its base64url

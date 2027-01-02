@@ -75,8 +75,28 @@ function Advice({ entry, us, them, phase, live, odd }) {
       : style
         ? td("opposition.typical", { team: us.name })
         : td(attacking ? "club.xg.forShort" : "club.xg.againstShort");
-  const max = Math.max(...subject.values, ...baseline.values);
-  const comparisonColour = pressure != null ? "var(--muted)" : "var(--att)";
+  const scale = {
+    digits,
+    unit,
+    max: Math.max(...subject.values, ...baseline.values),
+  };
+  // The two samples can describe the same team. Keep the two history slots distinct.
+  const sides = [
+    {
+      label: first,
+      role: metric,
+      chart: { team: them, sample: subject, colour: "var(--def)" },
+    },
+    {
+      label: second,
+      role: "club.opponents",
+      chart: {
+        team: pressure != null ? them : us,
+        sample: baseline,
+        colour: pressure != null ? "var(--muted)" : "var(--att)",
+      },
+    },
+  ];
   return (
     <article
       className={s.advice}
@@ -108,24 +128,9 @@ function Advice({ entry, us, them, phase, live, odd }) {
         )}
       </div>
       <div className={s.pair}>
-        <MiniHistory
-          team={them}
-          label={first}
-          sample={subject}
-          digits={digits}
-          unit={unit}
-          max={max}
-          colour="var(--def)"
-        />
-        <MiniHistory
-          team={pressure != null ? them : us}
-          label={second}
-          sample={baseline}
-          digits={digits}
-          unit={unit}
-          max={max}
-          colour={comparisonColour}
-        />
+        {sides.map(({ label, chart }, slot) => (
+          <MiniHistory key={slot} label={label} {...chart} {...scale} />
+        ))}
       </div>
       <details onToggle={(e) => setExpanded(e.currentTarget.open)}>
         <summary>
@@ -149,26 +154,15 @@ function Advice({ entry, us, them, phase, live, odd }) {
                 {number(pressure, 1)} ±20%
               </p>
             )}
-            <History
-              team={them}
-              sample={subject}
-              role={style && !pressure ? td(metric) : first}
-              unit={unit}
-              digits={digits}
-              max={max}
-              reference={baseline.median}
-              colour="var(--def)"
-            />
-            <History
-              team={pressure != null ? them : us}
-              sample={baseline}
-              role={style && !pressure ? td("club.opponents") : second}
-              unit={unit}
-              digits={digits}
-              max={max}
-              reference={baseline.median}
-              colour={comparisonColour}
-            />
+            {sides.map(({ label, role, chart }, slot) => (
+              <History
+                key={slot}
+                {...chart}
+                {...scale}
+                role={style && !pressure ? td(role) : label}
+                reference={baseline.median}
+              />
+            ))}
             <p>
               <b>
                 δ {delta > 0 ? "+" : ""}
@@ -247,30 +241,26 @@ export default function OppositionPlan({
   season,
 }) {
   const { td } = useI18n();
-  const entries = Object.fromEntries(
-    ["attack", "defence"].map((phase) => [
-      phase,
-      plan[phase].filter(
-        (entry) => !adjustments[phase] || entry.key !== "quality",
-      ),
-    ]),
-  );
+  const sections = ["attack", "defence"].map((phase) => {
+    const change = adjustments[phase];
+    const entries = plan[phase].filter(
+      (entry) => !change || entry.key !== "quality",
+    );
+    const height = entries.length + (change ? 1 : 0);
+    return { phase, change, entries, height };
+  });
   // Side by side while both have one; what is left spans both columns, never a hole beside it.
-  const level = Math.min(
-    ...["attack", "defence"].map(
-      (phase) => entries[phase].length + (adjustments[phase] ? 1 : 0),
-    ),
-  );
+  const level = Math.min(...sections.map(({ height }) => height));
   return (
     <div data-opposition-plan="">
       <div className={s.plan}>
-        {["attack", "defence"].map((phase) => {
-          const attacking = phase === "attack";
-          const change = adjustments[phase];
-          if (!plan[phase].length && !change) return null;
+        {sections.map(({ phase, change, entries, height }) => {
+          if (!height) return null;
           return (
             <section key={phase} data-phase={phase}>
-              <h4>{td(attacking ? "match.inAttack" : "match.inDefence")}</h4>
+              <h4>
+                {td(phase === "attack" ? "match.inAttack" : "match.inDefence")}
+              </h4>
               {change && (
                 <Adjustment
                   change={change}
@@ -278,7 +268,7 @@ export default function OppositionPlan({
                   status={live.status}
                 />
               )}
-              {entries[phase].map((entry, i) => (
+              {entries.map((entry, i) => (
                 <Advice
                   key={entry.key}
                   odd={level > 0 && i + (change ? 1 : 0) >= level}

@@ -47,10 +47,9 @@ def cohort_centiles(rows):
         if role in LINE and known(value):
             by_role.setdefault((universe, role), []).append(value)
             by_line.setdefault((universe, LINE[role]), []).append(value)
-    for bucket in by_role.values():
-        bucket.sort()
-    for bucket in by_line.values():
-        bucket.sort()
+    for buckets in (by_role, by_line):
+        for bucket in buckets.values():
+            bucket.sort()
     out = []
     for universe, role, value in norm:
         if role not in LINE or not known(value):
@@ -65,9 +64,7 @@ def cohort_centiles(rows):
 
 def share(own_total, team_expected):
     """His total over the team's totals spread over his minutes (Σ team_k × minutes / 90)."""
-    if not known(own_total) or not known(team_expected) or team_expected <= 0:
-        return None
-    return own_total / team_expected
+    return ratio(own_total, team_expected)
 
 
 def defensive_rate(matches):
@@ -153,19 +150,21 @@ def players_of(stats, possession, points, roles, *, covered_matches=None):
     role_map = {r[0]: (r[1], r[2] if len(r) == 3 else None) for r in roles}
     n = len(SHARES)
     teams = {}
+    minutes_at = {}
     for row in stats:
         player, team, match, minutes = row[:4]
+        minutes_at[player, team] = minutes_at.get((player, team), 0) + minutes
         values = row[4:4 + n]
         fouls = row[4 + n + 3]
         ev_covered = covered_matches is None or match in covered_matches
-        t = teams.setdefault((team, match), {"minutes": 0, "card_minutes": 0, "rows": 0, "known": [0] * n, "known_minutes": [0] * n, "sums": [0.0] * n, "fouls": 0, "fouls_known": 0, "points": 0})
+        t = teams.setdefault((team, match), {"minutes": 0, "card_minutes": 0, "rows": 0, "known_minutes": [0] * n,
+                                             "sums": [0.0] * n, "fouls": 0, "fouls_known": 0, "points": 0})
         t["minutes"] += minutes
         if ev_covered:
             t["card_minutes"] += minutes
         t["rows"] += 1
         for i, v in enumerate(values):
             if known(v):
-                t["known"][i] += 1
                 t["known_minutes"][i] += minutes
                 t["sums"][i] += v
         if known(fouls):
@@ -173,17 +172,13 @@ def players_of(stats, possession, points, roles, *, covered_matches=None):
             t["fouls"] += fouls
         if ev_covered:
             t["points"] += points.get((match, player), 0)
-    minutes_at = {}
-    for row in stats:
-        minutes_at[(row[0], row[1])] = minutes_at.get((row[0], row[1]), 0) + row[3]
     main = {}
     for (player, team), minutes in sorted(minutes_at.items()):
         if player not in main or minutes > main[player][1]:
             main[player] = (team, minutes)
     team_season = {}
     for (team, _), t in teams.items():
-        r = team_season.setdefault(team, {"minutes": 0, "card_minutes": 0, "fouls": 0, "foul_minutes": 0, "points": 0})
-        r["minutes"] += t["minutes"]
+        r = team_season.setdefault(team, {"card_minutes": 0, "fouls": 0, "foul_minutes": 0, "points": 0})
         r["card_minutes"] += t["card_minutes"]
         r["points"] += t["points"]
         if t["fouls_known"] == t["rows"]:
@@ -300,8 +295,7 @@ def rows_of(raw):
         p["cards_p90"] = shrunk_rate(p["points"], p["card_minutes"], mean) if p["card_minutes"] > 0 else None
         f_ratio = ratio(p["fouls_p90"], p["team_fouls"]) if p["foul_minutes"] >= DISCIPLINE_MINUTES else None
         c_ratio = ratio(p["cards_p90"], p["team_points"]) if p["card_minutes"] >= DISCIPLINE_MINUTES else None
-        index = discipline_index(f_ratio, c_ratio)
-        p["index"] = index if p["minutes"] >= DISCIPLINE_MINUTES else None
+        p["index"] = discipline_index(f_ratio, c_ratio)
     place = lambda key: cohort_centiles([(p["universe"], p["role"], key(p)) for p in players])
     shares_c = [place(lambda p, i=i: p["shares"][i]) for i in range(len(SHARES))]
     defence_c, distance_c, running_c, sprints_c = (

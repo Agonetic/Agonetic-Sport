@@ -1,17 +1,9 @@
-"""End-to-end PostgreSQL 18.3 & contract tests for PN-104..PN-107 (GH #393 / VI-206).
+"""PostgreSQL regressions for identity reviews, names and repairs (GH #393 / VI-206).
 
-Written FIRST (RED before implementation) per AGENTS.md testing discipline:
-  - PN-104: Enriched `ops.identity_review` listing/filtering (`--mode review`) and atomic manual
-    adjudication (`--mode resolve-item`: link/create/ignore, merged_into root resolution,
-    historical name recording, retire-old-key + Reep supersession, dry-run zero-write guard).
-  - PN-105: Club/player historical names, renames, retired old_ids, verified anchor replacement
-    (`--mode entity-alias`), quarantine mirroring (`ops.provider_links -> ops.reep_links`),
-    and `reconcile_teams()` recognizing non-quarantined retired Opta `old_id`s.
-  - PN-106: Removal of hardcoded `CURATED_LINK_TEAM_KEYS` / `CURATED_CREATE_TEAM_KEYS` from
-    `reconcile.py` in favor of deterministic competition-tier / continental / gender rules.
-  - PN-107: Grand ménage consolidating legacy hardcoded club & nation alias dicts into
-    `backend/vega/sources/data/team_aliases_seed.json`, DB-first historical/alias resolution,
-    and AST contract guard against inline hardcoded club dicts in Python modules.
+  - PN-104 and PN-105 cover review decisions, retired keys, aliases and quarantine.
+  - PN-106 introduced rule-based resolution of pending team reviews.
+  - Mixed name kinds and quarantine counts are checked alongside the repair of
+    incorrect team merges (PN-108).
 
 Run against disposable PG 18.3:
   VEGA_V2_PANNADATA_E2E_DSN=postgresql://postgres:postgres@127.0.0.1:55483/vega_v2_idcli_test \\
@@ -45,23 +37,22 @@ except ImportError:
     pq = None
 
 from template_base import fresh, is_disposable_local_dsn  # noqa: E402
+from test_pannadata_native_e2e import _collector  # noqa: E402
 
 DSN = os.environ.get("VEGA_V2_PANNADATA_E2E_DSN") or os.environ.get("VEGA_V2_PANNA_TEST_DSN")
 
 
 @unittest.skipUnless(psycopg is not None and DSN and is_disposable_local_dsn(DSN), "Requires disposable local PG 18.3 DSN")
 class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
-    """Full PostgreSQL 18.3 E2E tests for PN-104..PN-107."""
+    """Run identity operations on a disposable database, including collector-only sessions."""
 
     @classmethod
     def setUpClass(cls):
         cls.db = fresh(DSN)
-        cls.db.autocommit = True
 
     @classmethod
     def tearDownClass(cls):
-        if getattr(cls, "db", None):
-            cls.db.close()
+        cls.db.close()
 
     def _reset(self):
         self.db.execute("RESET ROLE")
@@ -137,8 +128,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         ).fetchone()[0]
 
         # Run ALL operator functions directly under production role `vega_collect`!
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             # Review listing works under vega_collect
             rev = list_identity_reviews(self.db, entity_type="player")
             self.assertEqual(rev["returned"], 3)
@@ -179,8 +169,6 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             manage_entity_alias(
                 self.db, entity_type="player", target_id=p_native2, set_provider_ids=("pitchapi:p_prom02",)
             )
-        finally:
-            self.db.execute("RESET ROLE")
 
         # Verify p_v* handles STILL resolve via api.internal_id after PitchAPI promotion!
         self.assertEqual(self.db.execute("SELECT api.internal_id('player', %s)", (native_handle,)).fetchone()[0], p_root)
@@ -348,8 +336,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             (t_a, "d" * 64),
         )
 
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             # P0-1a: Cross-entity quarantine hijack MUST fail closed!
             with self.assertRaises(ValueError):
                 manage_entity_alias(
@@ -436,8 +423,6 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             self.assertNotIn("opta_a_quar_old", lmap)
             self.assertEqual(lmap["opta_a_old_only"], t_a)
             self.assertEqual(lmap["opta_a_brand_new"], t_a)
-        finally:
-            self.db.execute("RESET ROLE")
 
         # Verify P1-5 valid_from & valid_to BOTH persisted, and Q221940 ops.reep_links superseded!
         self.assertEqual(
@@ -536,7 +521,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         self.assertEqual(p_payload["reviews"][0]["candidate_details"][0]["birth_date"], "1999-05-10")
 
         # 2) --mode resolve-item --dry-run MUST NOT mutate DB
-        rc_dr, out_dr, err_dr = self._run_cli([
+        link = [
             "--mode", "resolve-item",
             "--review-id", str(r_team_link),
             "--action", "link",
@@ -545,8 +530,8 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             "--record-historical-name",
             "--valid-from", "2020-04-22",
             "--valid-to", "2025-06-30",
-            "--dry-run",
-        ])
+        ]
+        rc_dr, out_dr, err_dr = self._run_cli([*link, "--dry-run"])
         self.assertEqual(rc_dr, 0, err_dr)
         dr = json.loads(out_dr)
         self.assertTrue(dr["dry_run"])
@@ -561,17 +546,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         )
 
         # 3) Live --mode resolve-item (link via merged loser + retire old key + record historical name)
-        rc_lk, out_lk, err_lk = self._run_cli([
-            "--mode", "resolve-item",
-            "--review-id", str(r_team_link),
-            "--action", "link",
-            "--target-id", str(t_loser),
-            "--retire-old-key",
-            "--record-historical-name",
-            "--valid-from", "2020-04-22",
-            "--valid-to", "2025-06-30",
-            "--resolved-by", "hugo",
-        ])
+        rc_lk, out_lk, err_lk = self._run_cli([*link, "--resolved-by", "hugo"])
         self.assertEqual(rc_lk, 0, err_lk)
         lk = json.loads(out_lk)
         self.assertEqual(lk["status"], "ok")
@@ -688,17 +663,19 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         )
 
         # 1) --dry-run performs zero writes
-        rc_dr, out_dr, err_dr = self._run_cli([
+        rename = [
             "--mode", "entity-alias",
             "--entity-type", "team", "--target-id", str(t_lok),
             "--rename-to", "KSC Lokeren",
             "--valid-to", "2025-06-30",
+        ]
+        providers = [
             "--set-provider-id", "wikidata:Q95183770",
             "--replace-wrong-key", "wikidata:Q221940",
             "--reset-wikidata",
             "--add-old-id", "opta:opta_lok_old_id",
-            "--dry-run",
-        ])
+        ]
+        rc_dr, out_dr, err_dr = self._run_cli([*rename, *providers, "--dry-run"])
         self.assertEqual(rc_dr, 0, err_dr)
         self.assertTrue(json.loads(out_dr)["dry_run"])
         self.assertEqual(self.db.execute("SELECT name, founded_year FROM core.teams WHERE id=%s", (t_lok,)).fetchone(), ("KSC Lokeren-Temse", 1923))
@@ -717,16 +694,10 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
 
         # 3) Live apply: rename + archive former name as historical + replace wrong Wikidata QID + reset wikidata + add retired Opta old_id
         rc_ok, out_ok, err_ok = self._run_cli([
-            "--mode", "entity-alias",
-            "--entity-type", "team", "--target-id", str(t_lok),
-            "--rename-to", "KSC Lokeren",
-            "--valid-to", "2025-06-30",
+            *rename,
             "--add-name", "Sporting Lokeren Temse",
             "--name-kind", "alias",
-            "--set-provider-id", "wikidata:Q95183770",
-            "--replace-wrong-key", "wikidata:Q221940",
-            "--reset-wikidata",
-            "--add-old-id", "opta:opta_lok_old_id",
+            *providers,
         ])
         self.assertEqual(rc_ok, 0, err_ok)
         res = json.loads(out_ok)
@@ -766,8 +737,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         self.assertEqual(rc_h, 0, err_h)
 
         from vega.panna.reconcile import reconcile_teams
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             lmap, tstats = reconcile_teams(
                 self.db,
                 [
@@ -793,8 +763,6 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
                              [("ancienclubhistorique",)])
 
             self.assertEqual(tstats["auto_created"], 0)
-        finally:
-            self.db.execute("RESET ROLE")
 
         # 5) Quarantine link mirrors ops.provider_links -> ops.reep_links and validates snake_case reason
         rc_bad_q, _, _ = self._run_cli([
@@ -1072,13 +1040,13 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         )
 
         # R2-P1-1: Production Command #4 mixed repeatable --add-name + --name-kind historical/alias with dates!
-        rc_dr, out_dr, err_dr = self._run_cli([
+        aliases = [
             "--mode", "entity-alias", "--entity-type", "team", "--target-id", str(t_van),
             "--add-name", "Van Büyükşehir Belediyespor", "--name-kind", "historical",
             "--valid-from", "2014-07-01", "--valid-to", "2019-06-30",
             "--add-name", "Vanspor FK", "--name-kind", "alias",
-            "--dry-run",
-        ])
+        ]
+        rc_dr, out_dr, err_dr = self._run_cli([*aliases, "--dry-run"])
         self.assertEqual(rc_dr, 0, msg=err_dr)
         pl_dr = json.loads(out_dr)
         self.assertEqual(len(pl_dr["names_added"]), 2)
@@ -1092,12 +1060,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         })
 
         # Apply live via CLI!
-        rc_ap, out_ap, err_ap = self._run_cli([
-            "--mode", "entity-alias", "--entity-type", "team", "--target-id", str(t_van),
-            "--add-name", "Van Büyükşehir Belediyespor", "--name-kind", "historical",
-            "--valid-from", "2014-07-01", "--valid-to", "2019-06-30",
-            "--add-name", "Vanspor FK", "--name-kind", "alias",
-        ])
+        rc_ap, out_ap, err_ap = self._run_cli(aliases)
         self.assertEqual(rc_ap, 0, msg=err_ap)
         names_db = {
             r[0]: (r[1], r[2], r[3], r[4])
@@ -1133,16 +1096,13 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         self.assertEqual(rc_orphan_k, 1)
 
         # R2-P2-2: Combining --replace-wrong-key + --quarantine-link on the SAME key MUST NOT double-count reep_links_superseded!
-        self.db.execute("SET ROLE vega_collect")
-        try:
+        with _collector(self.db):
             res_q = manage_entity_alias(
                 self.db, entity_type="team", target_id=t_van,
                 replace_wrong_keys=["wikidata:Q6080023"],
                 quarantine_links=["wikidata:Q6080023"],
                 quarantine_reason="defunct_club_qid",
             )
-        finally:
-            self.db.execute("RESET ROLE")
         self.assertEqual(res_q["reep_links_superseded"], 0)
         self.assertEqual(res_q["reep_links_quarantined"], 1)
         rl_row = self.db.execute(
@@ -1559,11 +1519,11 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             unhijack_team(self.db, canon_id=t_canon, dup_id=t_other_pa)
 
         teams_before = self.db.execute("SELECT count(*) FROM core.teams").fetchone()[0]
-        rc_dr, out_dr, err_dr = self._run_cli([
+        unhijack = [
             "--mode", "unhijack-team",
             "--canon-id", str(t_canon), "--dup-id", str(t_dup),
-            "--dry-run",
-        ])
+        ]
+        rc_dr, out_dr, err_dr = self._run_cli([*unhijack, "--dry-run"])
         self.assertEqual(rc_dr, 0, msg=err_dr)
         pl_dr = json.loads(out_dr)
         self.assertTrue(pl_dr["dry_run"])
@@ -1577,11 +1537,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.teams").fetchone()[0], teams_before)
 
         # 2) Live apply via CLI with separate calc connection (just like Fargate vega_collect + vega_calc!)
-        rc_ap, out_ap, err_ap = self._run_cli([
-            "--mode", "unhijack-team",
-            "--canon-id", str(t_canon), "--dup-id", str(t_dup),
-            "--calc-database-url", DSN,
-        ])
+        rc_ap, out_ap, err_ap = self._run_cli([*unhijack, "--calc-database-url", DSN])
         self.assertEqual(rc_ap, 0, msg=err_ap)
         pl_ap = json.loads(out_ap)
         self.assertEqual(pl_ap["status"], "ok")
@@ -1653,10 +1609,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         )
 
         # 3) Second run on already-merged dup_id MUST fail closed!
-        rc_again, _, _ = self._run_cli([
-            "--mode", "unhijack-team",
-            "--canon-id", str(t_canon), "--dup-id", str(t_dup),
-        ])
+        rc_again, _, _ = self._run_cli(unhijack)
         self.assertEqual(rc_again, 1)
 
         # 4) Verify role-separated prod execution: vega_collect on main conn + vega_calc on calc_conn (Schaffhausen pattern, no FBref)

@@ -102,7 +102,10 @@ const PAGES = Object.freeze({
           "Google sign-in",
           "Your Google data is used solely to create your account and sign you in.",
         ],
-        ["Deletion", "From “My account”, with immediate effect."],
+        [
+          "Deletion",
+          "In “My account”, turn off automatic renewal before deleting your account.",
+        ],
       ],
     },
     es: {
@@ -121,7 +124,10 @@ const PAGES = Object.freeze({
           "Inicio con Google",
           "Tus datos de Google se usan únicamente para crear tu cuenta e iniciar sesión.",
         ],
-        ["Eliminación", "Desde «Mi cuenta», con efecto inmediato."],
+        [
+          "Eliminación",
+          "En «Mi cuenta», desactiva la renovación automática antes de eliminar la cuenta.",
+        ],
       ],
     },
     de: {
@@ -140,7 +146,10 @@ const PAGES = Object.freeze({
           "Google-Anmeldung",
           "Ihre Google-Daten dienen ausschließlich der Kontoerstellung und Anmeldung.",
         ],
-        ["Löschung", "Über „Mein Konto“, mit sofortiger Wirkung."],
+        [
+          "Löschung",
+          "Vor dem Löschen unter „Mein Konto“ die automatische Verlängerung ausschalten.",
+        ],
       ],
     },
     it: {
@@ -159,7 +168,10 @@ const PAGES = Object.freeze({
           "Accesso Google",
           "I dati Google servono unicamente a creare l’account e ad accedere.",
         ],
-        ["Eliminazione", "Da «Il mio account», con effetto immediato."],
+        [
+          "Eliminazione",
+          "Da «Il mio account», disattiva il rinnovo automatico prima di eliminare l’account.",
+        ],
       ],
     },
     nl: {
@@ -178,7 +190,10 @@ const PAGES = Object.freeze({
           "Inloggen met Google",
           "Je Google-gegevens worden uitsluitend gebruikt voor aanmaken en inloggen.",
         ],
-        ["Verwijderen", "Via “Mijn account”, met onmiddellijk effect."],
+        [
+          "Verwijderen",
+          "Schakel in ‘Mijn account’ eerst automatische verlenging uit voordat je je account verwijdert.",
+        ],
       ],
     },
     pt: {
@@ -197,7 +212,10 @@ const PAGES = Object.freeze({
           "Login com Google",
           "Seus dados do Google servem apenas para criar sua conta e fazer login.",
         ],
-        ["Exclusão", "Em “Minha conta”, com efeito imediato."],
+        [
+          "Exclusão",
+          "Em “Minha conta”, desative a renovação automática antes de excluir a conta.",
+        ],
       ],
     },
     ru: {
@@ -216,7 +234,10 @@ const PAGES = Object.freeze({
           "Вход через Google",
           "Данные Google используются только для создания аккаунта и входа.",
         ],
-        ["Удаление", "В разделе «Мой аккаунт», вступает в силу немедленно."],
+        [
+          "Удаление",
+          "Перед удалением аккаунта отключите автопродление в разделе «Мой аккаунт».",
+        ],
       ],
     },
   },
@@ -231,7 +252,10 @@ const PAGES = Object.freeze({
           "Informational",
           "Grades, probabilities and forecasts are provided for information only, without warranty.",
         ],
-        ["Account", "Optional, deletable at any time from “My account”."],
+        [
+          "Account",
+          "Optional. Turn off automatic renewal before deleting your account.",
+        ],
       ],
     },
     es: {
@@ -249,7 +273,7 @@ const PAGES = Object.freeze({
         ],
         [
           "Cuenta",
-          "Opcional, eliminable en cualquier momento desde «Mi cuenta».",
+          "Opcional. Desactiva la renovación automática antes de eliminar la cuenta.",
         ],
       ],
     },
@@ -266,7 +290,10 @@ const PAGES = Object.freeze({
           "Hinweise",
           "Noten, Wahrscheinlichkeiten und Prognosen dienen nur zur Information, ohne Gewähr.",
         ],
-        ["Konto", "Optional und jederzeit unter „Mein Konto“ löschbar."],
+        [
+          "Konto",
+          "Freiwillig. Vor dem Löschen die automatische Verlängerung ausschalten.",
+        ],
       ],
     },
     it: {
@@ -284,7 +311,7 @@ const PAGES = Object.freeze({
         ],
         [
           "Account",
-          "Facoltativo, eliminabile in qualsiasi momento da «Il mio account».",
+          "Facoltativo. Disattiva il rinnovo automatico prima di eliminare l’account.",
         ],
       ],
     },
@@ -303,7 +330,7 @@ const PAGES = Object.freeze({
         ],
         [
           "Account",
-          "Optioneel en op elk moment verwijderbaar via “Mijn account”.",
+          "Optioneel. Schakel automatische verlenging uit voordat je je account verwijdert.",
         ],
       ],
     },
@@ -322,7 +349,7 @@ const PAGES = Object.freeze({
         ],
         [
           "Conta",
-          "Opcional, podendo ser excluída a qualquer momento em “Minha conta”.",
+          "Opcional. Desative a renovação automática antes de excluir a conta.",
         ],
       ],
     },
@@ -341,7 +368,7 @@ const PAGES = Object.freeze({
         ],
         [
           "Аккаунт",
-          "Необязателен и может быть удалён в любой момент в разделе «Мой аккаунт».",
+          "По желанию. Перед удалением аккаунта отключите автопродление.",
         ],
       ],
     },
@@ -538,37 +565,10 @@ const REGION_LABELS = Object.freeze({
   },
 });
 
-const SIBLING_TITLES = Object.freeze({
-  "/confidentialite/": {
-    fr: "Confidentialité",
-    en: "Privacy",
-    es: "Privacidad",
-    de: "Datenschutz",
-    it: "Privacy",
-    nl: "Privacy",
-    pt: "Privacidade",
-    ru: "Конфиденциальность",
-  },
-  "/conditions-utilisation/": {
-    fr: "Conditions d’utilisation",
-    en: "Terms of use",
-    es: "Condiciones de uso",
-    de: "Nutzungsbedingungen",
-    it: "Condizioni d’uso",
-    nl: "Gebruiksvoorwaarden",
-    pt: "Termos de uso",
-    ru: "Условия использования",
-  },
-  "/conditions-generales-de-vente/": {
-    fr: "Conditions générales de vente",
-    en: "Terms of sale",
-    es: "Condiciones de venta",
-    de: "Verkaufsbedingungen",
-    it: "Condizioni di vendita",
-    nl: "Verkoopvoorwaarden",
-    pt: "Termos de venda",
-    ru: "Условия продажи",
-  },
+const FRENCH_TITLES = Object.freeze({
+  "/confidentialite/": "Confidentialité",
+  "/conditions-utilisation/": "Conditions d’utilisation",
+  "/conditions-generales-de-vente/": "Conditions générales de vente",
 });
 
 export function legalChrome(lang = DEFAULT_LANGUAGE) {
@@ -589,7 +589,9 @@ export function legalRegionLabels(lang = DEFAULT_LANGUAGE) {
 
 export function legalSiblingTitle(path, fallback, lang = DEFAULT_LANGUAGE) {
   const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
-  return SIBLING_TITLES[path]?.[code] || fallback;
+  if (!Object.hasOwn(FRENCH_TITLES, path)) return fallback;
+  if (code === "fr") return FRENCH_TITLES[path];
+  return PAGES[path.slice(0, -1)]?.[code]?.title || fallback;
 }
 
 export function formatLegalDate(iso, lang = DEFAULT_LANGUAGE) {

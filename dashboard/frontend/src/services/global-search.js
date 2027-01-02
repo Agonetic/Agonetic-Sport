@@ -1,4 +1,4 @@
-import { compareText, normalizeText } from "../model.js";
+import { normalizeText } from "../model.js";
 import { competitionCountryLabel } from "./competition-selector.js";
 import { listedCompetitions, mergeCupCatalog } from "./cup-catalog.js";
 import { liftFavourites } from "./preference-effects.js";
@@ -10,8 +10,8 @@ import { inEuropeFocus } from "../../../shared/competition-scope.js";
  * Top 7 + UEFA scope are flagged so links can widen the scope.
  */
 const INDEXES = new WeakMap();
-const LIMITS = { players: 6, clubs: 4, competitions: 3 };
-const CATEGORIES = Object.keys(LIMITS);
+const CATEGORIES = ["players", "clubs", "competitions"];
+const COMPETITION_LIMIT = 3;
 const EMPTY_WORDS = [];
 // The names Europe's cups go by where the catalogue has only the English one.
 const OTHER_NAMES = {
@@ -163,7 +163,7 @@ function score(item, needle, tokens) {
  * name or an alias, wherever it stands; 2 every word is in the name (else in an
  * alias), the larger share of the words they fall in first ("messi" is 5/7 of
  * Messias), then the more words beginning theirs; 3 words left to the club,
- * the fewest first. Ties go by name, then id, not by minutes played.
+ * the fewest first. Only players of equal relevance can move up as favourites.
  */
 function relevance(item, needle, tokens, terms) {
   if (
@@ -214,24 +214,10 @@ function fitOf(words, term) {
   return fit;
 }
 
-// Effect 7 (#69, preference-effects.js): at equal relevance, a favourite first; relevance itself is unchanged.
-const favouriteFirst = (set, a, b) =>
-  set?.size ? Number(set.has(b.id)) - Number(set.has(a.id)) : 0;
-const byScore = (set) => (a, b) =>
-  a[0] - b[0] ||
-  favouriteFirst(set, a[1], b[1]) ||
-  b[1].weight - a[1].weight ||
-  a[1].name.localeCompare(b[1].name, "fr");
-const byRelevance =
-  (set) =>
-  ([, a, x], [, b, y]) =>
-    x.tier - y.tier ||
-    x.missed - y.missed ||
-    y.coverage - x.coverage ||
-    y.prefixes - x.prefixes ||
-    favouriteFirst(set, a, b) ||
-    compareText(a.name, b.name) ||
-    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const byScore = ([a, first], [b, second]) =>
+  a - b ||
+  second.weight - first.weight ||
+  first.name.localeCompare(second.name, "fr");
 
 const queryParts = (query) => {
   const needle = searchText(query)
@@ -288,10 +274,9 @@ export function liftFavouriteResults(kind, items, query, favourites) {
 
 const previous = { index: null, needle: "", tokens: 0, candidates: null };
 
-export function searchIndex(index, query, { favourites = null } = {}) {
-  const needle = searchText(query)
-    .replace(/([a-z])((?:19|20)\d{2})\b/g, "$1 $2")
-    .replace(/\s+/g, " ");
+/** Search the local competition catalogue. Players and clubs arrive from /api/search. */
+export function searchIndex(index, query) {
+  const { needle, tokens } = queryParts(query);
   const empty = {
     needle,
     players: [],
@@ -301,50 +286,36 @@ export function searchIndex(index, query, { favourites = null } = {}) {
     order: CATEGORIES,
   };
   if (!index || needle.length < 2) return empty;
-  const tokens = needle.split(/[\s\-'’.]+/).filter(Boolean);
   // Typing one more letter of the same word only narrows the previous matches.
   const narrowing =
     previous.index === index &&
     previous.needle &&
     previous.tokens === tokens.length &&
     needle.startsWith(previous.needle);
-  const result = { needle, total: 0 },
-    candidates = {},
-    best = {},
-    terms = [...new Set(tokens)];
-  for (const kind of CATEGORIES) {
-    const source = narrowing ? previous.candidates[kind] : index[kind];
-    const matched = [];
-    let closest = Infinity;
-    for (const item of source) {
-      const s = score(item, needle, tokens);
-      if (s === null) continue;
-      matched.push([
-        s,
-        item,
-        kind === "players" ? relevance(item, needle, tokens, terms) : null,
-      ]);
-      if (s < closest) closest = s;
-    }
-    candidates[kind] = matched.map(([, item]) => item);
-    // What matches is decided as before (score) for every kind; players are
-    // then ranked as /api/search ranks them, clubs and competitions as before.
-    const set = favourites?.[kind === "players" ? "players" : "clubs"];
-    matched.sort(
-      kind === "players"
-        ? byRelevance(set)
-        : byScore(kind === "clubs" ? set : null),
-    );
-    result[kind] = matched.slice(0, LIMITS[kind]).map(([, item]) => item);
-    // The category order still compares the closest name of each.
-    best[kind] = closest;
-    result[`${kind}Count`] = matched.length;
-    result.total += result[kind].length;
+  const matched = [];
+  for (const item of narrowing ? previous.candidates : index.competitions) {
+    const value = score(item, needle, tokens);
+    if (value !== null) matched.push([value, item]);
   }
-  result.order = closestFirst(best);
   previous.index = index;
   previous.needle = needle;
   previous.tokens = tokens.length;
-  previous.candidates = candidates;
-  return result;
+  previous.candidates = matched.map(([, item]) => item);
+  const competitions = matched
+    .sort(byScore)
+    .slice(0, COMPETITION_LIMIT)
+    .map(([, item]) => item);
+  return {
+    needle,
+    total: competitions.length,
+    players: [],
+    playersCount: 0,
+    clubs: [],
+    clubsCount: 0,
+    competitions,
+    competitionsCount: matched.length,
+    order: competitions.length
+      ? ["competitions", "players", "clubs"]
+      : [...CATEGORIES],
+  };
 }

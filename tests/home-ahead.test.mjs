@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { tree } from "./support/render-tree.mjs";
 import { openPage } from "./support/drive-component.mjs";
 import {
   React,
@@ -16,32 +17,29 @@ import * as state from "../dashboard/frontend/src/services/home-bootstrap-prefer
 
 const { HOMES_AHEAD, homeBudget, homesAhead } = ahead;
 const ready = async () => ({ homeReady: true, state: { season: "2027/2028" } });
-const src = "../../../../../../src/";
 
 /** The page's `generateStaticParams`, its API answering `prepare`, and the budget its reads are given. */
 async function page({ prepare, env = {} }) {
   const asked = [];
-  const route = await compile(
-    "../app/(locale)/loc/[lang]/home/[country]/page.jsx",
-    {
-      [`${src}views/OverviewPage.jsx`]: { default: () => null },
-      "../../../../../providers.jsx": { default: () => null },
-      [`${src}server/home-ahead.js`]: {
-        homesAhead: () => homesAhead({ prepare, env }),
-        homeBudget: () => homeBudget(env),
-      },
-      [`${src}server/home-bootstrap.js`]: {
-        prepareHomeBootstrap: async (search, saved, read, now, options) => {
-          asked.push({ season: search.get("season"), ...options });
-          return null;
-        },
-      },
-      [`${src}services/home-bootstrap-preferences.js`]: state,
-      [`${src}server/seo.js`]: { safeJsonLd: () => "", websiteJsonLd: () => "" },
-      [`${src}i18n/config.js`]: config,
-      [`${src}i18n/engine.js`]: engine,
+  const load = tree({
+    "views/OverviewPage.jsx": { __esModule: true, default: () => null },
+    "../app/providers.jsx": { __esModule: true, default: () => null },
+    "server/home-ahead.js": {
+      homesAhead: () => homesAhead({ prepare, env }),
+      homeBudget: () => homeBudget(env),
     },
-  );
+    "server/home-bootstrap.js": {
+      prepareHomeBootstrap: async (search, saved, read, now, options) => {
+        asked.push({ season: search.get("season"), ...options });
+        return null;
+      },
+    },
+    "services/home-bootstrap-preferences.js": state,
+    "server/seo.js": { safeJsonLd: () => "", websiteJsonLd: () => "" },
+    "i18n/config.js": config,
+    "i18n/engine.js": engine,
+  });
+  const route = load("../app/(locale)/loc/[lang]/home/[country]/page.jsx");
   const made = async () => {
     const all = [];
     for (const lang of config.SUPPORTED_LANGUAGES)
@@ -165,9 +163,7 @@ test("verification builds ask for no live home or standings while publication st
   assert.equal((await publish.made()).length, 2 * Object.values(HOMES_AHEAD).flat().length);
 });
 
-test("a build waits for a slow API; a visitor's home keeps its own limit", async (t) => {
-  globalThis.React = React; // the page does not import it
-  t.after(() => delete globalThis.React);
+test("a build waits for a slow API; a visitor's home keeps its own limit", async () => {
   const params = Promise.resolve({ lang: "fr", country: "FR~_~2027-2028" });
   const building = await page({ prepare: ready, env: { NEXT_PHASE: "phase-production-build" } });
   await building.route.default({ params });
@@ -217,7 +213,7 @@ async function homeComponent(made, read) {
       useResourceBootstrap: () => ({ now: made, visitorCountry: "FR" }),
     },
     "../services/preference-effects.js": {
-      favouriteSets: () => ({ order: {} }), titleRaceOpening: () => null,
+      favouriteSets: () => ({ order: { clubs: [], players: [] } }), titleRaceOpening: () => null,
     },
     "../hooks/useCompactRead.js": {
       __esModule: true,

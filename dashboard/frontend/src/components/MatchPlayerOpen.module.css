@@ -53,9 +53,11 @@
 .bench {
   min-width: 0;
 }
-.bench + .bench {
-  border-left: 1px solid var(--border);
-  padding-left: 24px;
+@media (640px < width < 1280px) {
+  .bench + .bench {
+    border-left: 1px solid var(--border);
+    padding-left: 24px;
+  }
 }
 .benchHead {
   display: flex;
@@ -205,10 +207,6 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 18px;
   }
-  .bench + .bench {
-    border-left: 0;
-    padding-left: 0;
-  }
 }
 /* Very wide screens: a larger pitch, and the benches still one under the other: side by side they stop halfway. */
 @media (min-width: 1680px) {
@@ -226,10 +224,6 @@
   .benches {
     grid-template-columns: minmax(0, 1fr);
     gap: 20px;
-  }
-  .bench + .bench {
-    border-left: 0;
-    padding-left: 0;
   }
   .sub {
     min-height: 44px;

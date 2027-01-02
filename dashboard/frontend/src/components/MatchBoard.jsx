@@ -23,6 +23,7 @@ import { minuteOf } from "../services/match-clock.js";
 import { probabilityLines } from "../services/forecasts.js";
 import {
   goalChanges,
+  reviewedGoalClocks,
   shotRecord,
   shotSumName,
   shotTotalsDiffer,
@@ -284,7 +285,8 @@ const Timeline = memo(function Timeline({ points, moments, end, width }) {
 function Controls({ match, points, moments, end, head, score }) {
   const { w } = useWords();
   const [box, width] = useWidth(1100);
-  const place = LEFT + (head.now / end) * (width - LEFT - 6);
+  // Keep the marker inside the track even before its first resize callback.
+  const place = `calc(${LEFT}px + (100% - ${LEFT + 6}px) * ${head.now / end})`;
   return (
     <section className={`${s.tile} ${s.controls}`}>
       <div className={s.clock}>
@@ -1071,17 +1073,21 @@ export default function MatchBoard({ match, review, past, leaderPool }) {
     [match, review, told, extra],
   );
   const end = boardEnd(moments, extra);
+  const chart = useMemo(
+    () => reviewedGoalClocks(probabilityLines(past, extra), review),
+    [past, extra, review],
+  );
   const chances = useMemo(
-    () => boardChances(past?.points, moments),
-    [past?.points, moments],
+    () => boardChances(chart?.series ?? past?.points, moments),
+    [chart, past?.points, moments],
   );
   const changes = useMemo(
     () =>
       goalChanges(
         moments.filter((m) => m.kind === "goal"),
-        probabilityLines(past),
+        chart,
       ),
-    [moments, past],
+    [moments, chart],
   );
   const measured = useMemo(() => shotRecord(review), [review]);
   const coverage = {

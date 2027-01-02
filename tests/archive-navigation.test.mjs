@@ -1,23 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
-import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import * as catalog from "../dashboard/frontend/src/services/catalog-client.js";
 import * as archiveRead from "../dashboard/frontend/src/services/archive-read.js";
+import * as cupMatches from "../dashboard/frontend/src/services/cup-matches.js";
 import * as archive from "../dashboard/frontend/src/services/archive.js";
 import * as format from "../dashboard/frontend/src/services/format.js";
 import * as selector from "../dashboard/frontend/src/services/competition-selector.js";
-import { defaultI18nStub } from "./support/render-component.mjs";
-import { compileSource } from "./support/compile.mjs";
+import { evaluateSource, root } from "./support/compile.mjs";
+import { defaultI18nStub, React, renderToStaticMarkup } from "./support/render-component.mjs";
 
-const root = fileURLToPath(new URL("../", import.meta.url)),
-  requireLocal = createRequire(path.join(root, "dashboard/package.json")),
-  React = requireLocal("react"),
-  { renderToStaticMarkup } = requireLocal("react-dom/server"),
-  e = React.createElement,
+const e = React.createElement,
   season = "2018/2019",
   version = "a".repeat(64);
 
@@ -178,7 +170,7 @@ test("archive errors never fall back to full seasons or retry an abandoned page"
   assert.equal(calls, 1);
 });
 
-async function archiveFixture({
+function archiveFixture({
   match = null,
   settled,
   indexState,
@@ -188,7 +180,6 @@ async function archiveFixture({
     loaders = [],
     links = [],
     inputs = [],
-    navigated = [],
     params = new URLSearchParams({ ap: "2", aq: "Bayern" });
   if (requestedEdition) params.set("as", requestedEdition);
   if (match) params.set("m", match);
@@ -228,6 +219,7 @@ async function archiveFixture({
       );
     },
   };
+  const unexpectedRoute = () => assert.fail("Filters must not request a new RSC route");
   const stubs = {
     react: {
       ...React,
@@ -254,12 +246,7 @@ async function archiveFixture({
     "next/navigation": {
       usePathname: () => "/archives/",
       useSearchParams: () => params,
-      useRouter: () => ({
-        push: (...args) => navigated.push(args),
-        replace: () => {
-          throw new Error("Filters must not request a new RSC route");
-        },
-      }),
+      useRouter: () => ({ push: unexpectedRoute, replace: unexpectedRoute }),
     },
     "../hooks/FootballContext.jsx": { get useFootballData() { return this.useFootball; }, get useFootballFilters() { return this.useFootball; },
       useFootball: () => ({
@@ -273,6 +260,7 @@ async function archiveFixture({
       default: (value) => settled ?? value,
     },
     "../services/archive-read.js": archiveRead,
+    "../services/cup-matches.js": cupMatches,
     "../hooks/useStaticRender.js": {
       useHydrated: () => true,
       useStaticHydration: () => false,
@@ -320,22 +308,13 @@ async function archiveFixture({
     "../services/route-data.js": { publicPathname: (p) => (p || "/").replace(/^\/loc\/[a-z]{2}(?=\/|$)/, "") || "/" },
     "../i18n/I18nProvider.jsx": defaultI18nStub,
   };
-  const filename = path.join(
-      root,
-      "dashboard/frontend/src/components/Archive.jsx",
-    ),
-    code = compileSource(await fs.readFile(filename, "utf8"), filename),
-    mod = { exports: {} };
-  vm.runInThisContext("(function(require,module,exports){" + code + "\n})", {
-    filename,
-  })(
+  const { default: Archive } = evaluateSource(
+    `${root}/dashboard/frontend/src/components/Archive.jsx`,
     (name) => {
       if (name.endsWith(".css")) return {};
       if (!(name in stubs)) throw Error("Unexpected import " + name);
       return stubs[name];
     },
-    mod,
-    mod.exports,
   );
   return {
     requested,
@@ -343,7 +322,7 @@ async function archiveFixture({
     links,
     inputs,
     params,
-    render: () => renderToStaticMarkup(e(mod.exports.default)),
+    render: () => renderToStaticMarkup(e(Archive)),
     respond: (value) => {
       envelope = value;
     },
@@ -354,7 +333,7 @@ async function archiveFixture({
 }
 
 test("archive page two uses exact server pagination and all-edition facets without another slice", async () => {
-  const fixture = await archiveFixture(),
+  const fixture = archiveFixture(),
     html = fixture.render();
   assert.match(html, /data-archive-match="match-51"/);
   assert.match(html, /data-archive-match="match-52"/);
@@ -377,7 +356,7 @@ test("archive page two uses exact server pagination and all-edition facets witho
 });
 
 test("an archived match requests only its goals and a 404 stays local to that detail", async () => {
-  const fixture = await archiveFixture({ match: "match-51" }),
+  const fixture = archiveFixture({ match: "match-51" }),
     html = fixture.render();
   assert.match(html, /Thomas Müller/);
   assert.doesNotMatch(html, /archive-results|Page 2 sur/);
@@ -390,21 +369,19 @@ test("an archived match requests only its goals and a 404 stays local to that de
     key.startsWith("archive:read:"),
   );
   await detail.loader({ signal: new AbortController().signal });
-  assert.deepEqual(fixture.requested[0].params, {
-    season,
-    match: "match-51",
-    version: undefined,
-  });
+  const params = { season, match: "match-51", version: undefined };
+  assert.deepEqual(fixture.requested[0].params, params);
   fixture.fail(404);
   assert.deepEqual(await detail.loader({}), { data: { match: null } });
-  assert.equal(
-    fixture.requested.some(({ kind }) => kind === "season"),
-    false,
+  const detailRead = { kind: "page", params };
+  assert.deepEqual(
+    fixture.requested.map(({ kind, params }) => ({ kind, params })),
+    [detailRead, detailRead],
   );
 });
 
-test("a derby's goals are drawn on their own club's side", async () => {
-  const fixture = await archiveFixture({ match: "match-51" });
+test("a derby's goals are drawn on their own club's side", () => {
+  const fixture = archiveFixture({ match: "match-51" });
   const sides = (team1, team2, competitionId) => {
     const record = pageRecord();
     record.data.match = {
@@ -436,7 +413,7 @@ test("an explicit bounded edition loads while its selector catalogue is pending 
     { loading: true },
     { error: "HTTP 503", retry() {} },
   ]) {
-    const fixture = await archiveFixture({ indexState });
+    const fixture = archiveFixture({ indexState });
     const html = fixture.render();
     assert.match(html, /data-archive-match="match-51"/);
     assert.match(html, /Page 2 sur 38/);
@@ -457,7 +434,7 @@ test("an explicit bounded edition loads while its selector catalogue is pending 
 });
 
 test("a directly linked edition is not replaced by another catalogue default", async () => {
-  const fixture = await archiveFixture({
+  const fixture = archiveFixture({
     indexState: { value: [{ id: "2020/2021", results: true, goals: true }] },
   });
   fixture.render();
@@ -467,12 +444,12 @@ test("a directly linked edition is not replaced by another catalogue default", a
   assert.equal(fixture.requested[0].params.season, season);
 });
 
-test("missing and invalid edition selection still waits for a valid catalogue", async () => {
+test("missing and invalid edition selection still waits for a valid catalogue", () => {
   for (const options of [
     { requestedEdition: null },
     { requestedEdition: "invalid/edition" },
   ]) {
-    const fixture = await archiveFixture({
+    const fixture = archiveFixture({
       ...options,
       indexState: { loading: true },
     });
@@ -484,7 +461,7 @@ test("missing and invalid edition selection still waits for a valid catalogue", 
 });
 
 test("a changed archive detail shows a safe return to the unpinned list", async () => {
-  const fixture = await archiveFixture({ match: "r:league:51" });
+  const fixture = archiveFixture({ match: "r:league:51" });
   fixture.params.set("av", version);
   fixture.render();
   fixture.fail(409);
@@ -505,7 +482,7 @@ test("a changed archive detail shows a safe return to the unpinned list", async 
 });
 
 test("archive typing waits for the settled search and updates client history without an RSC request", async () => {
-  const fixture = await archiveFixture({ settled: "Bay" }),
+  const fixture = archiveFixture({ settled: "Bay" }),
     html = fixture.render();
   assert.match(html, /aria-busy="true"/);
   assert.equal(
@@ -513,7 +490,7 @@ test("archive typing waits for the settled search and updates client history wit
     false,
   );
   assert.equal(fixture.requested.length, 0);
-  const settled = await archiveFixture();
+  const settled = archiveFixture();
   settled.render();
   const active = settled.loaders.find(({ key }) =>
     key.startsWith("archive:read:"),

@@ -1,4 +1,4 @@
-const API = "https://www.wikidata.org/w/api.php";
+import { wikidataClaims } from "./wikidata-club.js";
 
 const value = (claim) => claim?.mainsnak?.datavalue?.value;
 const qualify = (claim, property) =>
@@ -93,21 +93,7 @@ export async function fetchWikidataStadium(
 ) {
   if (!/^Q[1-9]\d{0,11}$/.test(id || ""))
     throw new Error("Invalid stadium identity");
-  const url = new URL(API);
-  for (const [key, val] of Object.entries({
-    action: "wbgetentities",
-    ids: id,
-    props: "claims",
-    format: "json",
-  }))
-    url.searchParams.set(key, val);
-  const response = await fetcher(url.href, {
-    headers: {
-      "User-Agent":
-        "StatArena/1.0 (https://github.com/OrionQuantPlatform/STATARENA)",
-    },
-    signal: AbortSignal.timeout(10000),
-  });
+  const response = await wikidataClaims(fetcher, id, 10000);
   if (!response.ok) throw new Error(`Wikidata HTTP ${response.status}`);
   const entity = (await response.json()).entities?.[id];
   if (entity && Object.hasOwn(entity, "missing")) return null;

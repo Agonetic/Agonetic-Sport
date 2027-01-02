@@ -56,7 +56,6 @@ export function deservedMatches(rows) {
       ? [
           {
             id: row.match.id,
-            date: row.match.date,
             home: row.side === "home",
             opponent: row.opponent,
             gf: row.gf,
@@ -107,16 +106,14 @@ function PointsGap({ list, picked, onPick }) {
                     </text>
                   </g>
                 ))}
-              {at >= 0 && (
-                <rect
-                  x={x(at) - bw / 2}
-                  y="8"
-                  width={bw}
-                  height={H - 8}
-                  rx="6"
-                  fill="color-mix(in srgb,var(--an-a) 11%,transparent)"
-                />
-              )}
+              <rect
+                x={x(at) - bw / 2}
+                y="8"
+                width={bw}
+                height={H - 8}
+                rx="6"
+                fill="color-mix(in srgb,var(--an-a) 11%,transparent)"
+              />
               <path
                 d={path(won) + path([...due].reverse()).replace("M", "L") + "Z"}
                 fill="color-mix(in srgb,var(--an-a) 17%,transparent)"
@@ -280,9 +277,10 @@ function Replays({ spread, points }) {
 
 function MatchCard({ match, club, href }) {
   const { td } = useI18n();
-  const sides = match.home ? [club, match.opponent] : [match.opponent, club];
   const pair = (own, other) => (match.home ? [own, other] : [other, own]);
+  const sides = pair(club, match.opponent);
   const xg = pair(match.xgf, match.xga);
+  const [home, away] = pair(match.win, match.loss);
   return (
     <Link className="an-card" href={href} prefetch={false} data-picked="">
       <span className="an-score">
@@ -302,13 +300,7 @@ function MatchCard({ match, club, href }) {
       </span>
       <span className="an-line">
         <span>{td("analysis.deserved")}</span>
-        <Three
-          chances={
-            match.home
-              ? { home: match.win, draw: match.draw, away: match.loss }
-              : { home: match.loss, draw: match.draw, away: match.win }
-          }
-        />
+        <Three chances={{ home, draw: match.draw, away }} />
       </span>
     </Link>
   );
@@ -654,21 +646,14 @@ export default function ClubAnalysis({ view, onView, ...props }) {
     return (
       <Analysis>
         {nav}
-        {view === "analysis" ? (
-          <PlanGate
-            feature="clubStats"
-            title={td("analysis.evo.deserved")}
-            says="deserved"
-            lines={10}
-          />
-        ) : (
-          <PlanGate
-            feature="clubStats"
-            title={td("analysis.evo.tab")}
-            says="trends"
-            lines={10}
-          />
-        )}
+        <PlanGate
+          feature="clubStats"
+          title={td(
+            view === "analysis" ? "analysis.evo.deserved" : "analysis.evo.tab",
+          )}
+          says={view === "analysis" ? "deserved" : "trends"}
+          lines={10}
+        />
       </Analysis>
     );
   if (view === "analysis")

@@ -1,18 +1,13 @@
 // A read where the half decides, not the minute alone (backend/vega/panna/FAILURE_MODES.md, PN-135 and PN-139): the
 // length of a match decided on penalties. Rows written after the seed.
-import { before, after, test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
+import { registerOwner } from "./owner.mjs";
 import { get, skip } from "./context.mjs";
 
 const SHOOT = "(SELECT entity_id FROM core.provider_ids WHERE entity_type='match' AND provider_key='m_shoot1')";
 let owner;
-before(async () => {
-  if (skip) return;
-  owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-});
-after(() => owner?.end());
+registerOwner(skip, (client) => { owner = client; });
 
 test("a late unmarked event is a fallback only for old sheets without the score at 90", { skip }, async () => {
   const live = async () => (await get("/api/forecasts/live?match=m_shoot1")).body;

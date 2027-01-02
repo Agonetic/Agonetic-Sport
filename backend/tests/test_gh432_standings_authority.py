@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -18,6 +17,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from vega import sources
 from vega.sources import SourceError, sportscore
+
+from template_base import DropSchemas, fresh, require_local_database, seed_seasons
 
 try:
     import psycopg
@@ -72,24 +73,12 @@ class GH432SportScoreUnitTests(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
-class GH432StandingsDatabaseTests(unittest.TestCase):
+class GH432StandingsDatabaseTests(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from template_base import fresh
-        from vega.store import Store
-
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
-            raise RuntimeError("dedicated local sources DB required")
+        require_local_database(DSN, "/vega_v2_sources_test", "dedicated local sources DB required")
         cls.db = fresh(DSN)
-        with cls.db.transaction():
-            Store(cls.db).season("2021/2022")
-            Store(cls.db).season("2026/2027")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
+        seed_seasons(cls.db, "2021/2022", "2026/2027")
 
     def setUp(self):
         self.enterContext(self.db.transaction(force_rollback=True))

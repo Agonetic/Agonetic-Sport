@@ -115,7 +115,6 @@ export async function GET(request) {
   try {
     const response = await fetch(upstream, {
       signal: AbortSignal.timeout(15000),
-      next: { revalidate: 3600 },
     });
     if (!response.ok) throw new Error("Source unavailable");
     const data =

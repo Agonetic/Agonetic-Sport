@@ -1,6 +1,6 @@
 import { isNumber } from "../model.js";
 import { aggregateSeason } from "./season-player.js";
-import { playerSeasonLog } from "./player-season-history.js";
+import { playerSeasonLog, seasonAppearances } from "./player-season-history.js";
 import { competitionKind } from "./player-team-seasons.js";
 
 /**
@@ -21,16 +21,7 @@ export function playerCareerObservations(
     const competitionMeta = new Map(
       (data?.competitions || []).map((v) => [v.id, v]),
     );
-    const unknown = new Set(profile.unknownMatches || []);
-    const rows = [...(profile.rows || [])];
-    for (const row of data?.appearances || [])
-      if (
-        row.playerId === playerId &&
-        !isNumber(row.minutes) &&
-        unknown.delete(row.matchId)
-      )
-        rows.push(row);
-    for (const row of rows) {
+    for (const row of seasonAppearances(data, profile, playerId)) {
       if (row.playerId !== playerId || !row.matchId) continue;
       const candidate = {
         row,

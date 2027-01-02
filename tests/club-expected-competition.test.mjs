@@ -1,61 +1,20 @@
-// Competition selector on the club page's « Résultats et attendus » card (ExpectedCard):
-// - Lists every competition in which the club has played finished matches (primary league first).
-// - Switches the 4 KPIs, points curves and expected standings table between engaged competitions,
-//   without requiring the global « Comparer à » referential to leave Europe.
-// - Renders the club's own competition figures synchronously while the chosen competition's
-//   cohort table loads, handles errors with retry, and degrades cleanly when xG is unavailable.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import { buildEuropePoolFromSummary, summarizeEuropeMatches } from "../dashboard/shared/europe-pool.js";
 import { resolveI18nStub } from "./support/render-component.mjs";
-import { compileSource } from "./support/compile.mjs";
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const requireLocal = createRequire(path.join(root, "dashboard/package.json"));
-const React = requireLocal("react");
+import { clubScout } from "./support/club-scout.mjs";
 
 function loadClubScout(readCompactPagesImpl) {
-  const cache = new Map();
-  const load = (file) => {
-    if (cache.has(file)) return cache.get(file).exports;
-    const mod = { exports: {} };
-    cache.set(file, mod);
-    const code = compileSource(fs.readFileSync(file, "utf8"), file);
-    vm.runInThisContext("(function(require,module,exports,process){" + code + "\n})", { filename: file })(
-      (name) => {
-        if (file.endsWith("club-scout.js")) {
-          if (name === "react") return React;
-          if (name === "../hooks/FootballContext.jsx") return { useFootball: () => null };
-          if (name === "../data-url.js") return { apiUrl: (p) => p };
-          if (name === "./public-api-fetch.js") return { publicApiFetch: async () => { throw new Error("unexpected fetch"); } };
-          if (name === "./compact-reads.js") {
-            return {
-              compactGeneration: () => "",
-              compactScope: (ids) => ids.join(","),
-              supportsCompactRead: () => false,
-              readCompact: async () => ({}),
-              readCompactPages: readCompactPagesImpl || (async () => ({ pages: [] })),
-            };
-          }
-        }
-        if (name === "react") return React;
-        const i18n = resolveI18nStub(name);
-        if (i18n) return i18n;
-        if (!name.startsWith(".")) return requireLocal(name);
-        return load(path.resolve(path.dirname(file), name));
-      },
-      mod,
-      mod.exports,
-      process,
-    );
-    return mod.exports;
-  };
-  return load(path.join(root, "dashboard/frontend/src/services/club-scout.js"));
+  return clubScout({
+    "./public-api-fetch.js": { publicApiFetch: async () => { throw new Error("unexpected fetch"); } },
+    "./compact-reads.js": {
+      compactGeneration: () => "",
+      compactScope: (ids) => ids.join(","),
+      supportsCompactRead: () => false,
+      readCompact: async () => ({}),
+      readCompactPages: readCompactPagesImpl || (async () => ({ pages: [] })),
+    },
+  }, resolveI18nStub);
 }
 
 const scout = loadClubScout();
@@ -167,8 +126,6 @@ test("expectedCompetitions puts primary league first, orders engaged competition
       [CUP.id, "Coupe de France", 1, CUP.imageUrl],
     ],
   );
-  // Upcoming Supercoupe (0 played matches) must not appear.
-  assert.ok(!list.some((c) => c.id === UPCOMING_CUP.id));
   // Missing allRows degrades cleanly.
   assert.deepEqual(scout.expectedCompetitions({ id: "t_x", league: LIGUE_1 }), []);
 });

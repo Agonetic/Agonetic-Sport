@@ -7,6 +7,7 @@
 // The store runs as the group role vega_account (the production login's group), not as the owner.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { ContractError } from "../src/contract.mjs";
 import { createStore, createPool } from "../src/store.mjs";
 import { createStoreClient, localInvoker, lambdaInvoker, StoreRefusal, StoreUnavailable, MAX_PAYLOAD } from "../src/store-client.mjs";
 import { DSN, skipDb as skip, freshBase, rowsOf, contract } from "./support.mjs";
@@ -125,6 +126,18 @@ test("D6: a write that fails in the base changes nothing, the account row includ
   assert.deepEqual(await rowsOf(db, "d6"), NONE);
 });
 
+test("D6: a document refused inside the transaction rolls back before the refusal reaches the caller", { skip }, async () => {
+  for (const [error, code, message] of [
+    [new ContractError("CONTRACT_LIMIT", "too large"), "CONTRACT_LIMIT", "too large"],
+    [Object.assign(new Error("jsonb"), { code: "22P05" }), "CONTRACT_INVALID", "the preferences hold text the base cannot store"],
+  ]) {
+    const failing = createStore({ pool, hooks: { beforeDocument() { throw error; } } });
+    const result = await failing.handle({ command: "putPreferences", accountId: "d6-refused", preferences: contract() });
+    assert.deepEqual(result, { ok: false, code, message });
+    assert.deepEqual(await rowsOf(db, "d6-refused"), NONE);
+  }
+});
+
 test("D9: two writes at once for one account: each its revision, one document whole", { skip }, async () => {
   const a = contract({ theme: "light", lists: [{ id: "a", name: "A", entries: [] }] });
   const b = contract({ theme: "dark", lists: [{ id: "b", name: "B", entries: [] }] });
@@ -222,6 +235,32 @@ test("export: every row the base holds for the account, nothing of another (X1, 
     grant: null,
     subscription: null,
   });
+});
+
+test("S21: billing prefers a live subscription, then level, period end and latest update, independently of a grant", { skip }, async () => {
+  const accountId = "billing-order";
+  await ok({ command: "session", accountId });
+  await db.query("INSERT INTO account.grants (account_id, level, reason) VALUES ($1, 4, 'founder')", [accountId]);
+  const expect = async (subscriptionId, active) => {
+    const billing = await ok({ command: "getBilling", accountId });
+    assert.equal(billing.level, 4);
+    assert.equal(billing.hasActiveSubscription, active);
+    assert.equal(billing.subscription.subscriptionId, subscriptionId);
+  };
+  await db.query(`INSERT INTO account.subscriptions
+    (account_id, subscription_id, level, status, current_period_end, access_until, event_created)
+    VALUES ($1, 'sub_canceled', 3, 'canceled', now() + interval '1 year', NULL, now()),
+           ($1, 'sub_late', 2, 'past_due', now() - interval '1 day', now() + interval '1 day', now())`, [accountId]);
+  await expect("sub_late", true);
+  await db.query("UPDATE account.subscriptions SET access_until = NULL WHERE account_id = $1", [accountId]);
+  await expect("sub_canceled", false);
+  await db.query(`INSERT INTO account.subscriptions
+    (account_id, subscription_id, level, status, current_period_end, event_created, updated_at)
+    VALUES ($1, 'sub_lower', 2, 'active', now() + interval '3 days', now(), now()),
+           ($1, 'sub_short', 3, 'active', now() + interval '1 day', now(), now()),
+           ($1, 'sub_old', 3, 'active', now() + interval '2 days', now(), now() - interval '1 day'),
+           ($1, 'sub_latest', 3, 'trialing', now() + interval '2 days', now(), now())`, [accountId]);
+  await expect("sub_latest", true);
 });
 
 test("D11: the seam refuses a payload beyond 6 MB either way, in both transports", { skip }, async () => {

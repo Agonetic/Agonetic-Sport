@@ -413,18 +413,24 @@ html[data-theme="light"]
   flex: 1;
   min-width: 0;
   flex-wrap: wrap;
+  font-size: var(--text-sm);
+  gap: 10px;
 }
 .home-page .match-shot-reader > div button {
   font-weight: 600;
   cursor: pointer;
   text-align: left;
   overflow-wrap: anywhere;
+  max-width: 38ch;
+  color: var(--ink-strong);
 }
 .home-page .match-shot-reader span {
   color: var(--muted);
 }
 .home-page .match-shot-reader strong {
   margin-left: auto;
+  white-space: nowrap;
+  font-weight: 600;
 }
 .home-page .home-shot-hit:focus-visible {
   outline: 1px solid var(--ink-strong);
@@ -478,18 +484,6 @@ html[data-theme="light"]
 .home-page .match-shot-reader {
   grid-column: 1/-1;
   line-height: 1.28;
-}
-.home-page .match-shot-reader > div {
-  font-size: var(--text-sm);
-  gap: 10px;
-}
-.home-page .match-shot-reader > div button {
-  max-width: 38ch;
-  color: var(--ink-strong);
-}
-.home-page .match-shot-reader > div > strong {
-  white-space: nowrap;
-  font-weight: 600;
 }
 .home-page .home-event-score {
   background: var(--pill-track);
@@ -605,7 +599,8 @@ html[data-theme="light"]
 .home-page .home-potw-bar:has(i.is-current) b {
   color: var(--ink-strong);
 }
-@media (min-width: 980px) and (max-width: 1180px) {
+@media (min-width: 980px) and (max-width: 1180px),
+  (min-width: 641px) and (max-width: 979px) {
   .home-page .home-potw .home-potw-form li i {
     height: calc(var(--grade) * 0.39px);
   }
@@ -631,9 +626,6 @@ html[data-theme="light"]
   }
   .home-page .home-potw-season {
     grid-column: 1;
-  }
-  .home-page .home-potw .home-potw-form li i {
-    height: calc(var(--grade) * 0.39px);
   }
 }
 @media (max-width: 640px) {
@@ -1277,9 +1269,6 @@ html[data-theme="light"]
     .home-potw-stats {
       column-gap: 11px;
     }
-    .home-potw-bar time {
-      font-size: 10px;
-    }
     .home-potw-stats div {
       font-size: 11px;
       gap: 5px;
@@ -1296,6 +1285,7 @@ html[data-theme="light"]
     .home-potw-bar time {
       min-height: 33px;
       flex-direction: column;
+      font-size: 10px;
     }
     .home-potw-season {
       font-size: 10.5px;

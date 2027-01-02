@@ -128,12 +128,19 @@ const reader = (options = {}) =>
 const DOWN = () =>
   new Response('{"error":"DATA_UNAVAILABLE"}', { status: 503 });
 
+function cachedPage(options) {
+  const next = site();
+  const read = reader(options);
+  const page = (answer, render = () => read("/api/x")) =>
+    withApi(answer, () => next.make(render));
+  return { next, read, page };
+}
+
 test("KP-1, KP-2, KP-7: cache only the answer, reuse it through an outage and refresh it on recovery", async () => {
-  const next = site(),
-    key = "secret-".repeat(6),
-    read = reader({ headers: () => ({ "X-Vega-Edge-Key": key }) });
-  const page = (answer) =>
-    withApi(answer, () => next.make(() => read("/api/x")));
+  const key = "secret-".repeat(6);
+  const { next, read, page } = cachedPage({
+    headers: () => ({ "X-Vega-Edge-Key": key }),
+  });
   await withApi(
     () => Response.json({ n: 1 }),
     async (asked) => {
@@ -162,22 +169,13 @@ test("KP-1, KP-2, KP-7: cache only the answer, reuse it through an outage and re
 });
 
 test("KP-3: nothing kept, the failure stays a failure (a first visit, a build without the API)", async () => {
-  const next = site(),
-    read = reader();
-  await withApi(DOWN, () =>
-    assert.rejects(
-      next.make(() => read("/api/x")),
-      /503/,
-    ),
-  );
+  const { next, page } = cachedPage();
+  await assert.rejects(page(DOWN), /503/);
   assert.equal(next.store.size, 0, "a failure is never kept");
 });
 
 test("KP-4: what the API says of an address replaces what was kept", async () => {
-  const next = site(),
-    read = reader();
-  const page = (answer) =>
-    withApi(answer, () => next.make(() => read("/api/x")));
+  const { next, page } = cachedPage();
   await page(() => Response.json({ n: 1 }));
   next.later(61_000);
   assert.equal(await page(() => new Response("{}", { status: 404 })), null);
@@ -217,53 +215,46 @@ test("KP-5: a page given old answers says so, with the oldest one's time", async
 });
 
 test("KP-6: the answer's own dates are kept with it", async () => {
-  const next = site(),
-    read = reader(),
-    date = "Thu, 24 Dec 2026 20:00:00 GMT";
-  const page = (answer) =>
-    withApi(answer, () =>
-      next.make(async () => {
-        let seen;
-        await read("/api/x", {
-          onHeaders: (headers) =>
-            (seen = [headers.get("date"), headers.get("age")]),
-        });
-        return seen;
-      }),
-    );
-  const first = await page(() =>
-    Response.json({ n: 1 }, { headers: { date, age: "12" } }),
+  const { next, read, page } = cachedPage();
+  const date = "Thu, 24 Dec 2026 20:00:00 GMT";
+  const dates = async () => {
+    let seen;
+    await read("/api/x", {
+      onHeaders: (headers) =>
+        (seen = [headers.get("date"), headers.get("age")]),
+    });
+    return seen;
+  };
+  const first = await page(
+    () => Response.json({ n: 1 }, { headers: { date, age: "12" } }),
+    dates,
   );
   assert.deepEqual(first, [date, "12"]);
   next.later(61_000);
-  assert.deepEqual(await page(DOWN), first);
+  assert.deepEqual(await page(DOWN, dates), first);
 });
 
 test("KP-8: a slow API: the page is made with what was kept, within its budget and the grace", async () => {
-  const next = site(),
-    read = reader();
-  const page = (answer) =>
-    withApi(answer, () =>
-      next.make(() =>
-        runWithDeadline(
-          // The second address depends on the first answer, as a club's exact read on its manifest.
-          async (signal) => {
-            const { n } = await read("/api/x", { signal });
-            return [n, await read(`/api/y?n=${n}`, { signal })];
-          },
-          80,
-          null,
-          { graceMs: KEPT_GRACE_MS },
-        ),
-      ),
+  const { next, read, page } = cachedPage();
+  const render = () =>
+    runWithDeadline(
+      // The second address depends on the first answer, as a club's exact read on its manifest.
+      async (signal) => {
+        const { n } = await read("/api/x", { signal });
+        return [n, await read(`/api/y?n=${n}`, { signal })];
+      },
+      80,
+      null,
+      { graceMs: KEPT_GRACE_MS },
     );
-  const good = await page((url) =>
-    Response.json(url.includes("/y") ? { y: 1 } : { n: 1 }),
+  const good = await page(
+    (url) => Response.json(url.includes("/y") ? { y: 1 } : { n: 1 }),
+    render,
   );
   assert.deepEqual(good, [1, { y: 1 }]);
   next.later(61_000);
   const started = Date.now();
-  assert.deepEqual(await page(() => new Promise(() => {})), good);
+  assert.deepEqual(await page(() => new Promise(() => {}), render), good);
   assert.ok(
     Date.now() - started < 80 + KEPT_GRACE_MS,
     "the second read does not start a budget of its own",
@@ -271,17 +262,14 @@ test("KP-8: a slow API: the page is made with what was kept, within its budget a
 });
 
 test("KP-9: a slow API and nothing kept: the page does not wait for the grace", async () => {
-  const next = site(),
-    read = reader(),
-    started = Date.now();
-  const made = await withApi(
+  const { read, page } = cachedPage();
+  const started = Date.now();
+  const made = await page(
     () => new Promise(() => {}),
     () =>
-      next.make(() =>
-        runWithDeadline((signal) => read("/api/x", { signal }), 60, "empty", {
-          graceMs: 5_000,
-        }),
-      ),
+      runWithDeadline((signal) => read("/api/x", { signal }), 60, "empty", {
+        graceMs: 5_000,
+      }),
   );
   assert.equal(made, "empty");
   assert.ok(Date.now() - started < 1_000);
@@ -403,17 +391,29 @@ test("KP-10: a match's, a club's, a list's page and the home, made during an out
 });
 
 test("KP-12: the key names the address and the format, never the code, whose letters each build changes", async () => {
-  const next = site(),
-    read = reader();
-  await withApi(
-    () => Response.json({ n: 1 }),
-    () => next.make(() => read("/api/x")),
-  );
+  const { next, page } = cachedPage();
+  await page(() => Response.json({ n: 1 }));
   assert.deepEqual(
     [...next.store.keys()],
     [`page-read-page-1,${ORIGIN}/api/x-[]`],
   );
 });
+
+// A fresh page reader per render, sharing only this site's stored answers.
+function keptPage(t, settings, options) {
+  const next = site(options);
+  const page = (answer, request) =>
+    withApi(answer, () =>
+      next.make(() =>
+        readBeside(reader({ store: next.host }), "/api/x", settings)(request),
+      ),
+    );
+  const later = (ms) => {
+    next.later(ms);
+    t.mock.timers.tick(ms);
+  };
+  return { next, page, later };
+}
 
 test("KP-13: a look at what is kept never stands for its renewal, whichever of the two the store answers first", async (t) => {
   const HOUR = 3600_000;
@@ -431,20 +431,10 @@ test("KP-13: a look at what is kept never stands for its renewal, whichever of t
   // `now`: made for the first time since a publication, a page uses what is kept at once.
   for (const now of [false, true])
     for (const readFirst of [true, false]) {
-      const next = site({
+      const { page, later } = keptPage(t, READ, {
         hosted: true,
         answersIn: (n) => ((n === 0) === readFirst ? 0 : 20),
       });
-      const page = (answer, options) =>
-        withApi(answer, () =>
-          next.make(() =>
-            readBeside(reader({ store: next.host }), "/api/x", READ)(options),
-          ),
-        );
-      const later = (ms) => {
-        next.later(ms);
-        t.mock.timers.tick(ms);
-      };
       const says = `now ${now}, the read first ${readFirst}`;
       await page(() => Response.json({ n: 1 }));
       // Older than a page may use: only its renewal gives the page its content back.
@@ -468,20 +458,9 @@ test("KP-13: a look at what is kept never stands for its renewal, whichever of t
 test("KP-14: an answer a page can take before its renewal is written once, and not again while it is recent", async (t) => {
   const READ = { waitMs: 60, budgetMs: 500, keptS: 3600, revalidate: 300 };
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-29T12:00Z") });
-  const next = site();
+  const { next, page, later } = keptPage(t, READ);
   let n = 0;
-  const make = (options) =>
-    withApi(
-      () => Response.json({ n: ++n }),
-      () =>
-        next.make(() =>
-          readBeside(reader({ store: next.host }), "/api/x", READ)(options),
-        ),
-    );
-  const later = (ms) => {
-    next.later(ms);
-    t.mock.timers.tick(ms);
-  };
+  const make = (options) => page(() => Response.json({ n: ++n }), options);
   assert.deepEqual(await make(), { n: 1 });
   assert.equal(next.store.size, 1, "one copy");
   later(299_000);
@@ -560,20 +539,13 @@ test("KP-15: an answer that does not say what the page asks of it leaves the las
   const says = (body) => body.taken !== undefined;
   const READ = { waitMs: 60, budgetMs: 500, keptS: 3600, revalidate: 300, says };
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-29T12:00Z") });
-  const next = site();
+  const { next, page, later } = keptPage(t, READ);
   const asked = [];
-  const make = (body, options) =>
-    withApi(
-      () => (asked.push(body), Response.json(body)),
-      () =>
-        next.make(() =>
-          readBeside(reader({ store: next.host }), "/api/x", READ)(options),
-        ),
-    );
-  const later = (ms) => {
-    next.later(ms);
-    t.mock.timers.tick(ms);
+  const answer = (body) => () => {
+    asked.push(body);
+    return Response.json(body);
   };
+  const make = (body, options) => page(answer(body), options);
   const sure = { sure: true };
   const SAID = { n: 1, taken: 4 }, MUTE = { n: 2 };
   assert.deepEqual(await make(SAID, sure), SAID);
@@ -590,12 +562,8 @@ test("KP-15: an answer that does not say what the page asks of it leaves the las
   assert.equal(next.written.length, 2);
 
   // None ever said it: the last one is kept, and the API asked again for one that does.
-  const bare = site();
-  const first = (body, options) =>
-    withApi(
-      () => (asked.push(body), Response.json(body)),
-      () => bare.make(() => readBeside(reader({ store: bare.host }), "/api/x", READ)(options)),
-    );
+  const { page: bare } = keptPage(t, READ);
+  const first = (body, options) => bare(answer(body), options);
   assert.equal(await first(MUTE, sure), undefined);
   assert.deepEqual(await first(MUTE, { now: true }), MUTE);
   asked.length = 0;

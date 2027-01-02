@@ -1,11 +1,7 @@
 import { acceptedImageSource } from "./image-source.js";
 import { apiUrl } from "../data-url.js";
-import { formatNumber } from "../model.js";
+import { currentLocale, formatNumber } from "../model.js";
 
-const currentLocale = () =>
-  typeof globalThis.__vegaActiveLocale === "function"
-    ? globalThis.__vegaActiveLocale()
-    : "fr-FR";
 export {
   formatNumber as number,
   isNumber,

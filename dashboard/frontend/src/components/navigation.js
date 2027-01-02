@@ -3,6 +3,7 @@
  * shared/pages.json so both stay in step with it. */
 import { pages } from "../../../shared/pages.js";
 import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
+import { requestedPlayerView } from "../services/duel.js";
 
 const page = (key) => pages.find((candidate) => candidate.key === key);
 const link = (key, label) => ({
@@ -20,12 +21,12 @@ export const PHONE_SEGMENTS = {
 };
 
 /** A view of a page with its own entry in a menu. */
-const view = (key, owner, query, label) => ({
+const view = (key, owner, query, label, icon = key) => ({
   key,
   path: page(owner).path,
   query,
   label,
-  icon: key,
+  icon,
 });
 
 /** The sections, in reading order. A section with `items` is a menu; `short` is its name
@@ -75,41 +76,27 @@ export const SECTIONS = [
     icon: "ranking",
     short: "Ranking",
     items: [
-      {
-        key: "power-clubs",
-        path: page("power-ranking").path,
-        query: { tab: "clubs" },
-        label: "Clubs",
-        icon: "shield",
-      },
-      {
-        key: "power-players",
-        path: page("power-ranking").path,
-        query: { tab: "players" },
-        label: "Joueurs",
-        icon: "players",
-      },
-      {
-        key: "power-nations",
-        path: page("power-ranking").path,
-        query: { tab: "nations" },
-        label: "Nations",
-        icon: "flag",
-      },
+      view("power-clubs", "power-ranking", { tab: "clubs" }, "Clubs", "shield"),
+      view(
+        "power-players",
+        "power-ranking",
+        { tab: "players" },
+        "Joueurs",
+        "players",
+      ),
+      view(
+        "power-nations",
+        "power-ranking",
+        { tab: "nations" },
+        "Nations",
+        "flag",
+      ),
     ],
   },
   { ...link("matches"), key: "calendar", icon: "calendar" },
 ];
 
 /** The leagues a competitions menu opens straight onto. */
-const SHORTCUT_IDS = [
-  "l_3FJFUl",
-  "l_4WFCIZ",
-  "l_0ErfuF",
-  "l_1Isor4",
-  "l_0ALvwF",
-  "l_0bfbkO",
-];
 const SHORTCUT_NAMES = { l_0bfbkO: "Ligue des champions" };
 /* Their logos, as the provider's competitions list gives them (`imageUrl`): the menus draw them with
    `Media`, which reads its copy on the site's API and falls back to the initials (§ 76). */
@@ -121,14 +108,12 @@ const LEAGUE_LOGO = {
   l_0ALvwF: "1e6b2d0d7b14ef10ae27b51a6a7f536b32fdceea229d84c475be346978232f22",
   l_0bfbkO: "b1d686d355832acff3032f4b9ee3cf885bf81879dac40c68e6ad033b695c1210",
 };
-export const SHORTCUTS = SHORTCUT_IDS.map((id) => {
+export const SHORTCUTS = Object.entries(LEAGUE_LOGO).map(([id, logo]) => {
   const competition = EUROPE_FOCUS.find((entry) => entry.id === id);
   return {
     id,
     label: SHORTCUT_NAMES[id] || competition.name,
-    logo: LEAGUE_LOGO[id]
-      ? `https://cdn.pitchapi.dev/images/leagues/${LEAGUE_LOGO[id]}.webp`
-      : undefined,
+    logo: `https://cdn.pitchapi.dev/images/leagues/${logo}.webp`,
   };
 });
 
@@ -200,9 +185,11 @@ export function activePowerTab(searchParams) {
 const asks = (item, searchParams) =>
   item.query.tab
     ? activePowerTab(searchParams) === item.query.tab
-    : Object.entries(item.query).every(
-        ([key, value]) => searchParams?.get?.(key) === value,
-      );
+    : item.query.playersView
+      ? requestedPlayerView(searchParams) === item.query.playersView
+      : Object.entries(item.query).every(
+          ([key, value]) => searchParams?.get?.(key) === value,
+        );
 /** Whether a link points at the page shown, or at its view when the item names one. */
 export function isCurrent(path, item, searchParams = null) {
   if (bare(currentPage(path)?.path) !== bare(item.path)) return false;

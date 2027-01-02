@@ -3,50 +3,19 @@
 // stored. A body is read up to MAX_BYTES, a batch up to MAX_REPORTS, and an instance writes
 // at most LOG_QUOTA lines a minute; what goes over is counted in one line, then dropped.
 // Every accepted request is answered 204, so no browser retries.
+import { reportHandler } from "../../../src/server/report-ingestion.js";
+
 export const dynamic = "force-dynamic";
 
 export const MAX_BYTES = 16 * 1024;
 export const MAX_REPORTS = 10;
 export const LOG_QUOTA = 20;
-const WINDOW_MS = 60 * 1000;
 const TYPES = [
   "application/csp-report",
   "application/reports+json",
   "application/json",
 ];
 const FIELD = 200;
-
-let windowStart = 0,
-  logged = 0,
-  dropped = 0;
-export function __resetForTests() {
-  windowStart = 0;
-  logged = 0;
-  dropped = 0;
-}
-
-const empty = (status) =>
-  new Response(null, { status, headers: { "Cache-Control": "no-store" } });
-
-async function readBounded(request) {
-  const declared = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_BYTES) return null;
-  const reader = request.body?.getReader();
-  if (!reader) return "";
-  const chunks = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_BYTES) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  return new TextDecoder().decode(Buffer.concat(chunks));
-}
 
 const text = (value) =>
   typeof value === "string" ? value.slice(0, FIELD) : undefined;
@@ -100,40 +69,26 @@ function entry(report) {
   return null;
 }
 
-function log(line) {
-  const now = Date.now();
-  if (now - windowStart >= WINDOW_MS) {
-    if (dropped) console.warn("[csp] " + JSON.stringify({ dropped }));
-    windowStart = now;
-    logged = 0;
-    dropped = 0;
-  }
-  if (logged < LOG_QUOTA) {
-    logged++;
-    console.warn("[csp] " + JSON.stringify(line));
-  } else dropped++;
+const handler = reportHandler({
+  types: TYPES,
+  maxBytes: MAX_BYTES,
+  quota: LOG_QUOTA,
+  write: (line) => console.warn("[csp] " + JSON.stringify(line)),
+  collect(parsed, log) {
+    for (const report of (Array.isArray(parsed) ? parsed : [parsed]).slice(
+      0,
+      MAX_REPORTS,
+    )) {
+      const line = entry(report);
+      if (line) log(line);
+    }
+  },
+});
+
+export function __resetForTests() {
+  handler.reset();
 }
 
 export async function POST(request) {
-  const type = (request.headers.get("content-type") || "")
-    .split(";")[0]
-    .trim()
-    .toLowerCase();
-  if (!TYPES.includes(type)) return empty(415);
-  const body = await readBounded(request);
-  if (body === null) return empty(413);
-  let parsed;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return empty(400);
-  }
-  for (const report of (Array.isArray(parsed) ? parsed : [parsed]).slice(
-    0,
-    MAX_REPORTS,
-  )) {
-    const line = entry(report);
-    if (line) log(line);
-  }
-  return empty(204);
+  return handler.post(request);
 }

@@ -16,11 +16,9 @@ export class PitchExplorer extends FootballDataClient{
  fixtureRow(match){return serialize(<MatchLink match={match}/>,this);}
 }
 
-import {ArchiveResults,ArchiveMatchDetail} from '../dashboard/frontend/src/components/Archive.jsx';
+import {ArchiveResults} from '../dashboard/frontend/src/components/Archive.jsx';
 import {archiveRows,buildArchiveSeason} from '../dashboard/frontend/src/services/archive.js';
 export const renderArchiveResults=(results,goals=null,competition='all',query='')=>serialize(<ArchiveResults rows={archiveRows(buildArchiveSeason(results,goals),competition,query)} pagination={{page:1,pages:1}} onPage={()=>{}} matchHref={(match)=>'/archives/?m='+encodeURIComponent(match.key)}/>);
-export const renderArchiveMatch=(match)=>serialize(<ArchiveMatchDetail match={match} backHref="/archives/"/>);
-import ArchiveAttribution from '../dashboard/frontend/src/components/ArchiveAttribution.jsx';
 import { Moment } from '../dashboard/frontend/src/components/MatchSummaryShots.jsx';
 import MatchShotMap from '../dashboard/frontend/src/components/MatchShotMap.jsx';
 import SeasonShots from '../dashboard/frontend/src/components/SeasonShots.jsx';
@@ -29,4 +27,3 @@ export const renderSummaryMoment = (props) => serialize(<Moment {...props} />);
 export const renderMatchShotMap = (match, initialPeriod = 'all') => serialize(<MatchShotMap match={match} initialPeriod={initialPeriod} />);
 export const renderSeasonShots = (shots, options = {}) => serialize(<SeasonShots shots={shots} {...options} />);
 export const renderClubShotPair = (profile) => serialize(<ShotPair profile={profile} />);
-export const renderArchiveAttribution=()=>serialize(<ArchiveAttribution/>);

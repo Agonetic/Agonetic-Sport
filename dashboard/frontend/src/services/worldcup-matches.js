@@ -63,56 +63,43 @@ const SWAP = new Set(["off", "on"]);
  * « change » (`name` came on, `off` went off), and the half-time line before the first event after the 45th minute.
  */
 export function matchThread(events) {
-  const lines = [],
-    used = new Set();
+  const groups = new Map(),
+    swaps = [];
+  (events || []).forEach(({ kind, side, minute, stoppage }, index) => {
+    if (!SWAP.has(kind)) return;
+    const key = JSON.stringify({ side, minute, stoppage });
+    if (!groups.has(key)) groups.set(key, []);
+    const indices = groups.get(key);
+    indices.push(index);
+    swaps[index] = indices;
+  });
+
+  const lines = [];
+  let half = false;
   (events || []).forEach((event, index) => {
-    if (used.has(index)) return;
-    if (SWAP.has(event.kind)) {
-      const same = (events || [])
-        .map((e, i) => [e, i])
-        .filter(
-          ([e]) =>
-            SWAP.has(e.kind) &&
-            e.side === event.side &&
-            e.minute === event.minute &&
-            e.stoppage === event.stoppage,
-        );
-      const off = same.filter(([e]) => e.kind === "off"),
-        on = same.filter(([e]) => e.kind === "on");
-      if (off.length === 1 && on.length === 1) {
-        same.forEach(([, i]) => used.add(i));
-        lines.push({
-          minute: minuteLabel(event),
-          side: event.side,
-          kind: "change",
-          name: on[0][0].name,
-          person: on[0][0].person,
-          off: off[0][0].name,
-          at: event,
-        });
-        return;
+    if (!half && event.minute > 45) {
+      half = true;
+      lines.push({ half: true });
+    }
+    const group = swaps[index];
+    const { side, kind, name, person } = event;
+    const line = { minute: minuteLabel(event), side, kind, name, person };
+    if (group?.length === 2) {
+      const [first, second] = group;
+      const a = events[first],
+        b = events[second];
+      if (a.kind !== b.kind) {
+        if (index === second) return;
+        const [on, off] = kind === "on" ? [a, b] : [b, a];
+        line.kind = "change";
+        line.name = on.name;
+        line.person = on.person;
+        line.off = off.name;
       }
     }
-    lines.push({
-      minute: minuteLabel(event),
-      side: event.side,
-      kind: event.kind,
-      name: event.name,
-      person: event.person,
-      at: event,
-    });
+    lines.push(line);
   });
-  const out = [];
-  let half = false;
-  for (const line of lines) {
-    if (!half && line.at.minute > 45) {
-      half = true;
-      out.push({ half: true });
-    }
-    const { at, ...rest } = line;
-    out.push(rest);
-  }
-  return out;
+  return lines;
 }
 
 /** A player's marks in the line-up: his goals, cards and minute off or on, in time. */

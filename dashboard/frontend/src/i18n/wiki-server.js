@@ -25,12 +25,8 @@ const WIKI_COPY = Object.freeze({
     categoriesAria: "Catégories du wiki",
     tocTitle: "Catégories",
     quickLabel: "Accès rapide",
-    resultsCountOne: "{count} notion",
-    resultsCountOther: "{count} notions",
     resultsFiltered: "{shown} sur {total} notions",
     searchResultsTitle: "Résultats pour « {query} »",
-    howToReadLabel: "Comment le lire",
-    whereLabel: "Où le voir",
     relatedLabel: "Voir aussi",
     copyLink: "Copier le lien vers {title}",
     copied: "Lien copié",
@@ -94,12 +90,8 @@ const WIKI_COPY = Object.freeze({
     categoriesAria: "Wiki categories",
     tocTitle: "Categories",
     quickLabel: "Quick jump",
-    resultsCountOne: "{count} term",
-    resultsCountOther: "{count} terms",
     resultsFiltered: "{shown} of {total} terms",
     searchResultsTitle: "Results for “{query}”",
-    howToReadLabel: "How to read it",
-    whereLabel: "Where it appears",
     relatedLabel: "See also",
     copyLink: "Copy link to {title}",
     copied: "Link copied",
@@ -163,12 +155,8 @@ const WIKI_COPY = Object.freeze({
     categoriesAria: "Categorías del wiki",
     tocTitle: "Categorías",
     quickLabel: "Acceso rápido",
-    resultsCountOne: "{count} término",
-    resultsCountOther: "{count} términos",
     resultsFiltered: "{shown} de {total} términos",
     searchResultsTitle: "Resultados para «{query}»",
-    howToReadLabel: "Cómo interpretarlo",
-    whereLabel: "Dónde aparece",
     relatedLabel: "Ver también",
     copyLink: "Copiar enlace a {title}",
     copied: "Enlace copiado",
@@ -233,12 +221,8 @@ const WIKI_COPY = Object.freeze({
     categoriesAria: "Wiki-Kategorien",
     tocTitle: "Kategorien",
     quickLabel: "Schnellzugriff",
-    resultsCountOne: "{count} Begriff",
-    resultsCountOther: "{count} Begriffe",
     resultsFiltered: "{shown} von {total} Begriffen",
     searchResultsTitle: "Ergebnisse für „{query}“",
-    howToReadLabel: "So liest man es",
-    whereLabel: "Wo es erscheint",
     relatedLabel: "Siehe auch",
     copyLink: "Link zu {title} kopieren",
     copied: "Link kopiert",
@@ -302,12 +286,8 @@ const WIKI_COPY = Object.freeze({
     categoriesAria: "Categorie del wiki",
     tocTitle: "Categorie",
     quickLabel: "Accesso rapido",
-    resultsCountOne: "{count} voce",
-    resultsCountOther: "{count} voci",
     resultsFiltered: "{shown} di {total} voci",
     searchResultsTitle: "Risultati per «{query}»",
-    howToReadLabel: "Come leggerlo",
-    whereLabel: "Dove compare",
     relatedLabel: "Vedi anche",
     copyLink: "Copia link per {title}",
     copied: "Link copiato",
@@ -371,12 +351,8 @@ const WIKI_COPY = Object.freeze({
     categoriesAria: "Wiki-categorieën",
     tocTitle: "Categorieën",
     quickLabel: "Snelkoppelingen",
-    resultsCountOne: "{count} term",
-    resultsCountOther: "{count} termen",
     resultsFiltered: "{shown} van {total} termen",
     searchResultsTitle: "Resultaten voor “{query}”",
-    howToReadLabel: "Hoe te lezen",
-    whereLabel: "Waar zichtbaar",
     relatedLabel: "Zie ook",
     copyLink: "Kopieer link naar {title}",
     copied: "Link gekopieerd",
@@ -441,12 +417,8 @@ const WIKI_COPY = Object.freeze({
     categoriesAria: "Categorias do wiki",
     tocTitle: "Categorias",
     quickLabel: "Acesso rápido",
-    resultsCountOne: "{count} termo",
-    resultsCountOther: "{count} termos",
     resultsFiltered: "{shown} de {total} termos",
     searchResultsTitle: "Resultados para “{query}”",
-    howToReadLabel: "Como interpretar",
-    whereLabel: "Onde aparece",
     relatedLabel: "Veja também",
     copyLink: "Copiar link para {title}",
     copied: "Link copiado",
@@ -511,12 +483,8 @@ const WIKI_COPY = Object.freeze({
     categoriesAria: "Разделы вики",
     tocTitle: "Разделы",
     quickLabel: "Быстрый переход",
-    resultsCountOne: "{count} термин",
-    resultsCountOther: "{count} терминов",
     resultsFiltered: "{shown} из {total} терминов",
     searchResultsTitle: "Результаты по запросу «{query}»",
-    howToReadLabel: "Как читать",
-    whereLabel: "Где встречается",
     relatedLabel: "См. также",
     copyLink: "Скопировать ссылку на «{title}»",
     copied: "Ссылка скопирована",
@@ -569,37 +537,32 @@ const WIKI_COPY = Object.freeze({
 
 export function wikiCopy(lang = DEFAULT_LANGUAGE) {
   const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
-  return WIKI_COPY[code] || WIKI_COPY.fr;
+  return WIKI_COPY[code];
 }
 
 /** Build the complete, localized payload passed from the Wiki Server Component to WikiExplorer. */
 export function buildWikiData(lang = DEFAULT_LANGUAGE) {
   const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
-  const copy = wikiCopy(code);
+  const copy = WIKI_COPY[code];
   const contentLang = code === "fr" ? "fr" : "en";
 
-  const categories = WIKI_CATEGORY_ORDER.map((id, index) => ({
+  const categories = WIKI_CATEGORY_ORDER.map((id) => ({
     id,
-    number: index + 1,
     title: copy.categories[id].title,
     short: copy.categories[id].short,
     lead: copy.categories[id].lead,
   }));
-  const categoryTitleById = Object.fromEntries(
-    categories.map((cat) => [cat.id, cat.title]),
-  );
-
   const entries = WIKI_ENTRIES.map((raw) => {
-    const body = raw[contentLang] || raw.fr;
+    const body = raw[contentLang];
     const other = contentLang === "fr" ? raw.en : raw.fr;
     // Include both FR & EN titles in aliases so bilingual searches always match.
     const mergedAliases = [
-      ...new Set([...(raw.aliases || []), body.title, other.title]),
+      ...new Set([...raw.aliases, body.title, other.title]),
     ];
     return {
       id: raw.id,
       category: raw.category,
-      categoryLabel: categoryTitleById[raw.category],
+      categoryLabel: copy.categories[raw.category].title,
       notation: raw.notation,
       title: body.title,
       summary: body.summary,
@@ -610,14 +573,11 @@ export function buildWikiData(lang = DEFAULT_LANGUAGE) {
     };
   });
 
-  const quickQueries = WIKI_QUICK_QUERIES[contentLang] || WIKI_QUICK_QUERIES.fr;
-
   return {
     lang: code,
-    contentLang,
     copy,
     categories,
     entries,
-    quickQueries,
+    quickQueries: WIKI_QUICK_QUERIES[contentLang],
   };
 }

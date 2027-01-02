@@ -227,6 +227,7 @@ function ShotDetail({ selected }) {
   const f = useFootballData();
   const { td, locale } = useI18n();
   const shot = selected?.shot;
+  const minute = shot && minuteLabel(shot);
   const match =
     shot?.matchId && f.data.matches.find(({ id }) => id === shot.matchId);
   const matchLabel =
@@ -248,9 +249,7 @@ function ShotDetail({ selected }) {
               />
               <strong>{localizeShotOutcome(selected.outcome, td)}</strong>
             </div>
-            {minuteLabel(shot) && (
-              <span className={styles.minute}>{minuteLabel(shot)}</span>
-            )}
+            {minute && <span className={styles.minute}>{minute}</span>}
           </div>
           <div className={styles.match}>
             {matchLabel && <strong>{matchLabel}</strong>}
@@ -367,7 +366,7 @@ function SituationTable({ attempts, situation, onChange }) {
   );
 }
 
-function XgComparison({ games, matchId, onMatch }) {
+function XgComparison({ games, selected, onMatch }) {
   const { td, locale } = useI18n();
   const high = Math.max(0.01, ...games.flatMap((g) => [g.mapXg, g.xg]));
   const date = (g) => formatShortIsoDate(g.date, locale);
@@ -378,7 +377,6 @@ function XgComparison({ games, matchId, onMatch }) {
       formatLocalizedNumber(g.xg, 3, locale),
       formatLocalizedNumber(g.mapXg, 3, locale),
     ].join(" · ");
-  const selected = games.find((g) => g.matchId === matchId);
   return (
     <>
       <div style={{ display: "flex", justifyContent: "space-between" }}>
@@ -388,19 +386,22 @@ function XgComparison({ games, matchId, onMatch }) {
         <span style={{ color: "var(--muted)" }}>{td("player.x.shotMap")}</span>
       </div>
       <div className="ps-shot-plot">
-        {games.map((g) => (
-          <button
-            type="button"
-            key={g.matchId}
-            aria-label={desc(g)}
-            title={desc(g)}
-            aria-pressed={g === selected}
-            onClick={() => onMatch(g === selected ? null : g.matchId)}
-          >
-            <i style={{ height: (100 * g.xg) / high + "%" }} />
-            <i style={{ height: (100 * g.mapXg) / high + "%" }} />
-          </button>
-        ))}
+        {games.map((g) => {
+          const description = desc(g);
+          return (
+            <button
+              type="button"
+              key={g.matchId}
+              aria-label={description}
+              title={description}
+              aria-pressed={g === selected}
+              onClick={() => onMatch(g === selected ? null : g.matchId)}
+            >
+              <i style={{ height: (100 * g.xg) / high + "%" }} />
+              <i style={{ height: (100 * g.mapXg) / high + "%" }} />
+            </button>
+          );
+        })}
       </div>
       {selected ? (
         <button
@@ -582,6 +583,12 @@ export default function SeasonShots({
   const mapXg = games.reduce((sum, g) => sum + g.mapXg, 0);
   const rowXg = games.reduce((sum, g) => sum + g.xg, 0);
   const xgEligible = filtered.filter(({ shot }) => !shot.isOwnGoal);
+  const recorded = (known) =>
+    known < xgEligible.length && (
+      <small>
+        {td("player.shots.recordedCount", { known, total: xgEligible.length })}
+      </small>
+    );
   const knownXg = xgEligible.filter(({ shot }) => isNumber(shot.xg));
   const totalXg = knownXg.length
     ? knownXg.reduce((total, { shot }) => total + shot.xg, 0)
@@ -612,14 +619,7 @@ export default function SeasonShots({
           <div>
             <dt>{td("player.x.mapXg")}</dt>
             <dd>{formatLocalizedNumber(totalXg, 2, locale)}</dd>
-            {knownXg.length < xgEligible.length && (
-              <small>
-                {td("player.shots.recordedCount", {
-                  known: knownXg.length,
-                  total: xgEligible.length,
-                })}
-              </small>
-            )}
+            {recorded(knownXg.length)}
           </div>
           {xgEligible.length > 0 && (
             <div>
@@ -644,9 +644,17 @@ export default function SeasonShots({
               </dd>
               <small>
                 {td("player.shots.xgotSub", {
-                  count: formatLocalizedNumber(strike.onTarget, 0, locale),
+                  count: formatLocalizedNumber(
+                    goals +
+                      filtered.filter(
+                        ({ outcome }) => outcome === "Cadré sans but",
+                      ).length,
+                    0,
+                    locale,
+                  ),
                 })}
               </small>
+              {recorded(strike.shots)}
             </div>
           )}
         </dl>
@@ -715,7 +723,7 @@ export default function SeasonShots({
           ) : compare ? (
             <XgComparison
               games={games}
-              matchId={matchId}
+              selected={fixture}
               onMatch={(v) => {
                 setMatchId(v);
                 setSelectedKey(null);

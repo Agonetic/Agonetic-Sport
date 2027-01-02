@@ -96,6 +96,27 @@ test("venue precedes the per-club rolling window, preserving upcoming games and 
   assert.equal(away.find((t) => t.id === "a").points, 1);
 });
 
+test("rolling logs break identical kickoffs by first appearance, including a delayed final score", () => {
+  const pending = game(8, "a", "b");
+  const settled = game(8, "a", "b", 1, 0, 1, 0);
+  const rows = outlookRows(
+    [
+      { ...pending, id: "m1" },
+      { ...settled, id: "m2" },
+      { ...settled, id: "m1" },
+      { ...pending, id: "m3" },
+      { ...pending, id: "m4" },
+    ],
+    official,
+    "all",
+    2,
+  );
+  const a = rows.find((team) => team.id === "a");
+  assert.deepEqual(a.log.map((m) => m.id), ["m1", "m2"]);
+  assert.deepEqual(a.upcoming.map((m) => m.id), ["m3", "m4"]);
+  assert.equal(a.points, 6);
+});
+
 test("missing, invalid and unplayed data cannot produce expected points or per-game rates", () => {
   for (const xg of [null, NaN, -1, 101]) {
     const [a] = outlookRows([first, { ...second, xg_home: xg }]);

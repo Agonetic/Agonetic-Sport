@@ -30,7 +30,6 @@ export async function GET(request) {
             "Agonetic (+https://github.com/Agonetic/Agonetic-Sport/issues)",
         },
         signal: AbortSignal.timeout(15000),
-        next: { revalidate: 900 },
       },
     );
     if (!response.ok) throw new Error("Source unavailable");

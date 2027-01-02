@@ -5,14 +5,10 @@
  * the French name (nationalTeamName).
  */
 import { useResource, json } from "./resources.js";
+import { nullOn404 } from "./resource-cache.js";
 import { nationalTeamLabel } from "./national-flags.js";
 import { localizeCountry } from "../i18n/countries.js";
 import { stageKind } from "../../../shared/tournament-stages.js";
-
-const missing = (error) =>
-  error?.status === 404 || /\bHTTP 404\b/.test(error?.message || "")
-    ? null
-    : Promise.reject(error);
 
 export function useNations(season) {
   return useResource(
@@ -44,7 +40,7 @@ const nationResource = (id, season) => [
       { signal },
     )
       .then((body) => body?.data ?? null)
-      .catch(missing),
+      .catch(nullOn404),
 ];
 
 export function useNation(id, season) {

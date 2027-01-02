@@ -230,13 +230,8 @@
   color: inherit;
   text-decoration: none;
 }
-:root
-  .power-ranking-page
-  .power-top3-who
-  > :is(.player-avatar, .crest, .power-nation-flag) {
+:root .power-ranking-page .power-top3-who > :is(.crest, .power-nation-flag) {
   flex: none;
-  width: var(--media-48);
-  height: var(--media-48);
 }
 :root .power-ranking-page .power-top3-who > span {
   display: grid;
@@ -266,21 +261,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
-}
-:root .power-ranking-page .power-top3-provisional {
-  justify-self: start;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--pill-quiet);
-  color: var(--muted);
-  font-size: 11.5px;
-  font-style: normal;
-  white-space: nowrap;
-}
-:root .power-ranking-page .power-top3-who small .crest {
-  flex: none;
-  width: var(--media-16);
-  height: var(--media-16);
 }
 :root .power-ranking-page .power-score {
   display: inline-grid;
@@ -384,15 +364,6 @@
   .power-ranking-name
   > :is(.crest, .power-nation-flag) {
   flex: none;
-  width: var(--media-24);
-  height: var(--media-24);
-}
-:root .power-ranking-page .power-ranking-name small {
-  justify-self: start;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--pill-quiet);
-  font-size: 11.5px;
 }
 /* Nations index heading search pill on the title line. */
 :root .nations-index-page .nations-heading-bar {
@@ -436,13 +407,6 @@
   :root .power-ranking-page .power-top3-who {
     gap: 10px;
   }
-  :root
-    .power-ranking-page
-    .power-top3-who
-    > :is(.player-avatar, .crest, .power-nation-flag) {
-    width: var(--media-40);
-    height: var(--media-40);
-  }
   :root .power-ranking-page .power-top3-card .power-score {
     min-width: 48px;
     padding: 0 10px;
@@ -484,10 +448,8 @@
     width: 38px;
   }
   :root .power-ranking-page .power-ranking-name strong {
-    max-width: 136px;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
   }
   :root .power-ranking-page .card,
   :root .players-page .card {
@@ -518,7 +480,6 @@
   font-weight: 700;
 }
 :root .players-page .players-filter-body {
-  margin: -4px 0 14px;
   padding: 0;
   border: 0;
   background: none;
@@ -577,11 +538,6 @@
     width: min(320px, 100%);
   }
 }
-@media (min-width: 641px) and (max-width: 819px) {
-  :root .players-page .players-tabs-row {
-    justify-content: center;
-  }
-}
 @media (max-width: 640px) {
   :root .players-page .players-search {
     flex: 1 1 100%;
@@ -599,10 +555,7 @@
   color: var(--pill-quiet-ink);
   font-size: var(--pill-text);
 }
-:root
-  .players-page
-  :is(.player-directory-actions, .research-toolbar)
-  .button:hover {
+:root .players-page .research-toolbar .button:hover {
   background: var(--pill-quiet-hover);
 }
 
@@ -680,9 +633,6 @@
     margin-left: 0;
   }
   :root .players-page .player-top .player-bar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
     width: 100%;
     height: auto;
     min-height: 0;
@@ -698,14 +648,9 @@
     min-width: 0;
   }
   :root .players-page .player-top .player-bar .home-settings-segment {
-    width: auto;
     max-width: 100%;
-    height: var(--pill-h);
-    padding: 0 10px;
     border-radius: 999px;
     background: var(--pill-quiet);
     box-shadow: none;
-    font-size: var(--pill-text);
-    justify-content: center;
   }
 }

@@ -13,19 +13,18 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prerequisites import required  # noqa: E402
+from read_http import read_paths  # noqa: E402
 from vega import sources  # noqa: E402
 from vega.sources import SourceError, sportscore  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropShadowSchemas, fresh, require_local_database  # noqa: E402
 
 try:
     import psycopg
@@ -92,14 +91,6 @@ def build(db):
           (PREVIOUS, EDITION))
 
 
-def http(paths):
-    done = subprocess.run([shutil.which("node"), str(ROOT / "tests" / "read_http.mjs"), DSN,
-                           json.dumps([{"path": p} for p in paths])], capture_output=True, text=True, timeout=120)
-    if done.returncode:
-        raise AssertionError(done.stderr)
-    return json.loads(done.stdout.strip().splitlines()[-1])
-
-
 def official(db):
     return db.execute("""SELECT team_id, position, played, points, as_of, basis FROM core.standings_official
                          WHERE competition_season_id = %s ORDER BY team_id""", (EDITION,)).fetchall()
@@ -125,19 +116,12 @@ class ReplayedRules(unittest.TestCase):
 
 
 @required(DSN and psycopg and NODE_READY, "requires VEGA_V2_CLASSEMENTS_TEST_DSN, psycopg, node and backend/api/node_modules")
-class VeikkausliigaPhases(unittest.TestCase):
+class VeikkausliigaPhases(DropShadowSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_classements_test":
-            raise RuntimeError("dedicated local test DB required")
+        require_local_database(DSN, "/vega_v2_classements_test", "dedicated local test DB required")
         cls.db = fresh(DSN)
         build(cls.db)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def test_43a_the_captured_answer_is_refused_and_the_stored_rows_stay(self):
         from vega.store import connect_local
@@ -167,8 +151,10 @@ class VeikkausliigaPhases(unittest.TestCase):
         self.assertIn("3 tables without a name", message)
 
     def test_43b_the_mixed_rows_are_not_served_nor_the_previous_season(self):
-        current, by_season, previous = http([f"/api/standings?competition={KEY}", f"/api/standings?competition={KEY}&season=2026",
-                                             f"/api/standings?competition={KEY}&season=2025"])
+        current, by_season, previous = read_paths(DSN, [
+            f"/api/standings?competition={KEY}", f"/api/standings?competition={KEY}&season=2026",
+            f"/api/standings?competition={KEY}&season=2025",
+        ])
         self.assertEqual((current["status"], by_season["status"]), (404, 404), current["body"])
         self.assertNotIn("tables", json.dumps(current["body"]))
         self.assertEqual((previous["status"], previous["body"]["source"], previous["body"]["season"]), (200, "Vega", "2025"))
@@ -181,7 +167,7 @@ class VeikkausliigaPhases(unittest.TestCase):
                     self.db.execute("""INSERT INTO agg.standings(competition_season_id, stage, group_name, team_id, position, played, won, drawn,
                                          lost, goals_for, goals_against, points, updated_at)
                                        VALUES (%s, NULL, NULL, %s, %s, 1, 1, 0, 0, 1, 0, 3, %s)""", (EDITION, team, n, NOW))
-            [served] = http([f"/api/standings?competition={KEY}"])
+            [served] = read_paths(DSN, [f"/api/standings?competition={KEY}"])
             self.assertEqual((served["status"], served["body"]["source"], served["body"]["season"]), (200, "Vega", "2026"))
             self.assertEqual([r["position"] for r in served["body"]["tables"][0]["rows"]], list(range(1, 13)))
         finally:
@@ -197,7 +183,7 @@ class VeikkausliigaPhases(unittest.TestCase):
                                       SELECT team_id, row_number() OVER (ORDER BY {order}) AS n FROM core.standings_official
                                       WHERE competition_season_id = %s) r WHERE o.competition_season_id = %s AND o.team_id = r.team_id""",
                                 (EDITION, EDITION))
-            return http([f"/api/standings?competition={KEY}"])[0], [r[0] for r in self.db.execute(
+            return read_paths(DSN, [f"/api/standings?competition={KEY}"])[0], [r[0] for r in self.db.execute(
                 "SELECT competition_season_id FROM api.standings_rank_conflicts()")]
         finally:
             with self.db.transaction():
@@ -252,9 +238,7 @@ class MigrationOverStoredRows(unittest.TestCase):
     def test_43h_159_raises_the_withheld_edition_version(self):
         from vega.store import connect_local
 
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_classements_test":
-            raise RuntimeError("dedicated local test DB required")
+        require_local_database(DSN, "/vega_v2_classements_test", "dedicated local test DB required")
         with connect_local(DSN) as db:
             db.execute("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
             try:

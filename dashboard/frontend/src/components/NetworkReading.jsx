@@ -1,12 +1,10 @@
 import React from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { localizePassCount } from "../i18n/details-client.js";
 import { number } from "../services/format.js";
 import { clubLabel } from "./HomeCommon.jsx";
 import { Media } from "./UI.jsx";
 import Icon from "./Icon.jsx";
-
-const percent = (value, total) =>
-  total ? `${number((100 * value) / total, 1)} %` : "—";
 
 function Share({ label, count, total, paired = false }) {
   const part = total ? (100 * count) / total : 0;
@@ -14,7 +12,7 @@ function Share({ label, count, total, paired = false }) {
     <div className={paired ? "pn-share pn-pair-share" : "pn-share"}>
       <div>
         <span>{label}</span>
-        <b>{percent(count, total)}</b>
+        <b>{total ? number(part, 1) + " %" : "—"}</b>
       </div>
       <div className="pn-meter">
         <i style={{ width: `${part}%` }} />
@@ -33,13 +31,7 @@ function Person({ player, images, club, onPlayer }) {
       className="pn-player-open"
       onClick={() => onPlayer(player.id)}
     >
-      <Media
-        url={images?.get(player.id)}
-        name={player.name}
-        kind="player"
-        size={60}
-        className="player-avatar"
-      />
+      <Media url={images?.get(player.id)} name={player.name} kind="player" />
       <span>
         <b>
           {player.name}
@@ -121,7 +113,6 @@ export default function NetworkReading({
             name={club.name}
             url={club.imageUrl}
             kind="club"
-            size={118}
             initials={false}
           />
         </div>
@@ -198,9 +189,7 @@ export default function NetworkReading({
                   <span>
                     {name(a)} ↔ {name(b)}
                   </span>
-                  <b>
-                    {td("match.passesCount", { count: number(link.passes) })}
-                  </b>
+                  <b>{localizePassCount(link.passes, td)}</b>
                   <Icon name="arrow" />
                 </button>
               ))}

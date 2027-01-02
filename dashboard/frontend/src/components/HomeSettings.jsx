@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import Icon from "./Icon.jsx";
 import {
   applyCompetitionDraft,
@@ -9,6 +9,7 @@ import {
 import { CompetitionsPane } from "./CompetitionPicker.jsx";
 import { SeasonChoices } from "./SeasonSelect.jsx";
 import { useFootball } from "../hooks/FootballContext.jsx";
+import { useMenuDismissal } from "../hooks/useMenuDismissal.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
 // The home page's settings bar (FAILURE_MODES § 77, piste B of https://claude.ai/artifact/DPfYC6jW2ooKwPGzmaGsdD):
@@ -53,23 +54,7 @@ export default function HomeSettings() {
     setOpen(open === key ? null : key);
   };
 
-  useEffect(() => {
-    if (!open) return undefined;
-    const onPointer = (event) => {
-      if (!root.current?.contains(event.target)) close();
-    };
-    const onKey = (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      close(true);
-    };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  useMenuDismissal(open, root, close, true);
 
   // The panel takes its pane's height, so moving from one setting to the other glides (home-pills.css).
   useLayoutEffect(() => {
@@ -97,35 +82,31 @@ export default function HomeSettings() {
         role="group"
         aria-label={t("home.settingsAria")}
       >
-        <button
-          type="button"
-          ref={(node) => (segments.current.season = node)}
-          className="home-settings-segment"
-          data-key="season"
-          aria-haspopup="dialog"
-          aria-expanded={open === "season"}
-          aria-label={t("home.seasonAria", { season: f.season })}
-          onClick={() => toggle("season")}
-        >
-          <Icon name="calendar" />
-          <span>{f.season}</span>
-          <Icon name="chevron" className="home-settings-chevron" />
-        </button>
-        <button
-          type="button"
-          ref={(node) => (segments.current.competitions = node)}
-          className="home-settings-segment"
-          data-key="competitions"
-          aria-haspopup="dialog"
-          aria-expanded={open === "competitions"}
-          aria-label={t("home.competitionsAria", { label })}
-          title={label}
-          onClick={() => toggle("competitions")}
-        >
-          <Icon name="filters" />
-          <span>{label}</span>
-          <Icon name="chevron" className="home-settings-chevron" />
-        </button>
+        {KEYS.map((key) => {
+          const season = key === "season";
+          return (
+            <button
+              type="button"
+              key={key}
+              ref={(node) => (segments.current[key] = node)}
+              className="home-settings-segment"
+              data-key={key}
+              aria-haspopup="dialog"
+              aria-expanded={open === key}
+              aria-label={
+                season
+                  ? t("home.seasonAria", { season: f.season })
+                  : t("home.competitionsAria", { label })
+              }
+              title={season ? undefined : label}
+              onClick={() => toggle(key)}
+            >
+              <Icon name={season ? "calendar" : "filters"} />
+              <span>{season ? f.season : label}</span>
+              <Icon name="chevron" className="home-settings-chevron" />
+            </button>
+          );
+        })}
       </div>
       {open && (
         <>

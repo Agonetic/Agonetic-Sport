@@ -2,9 +2,12 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { AsyncState, Empty, Media } from "./UI.jsx";
-import SelectPill from "./SelectPill.jsx";
-import { StandingsHead, ZoneLegend } from "./CompetitionStandings.jsx";
-import { ZONES } from "../services/standings-zones.js";
+import { MatchdayNavigation } from "./MatchdaySchedule.jsx";
+import {
+  StandingsHead,
+  ZoneLegend,
+  zoneTitle,
+} from "./CompetitionStandings.jsx";
 import { number } from "../services/format.js";
 import { matchdayLabel } from "../services/league-history.js";
 import { clubLabel } from "../services/club-names.js";
@@ -42,12 +45,6 @@ function Club({ club, className, crestAfter = false }) {
 function Table({ rows }) {
   const { t, td } = useI18n();
   const zones = rows.map((r) => r.zone);
-  const zoneTitle = (zoneKey) => {
-    if (!zoneKey) return undefined;
-    const trKey = `competitions.zone.${zoneKey}`;
-    const localized = t(trKey);
-    return localized !== trKey ? localized : ZONES[zoneKey]?.label;
-  };
   return (
     <div className="competition-standings">
       <div
@@ -68,7 +65,7 @@ function Table({ rows }) {
                 <tr
                   key={r.rank}
                   data-zone={r.zone || undefined}
-                  title={zoneTitle(r.zone)}
+                  title={zoneTitle(r.zone, t)}
                 >
                   <td>{r.rank}</td>
                   <th scope="row">
@@ -126,39 +123,16 @@ function Matchdays({ groups }) {
         <h3 className="matchday-heading" aria-live="polite">
           {label}
         </h3>
-        <nav
-          className="matchday-navigation"
-          aria-label={td("match.roundsNavAria")}
-        >
-          <button
-            type="button"
-            className="button button-secondary matchday-arrow"
-            aria-label={td("match.prevRound")}
-            disabled={index <= 0}
-            onClick={() => setIndex(index - 1)}
-          >
-            ←
-          </button>
-          <SelectPill
-            controlId="matchday-choice"
-            label={td("match.chooseRound")}
-            value={String(index)}
-            options={groups.map((g, i) => ({
-              value: String(i),
-              label: localizeRoundLabel(matchdayLabel(g), td, locale),
-            }))}
-            onChange={(val) => setIndex(Number(val))}
-          />
-          <button
-            type="button"
-            className="button button-secondary matchday-arrow"
-            aria-label={td("match.nextRound")}
-            disabled={index >= groups.length - 1}
-            onClick={() => setIndex(index + 1)}
-          >
-            →
-          </button>
-        </nav>
+        <MatchdayNavigation
+          position={index}
+          value={String(index)}
+          options={groups.map((g, i) => ({
+            value: String(i),
+            label: localizeRoundLabel(matchdayLabel(g), td, locale),
+          }))}
+          onChange={(val) => setIndex(Number(val))}
+          onStep={(step) => setIndex(index + step)}
+        />
       </div>
       {current.matches.map((m, i) => (
         <div className="match-row" key={i}>

@@ -4,9 +4,9 @@
 // - /api/fixtures/season?detail=nav edition-versioned 304 & compact payload
 // - /api/clubs/europe/summary single-request European pool aggregates with parity
 // - /api/read/players minTotalMinutes, teams, and versioned directory 304
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
+import { registerOwner } from "./owner.mjs";
 import { context, get, skip } from "./context.mjs";
 import { createHandler } from "../src/handler.mjs";
 import { homeReadQuery } from "../src/routes/home.mjs";
@@ -20,12 +20,7 @@ const queries = (response) => {
 };
 
 let owner;
-before(async () => {
-  if (skip) return;
-  owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-});
-after(() => owner?.end());
+registerOwner(skip, (client) => { owner = client; });
 
 test("SP-4: /api/read/home returns 304 across 5-min rollover, invalidates on kickoff/midnight/edition, and coalesces concurrent cold calls", { skip }, async () => {
   // Verify homeReadQuery uses rules.upcoming_days rather than hardcoded 7 days in next_change

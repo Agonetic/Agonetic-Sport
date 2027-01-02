@@ -11,6 +11,7 @@ import { LIVE_SPAN_MS } from "./live-client.js";
 import {
   EUROPE_FOCUS,
   EUROPE_FOCUS_IDS,
+  FIVE_IDS,
 } from "../../../shared/competition-scope.js";
 import { forecastPercentages, matchForecast } from "./chances.js";
 import { byClock, halfOf, placeOf } from "./match-clock.js";
@@ -28,8 +29,6 @@ const UEFA_IDS = EUROPE_FOCUS.filter((c) => c.country === "UEFA").map(
   (c) => c.id,
 );
 const [CHAMPIONS_LEAGUE_ID] = UEFA_IDS;
-/** Premier League, LaLiga, Bundesliga, Serie A, Ligue 1. */
-const TOP_FIVE_IDS = EUROPE_FOCUS.slice(0, 5).map((c) => c.id);
 
 export const leagueOf = (record) =>
   record?.leagueId || record?.league?.id || "";
@@ -68,7 +67,7 @@ function matchWeight(match, ranks = new Map()) {
       (Number(FEATURED_CLUB_IDS.has(home?.id)) +
         Number(FEATURED_CLUB_IDS.has(away?.id))) +
     (league === CHAMPIONS_LEAGUE_ID ? 3 : UEFA_IDS.includes(league) ? 1 : 0) +
-    (TOP_FIVE_IDS.includes(league) ? 1 : 0) +
+    (FIVE_IDS.has(league) ? 1 : 0) +
     (rank(home) <= 3 ? 1 : 0) +
     (rank(away) <= 3 ? 1 : 0)
   );

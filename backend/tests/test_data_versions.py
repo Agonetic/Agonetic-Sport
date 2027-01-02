@@ -39,7 +39,6 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlparse
 
 import psycopg
 
@@ -49,7 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prerequisites import required  # noqa: E402
 from vega.store import Store, migrate
 from vega.worker import Worker
-from template_base import fresh
+from template_base import DropShadowSchemas, fresh, require_local_database
 
 DSN = os.environ.get("VEGA_V2_DATA_VERSIONS_TEST_DSN")
 TRIGGERS = {"vega_change_insert", "vega_change_update", "vega_change_delete", "vega_change_truncate"}
@@ -57,12 +56,10 @@ TRIGGERS = {"vega_change_insert", "vega_change_update", "vega_change_delete", "v
 
 # Skipped without its base outside CI; under CI=true a missing base fails (prerequisites.py, backend/ci/test_databases.py).
 @required(bool(DSN), "VEGA_V2_DATA_VERSIONS_TEST_DSN, the disposable local vega_v2_data_versions_test")
-class DataVersionsTest(unittest.TestCase):
+class DataVersionsTest(DropShadowSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_data_versions_test":
-            raise RuntimeError("dedicated local vega_v2_data_versions_test required")
+        require_local_database(DSN, "/vega_v2_data_versions_test", "dedicated local vega_v2_data_versions_test required")
         cls.db = fresh(DSN)
         # Probes of this test: a plain table, a partitioned one, read by api views; a json and a jsonb column.
         x = cls.db.execute
@@ -77,11 +74,6 @@ class DataVersionsTest(unittest.TestCase):
         x("CREATE VIEW api.gh137a_now AS SELECT now() AS at, label FROM core.gh137a_plain")
         x("CREATE VIEW api.gh137a_today AS SELECT current_date AS day, label FROM core.gh137a_plain")
         x("SELECT ops.track_data_changes()")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def setUp(self):
         self.db.execute("TRUNCATE core.gh137a_plain")
@@ -118,23 +110,17 @@ class DataVersionsTest(unittest.TestCase):
 
     def test_rollbacks_leave_no_mark(self):
         before = self.version("api.gh137a_probe")
-        with self.assertRaises(RuntimeError):
-            with self.db.transaction():
-                self.db.execute("INSERT INTO core.gh137a_plain(id, label) VALUES (1, 'a')")
-                raise RuntimeError("rolled back")
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("INSERT INTO core.gh137a_plain(id, label) VALUES (1, 'a')")
         with self.db.transaction():
-            with self.assertRaises(RuntimeError):
-                with self.db.transaction():  # a savepoint
-                    self.db.execute("INSERT INTO core.gh137a_plain(id, label) VALUES (2, 'b')")
-                    raise RuntimeError("savepoint rolled back")
+            with self.db.transaction(force_rollback=True):  # a savepoint
+                self.db.execute("INSERT INTO core.gh137a_plain(id, label) VALUES (2, 'b')")
         self.assertEqual(self.marks("core.gh137a_plain"), 0)
         self.assertEqual(self.version("api.gh137a_probe"), before)
         # After a savepoint rolled back, a later change of the same transaction still marks the table, once.
         with self.db.transaction():
-            with self.assertRaises(RuntimeError):
-                with self.db.transaction():
-                    self.db.execute("INSERT INTO core.gh137a_plain(id, label) VALUES (3, 'c')")
-                    raise RuntimeError("savepoint rolled back")
+            with self.db.transaction(force_rollback=True):
+                self.db.execute("INSERT INTO core.gh137a_plain(id, label) VALUES (3, 'c')")
             self.db.execute("INSERT INTO core.gh137a_plain(id, label) VALUES (4, 'd')")
         self.assertEqual(self.marks("core.gh137a_plain"), 1)
 
@@ -214,11 +200,9 @@ class DataVersionsTest(unittest.TestCase):
         self.db.execute("INSERT INTO core.gh137a_parts VALUES (2026, 1, 'x'), (2026, 2, 'y'), (2019, 3, 'z')")
         self.db.execute("SELECT ops.fold_data_changes()")
         before = self.version("api.gh137a_probe")
-        with self.assertRaises(RuntimeError):
-            with self.db.transaction():
-                self.db.execute("TRUNCATE core.gh137a_parts_b")
-                self.assertNotEqual(self.version("api.gh137a_probe"), before, "seen inside its transaction")
-                raise RuntimeError("rolled back")
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("TRUNCATE core.gh137a_parts_b")
+            self.assertNotEqual(self.version("api.gh137a_probe"), before, "seen inside its transaction")
         self.assertEqual(self.version("api.gh137a_probe"), before, "a TRUNCATE rolled back")
         self.db.execute("TRUNCATE core.gh137a_parts_b")
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.gh137a_parts").fetchone()[0], 1)

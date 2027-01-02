@@ -15,12 +15,12 @@ head-of-line blocks sibling matches while strictly preserving per-match revision
 from collections import deque
 from datetime import datetime, timezone
 import json
-import socket
 import threading
 import time
 
 import urllib3
 
+from ..pitchapi import _stream_socket_options as _socket_options
 from .store import safe_log
 
 # Keep safely below AWS AppSync Events' 240 KB per-event hard limit.
@@ -29,18 +29,6 @@ DEFAULT_PUBLISH_TIMEOUT = 4.0
 DEFAULT_CONNECT_TIMEOUT = 2.0
 DEFAULT_ASYNC_WORKERS = 4
 DEFAULT_MAX_QUEUE = 256
-
-
-def _socket_options():
-    opts = [
-        (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),
-        (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
-    ]
-    for opt_name, val in (("TCP_KEEPIDLE", 15), ("TCP_KEEPINTVL", 5), ("TCP_KEEPCNT", 3)):
-        opt = getattr(socket, opt_name, None)
-        if opt is not None:
-            opts.append((socket.IPPROTO_TCP, opt, val))
-    return opts
 
 
 def channel(match):
@@ -249,15 +237,12 @@ class AppSyncPublisher:
             if self._queued_count > self._max_queue:
                 # Bounded backpressure (R1-P1-3, R2-P2-3): consider the incoming item when selecting the victim so
                 # `[A9, B1] + B2` evicts B1 (depth 2) and preserves A9's sole final revision for browser gap-refetch!
-                multi = [m for m, mq in self._match_queues.items() if len(mq) >= 2]
-                candidates = multi if multi else [m for m, mq in self._match_queues.items() if mq]
-                victim_match = max(candidates, key=lambda m: len(self._match_queues[m]), default=None)
-                if victim_match is not None and self._match_queues[victim_match]:
-                    self._match_queues[victim_match].popleft()
-                    self._queued_count = max(0, self._queued_count - 1)
-                    if not self._match_queues[victim_match]:
-                        self._match_queues.pop(victim_match, None)
-                    self.log(f"live match={victim_match} outcome=broadcast_queue_dropped max_queue={self._max_queue}")
+                victim_match, victim = max(self._match_queues.items(), key=lambda item: len(item[1]))
+                victim.popleft()
+                self._queued_count -= 1
+                if not victim:
+                    del self._match_queues[victim_match]
+                self.log(f"live match={victim_match} outcome=broadcast_queue_dropped max_queue={self._max_queue}")
             if match in self._match_queues and match not in self._active_matches and match not in self._scheduled_matches:
                 self._ready_matches.append(match)
                 self._scheduled_matches.add(match)
@@ -274,6 +259,14 @@ class AppSyncPublisher:
                 self._cond.wait(timeout=min(0.1, rem))
             return True
 
+    def _abort_locked(self):
+        self._aborted = True
+        self._ready_matches.clear()
+        self._scheduled_matches.clear()
+        self._match_queues.clear()
+        self._queued_count = 0
+        self._cond.notify_all()
+
     def close(self, timeout=1.5):
         """Drain boundedly up to `timeout` s (skipping flush immediately if stopped/lease_lost), fence new POSTs, and clear pool once idle (R1-P1-3, R2-P1-2)."""
         deadline = time.monotonic() + max(0.0, float(timeout))
@@ -281,21 +274,13 @@ class AppSyncPublisher:
         with self._cond:
             self._closed = True
             if skip_flush:
-                self._aborted = True
-                self._ready_matches.clear()
-                self._scheduled_matches.clear()
-                self._match_queues.clear()
-                self._queued_count = 0
-            self._cond.notify_all()
+                self._abort_locked()
+            else:
+                self._cond.notify_all()
         if not skip_flush:
             self.flush(timeout=max(0.0, deadline - time.monotonic()))
-        with self._cond:
-            self._aborted = True
-            self._ready_matches.clear()
-            self._scheduled_matches.clear()
-            self._match_queues.clear()
-            self._queued_count = 0
-            self._cond.notify_all()
+            with self._cond:
+                self._abort_locked()
         for t in list(self._workers):
             rem = deadline - time.monotonic()
             if rem <= 0:
@@ -304,7 +289,6 @@ class AppSyncPublisher:
         self._workers = [t for t in self._workers if t.is_alive()]
         pool_to_clear = None
         with self._cond:
-            self._aborted = True
             if self._in_flight_posts == 0 and self._pool is not None and not self._pool_closed:
                 self._pool_closed = True
                 pool_to_clear = self._pool

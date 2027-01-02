@@ -6,6 +6,7 @@ import {
   compile,
   defaultI18nContext,
   renderToStaticMarkup,
+  serviceModules,
   src,
 } from "./support/render-component.mjs";
 import {
@@ -145,10 +146,7 @@ test("the tabs of a player's shot map are in the visitor's language", async () =
   const { default: SeasonShots } = await compile("components/SeasonShots.jsx", {
     "next/link": () => null,
     "../hooks/FootballContext.jsx": { useFootballData: () => ({ href: () => "#" }) },
-    "../services/format.js": await src("services/format.js"),
-    "../services/match-clock.js": await src("services/match-clock.js"),
-    "../services/match-shots.js": await src("services/match-shots.js"),
-    "../services/season-shots.js": await src("services/season-shots.js"),
+    ...(await serviceModules("format", "match-clock", "match-shots", "season-shots")),
     "./UI.jsx": { Segments: ({ items }) => items.map(([, label]) => label).join(" | ") },
     "./Icon.jsx": () => null,
     "../i18n/I18nProvider.jsx": { useI18n: () => ({ ...defaultI18nContext, lang: "de", locale: "de-DE", td: (key, vars) => translateDetailFrom(de, key, vars) }) },
@@ -157,5 +155,12 @@ test("the tabs of a player's shot map are in the visitor's language", async () =
   const draw = shots => renderToStaticMarkup(React.createElement(SeasonShots, { shots, rows: [{ matchId: "m1", shots: 1, xg: 0.2, date: "2026-12-01" }] }));
   const html = draw([shot]);
   assert.equal(draw([shot,{...shot,id:"kick",period:"penalties"}]) === html,true);
+  const miss = { ...shot, id: "miss", isGoal: false, type: "Miss", xg: 0.1 };
+  const partial = draw([shot, miss]);
+  assert.match(partial, /xGOT − xG · 1 aufs Tor/);
+  assert.match(partial, /1 \/ 2 erfasste Schüsse/);
+  const complete = draw([{ ...shot, xgot: 0.8 }, miss]);
+  assert.match(complete, /xGOT − xG · 1 aufs Tor/);
+  assert.doesNotMatch(complete, /erfasste Schüsse/);
   assert.match(html, new RegExp(`Situationen \\| ${de["player.x.xgGap"]}`));
 });

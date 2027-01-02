@@ -402,10 +402,7 @@ export function scorePlayerCandidate(candidate, player) {
 
   // Exact surname / web-name token overlap
   const targetSet = new Set([...targetTokens, ...webTokens, ...lastTokens]);
-  if (
-    targetSurname &&
-    (candTokens.includes(targetSurname) || candSurname === targetSurname)
-  ) {
+  if (targetSurname && candTokens.includes(targetSurname)) {
     score += 30;
   } else if (
     webTokens.length &&
@@ -802,14 +799,102 @@ function pulseliveScores(entry, history, isCurrent) {
   };
 }
 
-async function syncPulseliveProvider(provider, teamId, season, deps) {
-  const [boot, entryRes] = await Promise.all([
+function pulseliveTeam(
+  providerId,
+  teamId,
+  code,
+  message,
+  invalid = "Invalid team identifier.",
+) {
+  const provider = FANTASY_BY_ID[providerId];
+  if (provider?.engine !== "pulselive")
+    return { error: { ok: false, status: 400, code, message } };
+  const cleanId = String(teamId || "").trim();
+  if (!/^\d{1,12}$/.test(cleanId))
+    return {
+      error: { ok: false, status: 400, code: "INVALID_ID", message: invalid },
+    };
+  return { provider, cleanId };
+}
+
+function pulseliveEntry(provider, teamId, deps) {
+  return Promise.all([
     getPulseliveBootstrap(provider, deps),
     fetchJson(
       `${provider.apiBase}/api/entry/${encodeURIComponent(teamId)}/`,
       deps,
     ),
   ]);
+}
+
+function pulseliveManager(entry) {
+  return `${entry.player_first_name || ""} ${entry.player_last_name || ""}`.trim();
+}
+
+function pulseliveIdentity(boot, el, squad = false) {
+  const name =
+    `${el.first_name || ""} ${el.second_name || ""}`.trim() || el.web_name;
+  return {
+    externalId: String(el.id),
+    name,
+    webName: el.web_name || (squad ? name : ""),
+    ...(squad && {
+      firstName: el.first_name || "",
+      lastName: el.second_name || "",
+    }),
+    clubName: boot.teams.get(el.team)?.name || "",
+    position: PULSELIVE_POS[el.element_type] || "",
+  };
+}
+
+function pulseliveFigures(el) {
+  const points = Number(el.total_points),
+    form = Number(el.form);
+  const cost = Number(el.now_cost),
+    share = Number(el.selected_by_percent);
+  return {
+    officialPoints: Number.isFinite(points) ? points : null,
+    officialForm: Number.isFinite(form) ? form : null,
+    price: Number.isFinite(cost) ? cost / 10 : null,
+    ownership: Number.isFinite(share) ? share : null,
+  };
+}
+
+function pulseliveAvailability(el, newsLimit) {
+  const chance = el.chance_of_playing_next_round;
+  return {
+    availability: ["a", "d", "i", "s", "u"].includes(el.status)
+      ? el.status
+      : "a",
+    chanceOfPlaying:
+      chance != null && Number.isFinite(Number(chance))
+        ? Number(chance)
+        : el.status === "a"
+          ? 100
+          : null,
+    news: typeof el.news === "string" ? el.news.trim().slice(0, newsLimit) : "",
+  };
+}
+
+function pulseliveSquad(boot, picks, { includeAvailability = false } = {}) {
+  return picks
+    .map((pick) => {
+      const el = boot.elements.get(pick.element);
+      if (!el) return null;
+      return {
+        ...pulseliveIdentity(boot, el, true),
+        isCaptain: pick.is_captain === true,
+        isViceCaptain: pick.is_vice_captain === true,
+        isBench: Number(pick.position) > 11,
+        ...pulseliveFigures(el),
+        ...(includeAvailability && pulseliveAvailability(el, 140)),
+      };
+    })
+    .filter(Boolean);
+}
+
+async function syncPulseliveProvider(provider, teamId, season, deps) {
+  const [boot, entryRes] = await pulseliveEntry(provider, teamId, deps);
   if (!boot) {
     return {
       ok: false,
@@ -846,53 +931,11 @@ async function syncPulseliveProvider(provider, teamId, season, deps) {
     };
   }
 
-  const rawPlayers = picksRes.data.picks
-    .map((pick) => {
-      const el = boot.elements.get(pick.element);
-      if (!el) return null;
-      const club = boot.teams.get(el.team);
-      const fullName =
-        `${el.first_name || ""} ${el.second_name || ""}`.trim() || el.web_name;
-      return {
-        externalId: String(el.id),
-        name: fullName,
-        webName: el.web_name || fullName,
-        firstName: el.first_name || "",
-        lastName: el.second_name || "",
-        clubName: club?.name || "",
-        position: PULSELIVE_POS[el.element_type] || "",
-        isCaptain: pick.is_captain === true,
-        isViceCaptain: pick.is_vice_captain === true,
-        isBench: Number(pick.position) > 11,
-        officialPoints: Number.isFinite(Number(el.total_points))
-          ? Number(el.total_points)
-          : null,
-        officialForm: Number.isFinite(Number(el.form)) ? Number(el.form) : null,
-        price: Number.isFinite(Number(el.now_cost))
-          ? Number(el.now_cost) / 10
-          : null,
-        ownership: Number.isFinite(Number(el.selected_by_percent))
-          ? Number(el.selected_by_percent)
-          : null,
-        availability: ["a", "d", "i", "s", "u"].includes(el.status)
-          ? el.status
-          : "a",
-        chanceOfPlaying:
-          el.chance_of_playing_next_round != null &&
-          Number.isFinite(Number(el.chance_of_playing_next_round))
-            ? Number(el.chance_of_playing_next_round)
-            : el.status === "a"
-              ? 100
-              : null,
-        news: typeof el.news === "string" ? el.news.trim().slice(0, 140) : "",
-      };
-    })
-    .filter(Boolean);
-
+  const rawPlayers = pulseliveSquad(boot, picksRes.data.picks, {
+    includeAvailability: true,
+  });
   const { players, unavailable } = await matchRoster(rawPlayers, season, deps);
   if (unavailable) return searchUnavailable();
-  const managerName =
-    `${entry.player_first_name || ""} ${entry.player_last_name || ""}`.trim();
   const matchedCount = players.filter((p) => p.matched).length;
 
   const leagues = normalizePulseliveLeagues(entry);
@@ -906,7 +949,7 @@ async function syncPulseliveProvider(provider, teamId, season, deps) {
     teamId: String(entry.id ?? teamId),
     subTeamId: "",
     teamName: entry.name || `${provider.shortName} #${teamId}`,
-    managerName,
+    managerName: pulseliveManager(entry),
     gameweek: gw,
     ...pulseliveScores(entry, picksRes.data.entry_history, gw === current),
     previousRank: gw === current ? (overallLeague?.lastRank ?? null) : null,
@@ -930,6 +973,13 @@ async function syncPulseliveProvider(provider, teamId, season, deps) {
 // ── Cartola FC (Brazil Brasileirão) ────────────────────────────────────────────
 
 const CARTOLA_POS = { 1: "G", 2: "D", 3: "D", 4: "M", 5: "F" };
+const CARTOLA_STATUS = {
+  2: ["d", 50],
+  3: ["s", 0],
+  5: ["i", 0],
+  6: ["u", null],
+  7: ["a", 100],
+};
 
 async function getCartolaMeta(provider, deps) {
   const key = "cartola:meta";
@@ -961,18 +1011,14 @@ async function getCartolaMeta(provider, deps) {
 
 async function fetchCartolaTeamPayload(provider, teamId, rodada, deps) {
   const isNumeric = /^\d+$/.test(teamId);
-  const roundsToTry = [rodada, rodada > 1 ? rodada - 1 : null, null].filter(
-    (v, i, arr) => arr.indexOf(v) === i,
-  );
+  const path = `${provider.apiBase}/time/${isNumeric ? "id" : "slug"}/${encodeURIComponent(teamId)}`;
+  const previous = rodada - 1;
+  const roundsToTry =
+    previous > 0 && previous < rodada
+      ? [rodada, previous, null]
+      : [rodada, null];
   for (const r of roundsToTry) {
-    const path = isNumeric
-      ? r
-        ? `/time/id/${encodeURIComponent(teamId)}/${r}`
-        : `/time/id/${encodeURIComponent(teamId)}`
-      : r
-        ? `/time/slug/${encodeURIComponent(teamId)}/${r}`
-        : `/time/slug/${encodeURIComponent(teamId)}`;
-    const res = await fetchJson(`${provider.apiBase}${path}`, deps);
+    const res = await fetchJson(r === null ? path : `${path}/${r}`, deps);
     if (
       res.ok &&
       res.data?.time &&
@@ -1037,6 +1083,9 @@ async function syncCartolaProvider(provider, teamId, season, deps) {
   const captainId = Number(data.capitao_id) || 0;
   const mapAtleta = (a, isBench) => {
     if (!a || Number(a.posicao_id) === 6) return null; // skip coach (Técnico)
+    const [availability, chanceOfPlaying] = CARTOLA_STATUS[
+      Number(a.status_id)
+    ] || ["a", null];
     const fullName = (a.nome || a.apelido || "").trim();
     const webName = (a.apelido || fullName).trim();
     const parts = fullName.split(/\s+/);
@@ -1058,32 +1107,12 @@ async function syncCartolaProvider(provider, teamId, season, deps) {
         ? Number(a.media_num)
         : null,
       price: Number.isFinite(Number(a.preco_num)) ? Number(a.preco_num) : null,
-      availability:
-        Number(a.status_id) === 7
-          ? "a"
-          : Number(a.status_id) === 2
-            ? "d"
-            : Number(a.status_id) === 3
-              ? "s"
-              : Number(a.status_id) === 5
-                ? "i"
-                : Number(a.status_id) === 6
-                  ? "u"
-                  : "a",
-      chanceOfPlaying:
-        Number(a.status_id) === 7
-          ? 100
-          : Number(a.status_id) === 2
-            ? 50
-            : Number(a.status_id) === 3 || Number(a.status_id) === 5
-              ? 0
-              : null,
+      availability,
+      chanceOfPlaying,
     };
   };
 
-  const starters = (Array.isArray(data.atletas) ? data.atletas : [])
-    .map((a) => mapAtleta(a, false))
-    .filter(Boolean);
+  const starters = data.atletas.map((a) => mapAtleta(a, false)).filter(Boolean);
   const bench = (Array.isArray(data.reservas) ? data.reservas : [])
     .map((a) => mapAtleta(a, true))
     .filter(Boolean);
@@ -1119,8 +1148,8 @@ async function syncCartolaProvider(provider, teamId, season, deps) {
       ? Number(eventPoints.toFixed(1))
       : null,
     eventRank: null,
-    nextGameweek: meta.rodadaAtual || null,
-    nextDeadline: meta.nextDeadline || "",
+    nextGameweek: meta.rodadaAtual,
+    nextDeadline: meta.nextDeadline,
     leagues: [],
     standings: null,
     syncMode: "live_api",
@@ -1411,36 +1440,20 @@ export async function fetchFantasyRivalSquad(
   { providerId, rivalId, gameweek = null, season = "" } = {},
   deps = {},
 ) {
-  const provider = FANTASY_BY_ID[providerId];
-  if (!provider || provider.engine !== "pulselive") {
-    return {
-      ok: false,
-      status: 400,
-      code: "UNSUPPORTED_RIVAL",
-      message: "Rival spy requires a live Pulselive league.",
-    };
-  }
-  const cleanId = String(rivalId || "").trim();
-  if (!/^\d{1,12}$/.test(cleanId)) {
-    return {
-      ok: false,
-      status: 400,
-      code: "INVALID_ID",
-      message: "Invalid rival team identifier.",
-    };
-  }
+  const { provider, cleanId, error } = pulseliveTeam(
+    providerId,
+    rivalId,
+    "UNSUPPORTED_RIVAL",
+    "Rival spy requires a live Pulselive league.",
+    "Invalid rival team identifier.",
+  );
+  if (error) return error;
   const safeSeason = await resolveSeason(season, deps);
   const cacheKey = `pulselive:rival:${providerId}:${cleanId}:${gameweek || "cur"}:${safeSeason}`;
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
-  const [boot, entryRes] = await Promise.all([
-    getPulseliveBootstrap(provider, deps),
-    fetchJson(
-      `${provider.apiBase}/api/entry/${encodeURIComponent(cleanId)}/`,
-      deps,
-    ),
-  ]);
+  const [boot, entryRes] = await pulseliveEntry(provider, cleanId, deps);
   if (!boot || !entryRes.ok || !entryRes.data) {
     return {
       ok: false,
@@ -1468,37 +1481,7 @@ export async function fetchFantasyRivalSquad(
     };
   }
 
-  const rawPlayers = picksRes.data.picks
-    .map((pick) => {
-      const el = boot.elements.get(pick.element);
-      if (!el) return null;
-      const club = boot.teams.get(el.team);
-      const fullName =
-        `${el.first_name || ""} ${el.second_name || ""}`.trim() || el.web_name;
-      return {
-        externalId: String(el.id),
-        name: fullName,
-        webName: el.web_name || fullName,
-        firstName: el.first_name || "",
-        lastName: el.second_name || "",
-        clubName: club?.name || "",
-        position: PULSELIVE_POS[el.element_type] || "",
-        isCaptain: pick.is_captain === true,
-        isViceCaptain: pick.is_vice_captain === true,
-        isBench: Number(pick.position) > 11,
-        officialPoints: Number.isFinite(Number(el.total_points))
-          ? Number(el.total_points)
-          : null,
-        officialForm: Number.isFinite(Number(el.form)) ? Number(el.form) : null,
-        price: Number.isFinite(Number(el.now_cost))
-          ? Number(el.now_cost) / 10
-          : null,
-        ownership: Number.isFinite(Number(el.selected_by_percent))
-          ? Number(el.selected_by_percent)
-          : null,
-      };
-    })
-    .filter(Boolean);
+  const rawPlayers = pulseliveSquad(boot, picksRes.data.picks);
 
   // A rival is compared by the game's own ids: their team is shown even without the site's search, but not kept.
   const { players, unavailable } = await matchRoster(
@@ -1511,8 +1494,7 @@ export async function fetchFantasyRivalSquad(
     providerId,
     teamId: String(entry.id ?? cleanId),
     teamName: entry.name || `#${cleanId}`,
-    managerName:
-      `${entry.player_first_name || ""} ${entry.player_last_name || ""}`.trim(),
+    managerName: pulseliveManager(entry),
     gameweek: gw,
     ...pulseliveScores(entry, picksRes.data.entry_history, gw === current),
     players,
@@ -1530,24 +1512,13 @@ export async function fetchFantasyHistory(
   { providerId, teamId } = {},
   deps = {},
 ) {
-  const provider = FANTASY_BY_ID[providerId];
-  if (!provider || provider.engine !== "pulselive") {
-    return {
-      ok: false,
-      status: 400,
-      code: "UNSUPPORTED_HISTORY",
-      message: "Season history requires a live Pulselive league.",
-    };
-  }
-  const cleanId = String(teamId || "").trim();
-  if (!/^\d{1,12}$/.test(cleanId)) {
-    return {
-      ok: false,
-      status: 400,
-      code: "INVALID_ID",
-      message: "Invalid team identifier.",
-    };
-  }
+  const { provider, cleanId, error } = pulseliveTeam(
+    providerId,
+    teamId,
+    "UNSUPPORTED_HISTORY",
+    "Season history requires a live Pulselive league.",
+  );
+  if (error) return error;
   const cacheKey = `pulselive:history:${providerId}:${cleanId}`;
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
@@ -1605,24 +1576,13 @@ export async function fetchFantasyLiveGameweek(
   { providerId, teamId, gameweek = null } = {},
   deps = {},
 ) {
-  const provider = FANTASY_BY_ID[providerId];
-  if (!provider || provider.engine !== "pulselive") {
-    return {
-      ok: false,
-      status: 400,
-      code: "UNSUPPORTED_LIVE",
-      message: "Live gameweek scoring requires a Pulselive league.",
-    };
-  }
-  const cleanId = String(teamId || "").trim();
-  if (!/^\d{1,12}$/.test(cleanId)) {
-    return {
-      ok: false,
-      status: 400,
-      code: "INVALID_ID",
-      message: "Invalid team identifier.",
-    };
-  }
+  const { provider, cleanId, error } = pulseliveTeam(
+    providerId,
+    teamId,
+    "UNSUPPORTED_LIVE",
+    "Live gameweek scoring requires a Pulselive league.",
+  );
+  if (error) return error;
   const reads = publicReads;
   const boot = await getPulseliveBootstrap(provider, deps);
   if (!boot) {
@@ -1671,12 +1631,7 @@ export async function fetchFantasyLiveGameweek(
       }),
   ]);
 
-  if (
-    !liveData ||
-    !Array.isArray(liveData.elements) ||
-    !picksData ||
-    !Array.isArray(picksData.picks)
-  ) {
+  if (!liveData || !picksData) {
     return {
       ok: false,
       status: 404,
@@ -1689,7 +1644,7 @@ export async function fetchFantasyLiveGameweek(
     liveData.elements.map((e) => [Number(e.id), e.stats || {}]),
   );
   const fixturesByTeam = new Map();
-  for (const fx of Array.isArray(fixData) ? fixData : []) {
+  for (const fx of fixData || []) {
     const homeTeam = boot.teams.get(fx.team_h);
     const awayTeam = boot.teams.get(fx.team_a);
     const state =
@@ -1731,7 +1686,6 @@ export async function fetchFantasyLiveGameweek(
     .map((pick) => {
       const el = boot.elements.get(pick.element);
       if (!el) return null;
-      const club = boot.teams.get(el.team);
       const st = liveByEl.get(Number(el.id)) || {};
       const teamFx = fixturesByTeam.get(el.team) || [];
       const primaryFx =
@@ -1763,13 +1717,7 @@ export async function fetchFantasyLiveGameweek(
       if (pick.is_captain) captainPoints = effectivePoints;
 
       return {
-        externalId: String(el.id),
-        name:
-          `${el.first_name || ""} ${el.second_name || ""}`.trim() ||
-          el.web_name,
-        webName: el.web_name || "",
-        clubName: club?.name || "",
-        position: PULSELIVE_POS[el.element_type] || "",
+        ...pulseliveIdentity(boot, el),
         isCaptain: pick.is_captain === true,
         isViceCaptain: pick.is_vice_captain === true,
         isBench,
@@ -1854,36 +1802,15 @@ export async function fetchFantasyMarket({ providerId } = {}, deps = {}) {
     )
     .slice(0, 450)
     .map((el) => {
-      const club = boot.teams.get(el.team);
+      const { price, ownership, officialPoints, officialForm } =
+        pulseliveFigures(el);
       return {
-        externalId: String(el.id),
-        name:
-          `${el.first_name || ""} ${el.second_name || ""}`.trim() ||
-          el.web_name,
-        webName: el.web_name || "",
-        clubName: club?.name || "",
-        position: PULSELIVE_POS[el.element_type] || "",
-        price: Number.isFinite(Number(el.now_cost))
-          ? Number(el.now_cost) / 10
-          : null,
-        ownership: Number.isFinite(Number(el.selected_by_percent))
-          ? Number(el.selected_by_percent)
-          : null,
-        officialPoints: Number.isFinite(Number(el.total_points))
-          ? Number(el.total_points)
-          : null,
-        form: Number.isFinite(Number(el.form)) ? Number(el.form) : null,
-        availability: ["a", "d", "i", "s", "u"].includes(el.status)
-          ? el.status
-          : "a",
-        chanceOfPlaying:
-          el.chance_of_playing_next_round != null &&
-          Number.isFinite(Number(el.chance_of_playing_next_round))
-            ? Number(el.chance_of_playing_next_round)
-            : el.status === "a"
-              ? 100
-              : null,
-        news: typeof el.news === "string" ? el.news.trim().slice(0, 120) : "",
+        ...pulseliveIdentity(boot, el),
+        price,
+        ownership,
+        officialPoints,
+        form: officialForm,
+        ...pulseliveAvailability(el, 120),
       };
     });
 

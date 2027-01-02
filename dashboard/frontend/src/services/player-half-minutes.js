@@ -18,16 +18,9 @@ export function playerHalfMinutes(data, matchId, playerId, teamId) {
       .filter((metric) => metric?.key === "minutes_played");
     if (metrics.length !== 1) return null;
     const minutes = metrics[0]?.stat?.value;
-    if (
-      typeof minutes !== "number" ||
-      !Number.isFinite(minutes) ||
-      minutes < 0 ||
-      minutes > 45
-    )
-      return null;
+    if (!Number.isFinite(minutes) || minutes < 0 || minutes > 45) return null;
     values.set(period.period, minutes);
   }
-  if (!values.has("FirstHalf") || !values.has("SecondHalf")) return null;
   return values.get("FirstHalf") + values.get("SecondHalf");
 }
 

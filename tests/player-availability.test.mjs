@@ -91,7 +91,6 @@ test("an unclassified episode is not called an injury; unknown matches missed st
   );
   // No kind and no label: a neutral reason, its own type (the timeline does not paint it as an injury).
   assert.equal(rows[0].type, "unknown");
-  assert.notEqual(rows[0].label, "Blessure");
   assert.equal(rows[0].label, "Motif non précisé");
   assert.equal(rows[0].missed, null);
   // No kind but a label that says what it is: the label, still not typed as an injury.

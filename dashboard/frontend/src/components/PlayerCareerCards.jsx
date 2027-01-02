@@ -1,7 +1,6 @@
 "use client";
 /* The career tab's Agonetic index season by season and the player's injuries. */
 import React from "react";
-import { useCardFold } from "./PhoneFold.jsx";
 import { Skeleton } from "./UI.jsx";
 import { Term } from "./Hint.jsx";
 import {
@@ -26,36 +25,6 @@ import {
   localizeAbsenceReason,
 } from "../i18n/details-client.js";
 import s from "./PlayerScout.module.css";
-
-/** A card of the profile: on a phone it shows closed, its heading alone. */
-export function FoldCard({
-  title,
-  term,
-  text,
-  sectionRef,
-  className = "",
-  children,
-}) {
-  const f = useCardFold(true, title);
-  return (
-    <section
-      className={`${s.card} ${className}`.trim()}
-      ref={sectionRef}
-      {...f.section}
-    >
-      <div className={s.cardHead} {...f.head}>
-        <div>
-          <h3>
-            <Term label={term || title}>{title}</Term>
-          </h3>
-          {text && <p className={f.part}>{text}</p>}
-        </div>
-        {f.button}
-      </div>
-      {f.wrap(children)}
-    </section>
-  );
-}
 
 export function VegaIndexHistory({ id }) {
   const { t, td, lang, locale } = useI18n();

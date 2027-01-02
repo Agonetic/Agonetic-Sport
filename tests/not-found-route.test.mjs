@@ -30,15 +30,19 @@ const pageRoutes = [
   ),
 ];
 
-test("every page of the app directory keeps its data providers", (t) => {
-  assert.ok(pageRoutes.includes("/") && pageRoutes.includes("/clubs"));
-  // /connexion and /compte are pages only with accounts on (account-switch.js); off, they are the 404 page.
+function restoreAccountsAfter(t) {
   const saved = process.env.NEXT_PUBLIC_VEGA_ACCOUNTS;
-  process.env.NEXT_PUBLIC_VEGA_ACCOUNTS = "1";
   t.after(() => {
     if (saved === undefined) delete process.env.NEXT_PUBLIC_VEGA_ACCOUNTS;
     else process.env.NEXT_PUBLIC_VEGA_ACCOUNTS = saved;
   });
+}
+
+test("every page of the app directory keeps its data providers", (t) => {
+  assert.ok(pageRoutes.includes("/") && pageRoutes.includes("/clubs"));
+  // /connexion and /compte are pages only with accounts on (account-switch.js); off, they are the 404 page.
+  restoreAccountsAfter(t);
+  process.env.NEXT_PUBLIC_VEGA_ACCOUNTS = "1";
   for (const route of pageRoutes.filter((route) => !STATIC_PAGES.has(route)))
     for (const suffix of route === "/" ? [""] : ["", "/"])
       assert.equal(
@@ -55,11 +59,7 @@ test("the static pages render without the data providers, with accounts on or of
   assert.ok(STATIC_PAGES.has("/agon"));
   for (const route of STATIC_PAGES)
     assert.ok(pageRoutes.includes(route), `${route}: no page.jsx in the app directory`);
-  const saved = process.env.NEXT_PUBLIC_VEGA_ACCOUNTS;
-  t.after(() => {
-    if (saved === undefined) delete process.env.NEXT_PUBLIC_VEGA_ACCOUNTS;
-    else process.env.NEXT_PUBLIC_VEGA_ACCOUNTS = saved;
-  });
+  restoreAccountsAfter(t);
   for (const accounts of ["1", "0"]) {
     process.env.NEXT_PUBLIC_VEGA_ACCOUNTS = accounts;
     for (const route of STATIC_PAGES)

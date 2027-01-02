@@ -6,10 +6,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import vm from "node:vm";
 import { createRequire } from "node:module";
-import { compile, React, root } from "./support/render-component.mjs";
+import { compile, React, root, src as site } from "./support/render-component.mjs";
 
 const { renderToReadableStream } = createRequire(path.join(root, "dashboard/package.json"))("react-dom/server.edge");
-const site = (file) => import(path.join(root, "dashboard/frontend/src", file));
 const h = React.createElement;
 globalThis.React = React; // Next's own compiler needs no import of it to draw
 

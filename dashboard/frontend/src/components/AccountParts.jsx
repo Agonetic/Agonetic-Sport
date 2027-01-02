@@ -257,15 +257,11 @@ function useNotificationSettings(followedClubsCount, fantasyCount = 0) {
   }, []);
 
   const setChannel = useCallback((category, channel, value) => {
-    const base = readNotificationPrefs() ?? {
-      matchReports: { ...DEFAULT_NOTIFICATION_PREFS.matchReports },
-      fantasyDeadline: { ...DEFAULT_NOTIFICATION_PREFS.fantasyDeadline },
-      newsletter: { ...DEFAULT_NOTIFICATION_PREFS.newsletter },
-    };
+    const base = readNotificationPrefs() ?? DEFAULT_NOTIFICATION_PREFS;
     const next = {
       ...base,
       [category]: {
-        ...(base[category] || {}),
+        ...base[category],
         [channel]: Boolean(value),
       },
     };
@@ -338,26 +334,10 @@ function useActiveSessions(ready, currentSession) {
     if (!ready) return;
     try {
       const client = await authClient();
-      if (!client?.listSessions) {
-        setState({
-          loaded: true,
-          error: true,
-          current: null,
-          others: [],
-          all: [],
-        });
-        return;
-      }
-      const answer = await client.listSessions();
+      const answer = await client?.listSessions?.();
       setState(normalizeSessions(answer, currentRef.current));
     } catch {
-      setState({
-        loaded: true,
-        error: true,
-        current: null,
-        others: [],
-        all: [],
-      });
+      setState(normalizeSessions(null));
     }
   }, [ready]);
 
@@ -553,10 +533,8 @@ export function useAccountPage() {
     ready,
     sync,
     user: account.user,
-    session: account.session,
     email: account.user?.email || "",
     name: account.user?.name || "",
-    level: account.level,
     // Empty until it is known: a subscriber must not read « Gratuit » because the accounts are slow or down.
     plan:
       billingState === "read" || account.level !== null
@@ -714,7 +692,6 @@ export function CountryChoice({ page }) {
     <div className="account-country">
       <HomeCountryMenu
         id="account-country"
-        auto
         country={/^[A-Z]{3}$/.test(choice) ? choice : null}
         choice={choice}
         countries={countries}

@@ -1,5 +1,6 @@
 // A player's season asked before his page draws it (docs/audits/2026-12-26/FAILURE_MODES_PLAYER_SEASON.md: the numbers
 // in the names).
+import { installGlobals, replaceGlobal } from "./support/globals.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -29,19 +30,19 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 /** Runs `run` in a page at `href`, and returns the reads asked. */
 async function asked(href, run, answer = () => Promise.reject(new Error("down"))) {
-  const before = { window: globalThis.window, fetch: globalThis.fetch };
   const reads = [];
-  globalThis.window = { location: { href } };
-  globalThis.fetch = (url, options) => {
-    reads.push(new URL(String(url), "https://vega.example"));
-    return answer(url, options);
-  };
+  const restore = installGlobals({
+    window: { location: { href } },
+    fetch: (url, options) => {
+      reads.push(new URL(String(url), "https://vega.example"));
+      return answer(url, options);
+    },
+  });
   try {
     run();
     await tick();
   } finally {
-    globalThis.window = before.window;
-    globalThis.fetch = before.fetch;
+    restore();
   }
   return reads;
 }
@@ -56,8 +57,7 @@ test("PS1 the season before the one shown, none after the last or for an unknown
 
 test("PS2 the season tapped is asked at once, once, under the page's own name", async () => {
   const id = "p_Ab12C1";
-  let settle;
-  const pending = new Promise((resolve) => (settle = resolve));
+  const { promise: pending, resolve: settle } = Promise.withResolvers();
   const reads = await asked(
     page(id),
     () => {
@@ -154,9 +154,8 @@ test("PS7 a read refused for its old publication while the details come: the pag
 });
 
 test("PS8 the menu's guess is not made for a reader who saves data or on a very slow line; the tap is", async (t) => {
-  const line = (connection) => Object.defineProperty(globalThis, "navigator", { value: { connection }, configurable: true, writable: true });
-  const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  t.after(() => before && Object.defineProperty(globalThis, "navigator", before));
+  const setNavigator = replaceGlobal(t, "navigator", { writable: true });
+  const line = (connection) => setNavigator({ connection });
   for (const [i, [connection, reads]] of [[undefined, 1], [{ effectiveType: "3g" }, 1], [{ saveData: true, effectiveType: "4g" }, 0], [{ effectiveType: "2g" }, 0], [{ effectiveType: "slow-2g" }, 0]].entries()) {
     const id = `p_Ab12D${i}`;
     line(connection);

@@ -13,7 +13,6 @@ import {
   recentKey,
   recentParams,
 } from "../services/player-recent.js";
-import { GRADE_HIGH } from "../services/grades.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 import { localizePositionBucket } from "../i18n/domain.js";
@@ -22,17 +21,9 @@ import {
   formatLocalizedNumber,
   localizeRecentTileLabel,
 } from "../i18n/details-client.js";
+import { matchGradeClass } from "./match-grade.js";
 import s from "./MatchTabs.module.css";
 import tip from "./UI.module.css";
-
-const tone = (grade) =>
-  grade == null
-    ? ""
-    : grade >= GRADE_HIGH
-      ? s.gradeHigh
-      : grade < 45
-        ? s.gradeLow
-        : "";
 
 export default function PlayerRecent({
   playerId,
@@ -70,7 +61,7 @@ export default function PlayerRecent({
         <span>{name}</span>
         {form?.grade != null && (
           <span
-            className={`${s.grade} ${tone(form.grade)}`}
+            className={`${s.grade} ${matchGradeClass(form.grade)}`}
             title={td("player.recent.avgTitle")}
           >
             {whole(form.grade)}
@@ -102,7 +93,7 @@ export default function PlayerRecent({
               <small>{formatDayMonthIso(m.date, locale)}</small>
               <span className={s.recentComp}>{m.competition}</span>
               <span className={s.recentMinutes}>{m.minutes}′</span>
-              <b className={`${s.recentGrade} ${tone(m.grade)}`}>
+              <b className={`${s.recentGrade} ${matchGradeClass(m.grade)}`}>
                 {m.grade == null ? "–" : whole(m.grade)}
               </b>
             </li>

@@ -5,7 +5,7 @@ import subprocess
 import sys
 from datetime import date
 
-from template_base import repair_env
+from template_base import plan_nodes, repair_env
 from test_panna_halves_e2e import A, DSN, H, MISS, SAVED, OptaFilesCase
 
 
@@ -261,10 +261,8 @@ class MissingShotPeriods(OptaFilesCase):
             relation = "match_actions_" if query == ACTIONS_SQL else "shots_"
             root = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, params).fetchone()[0][0]["Plan"]
             self.assertEqual(root["Temp Written Blocks"], 0)
-            todo, seen = [root], set()
-            while todo:
-                node = todo.pop()
-                todo.extend(node.get("Plans", []))
+            seen = set()
+            for node in plan_nodes(root):
                 if node.get("Relation Name", "").startswith(relation) and node["Actual Loops"]:
                     seen.add(node["Relation Name"])
                     self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 1)

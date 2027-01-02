@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createRequire } from "node:module";
+import { setupLayoutReview } from "./support/layout-review.mjs";
 const { chromium, webkit } = createRequire(import.meta.url)(
   process.env.PLAYWRIGHT_CORE || "playwright-core",
 );
@@ -35,29 +36,7 @@ try {
         isMobile: width <= 640,
         hasTouch: width <= 640,
       });
-      await p
-        .context()
-        .addCookies([{ name: "vega.lang", value: lang, url: origin }]);
-      await p.addInitScript(
-        ({ lang, theme }) => {
-          localStorage.setItem("statarena.language", lang);
-          localStorage.setItem("statarena.theme", theme);
-        },
-        { lang, theme },
-      );
-      p.on("pageerror", (error) =>
-        report.errors.push([width, error.message.slice(0, 200)]),
-      );
-      p.on("console", (m) => {
-        if (
-          m.type() === "error" &&
-          /hydration|React error|unique.*key|TypeError|ReferenceError/i.test(
-            m.text(),
-          )
-        )
-          report.errors.push([width, m.text().slice(0, 190)]);
-      });
-      p.setDefaultTimeout(15500);
+      await setupLayoutReview(p, origin, width, report);
       const $ = (s) => p.locator(s);
       const names = {
         standings: lang === "fr" ? "Classement" : "Standings",

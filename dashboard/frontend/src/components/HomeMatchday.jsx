@@ -39,6 +39,7 @@ import {
   shotMinute,
   shotValue,
   shotLabel,
+  ChartGrid,
   ChartTip,
   fixtureHref,
   clubLabel,
@@ -471,15 +472,7 @@ function ComingTick({
       : rawForecast,
     odds = activeForecast ? tickForecast({ forecast: activeForecast }) : null,
     isLiveOdds = Boolean(activeForecast?.isLive),
-    // As the matches lists: upcoming matches open on « À venir », live/in-play ticks open directly on the match view.
-    href =
-      live || fixture.status === "in_play" || fixture.status === "suspended"
-        ? matchHref(f, {
-            id: fixture.id,
-            leagueId: fixture.league?.id,
-            season: fixture.season,
-          })
-        : fixtureHref(f, fixture),
+    href = live ? matchHref(f, fixture) : fixtureHref(f, fixture),
     oddsAriaLabel = odds
       ? t(isLiveOdds ? "home.liveForecastAria" : "home.preMatchForecastAria", {
           home: home.name,
@@ -789,7 +782,7 @@ function XgRace({ match, timeline, active, onActive, onPin, visible }) {
   }
   const shown =
     hover || (selected >= 0 ? { minute: current.minute, shot: current } : null);
-  const goalOf = (shot) => goals.find((g) => g.shotId && g.shotId === shot?.id);
+  const goalOf = (shot) => goals.find((g) => g.shotId === shot?.id);
   return (
     <div className="home-viz">
       <svg
@@ -819,25 +812,7 @@ function XgRace({ match, timeline, active, onActive, onPin, visible }) {
         }}
       >
         <rect x="0" y="0" width={W} height={H} fill="transparent" />
-        {ticks.map((v) => (
-          <g key={v}>
-            <line
-              x1={P.l}
-              x2={W - P.r}
-              y1={Y(v)}
-              y2={Y(v)}
-              className="home-grid"
-            />
-            <text
-              x={P.l - 8}
-              y={Y(v) + 3.5}
-              textAnchor="end"
-              className="home-axis"
-            >
-              {v}
-            </text>
-          </g>
-        ))}
+        <ChartGrid ticks={ticks} width={W} padding={P} y={Y} inset={8} />
         {[0, 15, 30, 45, 60, 75, 90].map((m) => (
           <text
             key={m}
@@ -873,7 +848,7 @@ function XgRace({ match, timeline, active, onActive, onPin, visible }) {
         />
         {events.map((e) => (
           <circle
-            key={e.id || e.minute + e.side}
+            key={e.id}
             data-shot={e.id}
             cx={X(e.minute)}
             cy={Y(e.total)}
@@ -917,12 +892,12 @@ function XgRace({ match, timeline, active, onActive, onPin, visible }) {
             </text>
           </g>
         )}
-        {goals.map((g, i) => {
+        {goals.map((g) => {
           const x = X(g.minute),
             y = Y(g.xg);
           return (
-            <g key={i}>
-              {g.shotId && g.shotId === shown?.shot?.id && (
+            <g key={g.shotId}>
+              {g.shotId === shown?.shot?.id && (
                 <circle
                   cx={x}
                   cy={y}
@@ -935,7 +910,7 @@ function XgRace({ match, timeline, active, onActive, onPin, visible }) {
               <circle
                 cx={x}
                 cy={y}
-                r={g.shotId && g.shotId === shown?.shot?.id ? 5.7 : 4.3}
+                r={g.shotId === shown?.shot?.id ? 5.7 : 4.3}
                 stroke="var(--surface)"
                 fill={`var(--${g.side})`}
                 strokeWidth="1.6"
@@ -999,7 +974,7 @@ function ShotMap({ points, active, onActive, onPin, hover }) {
 
   const radius = (s) =>
     Math.min(3.6, 1.1 + Math.sqrt(Math.max(0, s.xg ?? 0)) * 3.2);
-  const shown = points.find((s) => s.id && s.id === active);
+  const shown = points.find((s) => s.id === active);
   return (
     <div className="home-viz">
       <svg
@@ -1039,12 +1014,12 @@ function ShotMap({ points, active, onActive, onPin, hover }) {
             }
           />
         )}
-        {points.map((s, i) => {
+        {points.map((s) => {
           const r = radius(s),
-            on = s.id && s.id === active;
+            on = s.id === active;
           return (
             <g
-              key={s.id || i}
+              key={s.id}
               className="home-shot-hit"
               data-shot={s.id}
               onPointerEnter={(event) => {
@@ -1147,31 +1122,22 @@ function verdict(match, t) {
   const leader = h.xg > a.xg ? h : a,
     other = leader === h ? a : h,
     gap = Math.abs(h.xg - a.xg);
-  if (gap >= 1.2 && leader.score <= other.score) {
-    const key =
-      leader.score === other.score
-        ? "home.verdictUpsetDraw"
-        : "home.verdictUpsetLoss";
-    return renderBoldToken(
-      t(key, {
-        leader: "\u0000",
-        leaderXg: number(leader.xg, 1),
-        otherXg: number(other.xg, 1),
-      }),
-      "\u0000",
-      leader.name,
-    );
-  }
   if (gap >= 1.2) {
-    return renderBoldToken(
-      t("home.verdictDominated", {
-        leader: "\u0000",
-        leaderXg: number(leader.xg, 1),
-        otherXg: number(other.xg, 1),
-      }),
-      "\u0000",
-      leader.name,
-    );
+    const values = {
+      leader: "\u0000",
+      leaderXg: number(leader.xg, 1),
+      otherXg: number(other.xg, 1),
+    };
+    const text =
+      leader.score <= other.score
+        ? t(
+            leader.score === other.score
+              ? "home.verdictUpsetDraw"
+              : "home.verdictUpsetLoss",
+            values,
+          )
+        : t("home.verdictDominated", values);
+    return renderBoldToken(text, "\u0000", leader.name);
   }
   return t("home.verdictBalanced", {
     homeXg: number(h.xg, 1),
@@ -1292,7 +1258,7 @@ export function MatchOfTheWeek({
   );
   const points = goalsOnly ? mapped.filter((s) => s.goal) : mapped;
   const chosen =
-    visible.find((p) => p.id && p.id === (hover || pin)) ||
+    visible.find((p) => p.id === (hover || pin)) ||
     visible.find((p) => p.id === pin) ||
     visible.find((p) => p.goal) ||
     visible[0];
@@ -1315,20 +1281,16 @@ export function MatchOfTheWeek({
     timeline.goals
       .filter((g) => g.side === side)
       .map((g, i) => (
-        <React.Fragment key={i}>
+        <React.Fragment key={g.shotId}>
           {i > 0 && " · "}
           <button
             type="button"
-            className={`home-scorer${g.shotId && g.shotId === active ? " is-active" : ""}`}
-            onPointerEnter={() => setActive(g.shotId || null)}
+            className={`home-scorer${g.shotId === active ? " is-active" : ""}`}
+            onPointerEnter={() => setActive(g.shotId)}
             onPointerLeave={() => setActive(null)}
-            onFocus={() => setActive(g.shotId || null)}
+            onFocus={() => setActive(g.shotId)}
             onBlur={() => setActive(null)}
-            onClick={() =>
-              g.shotId
-                ? selectShot(g.shotId)
-                : openPerformance(f, match.id, g.playerId)
-            }
+            onClick={() => selectShot(g.shotId)}
           >
             {lastName(g.player)} {shotMinute(g)}
             {g.ownGoal ? ` ${t("home.ownGoalAbbr")}` : g.penalty ? " (p)" : ""}

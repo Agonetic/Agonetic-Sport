@@ -649,5 +649,4 @@ class For:
         kind, _, _, query = _query(scope)
         return bridge("projection", kind, query) or {}
 
-    def run(self, conn, get, scope, now, *, prepared=None):
-        return run(conn, get, scope, now, prepared=prepared)
+    run = staticmethod(run)

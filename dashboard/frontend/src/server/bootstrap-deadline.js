@@ -21,7 +21,7 @@ export async function runWithDeadline(
   const controller = new AbortController();
   let timer = null;
   const deadline = new Promise((resolve) => {
-    const giveUp = () => resolve({ timedOut: true, value: fallback });
+    const giveUp = () => resolve({ value: fallback });
     timer = setTimeout(() => {
       try {
         controller.abort(
@@ -36,14 +36,13 @@ export async function runWithDeadline(
   });
   const task = Promise.resolve()
     .then(() => work(controller.signal))
-    .then((value) => ({ timedOut: false, value }))
+    .then((value) => ({ value }))
     .catch((error) => {
-      if (controller.signal.aborted) return { timedOut: true, value: fallback };
+      if (controller.signal.aborted) return { value: fallback };
       throw error;
     });
   try {
-    const outcome = await Promise.race([task, deadline]);
-    return outcome.value;
+    return (await Promise.race([task, deadline])).value;
   } finally {
     if (timer !== null) clearTimeout(timer);
   }

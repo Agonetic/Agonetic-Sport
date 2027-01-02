@@ -1,12 +1,8 @@
-// Compact profiles don't include match IDs for each stat. Two partial sums
-// can have the same count and still cover different matches.
-export function technicalRates({ stats, ratios, matches, minutes }) {
-  const full = (entry) =>
-    matches > 0 &&
-    minutes > 0 &&
-    entry?.count === matches &&
-    entry.minutes === minutes;
-  const total = (key) => (full(stats[key]) ? stats[key].sum : null);
+import { coversSeason, seasonTotal } from "./duel-coverage.js";
+
+export function technicalRates(profile) {
+  const { ratios } = profile;
+  const total = (key) => seasonTotal(profile, key);
   const rate = (numerator, denominator, scale = 100) =>
     Number.isFinite(numerator) &&
     Number.isFinite(denominator) &&
@@ -14,7 +10,9 @@ export function technicalRates({ stats, ratios, matches, minutes }) {
       ? { numerator, denominator, value: (scale * numerator) / denominator }
       : null;
   const paired = (entry) =>
-    full(entry) ? rate(entry.numerator, entry.denominator) : null;
+    coversSeason(profile, entry)
+      ? rate(entry.numerator, entry.denominator)
+      : null;
   // The API skips games with zero attempts in the ratio accumulator.
   // Complete event totals still cover those appearances.
   const won = total("duelsWon");

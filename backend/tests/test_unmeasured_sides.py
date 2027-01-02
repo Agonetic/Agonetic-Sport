@@ -14,10 +14,9 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from urllib.parse import urlparse
 
-from template_base import fresh
-from test_grades_on_arrival import NOW, SQUAD, STATS, TEAMS, edition, match, pairs, player_row
+from grade_fixture import SQUAD, grade_database, open_grade_roles, squads
+from test_grades_on_arrival import NOW, STATS, TEAMS, edition, match, pairs, player_row
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -109,22 +108,12 @@ def unfollowed(x, cid, season, mid, home, away, kickoff, *, touch_per_goal=False
 class UnmeasuredSidesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_grades_test":
-            raise RuntimeError("dedicated local grades DB required")
         from vega import arrival_grades
-        from vega.store import Store, connect_local
 
         cls.step = arrival_grades
-        db = cls.db = fresh(DSN)
-        with db.transaction():
-            for label in ("2025/2026", "2026/2027"):
-                Store(db).season(label)
+        db = cls.db = grade_database(cls, DSN, ("2025/2026", "2026/2027"))
         x = db.execute
-        for t in (*TEAMS, *LONERS):
-            x("INSERT INTO core.teams(id,name) VALUES(%s,%s)", (t, f"Club {t}"))
-            for slot in range(len(SQUAD)):
-                x("INSERT INTO core.players(id,name) VALUES(%s,%s)", (t * 100 + slot, f"P{t * 100 + slot}"))
+        squads(x, (*TEAMS, *LONERS))
         x("INSERT INTO core.players(id,name) VALUES(%s,'Switch')", (SWITCH,))
         edition(x, 1, 2025, "2025/2026", "l_YEAR25")
         edition(x, 2, 2026, "2026/2027", "l_YEAR26")
@@ -146,10 +135,7 @@ class UnmeasuredSidesTest(unittest.TestCase):
         # 93l: a row without any role in an unmeasured side, and a third club's.
         x("INSERT INTO core.players(id,name) VALUES(9001,'No role'),(9002,'Third club')")
         x("INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played,npxg) VALUES(2026,%s,14,9001,30,0),(2026,%s,11,9002,30,0)", (BLANK, BLANK))
-        calc = cls.calc = connect_local(DSN)
-        calc.execute("SET ROLE vega_calc")
-        cls.read = connect_local(DSN)
-        cls.read.execute("SET ROLE vega_read")
+        calc = open_grade_roles(cls, DSN)
         power.refresh_elo(calc)
         # 93d, the control: the same base and the same Elo without the rows of the sides not followed (the switch's stays:
         # his role reads it, 93j).

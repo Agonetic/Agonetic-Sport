@@ -3,6 +3,8 @@
  * formats a club's season: what only needs to know its league (report-data.js, through club-league.js) imports none of
  * that.
  */
+import { fixtureSides } from "./fixtures.js";
+
 const cache = new WeakMap();
 
 export function normalizedFixture(match) {
@@ -13,16 +15,7 @@ export function normalizedFixture(match) {
         leagueId: match.league?.id,
         league: match.league?.name,
         timeUtc: match.time_utc,
-        home: {
-          ...match.home_team,
-          imageUrl: match.home_team?.image_url,
-          score: match.score_home,
-        },
-        away: {
-          ...match.away_team,
-          imageUrl: match.away_team?.image_url,
-          score: match.score_away,
-        },
+        ...fixtureSides(match),
       };
 }
 

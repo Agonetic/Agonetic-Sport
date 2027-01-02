@@ -46,7 +46,7 @@
 //     player's, a club's and a match's page are, and the phone's top bar depends on it.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compile } from "./support/render-component.mjs";
+import { compileProxy, makeReq } from "./support/proxy.mjs";
 import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
 import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
 import * as accountSwitch from "../dashboard/frontend/src/services/account-switch.js";
@@ -71,13 +71,7 @@ const SITE = "https://app.agonetic.com";
 const LANGS = ["fr", "en", "es", "de", "it", "nl", "pt", "ru"];
 
 async function loadProxy() {
-  const NextResponseMock = {
-    next: () => ({ headers: new Headers(), cookies: { set: () => {} } }),
-    redirect: (url, status = 307) => ({ status, headers: new Headers({ location: String(url) }), cookies: { set: () => {} } }),
-    rewrite: (url) => ({ status: 200, headers: new Headers({ "x-middleware-rewrite": String(url) }), cookies: { set: () => {} } }),
-  };
-  const { proxy } = await compile("../proxy.js", {
-    "next/server": { NextResponse: NextResponseMock },
+  return compileProxy({
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/account-switch.js": accountSwitch,
@@ -88,13 +82,7 @@ async function loadProxy() {
     "./src/services/view-pages.js": viewPages,
     "./src/services/visitor-offer.js": visitorOffer,
   });
-  return proxy;
 }
-const makeReq = (rawUrl, { headers = {}, cookies = {} } = {}) => {
-  const nextUrl = new URL(rawUrl);
-  nextUrl.clone = () => new URL(nextUrl.href);
-  return { url: rawUrl, nextUrl, headers: new Headers(headers), cookies: { get: (k) => (cookies[k] ? { value: cookies[k] } : undefined) } };
-};
 const rewritten = (response) => new URL(response.headers.get("x-middleware-rewrite")).pathname;
 
 test("SEO-L1: the sitemap names a competition by the parameter its page reads", () => {

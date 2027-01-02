@@ -273,6 +273,12 @@ def _can_settle_fixtures(result, *, native, reep):
     return result.get("identity_source") == "disabled" and result.get("identity_status", "disabled") == "disabled"
 
 
+def _report_error(exc: Exception) -> int:
+    print(str(exc), file=sys.stderr, flush=True)
+    print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
+    return 1
+
+
 def _report_repair(summary: dict) -> int:
     print(json.dumps(summary, indent=2, default=str))
     return 0 if summary.get("status", "ok") == "ok" else 1
@@ -291,7 +297,8 @@ def main(argv=None) -> int:
             "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "repair-kick-periods", "repair-shootout-xg", "repair-shot-clocks",
             "repair-open-matchday-periods", "rollback-open-matchday-periods",
             "repair-league-results", "link-league-archives", "restore-season-results", "restore-league-goals", "restore-missing-details", "recover-league-reports", "align-league-fixtures", "repair-shot-names",
-            "repair-reviewed-results", "repair-cup-overlap", "repair-international-results",
+            "repair-reviewed-results", "repair-cup-overlap", "repair-international-results", "repair-reported-periods",
+            "repair-reviewed-event-periods",
             "restore-reviewed-goals", "restore-matchday-goals",
             "restore-goal-attributions",
             "settle-match-reports", "settle-namesakes", "repair-archive-regulation", "repair-archive-sides", "repair-archive-knockouts",
@@ -311,7 +318,7 @@ def main(argv=None) -> int:
     parser.add_argument("--season", type=int, help="Season start year for dated-player-backfill, restore-season-results, restore-league-goals, restore-reviewed-goals, restore-matchday-goals, restore-goal-attributions, repair-league-results or repair-shot-clocks")
     parser.add_argument("--batch-size", type=int, help="Matches per transaction, at most 128")
     parser.add_argument("--max-batches", type=int, help="Maximum number of backfill transactions, at most 128")
-    parser.add_argument("--since", help="ISO cutoff for unmerge-false-positives or first date for native-identity-replay")
+    parser.add_argument("--since", help="Earliest recorded player merge to undo (ISO, inclusive), or first date for native-identity-replay")
     parser.add_argument("--through", help="Last inclusive date for native-identity-replay, up to 366 days")
     parser.add_argument("--verify-public-history", action="store_true",
                         help="Check public player history endpoints during a manual native-identity-replay")
@@ -461,11 +468,16 @@ def main(argv=None) -> int:
                                  at_most=args.at_most, plan_sha256=args.plan_sha256)
         print(json.dumps(summary))
         return 0 if summary["status"] == "ok" else 1
-    if args.mode in ("repair-reviewed-results", "repair-cup-overlap", "repair-international-results"):
+    if args.mode in ("repair-reviewed-results", "repair-cup-overlap", "repair-international-results",
+                     "repair-reported-periods", "repair-reviewed-event-periods"):
         if args.mode == "repair-international-results":
             from ..sources.international_decisions import repair
         elif args.mode == "repair-cup-overlap":
             from .cup_overlap import repair
+        elif args.mode == "repair-reported-periods":
+            from .cup_restarts import repair
+        elif args.mode == "repair-reviewed-event-periods":
+            from .reviewed_clocks import repair
         else:
             from .reviewed_results import repair
         allowed = {"--mode", "--database-url", "--provider-key", "--dry-run", "--at-most", "--plan-sha256"}
@@ -716,9 +728,7 @@ def main(argv=None) -> int:
                     limit=args.limit,
                 )
             except (ValueError, psycopg.Error) as exc:
-                print(str(exc), file=sys.stderr, flush=True)
-                print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
-                return 1
+                return _report_error(exc)
             print(json.dumps(summary, indent=2, default=str))
             return 0
 
@@ -743,9 +753,7 @@ def main(argv=None) -> int:
                     dry_run=args.dry_run,
                 )
             except (ValueError, psycopg.Error) as exc:
-                print(str(exc), file=sys.stderr, flush=True)
-                print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
-                return 1
+                return _report_error(exc)
             print(json.dumps(summary, indent=2, default=str))
             return 0
 
@@ -771,9 +779,7 @@ def main(argv=None) -> int:
                     dry_run=args.dry_run,
                 )
             except (ValueError, psycopg.Error) as exc:
-                print(str(exc), file=sys.stderr, flush=True)
-                print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
-                return 1
+                return _report_error(exc)
             print(json.dumps(summary, indent=2, default=str))
             return 0
 
@@ -806,9 +812,7 @@ def main(argv=None) -> int:
                         dry_run=args.dry_run,
                     )
             except (ValueError, psycopg.Error) as exc:
-                print(str(exc), file=sys.stderr, flush=True)
-                print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
-                return 1
+                return _report_error(exc)
             return _report_repair(summary)
 
         if args.mode == "repair-match-pairs":
@@ -838,9 +842,7 @@ def main(argv=None) -> int:
                         dry_run=args.dry_run,
                     )
             except (ValueError, RuntimeError, psycopg.Error) as exc:
-                print(str(exc), file=sys.stderr, flush=True)
-                print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
-                return 1
+                return _report_error(exc)
             return _report_repair(summary)
 
         if args.mode in ("repair-fixture-doubles", "repair-club-doubles", "repair-player-doubles"):
@@ -886,9 +888,7 @@ def main(argv=None) -> int:
                         dry_run=args.dry_run,
                     )
             except (ValueError, RuntimeError, psycopg.Error) as exc:
-                print(str(exc), file=sys.stderr, flush=True)
-                print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
-                return 1
+                return _report_error(exc)
             return _report_repair(summary)
 
         if args.mode == "resolve-reviews":

@@ -1,11 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
-import path from "node:path";
 import v8 from "node:v8";
+import { pendingLoad } from "./support/pending-fetch.mjs";
 import { createDomHost } from "./support/dom-host.mjs";
 import vm from "node:vm";
-import { compileSource, requireLocal as local, root } from "./support/compile.mjs";
+import { loadHook, requireLocal as local } from "./support/compile.mjs";
 import { createResourceCache } from "../dashboard/frontend/src/services/resource-cache.js";
 import { createPublicApiTransport } from "../dashboard/frontend/src/services/public-api-fetch.js";
 import {
@@ -38,12 +37,6 @@ async function withHook(run, { strict = false } = {}) {
     clock = 1000,
     mounted = true,
     committed;
-  const filename = path.join(
-    root,
-    "dashboard/frontend/src/services/resources.js",
-  );
-  const code = compileSource(await fs.readFile(filename, "utf8"), filename, { jsx: false });
-  const mod = { exports: {} };
   const stubs = {
     react: React,
     "../data-url.js": { apiUrl: (url) => url },
@@ -65,18 +58,9 @@ async function withHook(run, { strict = false } = {}) {
       resolveBootstrapResource,
     },
   };
-  vm.runInThisContext(`(function(require,module,exports){${code}\n})`, {
-    filename,
-  })(
-    (name) => {
-      if (!(name in stubs)) throw Error(`Unexpected import ${name}`);
-      return stubs[name];
-    },
-    mod,
-    mod.exports,
-  );
+  const hook = await loadHook("services/resources.js", stubs);
   function Probe({ resourceKey, loader, enabled = true, suspend }) {
-    const value = mod.exports.useResource(resourceKey, loader, enabled);
+    const value = hook.useResource(resourceKey, loader, enabled);
     renders.push({ requestedKey: resourceKey, ...value });
     React.useLayoutEffect(() => {
       committed = value;
@@ -130,8 +114,8 @@ async function withHook(run, { strict = false } = {}) {
       render(props, { bootstrap, publish } = {}) {
         return act(() => renderer.render(tree(props, bootstrap, publish)));
       },
-      useResource: mod.exports.useResource,
-      rereadResources: mod.exports.rereadResources,
+      useResource: hook.useResource,
+      rereadResources: hook.rereadResources,
       mount: (component) => act(() => renderer.render(h(component))),
       transition(props) {
         return act(() =>
@@ -141,7 +125,7 @@ async function withHook(run, { strict = false } = {}) {
       server(props, bootstrap) {
         let value;
         function ServerProbe() {
-          value = mod.exports.useResource(
+          value = hook.useResource(
             props.resourceKey,
             props.loader,
             props.enabled,
@@ -232,12 +216,9 @@ test("publication between React render and subscription wins the consistency che
 test("React retains refresh, error and retry notifications after a warm subscription", async () => {
   await withHook(async (f) => {
     f.cache.seed("A", { marker: "before" });
-    let complete, pending;
-    const loader = () =>
-      new Promise((resolve, reject) => {
-        complete = { resolve, reject };
-      });
-    await f.render({ resourceKey: "A", loader });
+    const complete = pendingLoad();
+    let pending;
+    await f.render({ resourceKey: "A", loader: complete.load });
     await f.act(() => {
       pending = f.value.revalidate();
       pending.catch(() => {});
@@ -319,14 +300,8 @@ test("server snapshots stay request-specific and never seed or expose the shared
 
 test("a bootstrap cannot hide or replace a request already pending at subscription", async () => {
   await withHook(async (f) => {
-    let resolve,
-      calls = 0;
-    const loader = () => {
-      calls++;
-      return new Promise((done) => {
-        resolve = done;
-      });
-    };
+    const request = pendingLoad();
+    const loader = request.load;
     const pending = f.cache.load("A", loader);
     await f.render(
       { resourceKey: "A", loader },
@@ -334,11 +309,11 @@ test("a bootstrap cannot hide or replace a request already pending at subscripti
         bootstrap: { createdAt: 1000, resources: { A: { marker: "seed" } } },
       },
     );
-    assert.equal(calls, 1);
+    assert.equal(request.calls, 1);
     assert.equal(f.value.loading, true);
     assert.equal(f.value.value, undefined);
     await f.act(async () => {
-      resolve({ marker: "network" });
+      request.resolve({ marker: "network" });
       await pending;
     });
     assert.equal(f.value.value.marker, "network");
@@ -376,24 +351,13 @@ test("a suspended uncommitted React render cannot replace the active key's loade
 test("StrictMode resubscription keeps a single pending request until actual unmount", async () => {
   await withHook(
     async (f) => {
-      let calls = 0,
-        signal,
-        resolve;
-      await f.render({
-        resourceKey: "A",
-        loader: (options) => {
-          calls++;
-          signal = options.signal;
-          return new Promise((done) => {
-            resolve = done;
-          });
-        },
-      });
-      assert.equal(calls, 1);
-      assert.equal(signal.aborted, false);
+      const request = pendingLoad();
+      await f.render({ resourceKey: "A", loader: request.load });
+      assert.equal(request.calls, 1);
+      assert.equal(request.signal.aborted, false);
       await f.unmount();
-      assert.equal(signal.aborted, true);
-      resolve({ marker: "ignored" });
+      assert.equal(request.signal.aborted, true);
+      request.resolve({ marker: "ignored" });
       await Promise.resolve();
       assert.equal(f.cache.value("A"), undefined);
     },

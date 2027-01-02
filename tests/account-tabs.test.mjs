@@ -171,21 +171,17 @@ test("T3 a tab that was asleep: its next change saves nothing and it reads as si
   assert.equal(kept.has("vega.account.unsent.v1"), false);
 });
 
-test("T4 both tabs signed in: a change still reaches the account", async (t) => {
-  const { b, account, second } = await open(t);
-  b.follow("t_clubc");
-  await second();
-  assert.deepEqual(account.lists, ["t_cluba", "t_clubb", "t_clubc"]);
-  assert.equal(b.state.getAccountState().status, "signed-in");
-});
-
-test("T5 a browser that cannot keep the hint: the sync goes on", async (t) => {
-  const { b, account, second } = await open(t, { keepsHint: false });
-  b.follow("t_clubc");
-  await second();
-  assert.deepEqual(account.lists, ["t_cluba", "t_clubb", "t_clubc"]);
-  assert.equal(b.state.getAccountState().status, "signed-in");
-});
+for (const [name, options] of [
+  ["T4 both tabs signed in: a change still reaches the account", undefined],
+  ["T5 a browser that cannot keep the hint: the sync goes on", { keepsHint: false }],
+])
+  test(name, async (t) => {
+    const { b, account, second } = await open(t, options);
+    b.follow("t_clubc");
+    await second();
+    assert.deepEqual(account.lists, ["t_cluba", "t_clubb", "t_clubc"]);
+    assert.equal(b.state.getAccountState().status, "signed-in");
+  });
 
 for (const [name, press, said] of [
   ["« Se déconnecter »", (tab) => tab.leave(), { ok: true }],

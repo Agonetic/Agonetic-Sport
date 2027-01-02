@@ -3,16 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HINT_KEY, clearHint, hasHint, setHint, shouldReadSession } from '../dashboard/frontend/src/services/account-hint.js';
+import { memoryStorage as storage } from './support/memory-storage.mjs';
 
-function storage(initial = {}) {
-  const map = new Map(Object.entries(initial));
-  return {
-    getItem: (key) => (map.has(key) ? map.get(key) : null),
-    setItem: (key, value) => map.set(key, String(value)),
-    removeItem: (key) => map.delete(key),
-    map,
-  };
-}
 const broken = {
   getItem() { throw new Error('denied'); },
   setItem() { throw new Error('denied'); },

@@ -9,14 +9,13 @@ import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT / "backend" / "tests"))
 
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import DropSchemasSeparately, FreshAggregate, aggregate_test_dsn  # noqa: E402
 from vega import award, elo_v2, level, power, unified_engine as ue  # noqa: E402
 
 try:
@@ -25,13 +24,6 @@ except ImportError:
     psycopg = None
 
 DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN") or os.environ.get("VEGA_V2_TEST_DSN")
-
-
-def _local_allowed(dsn):
-    if not dsn:
-        return False
-    u = urlparse(dsn)
-    return u.hostname in ("127.0.0.1", "localhost", "::1") and u.path.startswith("/vega_v2_")
 
 
 class ScoringMathematicalCoherenceTest(unittest.TestCase):
@@ -210,17 +202,17 @@ class ScoringMathematicalCoherenceTest(unittest.TestCase):
         self.assertAlmostEqual(refs["women_ref_elo"], 1500.0, places=6)
         self.assertAlmostEqual(out[5]["blocks"], out[1]["blocks"], places=4)
 
+        def cell(minutes, block_sum):
+            result = level.empty_cell()
+            result[level.MINUTES] = minutes
+            for b in range(level.NB):
+                result[level.BLOCK_MINUTES + b] = minutes
+                result[level.BLOCK_SUMS + b] = block_sum
+            return result
+
         # Cross-season transfer (before_league_elo): PL 3000m last year + MLS 1500m now blends at 0.5 weight
-        c_now = level.empty_cell()
-        c_now[level.MINUTES] = 1500.0
-        for b in range(level.NB):
-            c_now[level.BLOCK_MINUTES + b] = 1500.0
-            c_now[level.BLOCK_SUMS + b] = 15.0
-        c_prev = level.empty_cell()
-        c_prev[level.MINUTES] = 3000.0
-        for b in range(level.NB):
-            c_prev[level.BLOCK_MINUTES + b] = 3000.0
-            c_prev[level.BLOCK_SUMS + b] = 30.0
+        c_now = cell(1500.0, 15.0)
+        c_prev = cell(3000.0, 30.0)
         p_stay_mls = {"share": 0.5, "club": 0.0, "universe": "men", "reference": True, "eligible": True, "linked": True, "league_elo": 1521.0}
         p_mover = {**p_stay_mls, "before_league_elo": (1826.0, 3000.0)}
         out_xfer = level.levels(
@@ -233,15 +225,8 @@ class ScoringMathematicalCoherenceTest(unittest.TestCase):
         self.assertAlmostEqual(out_xfer[11]["blocks"] / out_xfer[10]["blocks"], (0.5 * (tau_mls + 1.0)) / tau_mls, places=4)
 
         # Men's FULL_BACK -1.05 offset is NEVER shrunk at tau=0.35, AND headline level === weighted positions!
-        c_pos = level.empty_cell()
-        c_pos[level.MINUTES] = 1800.0
-        c_neg = level.empty_cell()
-        c_neg[level.MINUTES] = 1800.0
-        for b in range(level.NB):
-            c_pos[level.BLOCK_MINUTES + b] = 1800.0
-            c_pos[level.BLOCK_SUMS + b] = 20.0
-            c_neg[level.BLOCK_MINUTES + b] = 1800.0
-            c_neg[level.BLOCK_SUMS + b] = -20.0
+        c_pos = cell(1800.0, 20.0)
+        c_neg = cell(1800.0, -20.0)
         p_weak = {"share": 0.5, "club": 0.0, "universe": "men", "reference": True, "eligible": True, "linked": True, "league_elo": 1300.0}
         fb_cb_refs = {**refs, "centres": {"men": {level.FULL_BACK: 0.0, level.CENTRE_BACK: 0.0}}}
         out_fb = level.levels(
@@ -301,21 +286,12 @@ class ScoringMathematicalCoherenceTest(unittest.TestCase):
         self.assertAlmostEqual(res[3]["individual"], 0.0, places=9)
         self.assertAlmostEqual(res[5]["individual"] / res[1]["individual"], ue.league_translation(1521.0), places=6)
 
-@required(psycopg is not None and _local_allowed(DSN), "requires local disposable PostgreSQL 18 DSN and psycopg")
-class ScoringCoherencePgE2ETest(unittest.TestCase):
+@required(psycopg is not None and aggregate_test_dsn(DSN), "requires local disposable PostgreSQL 18 DSN and psycopg")
+class ScoringCoherencePgE2ETest(DropSchemasSeparately, FreshAggregate, unittest.TestCase):
     """Live PG 18 verification of agg.club_elo_runs invalidation, award SQL parity,
     GRADE_UPSERT engine-tag healing & xmin idempotence, and agg.level_cells_digest invalidation."""
 
-    @classmethod
-    def setUpClass(cls):
-        cls.db = fresh(DSN)
-        cls.x = cls.db.execute
-
-    @classmethod
-    def tearDownClass(cls):
-        for schema in ("api", "ops", "agg", "core"):
-            cls.db.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
-        cls.db.close()
+    dsn = DSN
 
     def national_match(self):
         from vega.store import Store
@@ -610,21 +586,19 @@ class ScoringCoherencePgE2ETest(unittest.TestCase):
             "VALUES (2024, %s, %s, 2024, %s, 'centre_forward', 90, 1.25, 1.25, 2024, %s, 'match-grade-v2')",
             (m1, p1, t1, pr_p),
         )
-        with self.db.transaction():
-            power.write_match_grades(self.db, 2024, [(2024, m1, p1, t1, "centre_forward", 90, 1.25, 1900.0, 1820.0)], 2024, pr_p)
-        ver1, xmin1 = self.x(
-            "SELECT engine_version, xmin::text || '/' || xmax::text FROM agg.player_match_grades WHERE season_id = 2024 AND match_id = %s AND player_id = %s",
-            (m1, p1),
-        ).fetchone()
-        self.assertEqual(ver1, "match-grade-v1")
-        with self.db.transaction():
-            power.write_match_grades(self.db, 2024, [(2024, m1, p1, t1, "centre_forward", 90, 1.25, 1900.0, 1820.0)], 2024, pr_p)
-        ver2, xmin2 = self.x(
-            "SELECT engine_version, xmin::text || '/' || xmax::text FROM agg.player_match_grades WHERE season_id = 2024 AND match_id = %s AND player_id = %s",
-            (m1, p1),
-        ).fetchone()
-        self.assertEqual(ver2, "match-grade-v1")
-        self.assertEqual(xmin1, xmin2, "Identical GRADE_UPSERT must be a zero-MVCC-bloat no-op, which does not even lock the row")
+
+        def write_grade():
+            with self.db.transaction():
+                power.write_match_grades(self.db, 2024, [(2024, m1, p1, t1, "centre_forward", 90, 1.25, 1900.0, 1820.0)], 2024, pr_p)
+            version, stamp = self.x(
+                "SELECT engine_version, xmin::text || '/' || xmax::text FROM agg.player_match_grades WHERE season_id = 2024 AND match_id = %s AND player_id = %s",
+                (m1, p1),
+            ).fetchone()
+            self.assertEqual(version, "match-grade-v1")
+            return stamp
+
+        first = write_grade()
+        self.assertEqual(write_grade(), first, "Repeating GRADE_UPSERT must neither rewrite nor lock the row")
 
         # Verify agg.level_cells_digest() changes when prior-season agg.player_level.league_level changes!
         from psycopg.types.json import Jsonb

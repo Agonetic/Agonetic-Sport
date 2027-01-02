@@ -36,7 +36,7 @@ const US = new Set(["US", "PR", "GU", "VI", "AS", "MP", "UM"]);
 /** The version for a country code; an unknown or malformed code gets the European one (the most protective). */
 export function saleTermsRegion(country) {
   const code = typeof country === "string" ? country.trim().toUpperCase() : "";
-  if (!/^[A-Z]{2}$/.test(code) || code === "XX") return "eu";
+  if (!/^[A-Z]{2}$/.test(code) || code === "XX" || code === "ZZ") return "eu";
   if (EU.has(code)) return "eu";
   if (UK.has(code)) return "uk";
   if (US.has(code)) return "us";

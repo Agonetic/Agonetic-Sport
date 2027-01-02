@@ -6,6 +6,12 @@
 const COMBINING_MARKS = /[\u0300-\u036f]/g;
 const PUNCT_SEPARATORS = /[’'`´"«»“”()[\]{},;:!?·•—–\-\u2212\u2260_/\\|+]+/g;
 
+export function interpolate(template, vars = {}) {
+  return String(template || "").replace(/\{([a-zA-Z0-9_]+)\}/g, (_, key) =>
+    vars[key] == null ? "" : String(vars[key]),
+  );
+}
+
 function foldText(value) {
   return String(value ?? "")
     .normalize("NFD")
@@ -28,11 +34,6 @@ export function currentWikiTerm(value) {
   return String(value ?? "").replace(/\bvega\b/gi, "agonetic");
 }
 
-/** Compact form without spaces or punctuation for shorthand matching (e.g. "xG + xA" -> "xgxa", "ballon d'or" -> "ballondor"). */
-export function compactWikiText(value) {
-  return compact(normalizeWikiText(value));
-}
-
 function compact(normalized) {
   return normalized.replace(/\s+/g, "");
 }
@@ -47,12 +48,10 @@ function tokensOf(normalized) {
 }
 
 function fieldHasWord(haystack, token) {
-  if (!haystack || !token) return false;
   return ` ${haystack} `.includes(` ${token} `);
 }
 
 function fieldHasWordPrefix(haystack, token) {
-  if (!haystack || !token) return false;
   return ` ${haystack}`.includes(` ${token}`);
 }
 
@@ -101,12 +100,6 @@ function prepareEntry(entry) {
   };
 }
 
-/** Score a single raw entry without retaining it across calls. */
-export function rankWikiEntry(entry, query) {
-  const prepared = prepareQuery(query);
-  return prepared.fullQuery ? scoreEntry(prepareEntry(entry), prepared) : 1;
-}
-
 function scoreEntry(
   {
     title,
@@ -136,51 +129,23 @@ function scoreEntry(
     return combined.includes(token);
   });
   const compactWholeMatch =
-    compactQuery.length >= 2 &&
-    (notationCompact === compactQuery ||
-      titleCompact === compactQuery ||
-      aliasCompacts.includes(compactQuery) ||
-      titleCompact.includes(compactQuery) ||
-      aliasCompacts.some((alias) => alias.includes(compactQuery)) ||
-      combinedCompact.includes(compactQuery));
+    compactQuery.length >= 2 && combinedCompact.includes(compactQuery);
 
   if (!allTokensPresent && !compactWholeMatch) return 0;
 
   let score = 0;
 
-  // Strong full-query boosts
-  if (
-    notation === fullQuery ||
-    (compactQuery && notationCompact === compactQuery)
-  )
-    score += 140;
+  if (notationCompact === compactQuery) score += 140;
+  else if (titleCompact === compactQuery) score += 130;
+  else if (aliasCompacts.includes(compactQuery)) score += 115;
   else if (
-    title === fullQuery ||
-    (compactQuery && titleCompact === compactQuery)
+    notationCompact.startsWith(compactQuery) ||
+    titleCompact.startsWith(compactQuery)
   )
-    score += 130;
-  else if (
-    aliases.includes(fullQuery) ||
-    (compactQuery && aliasCompacts.includes(compactQuery))
-  ) {
-    score += 115;
-  } else if (
-    notation.startsWith(fullQuery) ||
-    title.startsWith(fullQuery) ||
-    (compactQuery &&
-      (notationCompact.startsWith(compactQuery) ||
-        titleCompact.startsWith(compactQuery)))
-  ) {
     score += 95;
-  } else if (
-    aliases.some(
-      (alias, index) =>
-        alias.startsWith(fullQuery) ||
-        (compactQuery && aliasCompacts[index].startsWith(compactQuery)),
-    )
-  ) {
+  else if (aliasCompacts.some((alias) => alias.startsWith(compactQuery)))
     score += 80;
-  } else if (title.includes(fullQuery) || notation.includes(fullQuery)) {
+  else if (title.includes(fullQuery) || notation.includes(fullQuery)) {
     score += 70;
   } else if (aliases.some((alias) => alias.includes(fullQuery))) {
     score += 55;
@@ -190,12 +155,9 @@ function scoreEntry(
 
   // Per-token scoring
   for (const token of tokens) {
-    if (fieldHasWord(notation, token) || notation === token) score += 40;
+    if (fieldHasWord(notation, token)) score += 40;
     else if (fieldHasWord(title, token)) score += 34;
-    else if (
-      aliases.some((alias) => alias === token || fieldHasWord(alias, token))
-    )
-      score += 28;
+    else if (aliases.some((alias) => fieldHasWord(alias, token))) score += 28;
     else if (
       fieldHasWordPrefix(title, token) ||
       fieldHasWordPrefix(notation, token)
@@ -210,7 +172,7 @@ function scoreEntry(
     else if (where.includes(token) || categoryLabel.includes(token)) score += 5;
   }
 
-  return Math.max(1, score);
+  return score;
 }
 
 /** One search per immutable, localized catalog. Build the index only on the first real query. */
@@ -223,11 +185,10 @@ export function createWikiSearch(entries) {
     return index
       .map((fields, position) => ({
         entry: entries[position],
-        position,
         score: scoreEntry(fields, prepared),
       }))
       .filter((item) => item.score > 0)
-      .sort((a, b) => b.score - a.score || a.position - b.position)
+      .sort((a, b) => b.score - a.score)
       .map((item) => item.entry);
   };
 }
@@ -282,8 +243,9 @@ function prepareHighlightText(source) {
     const end = index + ch.length;
     index = end;
     const folded = foldText(ch);
-    for (const unit of folded) {
-      norm += unit;
+    norm += folded;
+    // indexOf and slice count UTF-16 code units.
+    for (let i = 0; i < folded.length; i++) {
       starts.push(start);
       ends.push(end);
     }
@@ -298,7 +260,7 @@ function prepareHighlightText(source) {
  */
 export function splitHighlightSegments(text, rawQuery) {
   const source = String(text ?? "");
-  const tokens = tokenizeWikiQuery(rawQuery);
+  const tokens = tokenizeWikiQuery(currentWikiTerm(rawQuery));
   if (!source || tokens.length === 0) return [{ text: source, match: false }];
 
   const { norm, starts, ends } = prepareHighlightText(source);

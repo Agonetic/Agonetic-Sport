@@ -102,10 +102,7 @@ export const NATIONS_OTHER_GROUPS = [
 ];
 const MEMBERS = new Map(
   NATIONS_OTHER_GROUPS.flatMap(([league, group, teams]) =>
-    teams.map(([english, french]) => [
-      english,
-      { league, group, english, french },
-    ]),
+    teams.map(([english, french]) => [english, { league, group, french }]),
   ),
 );
 function csvRow(line) {
@@ -128,21 +125,52 @@ function csvRow(line) {
   fields.push(value);
   return fields;
 }
-/** Results from the CC0 international-results dataset; no fixtures are inferred. */
-export function parseNationsResults(csv) {
+const RESULT_COLUMNS =
+  "date,home_team,away_team,home_score,away_score,tournament,city,country,neutral".split(
+    ",",
+  );
+
+// Each reader first chooses the rows it owns. A duplicate outside that set
+// (another season, tournament or group) must not invalidate the result.
+function results(csv, prefix, label, columns = RESULT_COLUMNS.length) {
   if (typeof csv !== "string" || csv.length > 12 * 1024 * 1024)
     throw new Error("Invalid results data");
   const lines = csv.split(/\r?\n/),
     header = csvRow(lines[0] || "");
   if (
     !header ||
-    header.slice(0, 6).join(",") !==
-      "date,home_team,away_team,home_score,away_score,tournament"
+    header.slice(0, columns).join(",") !==
+      RESULT_COLUMNS.slice(0, columns).join(",")
   )
     throw new Error("Invalid results header");
   const result = [],
     seen = new Set();
-  for (const line of lines.slice(1)) {
+  function add(row, extra) {
+    if (!/^\d+$/.test(row[3]) || !/^\d+$/.test(row[4])) return;
+    const [date, home, away] = row;
+    const key = [date, home, away].join("|");
+    if (seen.has(key)) throw new Error(`Duplicate ${label} result`);
+    seen.add(key);
+    result.push({
+      key: `${prefix}:${key}`,
+      date,
+      home,
+      away,
+      homeId: home,
+      awayId: away,
+      score: [Number(row[3]), Number(row[4])],
+      status: "finished",
+      ...extra,
+      neutral: row[8] === "TRUE",
+    });
+  }
+  return { lines: lines.slice(1), result, add };
+}
+
+/** Results from the CC0 international-results dataset; no fixtures are inferred. */
+export function parseNationsResults(csv) {
+  const { lines, result, add } = results(csv, "nations", "Nations League", 6);
+  for (const line of lines) {
     if (!line.startsWith("2026-")) continue;
     const row = csvRow(line);
     if (
@@ -159,27 +187,15 @@ export function parseNationsResults(csv) {
       !home ||
       !away ||
       home.league !== away.league ||
-      home.group !== away.group ||
-      !/^\d+$/.test(row[3]) ||
-      !/^\d+$/.test(row[4])
+      home.group !== away.group
     )
       continue;
-    const key = [row[0], home.english, away.english].join("|");
-    if (seen.has(key)) throw new Error("Duplicate Nations League result");
-    seen.add(key);
-    result.push({
-      key: "nations:" + key,
-      date: row[0],
+    add(row, {
       home: home.french,
       away: away.french,
-      homeId: home.english,
-      awayId: away.english,
-      score: [Number(row[3]), Number(row[4])],
-      status: "finished",
       league: home.league,
       group: home.group,
       round: "Groupe " + home.group,
-      neutral: row[8] === "TRUE",
     });
   }
   return result;
@@ -225,37 +241,12 @@ export function parseTournamentResults(csv, competition, season) {
   const edition = TOURNAMENT_EDITIONS[competition],
     days = edition?.seasons[season];
   if (!days) throw new Error("Unknown tournament edition");
-  if (typeof csv !== "string" || csv.length > 12 * 1024 * 1024)
-    throw new Error("Invalid results data");
-  const lines = csv.split(/\r?\n/),
-    header = csvRow(lines[0] || "");
-  if (
-    !header ||
-    header.slice(0, 9).join(",") !==
-      "date,home_team,away_team,home_score,away_score,tournament,city,country,neutral"
-  )
-    throw new Error("Invalid results header");
-  const result = [],
-    seen = new Set();
-  for (const line of lines.slice(1)) {
+  const { lines, result, add } = results(csv, competition, "tournament");
+  for (const line of lines) {
     if (line.slice(0, 10) < days[0] || line.slice(0, 10) > days[1]) continue;
     const row = csvRow(line);
     if (!row || row.length < 9 || row[5] !== edition.tournament) continue;
-    if (!/^\d+$/.test(row[3]) || !/^\d+$/.test(row[4])) continue;
-    const key = [row[0], row[1], row[2]].join("|");
-    if (seen.has(key)) throw new Error("Duplicate tournament result");
-    seen.add(key);
-    result.push({
-      key: `${competition}:${key}`,
-      date: row[0],
-      home: row[1],
-      away: row[2],
-      homeId: row[1],
-      awayId: row[2],
-      score: [Number(row[3]), Number(row[4])],
-      status: "finished",
-      neutral: row[8] === "TRUE",
-    });
+    add(row);
   }
   return result;
 }
@@ -286,22 +277,15 @@ export function parseInternationalResults(csv, season) {
     throw new Error("Unknown season");
   const from = `${start}-07-01`,
     to = `${start + 1}-06-30`;
-  if (typeof csv !== "string" || csv.length > 12 * 1024 * 1024)
-    throw new Error("Invalid results data");
-  const lines = csv.split(/\r?\n/),
-    header = csvRow(lines[0] || "");
-  if (
-    !header ||
-    header.slice(0, 9).join(",") !==
-      "date,home_team,away_team,home_score,away_score,tournament,city,country,neutral"
-  )
-    throw new Error("Invalid results header");
+  const { lines, result, add } = results(
+    csv,
+    "internationals",
+    "international",
+  );
   const windows = Object.values(TOURNAMENT_EDITIONS).flatMap((e) =>
     Object.values(e.seasons).map((days) => [e.tournament, ...days]),
   );
-  const result = [],
-    seen = new Set();
-  for (const line of lines.slice(1)) {
+  for (const line of lines) {
     const day = line.slice(0, 10);
     if (day < from || day > to) continue;
     const row = csvRow(line);
@@ -319,22 +303,7 @@ export function parseInternationalResults(csv, season) {
       )
     )
       continue;
-    if (!/^\d+$/.test(row[3]) || !/^\d+$/.test(row[4])) continue;
-    const key = [row[0], row[1], row[2]].join("|");
-    if (seen.has(key)) throw new Error("Duplicate international result");
-    seen.add(key);
-    result.push({
-      key: `internationals:${key}`,
-      date: row[0],
-      home: row[1],
-      away: row[2],
-      homeId: row[1],
-      awayId: row[2],
-      score: [Number(row[3]), Number(row[4])],
-      status: "finished",
-      round: row[5],
-      neutral: row[8] === "TRUE",
-    });
+    add(row, { round: row[5] });
   }
   return result;
 }

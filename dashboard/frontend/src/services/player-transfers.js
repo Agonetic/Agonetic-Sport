@@ -4,11 +4,9 @@
  * (HTTP 404) has none known (null); the clubs of his valuations then stand in.
  */
 import { json } from "./resources.js";
+import { nullOn404Message } from "./resource-cache.js";
 
 export const playerTransfersKey = (id) => `player-transfers:${id}`;
-
-const missing = (error) =>
-  /\bHTTP 404\b/.test(error?.message || "") ? null : Promise.reject(error);
 
 export function loadPlayerTransfers(id, { signal } = {}) {
   return json(`/api/players/${encodeURIComponent(id)}/transfers`, { signal })
@@ -17,5 +15,5 @@ export function loadPlayerTransfers(id, { signal } = {}) {
         ? body.data.transfers
         : Promise.reject(new Error("Transferts indisponibles.")),
     )
-    .catch(missing);
+    .catch(nullOn404Message);
 }

@@ -160,6 +160,8 @@ const rows = (html) => html.match(/class="match-row"/g)?.length ?? 0;
 test("PM5 the list is in the HTML, whole, for one club, for one competition; its crests wait for the code", () => {
   const html = draw({ id: ID, season: SEASON });
   assert.equal(rows(html), 3);
+  assert.match(html, /3 matchs joués/);
+  assert.match(draw({ id: ID, season: SEASON }, { data: read(matches.slice(0, 1)) }), /1 match joué</);
   assert.match(html, /Adversaire 3/);
   assert.equal(rows(draw({ id: ID, matchGroup: group, matchCompetition: JSON.stringify(LEAGUE) })), 2);
   assert.equal(html.includes("<img"), false);

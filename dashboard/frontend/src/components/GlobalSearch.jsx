@@ -110,8 +110,7 @@ function standalone(received) {
  *
  * In the header the search is `is-engaged` from the moment its field takes the
  * focus until the visitor leaves it (a click elsewhere, Escape, the Tab key, a
- * followed result). Where the header has no room for a field (styles.css, 641
- * to 919px) the search is its icon and opens as a field only while engaged.
+ * followed result).
  */
 export default function GlobalSearch({
   sheet = false,
@@ -199,8 +198,8 @@ export default function GlobalSearch({
   // Effect 7: at equal relevance, the visitor's favourite clubs and players first.
   const favourites = useFavourites();
   const localResults = useMemo(
-    () => searchIndex(index, deferred, { favourites }),
-    [index, deferred, favourites],
+    () => searchIndex(index, deferred),
+    [index, deferred],
   );
   const currentRemote = ready ? remoteResult : null;
   const loading =

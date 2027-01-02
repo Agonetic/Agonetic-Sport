@@ -1,5 +1,3 @@
-/* STATARENA interface: shared primitives and page compositions.
-   Colors, type and spacing come from theme.css tokens only. */
 *,
 *::before,
 *::after {
@@ -1314,7 +1312,6 @@ input[type="date"] {
 @media (max-width: 640px) {
   .lang-trigger-footer {
     min-height: 44px;
-    font-size: var(--text-md);
   }
   .lang-popover-up {
     left: 0;
@@ -1366,7 +1363,7 @@ input[type="date"] {
     flex-wrap: wrap;
   }
 }
-/* The header from 641px (piste B, § 76; it was only under 920px before): the search is its
+/* The header from 641px: the search is its
    icon, a round button like the theme's. Engaged (a click, a tap, « / », the Tab key) it opens
    as a field from the icon leftwards, beside the menus, which slide left to leave it the room
    (§ 76.1, SiteHeader.jsx). */
@@ -1477,8 +1474,6 @@ input[type="date"] {
     border-block: 2px solid transparent;
     background-clip: padding-box;
   }
-}
-@media (min-width: 641px) and (pointer: coarse) {
   .topbar
     .global-search:not(.is-engaged, :focus-within)
     .global-search-field
@@ -1545,10 +1540,8 @@ input[type="date"] {
     height: 54px;
     border-radius: 0;
   }
-  /* 16px: a smaller field makes iOS zoom the page on focus. */
   .global-search.is-sheet .global-search-field input[type="search"] {
     padding: 0 52px 0 46px;
-    font-size: 16px;
   }
   .global-search.is-sheet .global-search-field > .icon:first-child {
     left: 18px;
@@ -1588,12 +1581,6 @@ input[type="date"] {
       transform: translateY(-10px) scale(0.98);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .search-sheet,
-    .global-search.is-sheet {
-      animation: none;
-    }
-  }
   /* The comparison tray sits above the tab bar. */
   .compare-tray {
     bottom: calc(var(--tabbar-space) + 10px);
@@ -1624,6 +1611,7 @@ input[type="date"] {
     padding-top: 0;
     padding-bottom: 0;
   }
+  button.phone-hit,
   :where(
     .inline-link,
     .metric-info,
@@ -1636,6 +1624,7 @@ input[type="date"] {
     position: relative;
   }
   :is(
+    .phone-hit,
     .inline-link,
     .metric-info,
     .icon-button,
@@ -1780,9 +1769,6 @@ input[type="date"] {
 .standings-table th:first-child {
   width: 3.5rem;
 }
-.standings-table th:nth-child(2) {
-  width: 30%;
-}
 .standings-table thead th:nth-child(3) {
   width: 4.5rem;
 }
@@ -1791,6 +1777,7 @@ input[type="date"] {
   left: 0;
   z-index: 1;
   background: var(--bg);
+  width: 30%;
 }
 .standings-table thead th:nth-child(2) {
   z-index: 2;
@@ -1852,7 +1839,6 @@ input[type="date"] {
 :is(.standings-table tr, .standings-legend span)[data-zone="ko-po"] {
   --zone: color-mix(in srgb, var(--accent) 45%, transparent);
 }
-/* The visitor's saved clubs. */
 /* A saved club or player (#69, effects 5 and 6: the same highlight as the standings' saved clubs). */
 .standings-table tr[data-followed="true"],
 .standings-table tr[data-followed="true"] th:nth-child(2),
@@ -1981,30 +1967,20 @@ input[type="date"] {
 /* Match forecast (before kick-off) and season projection */
 .match-forecast-bar,
 .match-forecast-shares {
-  /* One grid for the bar and the shares (MatchForecast.jsx): a small part keeps room for its label. */
+  /* One grid for the bar and the shares: a small part keeps room for its label. */
   --forecast-min: 64px;
-}
-.match-forecast-bar {
   display: grid;
   gap: 2px;
+}
+.match-forecast-bar {
   height: 10px;
   overflow: hidden;
   border-radius: 0;
 }
 .match-forecast-bar span {
   min-width: 0;
-  background: var(--muted);
-}
-.match-forecast-bar span[data-side="home"] {
-  background: var(--accent);
-}
-.match-forecast-bar span[data-side="draw"] {
-  opacity: 0.45;
 }
 .match-forecast-shares {
-  display: grid;
-  gap: 2px;
-  margin: 12px 0 0;
   padding: 0;
   list-style: none;
   text-align: center;
@@ -2074,7 +2050,6 @@ input[type="date"] {
 }
 .match-forecast-compare {
   width: 100%;
-  margin-top: 16px;
   border-collapse: collapse;
   font-size: var(--text-md);
   font-variant-numeric: tabular-nums;
@@ -2189,11 +2164,6 @@ input[type="date"] {
 }
 .skeleton-inline .skeleton-line {
   height: 0.7em;
-}
-@media (prefers-reduced-motion: reduce) {
-  .skeleton-line {
-    animation: none;
-  }
 }
 /* A club page while it loads (ClubSkeleton): identity column beside the tabs and figures. */
 .club-skeleton-shapes {

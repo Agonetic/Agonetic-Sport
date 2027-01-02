@@ -32,8 +32,8 @@ export const CLUB_METRICS = {
   clearances: { label: "Dégagements / match" },
   saves: { label: "Arrêts / match" },
 };
+const XG = ["expected_goals", "xg"];
 const STAT_KEYS = {
-  xgFor: ["expected_goals", "xg"],
   shotsFor: ["total_shots", "shots"],
   shotsOnTarget: ["ShotsOnTarget", "shotsOnTarget"],
   possession: ["BallPossesion", "possession"],
@@ -59,6 +59,24 @@ export function beforeMatch(candidate, reference) {
         candidate.date && reference.date && candidate.date < reference.date,
       );
 }
+
+export function previousMeetings(match, fixtures) {
+  const ids = [match.home.id, match.away.id];
+  return fixtures
+    .filter(
+      (m) =>
+        m.status === "finished" &&
+        beforeMatch(m, match) &&
+        ids.includes(m.home.id) &&
+        ids.includes(m.away.id) &&
+        isNumber(m.home.score) &&
+        isNumber(m.away.score),
+    )
+    .sort((a, b) =>
+      String(b.timeUtc || b.date).localeCompare(String(a.timeUtc || a.date)),
+    );
+}
+
 const newRecord = () => ({
   matches: 0,
   wins: 0,
@@ -69,15 +87,15 @@ const newRecord = () => ({
   goalsAgainst: 0,
   cleanSheets: 0,
 });
-function addResult(record, own, against) {
+function addResult(record, own, against, result) {
   record.matches++;
   record.goalsFor += own;
   record.goalsAgainst += against;
   if (against === 0) record.cleanSheets++;
-  if (own > against) {
+  if (result === "V") {
     record.wins++;
     record.points += 3;
-  } else if (own === against) {
+  } else if (result === "N") {
     record.draws++;
     record.points++;
   } else record.losses++;
@@ -114,10 +132,7 @@ export function clubSummary(
     home = newRecord(),
     away = newRecord(),
     stats = {},
-    forms = [],
-    formations = new Map();
-  let excludedStats = 0,
-    unscored = 0;
+    forms = [];
   const identity =
     games[0] && (games[0].home.id === clubId ? games[0].home : games[0].away);
   const times = {
@@ -125,7 +140,6 @@ export function clubSummary(
     against: Array(6).fill(0),
     observed: 0,
   };
-  const shots = [];
   for (const match of games) {
     if (match.status !== "finished") continue;
     const side = match.home.id === clubId ? "home" : "away",
@@ -137,47 +151,35 @@ export function clubSummary(
       own >= 0 &&
       Number.isInteger(other) &&
       other >= 0
-    )) {
-      unscored++;
+    ))
       continue;
-    }
-    addResult(record, own, other);
-    addResult(side === "home" ? home : away, own, other);
+    const result = own > other ? "V" : own === other ? "N" : "D";
+    addResult(record, own, other, result);
+    addResult(side === "home" ? home : away, own, other, result);
     forms.push({
       match,
-      result: own > other ? "V" : own === other ? "N" : "D",
+      result,
       scoreFor: own,
       scoreAgainst: other,
       side,
     });
-    const formation = match[side].formation;
-    if (formation)
-      formations.set(formation, (formations.get(formation) || 0) + 1);
-    if (match.coverage?.teamStatsReliable === false) excludedStats++;
-    else {
+    if (match.coverage?.teamStatsReliable !== false) {
+      const xgFor = observedStat(match, side, ...XG),
+        xgAgainst = observedStat(match, opponent, ...XG);
+      addStat(stats, "xgFor", xgFor);
       for (const [name, [key, field]] of Object.entries(STAT_KEYS))
         addStat(stats, name, observedStat(match, side, key, field));
-      const xgFor = observedStat(match, side, "expected_goals", "xg"),
-        xgAgainst = observedStat(match, opponent, "expected_goals", "xg");
       addStat(stats, "xgAgainst", xgAgainst);
       addStat(
         stats,
         "shotsAgainst",
-        observedStat(match, opponent, "total_shots", "shots"),
+        observedStat(match, opponent, ...STAT_KEYS.shotsFor),
       );
       if (isNumber(xgFor) && isNumber(xgAgainst))
         addStat(stats, "xgDifference", xgFor - xgAgainst);
     }
     for (const shot of match.shots || []) {
       if (![clubId, match[opponent].id].includes(shot.teamId)) continue;
-      shots.push({
-        ...shot,
-        matchId: match.id,
-        date: match.date,
-        season: match.season,
-        leagueId: match.leagueId,
-        forClub: shot.teamId === clubId,
-      });
       const quarter = quarterOf(shot);
       if (shot.isGoal && !shot.isOwnGoal && quarter != null) {
         times[shot.teamId === clubId ? "for" : "against"][quarter]++;
@@ -203,10 +205,6 @@ export function clubSummary(
     stats,
     forms,
     games,
-    formations: [...formations].sort((a, b) => b[1] - a[1]),
-    excludedStats,
-    unscored,
-    shots,
     goalTimes: times,
   };
 }
@@ -226,7 +224,7 @@ export function clubMetric(club, key) {
     count: stat?.count || 0,
   };
 }
-export function clubSquad(data, club, options = {}) {
+export function clubSquad(data, club) {
   const games = club.games.filter((m) => m.status === "finished");
   const valid = new Set(games.map((m) => m.id));
   const extra = new Set(
@@ -273,10 +271,8 @@ export function clubSquad(data, club, options = {}) {
   return {
     profiles,
     used: profiles.filter((p) => p.matches > 0).length,
-    totalMinutes,
     possibleMinutes: valid.size * 90 + extra.size * 30,
     lineupMatches: known.length,
-    transitions: Math.max(0, known.length - 1),
     continuity: known.length > 1 ? continuity / (known.length - 1) : null,
     topElevenMinuteShare: totalMinutes
       ? (profiles.slice(0, 11).reduce((sum, p) => sum + p.minutes, 0) /
@@ -288,14 +284,9 @@ export function clubSquad(data, club, options = {}) {
 
 export function upcomingClubMatches(club, now = Date.now(), limit = 3) {
   return club.games
-    .filter(
-      (m) =>
-        m.status === "not_started" ||
-        m.status === "in_play" ||
-        m.status === "suspended",
-    )
     .filter((m) => {
       if (m.status === "in_play" || m.status === "suspended") return true;
+      if (m.status !== "not_started") return false;
       const time = competitionKickoff(m);
       if (time !== null) return time >= now - 4.5 * 3600000;
       const day = fixtureDay(m);
@@ -322,22 +313,11 @@ export function formationRecords(club) {
   for (const form of club.forms) {
     const formation = form.match[form.side]?.formation;
     if (!formation) continue;
-    const record = records.get(formation) || {
-      formation,
-      matches: 0,
-      wins: 0,
-      draws: 0,
-      losses: 0,
-      goalsFor: 0,
-      goalsAgainst: 0,
-    };
-    record.matches++;
-    record.goalsFor += form.scoreFor;
-    record.goalsAgainst += form.scoreAgainst;
-    if (form.result === "V") record.wins++;
-    else if (form.result === "N") record.draws++;
-    else record.losses++;
+    const record = records.get(formation) || { formation, ...newRecord() };
+    addResult(record, form.scoreFor, form.scoreAgainst, form.result);
     records.set(formation, record);
   }
-  return [...records.values()].sort((a, b) => b.matches - a.matches);
+  return [...records.values()]
+    .map(({ points, cleanSheets, ...record }) => record)
+    .sort((a, b) => b.matches - a.matches);
 }

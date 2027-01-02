@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import required  # noqa: E402
-from template_base import fresh  # noqa: E402
+from template_base import fresh, require_local_database  # noqa: E402
 from vega import highlights, highlights_catalog  # noqa: E402
 from vega.highlights import (  # noqa: E402
     MatchCandidate,
@@ -791,9 +791,7 @@ class SyncCatalogTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
-            raise RuntimeError("dedicated local sources DB required")
+        require_local_database(DSN, "/vega_v2_sources_test", "dedicated local sources DB required")
         cls.db = fresh(DSN)
         cls.addClassCleanup(cls.db.close)
 
@@ -844,9 +842,7 @@ class LookTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
-            raise RuntimeError("dedicated local sources DB required")
+        require_local_database(DSN, "/vega_v2_sources_test", "dedicated local sources DB required")
 
     def setUp(self):
         self.db = fresh(DSN)

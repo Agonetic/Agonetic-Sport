@@ -9,14 +9,7 @@ import { createLiveHandler } from "../src/live.mjs";
 import { resolveEditions } from "../src/publication.mjs";
 import { resolveActor } from "../src/routes/actors.mjs";
 import { appearanceRecord } from "../src/routes/performance.mjs";
-
-const event = (path = "/api/x", headers = {}) => ({
-  version: "2.0",
-  rawPath: path,
-  rawQueryString: "",
-  headers,
-  requestContext: { http: { method: "GET" } },
-});
+import { event } from "./function-event.mjs";
 
 test("GH150-a/b: transport negotiates Brotli (q=5) over gzip, falls back per q-values, and beats gzip size", async () => {
   const payload = JSON.stringify({

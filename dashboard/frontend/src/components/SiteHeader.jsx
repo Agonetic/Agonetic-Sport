@@ -14,9 +14,9 @@ import { usePhoneTab } from "../hooks/usePhoneTab.js";
 import { useSecondaryNavTakeover } from "../hooks/useSecondaryNavTakeover.js";
 import { TAB_ROOTS } from "../services/tab-memory.js";
 import {
-  goBack,
+  isPlainClick,
   pageIdentity,
-  previousPage,
+  useBackLink,
 } from "../services/back-navigation.js";
 
 const PHONE = "(max-width: 640px)";
@@ -58,19 +58,6 @@ function stepTrail({ url, entryKey, traversed }) {
   trail.push({ key: entryKey || "", page });
   trailIndex = trail.length - 1;
 }
-/* Page names as back-navigation.js keeps them (the French titles of shared/pages.json). */
-const TITLE_KEYS = {
-  "Vue d’ensemble": "nav.home",
-  Compétitions: "nav.competitions",
-  Archives: "nav.archives",
-  Clubs: "nav.clubs",
-  Nations: "nav.nations",
-  Joueurs: "nav.players",
-  "Power Ranking": "nav.powerRanking",
-  Calendrier: "nav.calendar",
-  "Classement Ballon d’Or": "nav.playerRanking",
-};
-
 /**
  * The phone's back button (GH #422): a round of glass at the top bar's left on a page that is not a
  * tab's root. It goes back in this tab's history when the page before is the site's; otherwise it
@@ -78,52 +65,22 @@ const TITLE_KEYS = {
  */
 function TopBarBack({ fallback, fallbackLabel, path }) {
   const { t } = useI18n();
-  const [previous, setPrevious] = useState(null);
-  useEffect(() => {
-    let timer;
-    const update = () => setPrevious(previousPage());
-    // The router writes history from an insertion effect: read it once that commit is over.
-    timer = setTimeout(update, 0);
-    const navigation = window.navigation;
-    const later = () => {
-      clearTimeout(timer);
-      timer = setTimeout(update, 0);
-    };
-    navigation?.addEventListener?.("currententrychange", later);
-    return () => {
-      clearTimeout(timer);
-      navigation?.removeEventListener?.("currententrychange", later);
-    };
-  }, [path]);
-  const label = previous?.label
-    ? TITLE_KEYS[previous.label]
-      ? t(TITLE_KEYS[previous.label])
-      : previous.label
-    : fallbackLabel;
+  const { label, onClick } = useBackLink(path, t, {
+    phone: true,
+    onFallback(event) {
+      if (!window.navigation && trailIndex > 0) {
+        event.preventDefault();
+        window.history.back();
+      }
+    },
+  });
   return (
     <Link
       prefetch={false}
       className="topbar-back"
       href={fallback}
-      aria-label={t("nav.backTo", { label })}
-      onClick={(event) => {
-        if (
-          event.defaultPrevented ||
-          event.button !== 0 ||
-          event.metaKey ||
-          event.ctrlKey ||
-          event.shiftKey ||
-          event.altKey
-        )
-          return;
-        if (previous) {
-          event.preventDefault();
-          goBack(previous.steps);
-        } else if (!window.navigation && trailIndex > 0) {
-          event.preventDefault();
-          window.history.back();
-        }
-      }}
+      aria-label={t("nav.backTo", { label: label || fallbackLabel })}
+      onClick={onClick}
     >
       <Icon name="left" />
     </Link>
@@ -315,15 +272,15 @@ function useSearchRoom(header) {
     }
     // The track's own place, without its slide (read while it moves: the box and the transform of the same moment).
     const box = nav.getBoundingClientRect();
+    const transform = getComputedStyle(nav).transform;
     const moved = new DOMMatrixReadOnly(
-      getComputedStyle(nav).transform === "none"
-        ? undefined
-        : getComputedStyle(nav).transform,
+      transform === "none" ? undefined : transform,
     ).m41;
     const left = box.left - moved,
       right = box.right - moved;
     const end = search.getBoundingClientRect().right;
-    const most = Math.max(0, left - (brand.getBoundingClientRect().right + 16));
+    const brandEnd = brand.getBoundingClientRect().right + 16;
+    const most = Math.max(0, left - brandEnd);
     const need = right + GAP + FIELD - end;
     let next;
     if (need <= most)
@@ -335,13 +292,7 @@ function useSearchRoom(header) {
       else
         next = {
           shift: most,
-          width: Math.max(
-            width,
-            Math.min(
-              FIELD_MIN,
-              end - (brand.getBoundingClientRect().right + 16),
-            ),
-          ),
+          width: Math.max(width, Math.min(FIELD_MIN, end - brandEnd)),
           compact,
         };
     }
@@ -413,15 +364,7 @@ export default function SiteHeader({ path, href }) {
     .join(" ");
 
   function pulseBrand(event) {
-    if (
-      event.defaultPrevented ||
-      event.button !== 0 ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey
-    )
-      return;
+    if (!isPlainClick(event)) return;
     const mark = event.currentTarget.querySelector(".brand-mark");
     if (
       !mark?.animate ||

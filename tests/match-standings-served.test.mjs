@@ -2,39 +2,15 @@
 // season, read in one request; the season's fixtures are only loaded when there is none.
 import test from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
-import fs from "node:fs/promises";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import { defaultI18nStub, resolveI18nStub } from "./support/render-component.mjs";
-import * as i18nEngine from "../dashboard/frontend/src/i18n/engine.js";
-import { compileSource } from "./support/compile.mjs";
+import { readFile } from "node:fs/promises";
+import { compile, React, renderToStaticMarkup, src } from "./support/render-component.mjs";
 import { mount } from "./support/render-tree.mjs";
 import { clubLabel } from "../dashboard/frontend/src/services/club-names.js";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const require = createRequire(path.join(root, "dashboard/package.json"));
-const React = require("react");
-const { renderToStaticMarkup } = require("react-dom/server");
 const e = React.createElement;
-
-async function load(file, stubs) {
-  const filename = path.join(root, file);
-  const code = compileSource(await fs.readFile(filename, "utf8"), filename);
-  const mod = { exports: {} };
-  vm.runInThisContext("(function(require,module,exports){" + code + "\n})", { filename })(
-    (name) => {
-      if (name in stubs) return stubs[name];
-      const i18n = resolveI18nStub(name);
-      if (i18n) return i18n;
-      throw new Error("Unexpected import " + name);
-    },
-    mod,
-    mod.exports,
-  );
-  return mod.exports;
-}
+const header = await compile("components/StandingsHead.jsx", {
+  "./Hint.jsx": { Term: ({ children }) => children },
+});
 
 const football = () => ({
   season: "2026/2027",
@@ -50,13 +26,9 @@ const football = () => ({
 async function standings(table, reads, source = "SportScore", season, more) {
   const stubs = {
     "../services/club-names.js": { clubLabel },
-    // The « i » beside a value (Hint.jsx) renders its name alone here.
-    "./Hint.jsx": { Hint: () => null, Term: ({ children }) => children },
-    "../components/Hint.jsx": { Hint: () => null, Term: ({ children }) => children },
-    "../services/glossary.js": { explain: () => null },
-    react: React,
+    "./StandingsHead.jsx": header,
     "next/link": { __esModule: true, default: ({ href, children, prefetch, ...props }) => e("a", { href, ...props }, children) },
-    "../hooks/FootballContext.jsx": { get useFootballData() { return this.useFootball; }, get useFootballFilters() { return this.useFootball; }, useFootball: football },
+    "../hooks/FootballContext.jsx": { useFootballData: football },
     "./UI.jsx": { Empty: ({ children }) => e("div", { "data-empty": "" }, children), Media: () => null, Skeleton: ({ label }) => e("div", { role: "status" }, label) },
     "./CompetitionSkeleton.jsx": { StandingsTableSkeleton: ({ label }) => e("div", { role: "status", "data-page-loading": "" }, label) },
     "./NationalFlag.jsx": { __esModule: true, default: () => null },
@@ -64,7 +36,7 @@ async function standings(table, reads, source = "SportScore", season, more) {
     "../hooks/useStaticRender.js": { useHydrated: () => true },
     "./PhoneFold.jsx": { usePhoneFold: () => ({ fold: {}, toggle: {} }), PhoneFoldToggle: () => null },
     "../services/national-flags.js": { nationalFlagCode: () => null },
-    "../services/format.js": { normalizeText: (value) => String(value).toLowerCase(), number: String, date: String, seasonLabel: String },
+    "../services/format.js": { normalizeText: (value) => String(value).toLowerCase(), number: String, seasonLabel: String },
     "../services/resources.js": {
       useResource: (key, loader, enabled = true) => {
         if (!key.startsWith("sportscore-")) return {};
@@ -77,20 +49,18 @@ async function standings(table, reads, source = "SportScore", season, more) {
       json: (url) => reads.push({ url }),
     },
     "../../../shared/competition-scope.js": await import("../dashboard/shared/competition-scope.js"),
-    "../services/uefa-standings.js": await import("../dashboard/frontend/src/services/uefa-standings.js"),
-    "../services/standings-clubs.js": await import("../dashboard/frontend/src/services/standings-clubs.js"),
+    "../services/uefa-standings.js": await src("services/uefa-standings.js"),
+    "../services/standings-clubs.js": await src("services/standings-clubs.js"),
     "../services/league-fates.js": { useLeagueFates: () => ({ value: null }) },
     "../services/cup-worker-client.js": { cupWorkerSnapshot: async (...args) => reads.push({ cup: args }) },
-    "../services/cup-catalog.js": await import("../dashboard/frontend/src/services/cup-catalog.js"),
+    "../services/cup-catalog.js": await src("services/cup-catalog.js"),
     "../services/catalog-client.js": { associationRanking: async () => [] },
     "../services/competition-selector.js": { FEATURED_EUROPE_IDS: ["l_0bfbkO"], competitionCountry: () => "", isTopFlight: () => false },
     "../hooks/ResearchContext.jsx": { useResearch: () => null },
-    "../services/standings-zones.js": await import("../dashboard/frontend/src/services/standings-zones.js"),
-    "../services/competition-standings.js": await import("../dashboard/frontend/src/services/competition-standings.js"),
-    "../i18n/I18nProvider.jsx": defaultI18nStub,
-    "../i18n/engine.js": i18nEngine,
+    "../services/standings-zones.js": await src("services/standings-zones.js"),
+    "../services/competition-standings.js": await src("services/competition-standings.js"),
   };
-  return (await load("dashboard/frontend/src/components/CompetitionStandings.jsx", stubs)).default;
+  return (await compile("components/CompetitionStandings.jsx", stubs)).default;
 }
 
 const ROWS = [
@@ -131,7 +101,7 @@ test("a past season's table is read from the API, and its rows link to their clu
   assert.doesNotMatch(html, /<tr[^>]*data-match-team="true"[^>]*>(?:(?!<\/tr>).)*Alpha/s);
   assert.match(html, />89</);
   // The base computed it from the results: the page says so, and does not repeat the league's name.
-  assert.match(html, /34 matchs pris en compte/);
+  assert.match(html, /Matchs pris en compte : 34</);
   assert.match(html, /Classement calculé à partir des résultats disponibles/);
   assert.doesNotMatch(html, /<h3>/);
 });
@@ -170,12 +140,12 @@ test("a result-derived table is kept to plain league formats; an official one is
   Standings = await standings({ name: "Split League", rows: even }, reads, "Vega");
   html = renderToStaticMarkup(e(Standings, { competition: split, season: "2025/2026", matches: [], served: true }));
   assert.match(html, /standings-table/);
-  assert.match(html, /6 matchs pris en compte/);
+  assert.match(html, /Matchs pris en compte : 6</);
   // An official table is never filtered, and carries no such note.
   Standings = await standings({ name: "", rows: uneven }, reads, "SportScore");
   html = renderToStaticMarkup(e(Standings, { competition: split, season: "2025/2026", matches: [], served: true }));
   assert.match(html, /standings-table/);
-  assert.doesNotMatch(html, /matchs pris en compte/);
+  assert.doesNotMatch(html, /matchs pris en compte/i);
 });
 
 test("the current season keeps its read without a season; a cup is not read this way", async () => {
@@ -217,7 +187,7 @@ test("B2 B4 one season under two labels, or an answer without a season: the tabl
 });
 
 test("B3 the rule shared by the page, its bracket and a club's page", async () => {
-  const { standingsOfSeason } = await import("../dashboard/frontend/src/services/competition-standings.js");
+  const { standingsOfSeason } = await src("services/competition-standings.js");
   const body = { season: "2026", tables: [{ name: "", rows: ROWS }] };
   assert.equal(standingsOfSeason(body, "2026"), body);
   assert.equal(standingsOfSeason(body, "2026/2027"), body);
@@ -226,7 +196,7 @@ test("B3 the rule shared by the page, its bracket and a club's page", async () =
   assert.equal(standingsOfSeason({ ...body, season: undefined }, "2027").tables, body.tables);
   assert.equal(standingsOfSeason({ ...body, season: "Intl_Friendlies_2026" }, "Intl_Friendlies_2026").tables, body.tables);
   assert.equal(standingsOfSeason(null, "2027"), null);
-  const component = (file) => fs.readFile(path.join(root, "dashboard/frontend/src/components", file), "utf8");
+  const component = (file) => readFile(new URL(`../dashboard/frontend/src/components/${file}`, import.meta.url), "utf8");
   assert.match(await component("CompetitionEdition.jsx"), /then\(\(body\) => standingsOfSeason\(body, season\)\)/);
   assert.match(await component("StandingsClubProfile.jsx"), /&season=\$\{encodeURIComponent\(season\)\}/);
 });
@@ -243,9 +213,8 @@ test("a match page asks for the served table and does not load the season's fixt
   const resources = [];
   let props;
   const MatchStandings = (
-    await load("dashboard/frontend/src/components/MatchStandings.jsx", {
-      react: React,
-      "../hooks/FootballContext.jsx": { get useFootballData() { return this.useFootball; }, get useFootballFilters() { return this.useFootball; }, useFootball: football },
+    await compile("components/MatchStandings.jsx", {
+      "../hooks/FootballContext.jsx": { useFootballData: football },
       "../services/resources.js": {
         useResource: (key, loader, enabled = true) => {
           resources.push({ key, enabled });
@@ -258,7 +227,6 @@ test("a match page asks for the served table and does not load the season's fixt
         validateMatchPublication: () => {},
       },
       "../services/season-snapshot-fixtures.js": { seasonSnapshotFixtures: async () => undefined },
-      "../services/format.js": { seasonLabel: String },
       "../i18n/countries.js": { competitionLabel: (c) => c.name },
       "./CompetitionStandings.jsx": {
         __esModule: true,
@@ -267,7 +235,7 @@ test("a match page asks for the served table and does not load the season's fixt
           return e("div", { "data-standings": "" });
         },
       },
-      "./UI.jsx": { Card: ({ children }) => e("section", null, children), Empty: ({ children }) => e("div", null, children), Skeleton: ({ label }) => e("div", { role: "status" }, label) },
+      "./UI.jsx": { Card: ({ children }) => e("section", null, children), Empty: ({ children }) => e("div", null, children) },
     })
   ).default;
   const html = renderToStaticMarkup(
@@ -298,7 +266,7 @@ test("R27 a European league phase computed from the results is shown (§ 65)", a
   let Standings = await standings({ name: "Champions League", rows: phase }, reads, "Vega");
   let html = renderToStaticMarkup(e(Standings, { competition: ucl, season: "2026/2027", matches: [], served: true, highlightTeams: teams }));
   assert.match(html, /standings-table/);
-  assert.match(html, /matchs pris en compte/);
+  assert.match(html, /Matchs pris en compte : 81</);
   assert.match(html, /<tr[^>]*data-match-team="true"[^>]*>(?:(?!<\/tr>).)*Arsenal/s);
   assert.match(html, /<tr[^>]*data-match-team="true"[^>]*>(?:(?!<\/tr>).)*Borussia Dortmund/s);
   assert.doesNotMatch(html, /indisponible/);
@@ -328,7 +296,7 @@ test("WT-1 WT-6 a finished season of MLS has one table, the club with more wins 
   const { html, order } = await drawn(MLS, "2022", SHIELD);
   assert.match(html, /Classement calculé à partir des résultats disponibles/);
   assert.deepEqual(order, ["t_losangeles", "t_philadelphia", "t_montreal"]);
-  assert.match(html, /51 matchs pris en compte/);
+  assert.match(html, /Matchs pris en compte : 51</);
 });
 
 test("WT-6 Argentina keeps the goal difference", async () => {
@@ -352,7 +320,7 @@ test("WT-2 WT-3 WT-4 a table with an uneven club, of the season in play or of a 
 test("WT-5 the official table of a finished season keeps its order", async () => {
   const { html, order } = await drawn(MLS, "2022", SHIELD, "SportScore");
   assert.deepEqual(order, ["t_philadelphia", "t_losangeles", "t_montreal"]);
-  assert.doesNotMatch(html, /matchs pris en compte/);
+  assert.doesNotMatch(html, /matchs pris en compte/i);
 });
 
 // docs/audits/2026-12-28/FAILURE_MODES_GROUP_TABLES.md
@@ -403,7 +371,7 @@ test("the selected phase uses its fixture count when groups carry different part
     { name: "Relegation Round", stage: "playoffs", rows: SHIELD, matchesCounted: 312 },
     { name: "", stage: "regular", rows: SHIELD, matchesCounted: 240 },
   ]);
-  assert.match(html, /312 matchs pris en compte/);
+  assert.match(html, /Matchs pris en compte : 312</);
 });
 
 test("a closed incomplete league cannot name a winner from its remaining results", async () => {
@@ -424,7 +392,6 @@ test("a finished USL aggregate retains the server's head-to-head order", async (
 });
 
 async function clubProfile(league, read, loaded = [league]) {
-  const { compile, src } = await import("./support/render-component.mjs");
   const wrap = ({ children }) => children;
   return (await compile("components/StandingsClubProfile.jsx", {
     "../hooks/FootballContext.jsx": { useFootballData: () => ({ ...football(), allCatalog: [league], data: { competitions: loaded } }) },

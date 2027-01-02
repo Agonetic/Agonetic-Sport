@@ -11,7 +11,7 @@
  * (legacy: a UEFA id, or a name and country; a stadium's Wikidata id); a coach's photo may
  * come from the portrait search as well as from Wikidata.
  */
-import { reject, validateParams } from "../http.mjs";
+import { reject, validate, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
 import { cloudFrontObjectUrl, immutableFile } from "../media.mjs";
 import { MESSI_ID, mergeMessiHonours } from "../curated-honours.mjs";
@@ -26,11 +26,6 @@ const SPEC = {
   "player-honours": { id: /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/ },
 };
 
-function validate(p, spec) {
-  validateParams(p, Object.keys(spec));
-  for (const [k, v] of p) if (!spec[k].test(v)) reject(400, "Paramètre invalide.");
-  return Object.fromEntries(p);
-}
 const missing = () => reject(404, "Donnée indisponible.");
 
 // Each path's statements' relations (FAILURE_MODES_OPTIMISATIONS.md GH137A); the bodies and former tags are unchanged.

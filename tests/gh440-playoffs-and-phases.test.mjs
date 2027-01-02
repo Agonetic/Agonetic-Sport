@@ -252,15 +252,20 @@ test("FM-BK-6: USL 2026 & CPL 2026 reconstruct post-regular unlabelled knockout 
   assert.equal(bracketSides(cplBuilt).champion, "Cavalry FC");
 });
 
+function mlsSeason(size, prefix, name, [first, second] = ["rg1", "rg2"], points = () => 6) {
+  const clubs = Array.from({ length: size }, (_, i) => team(`${prefix}${i + 1}`, `${name} ${i + 1}`));
+  const matches = [];
+  for (let i = 0; i < size; i += 2) {
+    matches.push(fx(`${first}_${i}`, "2026-09-10", clubs[i], clubs[i + 1], 1, 0));
+    matches.push(fx(`${second}_${i}`, "2026-10-10", clubs[i + 1], clubs[i], 0, 1));
+  }
+  const rows = clubs.map(({ id, name }, i) => ({ id, name, played: 2, position: i + 1, points: points(i) }));
+  return { clubs, matches, standings: { source: "SportScore", tables: [{ name: "East", rows }] } };
+}
+
 test("FM-BK-4 & FM-BK-6b: MLS 2026 round-less Best-of-3 Round 1 + QF + SF placeholders reconstructs bracket", () => {
   // 8 clubs with 2 regular games each, then Round 1 Bo3 (4 ties -> 2 ties -> 1 tie, or QF + SF placeholders)
-  const teams = Array.from({ length: 8 }, (_, i) => team(`m${i + 1}`, `Club ${i + 1}`));
-  const matches = [];
-  // Regular season (all clubs play 2 games in Sep-Oct)
-  for (let i = 0; i < 8; i += 2) {
-    matches.push(fx(`reg_a_${i}`, "2026-09-10", teams[i], teams[i + 1], 1, 0));
-    matches.push(fx(`reg_b_${i}`, "2026-10-10", teams[i + 1], teams[i], 0, 1));
-  }
+  const { clubs: teams, matches, standings } = mlsSeason(8, "m", "Club", ["reg_a", "reg_b"], (i) => 6 - i);
   // Post-season QF wave (Best-of-3 on tie 0, 2-0 sweep on ties 1..3)
   matches.push(fx("qf0_1", "2026-11-01", teams[0], teams[1], 2, 0));
   matches.push(fx("qf0_2", "2026-11-05", teams[1], teams[0], 1, 0));
@@ -275,10 +280,6 @@ test("FM-BK-4 & FM-BK-6b: MLS 2026 round-less Best-of-3 Round 1 + QF + SF placeh
   matches.push(fx("sf1", "2026-11-16", teams[0], teams[2], 2, 1));
   matches.push(fx("sf2", "2026-11-16", team("w3", "Winner QF 3"), team("w4", "Winner QF 4"), null, null));
 
-  const standings = {
-    source: "SportScore",
-    tables: [{ name: "East", rows: teams.map((t, i) => ({ id: t.id, name: t.name, played: 2, position: i + 1, points: 6 - i })) }],
-  };
   assert.equal(hasDomesticPlayoffs(matches, {}, { standings }), true);
   const brackets = domesticPlayoffBrackets(matches, {}, { standings });
   assert.equal(brackets.length, 1);
@@ -292,12 +293,7 @@ test("FM-BK-4 & FM-BK-6b: MLS 2026 round-less Best-of-3 Round 1 + QF + SF placeh
 
 test("Codex P2 (PRRT_kwDOVectBM7ATnf_): MLS Round 1 all-sweep (2-0) stays Best-of-3 via competitionId", () => {
   // 16 clubs finish 2 regular games, then 8 Round-1 ties all finish 2-0 with NO Game 3s, 4 QF, 2 SF, 1 Final
-  const clubs = Array.from({ length: 16 }, (_, i) => team(`s${i + 1}`, `MLS ${i + 1}`));
-  const matches = [];
-  for (let i = 0; i < 16; i += 2) {
-    matches.push(fx(`rg1_${i}`, "2026-09-10", clubs[i], clubs[i + 1], 1, 0));
-    matches.push(fx(`rg2_${i}`, "2026-10-10", clubs[i + 1], clubs[i], 0, 1));
-  }
+  const { clubs, matches, standings } = mlsSeason(16, "s", "MLS");
   // 8 Round-1 sweeps (scores 3-0 and 1-0 -> must display 2-0 series, NOT 4-0 aggregate!)
   for (let i = 0; i < 8; i++) {
     matches.push(fx(`r1a_${i}`, "2026-11-01", clubs[i * 2], clubs[i * 2 + 1], 3, 0));
@@ -312,10 +308,6 @@ test("Codex P2 (PRRT_kwDOVectBM7ATnf_): MLS Round 1 all-sweep (2-0) stays Best-o
   matches.push(fx("sf_1", "2026-11-21", clubs[8], clubs[12], 2, 0));
   matches.push(fx("fin", "2026-11-28", clubs[0], clubs[8], 2, 1));
 
-  const standings = {
-    source: "SportScore",
-    tables: [{ name: "East", rows: clubs.map((c, i) => ({ id: c.id, name: c.name, played: 2, position: i + 1, points: 6 })) }],
-  };
   const brackets = domesticPlayoffBrackets(matches, {}, { standings, competitionId: "l_0eg6C9" });
   assert.equal(brackets.length, 1);
   const built = buildKnockoutBracket(brackets[0].matches);
@@ -427,12 +419,7 @@ test("Adv #1: stray unlabelled postponed match or 1->1 chain after final regular
 });
 
 test("Adv #9 & #10: MLS SF + Final placeholders split across waves and 1-0 Bo3 stays scheduled", () => {
-  const clubs = Array.from({ length: 8 }, (_, i) => team(`m${i + 1}`, `MLS ${i + 1}`));
-  const matches = [];
-  for (let i = 0; i < 8; i += 2) {
-    matches.push(fx(`rg1_${i}`, "2026-09-10", clubs[i], clubs[i + 1], 1, 0));
-    matches.push(fx(`rg2_${i}`, "2026-10-10", clubs[i + 1], clubs[i], 0, 1));
-  }
+  const { clubs, matches, standings } = mlsSeason(8, "m", "MLS");
   // 4 QF ties (all real teams)
   matches.push(fx("qf0", "2026-12-05", clubs[0], clubs[1], 2, 1));
   matches.push(fx("qf1", "2026-12-05", clubs[2], clubs[3], 1, 0));
@@ -443,10 +430,6 @@ test("Adv #9 & #10: MLS SF + Final placeholders split across waves and 1-0 Bo3 s
   matches.push(fx("sf2", "2026-12-11", team("w3", "Winner QF 3"), team("w4", "Winner QF 4"), null, null));
   matches.push(fx("fin", "2026-12-19", team("ws1", "Winner SF 1"), team("ws2", "Winner SF 2"), null, null));
 
-  const standings = {
-    source: "SportScore",
-    tables: [{ name: "East", rows: clubs.map((c, i) => ({ id: c.id, name: c.name, played: 2, position: i + 1, points: 6 })) }],
-  };
   const brackets = domesticPlayoffBrackets(matches, {}, { standings, competitionId: "l_0eg6C9" });
   assert.equal(brackets.length, 1);
   const built = buildKnockoutBracket(brackets[0].matches);
@@ -456,12 +439,7 @@ test("Adv #9 & #10: MLS SF + Final placeholders split across waves and 1-0 Bo3 s
   );
 
   // Adv #10: MLS Round 1 Bo3 with only Game 1 finished (1-0) must stay scheduled (NOT finished!)
-  const clubs16 = Array.from({ length: 16 }, (_, i) => team(`b${i + 1}`, `Club ${i + 1}`));
-  const bo3Matches = [];
-  for (let i = 0; i < 16; i += 2) {
-    bo3Matches.push(fx(`br1_${i}`, "2026-09-10", clubs16[i], clubs16[i + 1], 1, 0));
-    bo3Matches.push(fx(`br2_${i}`, "2026-10-10", clubs16[i + 1], clubs16[i], 0, 1));
-  }
+  const { clubs: clubs16, matches: bo3Matches, standings: st16 } = mlsSeason(16, "b", "Club", ["br1", "br2"]);
   for (let i = 0; i < 8; i++) {
     // Only Game 1 played for tie 0; ties 1..7 have 2 games
     bo3Matches.push(fx(`g1_${i}`, "2026-11-01", clubs16[i * 2], clubs16[i * 2 + 1], 2, 0));
@@ -472,10 +450,6 @@ test("Adv #9 & #10: MLS SF + Final placeholders split across waves and 1-0 Bo3 s
   }
   bo3Matches.push(fx("bsf1", "2026-11-22", team("s1", "Winner QF 1"), team("s2", "Winner QF 2"), null, null));
   bo3Matches.push(fx("bsf2", "2026-11-22", team("s3", "Winner QF 3"), team("s4", "Winner QF 4"), null, null));
-  const st16 = {
-    source: "SportScore",
-    tables: [{ name: "East", rows: clubs16.map((c, i) => ({ id: c.id, name: c.name, played: 2, position: i + 1, points: 6 })) }],
-  };
   const bo3Br = domesticPlayoffBrackets(bo3Matches, {}, { standings: st16, competitionId: "l_0eg6C9" });
   const bo3Built = buildKnockoutBracket(bo3Br[0].matches);
   const tie0 = bo3Built.rounds.find((r) => r.key === "round16").matches.find((m) => m.home === "Club 1");

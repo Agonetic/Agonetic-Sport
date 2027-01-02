@@ -31,7 +31,7 @@ function readAttempts() {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         for (const [k, v] of Object.entries(parsed)) {
-          if (typeof v === "number" && Number.isFinite(v)) {
+          if (Number.isFinite(v)) {
             out[k] = Math.max(out[k] || 0, v);
           }
         }

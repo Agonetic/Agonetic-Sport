@@ -131,10 +131,13 @@ function Path({ check, match, scorers }) {
   );
 }
 
-function CheckTool({ match, past, waiting, scorers, onReplay }) {
+function CheckTool({ match, past, waiting, scorers, chart, onReplay }) {
   const { t, td, locale } = useI18n();
   const { tl } = useTools();
-  const check = useMemo(() => forecastCheck(past, match), [past, match]);
+  const check = useMemo(
+    () => forecastCheck(past, match, chart),
+    [past, match, chart],
+  );
   const name = (side) =>
     side === "draw" ? t("filters.result.draw") : clubLabel(match[side].name);
   const replay = onReplay && (
@@ -204,7 +207,7 @@ function CheckTool({ match, past, waiting, scorers, onReplay }) {
   );
 }
 
-/** `past`: the live model's answer for the match; `scorers`: the goals with their names; `onReplay`: opens the replay. */
+/** The live model's answer, the settled match review and the action to open the replay. */
 export default function ForecastCheck(props) {
   return (
     <ToolView name="check" teams>

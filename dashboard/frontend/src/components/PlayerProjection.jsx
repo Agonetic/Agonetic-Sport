@@ -200,15 +200,6 @@ function ClubDepth({ club, result, profile }) {
                       {td("player.phys.starter")}
                     </span>
                   )}
-                  {!comparison && row.index && (
-                    <small className={s.role}>
-                      {localizeRoleProfile(
-                        row.index.id || row.index.label,
-                        td,
-                        row.index.label,
-                      )}
-                    </small>
-                  )}
                 </th>
                 <td className={s.num}>
                   {formatLocalizedNumber(

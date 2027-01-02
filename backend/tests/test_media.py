@@ -7,12 +7,11 @@ from pathlib import Path
 import struct
 import sys
 import unittest
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vega.media import MediaError, mirror, sniff
-from template_base import fresh
+from template_base import DropSchemas, fresh, require_local_database
 
 try:
     import psycopg
@@ -38,18 +37,11 @@ class SniffTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local media DB and psycopg")
-class MirrorTest(unittest.TestCase):
+class MirrorTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_media_test":
-            raise RuntimeError("dedicated local media DB required")
+        require_local_database(DSN, "/vega_v2_media_test", "dedicated local media DB required")
         cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
 
     def test_persistent_mirror_failures_saturate_before_interval_or_power_overflows(self):
         x = self.db.execute

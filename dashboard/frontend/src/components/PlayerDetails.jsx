@@ -163,26 +163,21 @@ export function PlayerDialog() {
   );
   if (!row && f.player && f.deferredPerformance) {
     const state = f.deferredPerformance;
-    if (state.loading)
-      return (
-        <Modal
-          title={td("player.dialog.title")}
-          onClose={() => f.setPlayer(null)}
-        >
-          <Skeleton label={td("player.dialog.loading")} lines={2} />
-        </Modal>
-      );
     return (
       <Modal
         title={td("player.dialog.title")}
         onClose={() => f.setPlayer(null)}
       >
-        <div role="alert">
-          {state.error || td("player.dialog.unavailable")}
-          {state.error && (
-            <button onClick={state.retry}>{t("errors.retry")}</button>
-          )}
-        </div>
+        {state.loading ? (
+          <Skeleton label={td("player.dialog.loading")} lines={2} />
+        ) : (
+          <div role="alert">
+            {state.error || td("player.dialog.unavailable")}
+            {state.error && (
+              <button onClick={state.retry}>{t("errors.retry")}</button>
+            )}
+          </div>
+        )}
       </Modal>
     );
   }
@@ -423,7 +418,7 @@ export function PlayerDialog() {
 export function Comparison() {
   const f = useFootball(),
     { t, td, locale } = useI18n(),
-    rows = f.comparisonRows;
+    rows = useComparisonRows(f.comparisonRows, f.comparing);
   return (
     <>
       {rows.length > 0 && (
@@ -512,6 +507,29 @@ export function Comparison() {
       )}
     </>
   );
+}
+
+function useComparisonRows(rows, open) {
+  // The three slots may concern a single match. Only the open table needs its feed.
+  const wanted = open
+    ? rows.map((row) =>
+        isLiveWindow(row.comparisonMatch) ? row.matchId : null,
+      )
+    : [];
+  const ids = [...new Set(wanted.filter(Boolean))];
+  const feeds = [
+    useLiveMatch(ids[0], Boolean(ids[0])),
+    useLiveMatch(ids[1], Boolean(ids[1])),
+    useLiveMatch(ids[2], Boolean(ids[2])),
+  ];
+  return ids.length
+    ? rows.map((row, i) => {
+        const index = ids.indexOf(wanted[i]);
+        return index < 0
+          ? row
+          : livePerformance(row, row.comparisonMatch, feeds[index]).row;
+      })
+    : rows;
 }
 
 export default PlayerDialog;

@@ -161,7 +161,7 @@ def _is_league(kind, name, country):
     return not CUP_NAME.search(name or "") and country not in ("INT", "UEFA", "INT-2", None)
 
 
-def _upsert_cohort(conn, key, *, entity, label, season, universe, scope, group, per_match, competitions):
+def _upsert_cohort(conn, key, *, entity, label, season, universe, scope, group, per_match, competition):
     # Read first: every pass over an edition comes here, and a row that stands is neither written nor locked.
     held = conn.execute("SELECT id, label, universe::text, stat_scope::text, per_match FROM agg.cohorts WHERE key=%s", (key,)).fetchone()
     cohort = held[0] if held and held[1:] == (label, universe, scope, per_match) else conn.execute(
@@ -172,11 +172,10 @@ def _upsert_cohort(conn, key, *, entity, label, season, universe, scope, group, 
            RETURNING id""",
         (key, entity, label, season, universe, scope, group, MIN_MINUTES if entity == "player" else None, per_match),
     ).fetchone()[0]
-    for competition in competitions:
-        conn.execute(
-            "INSERT INTO agg.cohort_competitions(cohort_id, competition_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
-            (cohort, competition),
-        )
+    conn.execute(
+        "INSERT INTO agg.cohort_competitions(cohort_id, competition_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+        (cohort, competition),
+    )
     return cohort
 
 
@@ -194,13 +193,13 @@ def ensure_cohorts(conn, edition):
     universe = "league" if _is_league(kind, name, country) else "competition"
     cohorts = [
         _upsert_cohort(conn, f"team:{season}:cs:{edition}", entity="team", label=name, season=season,
-                       universe=universe, scope="league", group=None, per_match=False, competitions=[competition])
+                       universe=universe, scope="league", group=None, per_match=False, competition=competition)
     ]
     for group in POSITION_GROUPS:
         cohorts.append(
             _upsert_cohort(conn, f"player:{season}:cs:{edition}:{group}", entity="player",
                            label=f"{name} · {GROUP_LABEL[group]}", season=season, universe=universe, scope="league",
-                           group=group, per_match=False, competitions=[competition])
+                           group=group, per_match=False, competition=competition)
         )
     return cohorts
 

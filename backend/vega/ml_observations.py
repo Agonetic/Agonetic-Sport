@@ -9,11 +9,10 @@ that could resurrect a superseded confirmation.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-import hashlib
-import json
 from typing import Any, Mapping, Sequence
 from uuid import UUID
 
+from .ml_registry import compute_manifest_sha256
 from .normalize import LineupEvidence, NormalizedFamily
 
 CONFIRMATION_STATUSES = frozenset({"predicted", "probable", "unconfirmed", "confirmed", "withdrawn", "unavailable"})
@@ -31,8 +30,7 @@ def _ensure_utc_dt(value: datetime | str | None, *, field_name: str) -> datetime
         text = value.strip()
         if not text:
             return None
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        value = parsed
+        value = datetime.fromisoformat(text.replace("Z", "+00:00"))
     if not isinstance(value, datetime):
         raise ValueError(f"{field_name} must be a datetime or ISO string (got {type(value).__name__})")
     if value.tzinfo is None or value.utcoffset() is None:
@@ -95,8 +93,7 @@ def compute_schedule_hash(
         "home_team_id": None if home_team_id is None else int(home_team_id),
         "away_team_id": None if away_team_id is None else int(away_team_id),
     }
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
-    return hashlib.sha256(raw).digest()
+    return compute_manifest_sha256(payload)
 
 
 def record_schedule_revision(
@@ -294,8 +291,7 @@ def compute_lineup_hash(
         "bench_ids": canonicalize_player_ids(bench_ids),
         "source_player_ids": source_player_ids or {}, "positions": positions or {},
     }
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-    return hashlib.sha256(raw).digest()
+    return compute_manifest_sha256(payload)
 
 
 def record_lineup_observation(

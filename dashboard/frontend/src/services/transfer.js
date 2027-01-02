@@ -44,7 +44,7 @@ const TURNS = 180,
  * The last turns only push: the pull back to their place would leave a crowd on top of itself. */
 export function spread(marks, [left, top, right, bottom]) {
   const out = marks.map((m) => ({ ...m, atX: m.x, atY: m.y }));
-  for (let turn = 0, crowded = true; crowded && turn < TURNS; turn++) {
+  for (let turn = 0, crowded = true; crowded && turn < 2 * TURNS; turn++) {
     crowded = turn < PULLED;
     out.forEach((a, i) => {
       for (let next = i + 1; next < out.length; next++) {
@@ -72,6 +72,15 @@ export function spread(marks, [left, top, right, bottom]) {
       }
       m.x = Math.max(left + m.r, Math.min(right - m.r, m.x));
       m.y = Math.max(top + m.r, Math.min(bottom - m.r, m.y));
+    }
+    // Clamping a dense corner can undo the final push. Allow one more bounded pass
+    // only for actual overlaps, never just for the one-pixel gap between crests.
+    if (turn + 1 === TURNS && crowded) {
+      crowded = out.some((a, i) =>
+        out.some(
+          (b, j) => j > i && Math.hypot(a.x - b.x, a.y - b.y) < a.r + b.r,
+        ),
+      );
     }
   }
   return out;

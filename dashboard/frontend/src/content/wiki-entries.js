@@ -203,7 +203,7 @@ export const WIKI_ENTRIES = Object.freeze([
     fr: {
       title: "Indice Agonetic club & profil tactique",
       summary:
-        "Synthèse sur 100 du jeu produit par un club, obtenue par la moyenne de ses centiles sur cinq grandes phases : attaque, contrôle, pressing et duels, coups de pied arrêtés, finition et gardien.",
+        "L’indice sur 100 pondère la moyenne des centiles de chaque phase de jeu. L’attaque (30 %) et la défense (30 %) pèsent le plus, devant le contrôle (15 %), le pressing et les duels (10 %), les coups de pied arrêtés (5 %), puis la finition et le gardien (10 %). Si une phase manque, son poids est réparti entre les autres au prorata de leurs poids.",
       howToRead:
         "Toujours lu par rapport au référentiel choisi (son championnat ou le pool européen) : il décrit comment le club domine ses matchs, en complément de sa Force Club (Elo).",
       where: "Fiche club (Profil & Style)",
@@ -211,7 +211,7 @@ export const WIKI_ENTRIES = Object.freeze([
     en: {
       title: "Club Agonetic Index & Tactical Profile",
       summary:
-        "A 0–100 summary of a club’s statistical profile, averaging its percentiles across five phases of play: attack, control, pressing & duels, set pieces, and finishing & goalkeeping.",
+        "The club index scores each phase by averaging its percentiles. It combines attack (30%), defence (30%), control (15%), pressing and duels (10%), set pieces (5%), and finishing and goalkeeping (10%). Missing phases are excluded and the remaining weights are rescaled proportionally.",
       howToRead:
         "Always read relative to its benchmark (domestic league or European pool): it captures how the club plays, complementing its Elo-based Club Strength.",
       where: "Club profile (Profile & Style)",
@@ -1306,23 +1306,23 @@ export const WIKI_ENTRIES = Object.freeze([
       "territoire",
       "territoire (field tilt)",
       "domination territoriale",
-      "part des passes dernier tiers",
+      "part des passes dans le camp adverse",
     ],
     related: ["passes-dernier-tiers", "ballons-surface", "ppda"],
     fr: {
       title: "Territoire (Field tilt)",
       summary:
-        "Part des passes effectuées dans le tiers offensif par les deux équipes qui revient au club. Contrairement à la possession globale, ignore les passes stériles entre défenseurs dans sa propre moitié.",
+        "Parmi les passes jouées par les deux équipes dans la moitié de terrain adverse, part qui revient au club.",
       howToRead:
-        "50 % indique un match territorialement équilibré ; au-dessus de 65 %, le club campe durablement devant la surface adverse.",
+        "À 50 %, les équipes ont joué autant de passes dans le camp adverse. À 60 %, le club en a joué six sur dix.",
       where: "Fiche club (Contrôle)",
     },
     en: {
       title: "Territory (Field Tilt)",
       summary:
-        "A club’s share of all attacking-third passes played by both teams. Unlike raw possession, it ignores low-pressure circulation in a team’s own half.",
+        "A club’s share of all passes that both teams played in the opposition half.",
       howToRead:
-        "50% indicates territorial balance; above 65% shows sustained pressure camped around the opposition box.",
+        "At 50%, the teams played equal numbers of passes in the opposition half. At 60%, the club played six out of ten.",
       where: "Club profile (Control)",
     },
   },

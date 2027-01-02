@@ -17,14 +17,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
+from template_base import plan_nodes  # noqa: E402
+
 DSN = os.environ.get("VEGA_V2_SPEED_TEST_DSN")
 
 
-def _skip_no_db():
-    return not (DSN and psycopg)
-
-
-@unittest.skipIf(_skip_no_db(), "requires VEGA_V2_SPEED_TEST_DSN and psycopg")
+@unittest.skipUnless(DSN and psycopg, "requires VEGA_V2_SPEED_TEST_DSN and psycopg")
 class SpeedDbAndWorkerLiveTest(unittest.TestCase):
     """SP-1 / SP-2 / SP-3 live PostgreSQL 18.3 tests against migrated disposable DB."""
 
@@ -36,8 +34,7 @@ class SpeedDbAndWorkerLiveTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        if getattr(cls, "conn", None):
-            cls.conn.close()
+        cls.conn.close()
 
     def test_sp1_matches_revision_index_and_vega_calc_daily_steps_grant(self):
         idx = self.conn.execute(
@@ -321,12 +318,7 @@ class SpeedDbAndWorkerLiveTest(unittest.TestCase):
             args = {"players": players, "player_since": since, "oldest": min(since), "now": now, "first": 2024}
             plan = x("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) " + probable.LATEST_CLUBS, args).fetchone()[0][0]["Plan"]
 
-        def nodes(node):
-            yield node
-            for child in node.get("Plans", ()):
-                yield from nodes(child)
-
-        sheets = [n for n in nodes(plan) if n.get("Relation Name", "").startswith("lineup_players")]
+        sheets = [n for n in plan_nodes(plan) if n.get("Relation Name", "").startswith("lineup_players")]
         self.assertEqual(plan["Actual Rows"], clubs * squad)
         self.assertEqual({n["Node Type"] for n in sheets} & {"Seq Scan", "Bitmap Heap Scan"}, set(), "a season's sheets must not be read whole")
         self.assertEqual(sum(round(n["Actual Rows"] * n["Actual Loops"]) for n in sheets), (rounds[2025] + rounds[2026]) * clubs * squad)

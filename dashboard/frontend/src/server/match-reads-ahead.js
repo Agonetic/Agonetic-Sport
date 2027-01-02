@@ -12,6 +12,7 @@ import {
   PAGE_TIMEOUT_MS,
 } from "../services/match-page-reads.js";
 import { matchResourceKey } from "../services/match-resources.js";
+import { canPreviewClubs, comingUntil } from "./coming-match.js";
 
 const TIMEOUT_MS = 15_000;
 /** A value as the script writes it: nothing in it can close the script. */
@@ -26,19 +27,9 @@ export function matchReadsAhead(bootstrap, now = Date.now()) {
   const { id } = bootstrap.entityReady,
     { manifest } = bootstrap.resources;
   const match = bootstrap.resources[matchResourceKey(manifest, "summary", id)];
-  const kickoff = Date.parse(match?.timeUtc || "");
-  const clubs = [match?.home?.id, match?.away?.id];
-  if (
-    match?.status !== "not_started" ||
-    !(kickoff > now) ||
-    !match.leagueId ||
-    !match.season ||
-    !clubs.every(Boolean) ||
-    // Another API pages the clubs' season otherwise: the page reads it as before.
-    !manifest.capabilities?.clubPreview ||
-    !manifest.capabilities.versionedReads?.club
-  )
-    return null;
+  const kickoff = comingUntil(match, now);
+  if (kickoff === null || !canPreviewClubs(manifest)) return null;
+  const clubs = [match.home.id, match.away.id];
   const season = (team) =>
     compactReadPath("club", {
       ...actorReadParams(manifest, "club", {

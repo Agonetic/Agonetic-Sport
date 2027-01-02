@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import pg from "pg";
+import { asOwner } from "./owner.mjs";
 import { counting, context, get, skip } from "./context.mjs";
 import { createHandler } from "../src/handler.mjs";
 
@@ -59,9 +59,7 @@ test("Recruter keeps the simulator's order, repeats, gaps and reasons, and the s
 });
 
 test("swaps resolve retired ids without dropping peers when a candidate resolves to the outgoing player", { skip }, async (t) => {
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  try {
+  await asOwner(async (db) => {
     await db.query(`INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
       VALUES ('player','pitchapi','p_old52a',101,false),('player','pitchapi','p_old52b',102,false)`);
     const ask = counting(), alias = swap.replace("p_aaaab2", "p_old52b");
@@ -89,12 +87,10 @@ test("swaps resolve retired ids without dropping peers when a candidate resolves
       });
     }
     assert.equal((await ask(swap + "in=p_aaaab2")).status, 400);
-  } finally { await db.end(); }
+  });
 });
 
-test("a canceled fixture cannot add a game or an opponent to a swap, a scheduled game still counts", { skip }, async () => {
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
+test("a canceled fixture cannot add a game or an opponent to a swap, a scheduled game still counts", { skip }, () => asOwner(async (db) => {
   try {
     const path = swap + "in=p_aaaab1";
     const before = (await get(path)).body;
@@ -110,9 +106,8 @@ test("a canceled fixture cannot add a game or an opponent to a swap, a scheduled
     assert.equal((await get(path)).body.club.league.matches, before.club.league.matches + 1);
   } finally {
     await db.query("DELETE FROM core.matches WHERE id BETWEEN 97601 AND 97610");
-    await db.end();
   }
-});
+}));
 
 test("a corrected price invalidates the group but leaves a single swap's tag alone", { skip }, async () => {
   const base = swap.replace("p_aaaab2", "p_aaaab1");
@@ -121,28 +116,25 @@ test("a corrected price invalidates the group but leaves a single swap's tag alo
   assert.equal(before.response.status, 200);
   const old = before.body.sheets.find((s) => s.id === "p_aaaab2");
   assert.equal(old.market_value_eur, 15000000);
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  const price = (value) => db.query(
-    "UPDATE core.player_market_values SET value_eur=$1 WHERE player_id=102 AND source='transfermarkt' AND valued_at='2026-06-02'", [value],
-  );
-  await db.connect();
-  try {
-    await price(0);
-    const after = await get(path, { "if-none-match": before.response.headers.get("etag") });
-    assert.equal(after.response.status, 200);
-    assert.deepEqual(after.body.sheets.find((s) => s.id === "p_aaaab2"), { ...old, market_value_eur: 0 });
-    assert.deepEqual(after.body.swaps, before.body.swaps);
-    assert.equal((await get(one, { "if-none-match": single.response.headers.get("etag") })).response.status, 304);
-  } finally {
-    await price(old.market_value_eur);
-    await db.end();
-  }
+  await asOwner(async (db) => {
+    const price = (value) => db.query(
+      "UPDATE core.player_market_values SET value_eur=$1 WHERE player_id=102 AND source='transfermarkt' AND valued_at='2026-06-02'", [value],
+    );
+    try {
+      await price(0);
+      const after = await get(path, { "if-none-match": before.response.headers.get("etag") });
+      assert.equal(after.response.status, 200);
+      assert.deepEqual(after.body.sheets.find((s) => s.id === "p_aaaab2"), { ...old, market_value_eur: 0 });
+      assert.deepEqual(after.body.swaps, before.body.swaps);
+      assert.equal((await get(one, { "if-none-match": single.response.headers.get("etag") })).response.status, 304);
+    } finally {
+      await price(old.market_value_eur);
+    }
+  });
 });
 
 test("twenty candidates read only their profiles and two seasons of totals, without a spill", { skip }, async () => {
-  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await db.connect();
-  try {
+  await asOwner(async (db) => {
     await db.query(`
       INSERT INTO core.players(id,name,birth_date)
         SELECT i,'Candidate '||i,'1993-01-01'::date+i%3500 FROM generate_series(40000,44999) i;
@@ -199,5 +191,5 @@ test("twenty candidates read only their profiles and two seasons of totals, with
       b AS (SELECT value FROM jsonb_array_elements($2::jsonb))
       (TABLE a EXCEPT ALL TABLE b) UNION ALL (TABLE b EXCEPT ALL TABLE a)`, [JSON.stringify(actual), JSON.stringify(expected)]);
     assert.deepEqual(delta, []);
-  } finally { await db.end(); }
+  });
 });

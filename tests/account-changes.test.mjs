@@ -11,6 +11,7 @@
 //  C8 a request made by hand cannot grow the document nor write another.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { memoryStorage } from "./support/memory-storage.mjs";
 import { applyChanges, changesOf, CHANGES_TYPE } from "../dashboard/frontend/src/services/account-changes.js";
 import { createAccountAdapter, createAccountApi, MERGED_KEY, UNSENT_KEY } from "../dashboard/frontend/src/services/account-sync.js";
 import { handleAccountRequest } from "../dashboard/frontend/src/server/account-proxy.js";
@@ -71,8 +72,7 @@ function browser(api, site = relay(api)) {
 }
 async function signedIn(api, start, site) {
   const wire = browser(api, site);
-  const map = new Map([[MERGED_KEY, '["acc-1"]']]);
-  const storage = { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), removeItem: (k) => map.delete(k) };
+  const storage = memoryStorage({ [MERGED_KEY]: '["acc-1"]' });
   const page = { local: start };
   const adapter = createAccountAdapter({ api: wire.api, accountId: "acc-1", readLocal: () => page.local, storage });
   page.local = await adapter.load();
@@ -301,15 +301,10 @@ async function drain() {
 }
 
 function stores(start) {
-  const values = new Map([
-    [MERGED_KEY, '["acc-1"]'],
-    [researchStorage.RESEARCH_KEY, JSON.stringify(fromContract(start).research)],
-  ]);
-  return {
-    getItem: (key) => values.get(key) ?? null,
-    setItem: (key, value) => values.set(key, value),
-    removeItem: (key) => values.delete(key),
-  };
+  return memoryStorage({
+    [MERGED_KEY]: '["acc-1"]',
+    [researchStorage.RESEARCH_KEY]: JSON.stringify(fromContract(start).research),
+  });
 }
 
 // A real mounted bookmark and provider, the browser's preference stores and the account proxy.

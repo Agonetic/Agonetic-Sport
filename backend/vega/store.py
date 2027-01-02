@@ -2351,7 +2351,7 @@ class Store:
                                     if ((allow_aet_advance or first_kicks) and ex_h90 is None and ex_a90 is None
                                             and row.get("home_score_90") is None and row.get("away_score_90") is None):
                                         row["home_score_90"], row["away_score_90"] = ex_hs, ex_as
-                        opta_cols = [c for c in OPTA_MATCH_CELLS if c != "source" and c in row]
+                        opta_cols = [c for c in OPTA_MATCH_CELLS if c in row]
                         if opta_cols:
                             existing = self.conn.execute(
                                 sql.SQL("SELECT {} FROM core.matches WHERE id=%s").format(

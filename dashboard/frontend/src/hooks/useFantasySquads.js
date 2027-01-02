@@ -103,13 +103,7 @@ export default function useFantasySquads() {
 
   return {
     squads,
-    playerBadges: index.playerBadges,
-    teamBadges: index.teamBadges,
-    playerIds: index.playerIds,
-    teamIds: index.teamIds,
-    leagueIds: index.leagueIds,
-    hasSingleLeagueLive: index.hasSingleLeagueLive,
-    activeSquadCount: index.activeSquadCount,
+    ...index,
     hasFantasyPlayers: index.playerIds.size > 0,
     badgesForPlayer,
     badgesForFixture,

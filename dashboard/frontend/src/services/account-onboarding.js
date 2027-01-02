@@ -36,13 +36,9 @@ export function mergeOnboardingEntries(research, additions, season = "") {
   if (!research || !Array.isArray(research.lists) || !research.lists.length)
     return research;
   if (!Array.isArray(additions) || !additions.length) return research;
-  const activeId = research.lists.some(
-    (list) => list.id === research.activeList,
-  )
-    ? research.activeList
-    : research.lists[0].id;
   const target =
-    research.lists.find((list) => list.id === activeId) || research.lists[0];
+    research.lists.find((list) => list.id === research.activeList) ||
+    research.lists[0];
   const seen = new Set(
     (target.entries || []).map((entry) => `${entry.kind}:${entry.id}`),
   );

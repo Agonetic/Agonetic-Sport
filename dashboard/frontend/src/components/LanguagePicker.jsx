@@ -1,5 +1,6 @@
 "use client";
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useId } from "react";
+import { useChoiceMenu } from "../hooks/useChoiceMenu.js";
 import { ChevronDown, Globe } from "lucide-react";
 import { LANGUAGE_META, SUPPORTED_LANGUAGES } from "../i18n/config.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
@@ -11,46 +12,17 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
  */
 export default function LanguagePicker({ variant = "footer", id }) {
   const { lang, meta, t, setLanguage } = useI18n();
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef(null);
-  const buttonRef = useRef(null);
-  const panelRef = useRef(null);
+  const { open, root, button, panel, toggle, choose } =
+    useChoiceMenu(setLanguage);
   const fallbackId = useId();
   const menuId = `${id || fallbackId}-menu`;
   const isFooter = variant === "footer";
 
-  useEffect(() => {
-    if (!open) return undefined;
-    panelRef.current
-      ?.querySelector('[aria-checked="true"]')
-      ?.scrollIntoView({ block: "nearest" });
-    const onPointer = (event) => {
-      if (!rootRef.current?.contains(event.target)) setOpen(false);
-    };
-    const onKey = (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      setOpen(false);
-      buttonRef.current?.focus();
-    };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  const choose = (code) => {
-    setOpen(false);
-    void setLanguage(code);
-  };
-
   return (
-    <div className={`lang-picker lang-picker-${variant}`} ref={rootRef}>
+    <div className={`lang-picker lang-picker-${variant}`} ref={root}>
       <button
         type="button"
-        ref={buttonRef}
+        ref={button}
         id={id}
         className={
           isFooter
@@ -63,7 +35,7 @@ export default function LanguagePicker({ variant = "footer", id }) {
         aria-label={`${t("footer.language")} : ${meta.native}`}
         data-language-picker={variant}
         data-lang={lang}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggle}
       >
         {isFooter && <Globe size={14} strokeWidth={1.7} aria-hidden="true" />}
         <span>{meta.native}</span>
@@ -77,7 +49,7 @@ export default function LanguagePicker({ variant = "footer", id }) {
       {open && (
         <div
           id={menuId}
-          ref={panelRef}
+          ref={panel}
           className={`lang-popover ${isFooter ? "lang-popover-up" : "lang-popover-down"}`}
           role="menu"
           aria-label={t("footer.language")}

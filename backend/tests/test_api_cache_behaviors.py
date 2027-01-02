@@ -23,17 +23,15 @@ import re
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .template_blocks import block
+else:
+    from template_blocks import block
+
 ROOT = Path(__file__).resolve().parents[2]
-TEMPLATE = (ROOT / "infra/aws/api.yaml").read_text()
 YEAR = 31536000
 # The managed policies (AWS's ids): CachingOptimized on the image copies, CachingDisabled on the status page.
 CACHING_OPTIMIZED, CACHING_DISABLED = "658327ea-f89d-4fab-a63d-7e88639e58f6", "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
-
-
-def block(name):
-    found = re.findall(rf"\n  {name}:\n((?:    .*\n|\n)+?)(?=  \S)", TEMPLATE)
-    assert len(found) == 1, f"{name}: expected once, found {len(found)}"
-    return found[0]
 
 
 def settings(text):
@@ -110,11 +108,9 @@ class OriginDecidesTest(unittest.TestCase):
         })
         # League history is public. It inherits the API defaults except for the gate and its one-hour policy.
         self.assertIn("!If [PaywallOn, ", default["FunctionAssociations"])
-        history = by_path["api/league-history"]
-        self.assertIn("!GetAtt EdgeFamily.", history["FunctionAssociations"])
-        self.assertEqual(history, {
+        self.assertEqual(by_path["api/league-history"], {
             **default, "PathPattern": "api/league-history", "CachePolicyId": "!Ref LeagueHistoryCache",
-            "FunctionAssociations": history["FunctionAssociations"],
+            "FunctionAssociations": by_path["api/ops/*"]["FunctionAssociations"],
         })
 
     def test_what_the_worker_asks_of_the_ops_reads_reaches_the_api(self):

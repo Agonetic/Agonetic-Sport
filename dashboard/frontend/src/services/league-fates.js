@@ -4,10 +4,8 @@
  * whose next season is not in the base has none (HTTP 404, or an empty map: null).
  */
 import { useResource, json } from "./resources.js";
+import { nullOn404Message } from "./resource-cache.js";
 import { seasonLabel } from "../model.js";
-
-const missing = (error) =>
-  /\bHTTP 404\b/.test(error?.message || "") ? null : Promise.reject(error);
 
 /** The read's address, with the site's season (« 2026/2027 ») whatever form the caller holds (a provider's « 2026-2027 »). */
 export const fatesUrl = (competition, season) =>
@@ -23,7 +21,7 @@ export function useLeagueFates(competition, season) {
         .then((body) =>
           body && Object.keys(body.teams || {}).length ? body.teams : null,
         )
-        .catch(missing),
+        .catch(nullOn404Message),
     Boolean(competition && /^\d{4}\/\d{4}$/.test(label)),
   );
 }

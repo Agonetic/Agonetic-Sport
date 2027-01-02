@@ -156,7 +156,10 @@ export default {
   "home.defence": "Лучшая защита",
   "home.recentForm": "Форма",
   "home.fullTime": "Завершён",
-  "home.formGrades": "Оценка Agonetic · Матчи за период ({count})",
+  "home.formGrades_one": "Оценка Agonetic · {count} матч",
+  "home.formGrades_other": "Оценка Agonetic · {count} матча",
+  "home.formGrades_few": "Оценка Agonetic · Последние {count} матча",
+  "home.formGrades_many": "Оценка Agonetic · Последние {count} матчей",
   "home.teamXg": "xG команды",
   "chart.body.header": "Головой",
   "chart.body.leftFoot": "Левая нога",
@@ -239,7 +242,12 @@ export default {
   "home.yourPlayersTitle": "Ваши игроки на этой неделе",
   "home.noMatchThisWeek": "На этой неделе без матчей",
   "home.titleRaceKicker": "Борьба за титул",
-  "home.titleRaceAria": "Накопленные очки топ-{count}, сыграно туров: {played}",
+  "home.titleRaceAria_one": "Накопленные очки топ-{count} после {played} тура",
+  "home.titleRaceAria_other":
+    "Накопленные очки топ-{count}, сыграно туров: {played}",
+  "home.titleRaceAria_few": "Накопленные очки топ-{count} после {played} туров",
+  "home.titleRaceAria_many":
+    "Накопленные очки топ-{count} после {played} туров",
   "home.fullStandings": "Полная таблица",
   "home.leagueLabel": "Чемпионат",
   "home.levelOnPoints": "Поровну очков",
@@ -250,7 +258,10 @@ export default {
   "home.titleRaceUneven": "По числу сыгранных матчей · от {min} до {max}",
   "home.nextBillboard": "Главные матчи",
   "home.inLeague": "{rank} в лиге",
-  "home.winsInARow": "побед подряд",
+  "home.winsInARow_one": "победа подряд",
+  "home.winsInARow_other": "побед подряд",
+  "home.winsInARow_few": "победы подряд",
+  "home.winsInARow_many": "побед подряд",
   "home.streakLead": "{rank}{comp} · {points} очк. · матчей: {played}",
   "home.nextTest": "Следующий тест",
   "home.defenceKicker": "Стена",
@@ -359,12 +370,14 @@ export default {
   "ballonDor.fairPlayNeutral": "Не измерено (нейтрально)",
   "ballonDor.criteriaAria": "Разбор трёх критериев Золотого мяча для {name}",
   "ballonDor.gapToFirst": "Отставание от 1-го",
+  "ballonDor.differentMethods":
+    "В эти даты использовались разные методы расчёта. Изменения баллов и места в рейтинге не показаны.",
   "ballonDor.breakoutsTitle": "Открытия сезона",
   "ballonDor.breakoutsCol": "Выше",
   "ballonDor.breakoutsColTitle":
-    "Доля основных игроков на позиции, которых он опережает в пересчёте на 90 минут",
+    "Доля игроков рейтинга на той же позиции с более низкой индивидуальной оценкой. Равные оценки не учитываются.",
   "ballonDor.breakoutsNote":
-    "Игроки младше 23 лет, пока не набравшие минут для основного рейтинга и ранее не проводившие полный сезон в основе, но уже опережающие большинство игроков основы на своей позиции за 90 минут. «Выше»: доля этих игроков (в %). Учитываются только игроки с известной датой рождения.",
+    "Моложе 23 лет на 1 августа, с известной датой рождения и не менее 270 минут на поле. Ранее и сейчас не проходили в основной рейтинг. Индивидуальная оценка не ниже 80-го процентиля среди минимум 30 известных игроков той же позиции в соответствующем мужском или женском рейтинге.",
   "calendar.fixtures": "Матчи",
   "calendar.matchCentre": "Матч-центр",
   "calendar.leagueForm": "Форма в лиге",
@@ -494,8 +507,14 @@ export default {
   "competitions.colGD": "РМ",
   "competitions.derivedDisclaimer":
     "Таблица рассчитана по доступным результатам. Снятие очков и часть дополнительных показателей не учитываются.",
-  "competitions.excludedMatches":
+  "competitions.excludedMatches_one":
+    " Исключён {count} завершённый матч без корректного счёта.",
+  "competitions.excludedMatches_other":
     " Исключено завершённых матчей без корректного счёта: {count}.",
+  "competitions.excludedMatches_few":
+    " Исключены {count} завершённых матча без корректного счёта.",
+  "competitions.excludedMatches_many":
+    " Исключено {count} завершённых матчей без корректного счёта.",
   "competitions.loadingStandings": "Загрузка таблицы…",
   "competitions.unnamedPhases": "Названия некоторых стадий не указаны.",
   "competitions.phaseAria": "Этап таблицы",
@@ -551,12 +570,12 @@ export default {
   "directory.grade": "Оценка",
   "directory.sort": "Сортировка таблицы",
   "directory.per90": "За 90 мин.",
-  "directory.peers.D": "защитников",
-  "directory.peers.F": "полевых игроков",
-  "directory.peers.G": "вратарей",
-  "directory.peers.M": "полузащитников",
-  "directory.peers.O": "игроков атаки",
-  "directory.peers.default": "игроков на той же позиции",
+  "directory.peers.D": "защитники",
+  "directory.peers.F": "полевые игроки",
+  "directory.peers.G": "вратари",
+  "directory.peers.M": "полузащитники",
+  "directory.peers.O": "игроки атаки",
+  "directory.peers.default": "игроки на той же позиции",
   "players.loadingComparisons": "Загрузка сравнений за сезон…",
   "players.comparisonsUnavailable": "Сравнения недоступны.",
   "players.loadingProfile": "Загрузка профиля…",
@@ -588,7 +607,10 @@ export default {
   "players.basisPerMatch": "За матч",
   "players.basisPer90": "За 90 мин.",
   "players.columns": "Столбцы",
-  "players.matchesRecorded": "Учтено матчей: {observed} / {total}",
+  "players.matchesRecorded_one": "Данные за {observed} из {total} матча",
+  "players.matchesRecorded_other": "Учтено матчей: {observed} / {total}",
+  "players.matchesRecorded_few": "Данные за {observed} из {total} матчей",
+  "players.matchesRecorded_many": "Данные за {observed} из {total} матчей",
   "players.scoreTitle":
     "Сезонный балл Agonetic из 100: весь сезон, объём, качество матчей и уровень клуба",
   "players.emptyFiltered": "Нет игроков по этим фильтрам.",
@@ -859,7 +881,7 @@ export default {
   "report.download": "Скачать",
   "report.printPdf": "Печать или сохранить в PDF",
   "report.generatedFooter":
-    "Отчёт сформирован {date}. Оценки и баллы: методика описана в разделе «Данные и методика».",
+    "Отчёт сформирован {date}. Расчёт оценок и баллов описан в разделе «Вики» (/wiki/).",
   "report.foot.right": "правая",
   "report.foot.left": "левая",
   "report.foot.both": "обе",
@@ -893,8 +915,6 @@ export default {
   "report.assistsShort": "П",
   "report.onTargetCol": "В створ",
   "report.chancesShort": "Мом.",
-  "report.passesCol": "Пасы",
-  "report.duelsCol": "Единоб.",
   "report.marketValue": "Рыночная стоимость",
   "report.valuesCaption": "Стоимость",
   "report.valueCol": "Сумма",
@@ -968,7 +988,9 @@ export default {
     "Личный кабинет не открылся. Попробуйте ещё раз чуть позже.",
   "account.plan.upgrade": "Перейти на {plan}",
   "account.plan.month": "{price} / мес.",
-  "account.plan.only": "Только на тарифе {plan}",
+  "account.plan.only": "Тариф {plan} и выше",
+  "account.plan.weekly":
+    "Тариф {plan} и выше или один бесплатный матч в неделю с учётной записью",
   "account.plan.failed": "Не удалось определить ваш тариф.",
   "account.unsavedWarning":
     "Не удалось сохранить последние изменения в аккаунте.",
@@ -986,7 +1008,7 @@ export default {
   "research.loadingComparison": "Загрузка сравнения…",
   "errors.perfCompUnavailable":
     "Выступления в этом турнире недоступны за этот сезон.",
-  "errors.compareMax3": "Сравнение ограничено 3 матчами.",
+  "errors.compareMax3": "Можно сравнить до 3 выступлений игроков.",
   "errors.dataUnavailableHttp": "Данные недоступны (HTTP {status})",
   "errors.dataTempUnavailable": "Данные временно недоступны.",
   "errors.tooManyRequests":

@@ -102,6 +102,16 @@ test("MH-2: falls back to homeCountry when IP country is absent or has no local 
   assert.equal(sco.selected.video_id, "GbSky000002");
 });
 
+test("MH-2b: highlights accept home associations, not every country label alias", () => {
+  for (const code of ["IRL", " ire ", "ie"]) {
+    assert.equal(selectMatchHighlight(SAMPLE, { homeCountry: code }).territory, "IE");
+  }
+  for (const code of ["GBR", "NIR", "DEU", "NLD", "MAR", "NZL", "KOS"]) {
+    assert.equal(isoFromHomeCountry(code), null, code);
+  }
+  assert.equal(selectMatchHighlight(SAMPLE, { homeCountry: "GBR" }).matchedBy, "global");
+});
+
 test("MH-3: falls back to GLOBAL official channel when visitor is in an unmapped country", () => {
   const jp = selectMatchHighlight(SAMPLE, { detectedIso: "JP", homeCountry: "" });
   assert.equal(jp.matchedBy, "global");
@@ -275,6 +285,17 @@ test("MH-7: language preference breaks ties in bilingual territories and caps wo
   assert.equal(capped.matchedBy, "worldwide");
   assert.equal(capped.options.length, 3);
   assert.equal(capped.selected.video_id, "WorldVid004");
+});
+
+test("MH-7b: local rights priority leads, worldwide ties favour an embedded player", () => {
+  const videos = SAMPLE.slice(0, 3).map((item, index) => ({
+    ...item, territories: ["CA"], region_allowed: null, priority: index + 1,
+    language: index === 0 ? "en" : "fr", embeddable: index !== 1,
+  }));
+  const order = (detectedIso) =>
+    selectMatchHighlight(videos, { detectedIso, lang: "fr" }).options.map((item) => item.video_id);
+  assert.deepEqual(order("CA"), ["FrDazn00001", "GbSky000002", "EsDazn00003"]);
+  assert.deepEqual(order("US"), ["EsDazn00003", "GbSky000002", "FrDazn00001"]);
 });
 
 test("MH-8: multi-platform VK Video, Bilibili, and China external highlights validate origins strictly", () => {

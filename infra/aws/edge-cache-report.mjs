@@ -38,12 +38,6 @@ export function familyOf(logged, behaviour) {
   return /^[a-z0-9.-]{1,40}$/.test(value) ? value : "other";
 }
 
-function nearest(values, share) {
-  if (!values.length) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  return round(sorted[Math.max(0, Math.ceil(share * sorted.length) - 1)]);
-}
-
 function accumulate(families, name, { result, method, status, n = 1, bytes = 0 }) {
   const row = families.get(name) || { family: name, requests: 0, hit: 0, refresh: 0, miss: 0, error: 0, other: 0, bytes: 0, times: [] };
   families.set(name, row);
@@ -63,10 +57,12 @@ function finish(families, latency = new Map()) {
       const apart = apartOf(row.family);
       const cached = row.hit + row.refresh + row.miss;
       const timing = latency.get(row.family);
+      if (!timing) times.sort((a, b) => a - b);
+      const nearest = (share) => times.length ? round(times[Math.ceil(share * times.length) - 1]) : null;
       return {
         family: row.family, requests: row.requests, hit: row.hit, refresh: row.refresh, miss: row.miss, error: row.error, other: row.other,
         hitShare: apart || !cached ? null : round(row.hit / cached), refreshShare: apart || !cached ? null : round(row.refresh / cached),
-        bytes: row.bytes, p50: timing ? timing.p50 : nearest(times, 0.5), p95: timing ? timing.p95 : nearest(times, 0.95), apart,
+        bytes: row.bytes, p50: timing ? timing.p50 : nearest(0.5), p95: timing ? timing.p95 : nearest(0.95), apart,
       };
     })
     .sort((a, b) => Number(a.apart) - Number(b.apart) || b.requests - a.requests || a.family.localeCompare(b.family));

@@ -7,6 +7,7 @@
  */
 
 import { applyChanges, CHANGES_TYPE } from "../services/account-changes.js";
+import { BASE_HEADERS, jsonFailure, ownOrigin } from "./request-json.js";
 import { sessionTokenCoalescer } from "./session-jwt-cache.js";
 
 /** The account routes: path under /api/account → methods. "" is /api/account itself. */
@@ -88,50 +89,11 @@ const CODES = {
   COUNTRY_CLOSED: [451, false, "Agon n'est pas disponible dans ce pays."],
   ASSISTANT_UNREACHABLE: [502, true, "L'assistant ne répond pas."],
 };
-const BASE_HEADERS = {
-  "content-type": "application/json; charset=utf-8",
-  "cache-control": "no-store",
-  "x-content-type-options": "nosniff",
-};
 
 export function failure(code, headers = {}, message, extra) {
   const [status, retry, text] = CODES[code];
-  return new Response(
-    JSON.stringify({
-      ok: false,
-      ...extra,
-      error: { code, message: message ?? text, retry },
-    }),
-    {
-      status,
-      headers: { ...BASE_HEADERS, ...headers },
-    },
-  );
-}
-
-/**
- * The origin the browser addressed: Host (X-Forwarded-Host behind Vercel's proxy) and the protocol, else the URL's.
- * `next start` builds request.url on localhost whatever the Host; a browser cannot forge the Host of its requests.
- */
-function ownOrigin(request, url) {
-  const host = (
-    request.headers.get("x-forwarded-host") ??
-    request.headers.get("host") ??
-    ""
-  )
-    .split(",")[0]
-    .trim();
-  if (!host) return url.origin;
-  const proto = (
-    request.headers.get("x-forwarded-proto") ?? url.protocol.replace(/:$/, "")
-  )
-    .split(",")[0]
-    .trim();
-  try {
-    return new URL(`${proto}://${host}`).origin;
-  } catch {
-    return url.origin;
-  }
+  const error = { code, message: message ?? text, retry };
+  return jsonFailure(status, headers, error, extra);
 }
 
 /** A write comes from the site's own pages, with a JSON body: null, or the refusal (P4). */
@@ -267,11 +229,10 @@ async function forwardUpstream({
   if (!/^application\/json/i.test(response.headers.get("content-type") ?? ""))
     return unreadable();
   try {
-    JSON.parse(text);
+    return { response, text, data: JSON.parse(text) };
   } catch {
     return unreadable();
   }
-  return { response, text };
 }
 
 /** The account API's answer, as it is. */
@@ -297,7 +258,7 @@ async function wholeBody(exchange) {
   });
   if (result.error) return { refuse: result.error };
   if (result.response.status !== 200) return { refuse: passed(result) };
-  const { contract, revision } = JSON.parse(result.text) ?? {};
+  const { contract, revision } = result.data ?? {};
   if (revision !== Number(decision.ifMatch.replaceAll('"', "")))
     return {
       refuse: failure("STALE", {}, undefined, { revision: revision ?? null }),

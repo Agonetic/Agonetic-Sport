@@ -29,7 +29,7 @@ from vega.store import Store, StoreError, connect_local
 from vega.worker import (ENDED_FOR, ENDED_TIMES, HEALTHY_AFTER, PUBLISH_ENDED_AFTER, PUBLISH_EVERY, RECOMPUTE_AFTER, RECOMPUTE_PAST_AFTER, RECONNECT_FOR, RETRY_DAILY_AFTER, SideProcess, Worker, _stop_children, connect,
                             due_seasons, error_code, keep_running, main, prefer_as_oom_victim, publish, report, side_loop)
 from cli_signals import run_cli
-from template_base import fresh
+from template_base import DropSchemas, fresh
 from worker_samples import EmptyConnection, EmptyCursor, LockConnection, SeasonConnection, idle_client, readiness
 
 DSN = os.environ.get("VEGA_V2_WORKER_TEST_DSN")
@@ -356,8 +356,25 @@ class SideProcessTest(unittest.TestCase):
                 main(["--side-work", "process", *extra])
 
 
+def set_up_worker(case):
+    # Keep the fake clock two minutes ahead so work queued against the database clock is always due.
+    case.now = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=2)
+    case.api = FakeApi()
+    case.api.routes.update(
+        {
+            "/leagues": {"leagues": [dict(LIGUE1, seasons=["2025/2026"])]},
+            "/leagues/" + LIGUE1["id"]: dict(LIGUE1, season="2025/2026"),
+            "/teams/" + HOME["id"]: HOME,
+            "/teams/" + AWAY["id"]: AWAY,
+            "/players/" + PLAYER["id"]: PLAYER,
+        }
+    )
+    client = PitchClient("pk_test_synthetic", interval=0, retries=0, transport=case.api, sleep=lambda _: None)
+    case.worker = Worker(Store(case.db), client, clock=lambda: case.now, cohort_delay=0)
+
+
 @unittest.skipUnless(DSN, "requires dedicated local vega_v2_worker_test DB")
-class WorkerTest(unittest.TestCase):
+class WorkerTest(DropSchemas, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -367,29 +384,9 @@ class WorkerTest(unittest.TestCase):
             raise RuntimeError("dedicated local worker DB required")
         cls.db = connect_local(DSN)
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
-        cls.db.close()
-
     def setUp(self):
         type(self).db = fresh(DSN, self.db)
-        # Leases are checked against the database clock: the fake clock only moves forward.
-        # Two minutes, not one: the next full minute can be a moment away, and what the test then queues by the database's
-        # clock would come after this one, never due.
-        self.now = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=2)
-        self.api = FakeApi()
-        self.api.routes.update(
-            {
-                "/leagues": {"leagues": [dict(LIGUE1, seasons=["2025/2026"])]},
-                "/leagues/" + LIGUE1["id"]: dict(LIGUE1, season="2025/2026"),
-                "/teams/" + HOME["id"]: HOME,
-                "/teams/" + AWAY["id"]: AWAY,
-                "/players/" + PLAYER["id"]: PLAYER,
-            }
-        )
-        client = PitchClient("pk_test_synthetic", interval=0, retries=0, transport=self.api, sleep=lambda _: None)
-        self.worker = Worker(Store(self.db), client, clock=lambda: self.now, cohort_delay=0)
+        set_up_worker(self)
 
     def at(self, value):
         self.now = value

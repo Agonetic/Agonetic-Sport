@@ -2,22 +2,23 @@
 // 20 December is played on the 21st in Tokyo. A match without its time keeps its day, the same everywhere.
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { React, compile, renderToStaticMarkup, src } from "./support/render-component.mjs";
+import { React, compile, renderToStaticMarkup, serviceModules, src } from "./support/render-component.mjs";
 
 // Its matches to come are still to come that day, whenever the test runs (services/fixtures.js, withoutResult).
 mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-15T12:00:00Z") });
 
 const e = React.createElement;
 const [formatters, details, engine] = await Promise.all(["formatters", "details-client", "engine"].map((file) => src(`i18n/${file}.js`)));
-const services = async (...files) => Object.fromEntries(await Promise.all(files.map(async (file) => [`../services/${file}.js`, await src(`services/${file}.js`)])));
-const shared = await services("club-names", "fixtures", "format", "national-flags", "match-gaps", "match-nav", "live-client", "match-live", "cup-matches", "chances", "forecasts", "publication-change", "competition-matches", "competition-matchdays", "match-summary", "match-clock", "match-shots", "match-grades", "match-tabs");
+const shared = await serviceModules("club-names", "fixtures", "format", "national-flags", "match-gaps", "match-nav", "live-client", "match-live", "cup-matches", "chances", "forecasts", "publication-change", "competition-matches", "competition-matchdays", "match-summary", "match-clock", "match-shots", "match-grades", "match-tabs");
 const { normalizedRemote } = (await src("services/football-client.js")).FootballDataClient.prototype;
 const text = (html) => html.replace(/<style.*?<\/style>/gs, "").replace(/<[^>]*>/g, "|").replace(/\|+/g, "|");
+const liveSettings = await src("hooks/useLiveSettings.js");
 /** `zone`: the visitor's, or null for what the server draws, before the browser gives its own. */
 const stubs = (zone) => {
   const visitor = zone ? { useVisitorTimeZone: () => zone } : {};
   return {
     ...shared,
+    "../hooks/useLiveSettings.js": liveSettings,
     "../i18n/formatters.js": { ...formatters, ...visitor }, "../i18n/details-client.js": { ...details, ...visitor }, "../i18n/engine.js": engine,
     "../services/resources.js": { useResource: () => ({ loading: false, value: null }), json: async () => ({}) },
     "../hooks/FootballContext.jsx": { useFootballData: () => ({ href: () => "/", statusKnown: true, client: { normalizedRemote }, manifest: { storage: "aws-relational" } }) },
@@ -25,7 +26,6 @@ const stubs = (zone) => {
     "next/link": ({ children }) => children, "next/navigation": { useSearchParams: () => new URLSearchParams() },
     "./HomeCommon.jsx": { clubLabel: (name) => name }, "./Icon.jsx": () => null, "./NationalFlag.jsx": () => null, "./MatchForecastBar.jsx": () => null, "./SelectPill.jsx": () => null,
     "./UI.jsx": { Media: () => null, ClubCrest: () => null, Pager: () => null, Empty: () => null, Skeleton: () => null, Segments: () => null, Modal: ({ children }) => children },
-    "./MatchNav.module.css": {},
   };
 };
 const match = (id, time_utc, more = {}) => ({ id, status: "not_started", date: time_utc.slice(0, 10), time_utc, home_team: { id: `h${id}`, name: `H${id}` }, away_team: { id: `a${id}`, name: `A${id}` }, ...more });
@@ -96,7 +96,7 @@ test("before the match: its day and those of the clubs' last results", async () 
     const { default: MatchContext } = await compile("components/MatchContext.jsx", {
       ...stubs(zone), "../services/resources.js": { useResource: () => ({ value: { data: {}, season: "2026/2027", fixtures: [] } }) },
       "../services/match-resources.js": { matchResourceKey: () => "context" }, "../services/scouting-history.js": {}, "../season_data.js": {}, "../services/compact-reads.js": {}, "../services/head-to-head.js": await src("services/head-to-head.js"),
-      "../services/club-analysis.js": { clubSummary: (data, id) => ({ ...club, id, name: id }), clubSquad: () => ({ profiles: [] }), clubMetric: () => ({ value: null }), beforeMatch: () => true },
+      "../services/club-analysis.js": { clubSummary: (data, id) => ({ ...club, id, name: id }), clubSquad: () => ({ profiles: [] }), clubMetric: () => ({ value: null }), previousMeetings: (await src("services/club-analysis.js")).previousMeetings },
       "./UI.jsx": { AsyncState: ({ resource, children }) => children(resource.value), Card: ({ children }) => children, Empty: () => null, Media: () => null }, "./MatchLink.jsx": {}, "./StatRows.jsx": { StatRows: () => null },
     });
     const when = timed ? { date: "2026-08-22", timeUtc: "2026-08-22T23:00:00Z" } : { date: "2026-12-30" };

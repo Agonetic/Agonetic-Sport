@@ -2,12 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   DIRECTION_THRESHOLD,
-  SECONDARY_NAV_GAP,
   createSecondaryNavState,
   stepSecondaryNavState,
 } from "../dashboard/frontend/src/services/secondary-nav.js";
 
-function runSteps(anchorDocY, scrollSequence, overrides = {}) {
+function runSteps(anchorDocY, scrollSequence) {
   let state = createSecondaryNavState();
   const history = [];
   for (const item of scrollSequence) {
@@ -21,7 +20,6 @@ function runSteps(anchorDocY, scrollSequence, overrides = {}) {
       naturalTop: anchorDocY - scrollY,
       headerHeight: 56,
       topbarBusy: false,
-      ...overrides,
       ...step,
     });
     history.push(state);
@@ -100,18 +98,12 @@ test("secondary-nav: slowly scrolling back above anchor always restores topbar a
   assert.equal(seq[4].stuck, false);
   assert.equal(seq[4].takeover, false);
 
-  // Even 1 px steps from naturalTop = 8 back to 10 (< DIRECTION_THRESHOLD) release takeover.
-  let s = runSteps(320, [0, 312])[1]; // naturalTop = 8, takeover = true
-  assert.equal(s.takeover, true);
-  s = stepSecondaryNavState(s, {
-    desktop: true,
-    hasNav: true,
-    scrollY: 310,
-    maxScroll: 2000,
-    naturalTop: 10, // > SECONDARY_NAV_GAP + 1
-    headerHeight: 56,
-  });
-  assert.equal(s.takeover, false);
+  // Moving back from 8 to 10 px releases the bar. At 9 px it still holds.
+  for (const steps of [[0, 312, 310], [0, 312, 311, 310]]) {
+    const states = runSteps(320, steps);
+    for (const state of states.slice(1, -1)) assert.equal(state.takeover, true);
+    assert.equal(states.at(-1).takeover, false);
+  }
 });
 
 test("secondary-nav: topbar focus/search/menu lock prevents hiding and releases active takeover", () => {

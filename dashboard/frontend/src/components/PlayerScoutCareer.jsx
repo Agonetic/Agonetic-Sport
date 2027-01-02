@@ -32,6 +32,7 @@ import PlayerMarketValueCard from "./PlayerMarketValueCard.jsx";
 import { PlayerInjuries, VegaIndexHistory } from "./PlayerCareerCards.jsx";
 import { matchGrade10 } from "../services/grades.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import { localizeCountry } from "../i18n/countries.js";
 import {
   formatLocalizedNumber,
@@ -42,29 +43,35 @@ import s from "./PlayerScout.module.css";
 import { Term } from "./Hint.jsx";
 import { useAccess } from "../hooks/useAccess.js";
 
-const total = (profile, key) => {
-  const metric = seasonMetric(profile, key, "total");
+const measured = (profile, key, mode = "total") => {
+  const metric = seasonMetric(profile, key, mode);
   return metric.count === profile.matches && metric.minutes === profile.minutes
     ? metric.value
     : null;
 };
 
 function sumRows(rows) {
-  const goals = rows.map((row) => total(row.profile, "goals"));
-  const assists = rows.map((row) => total(row.profile, "assists"));
+  const sum = (key) => {
+    const values = rows.map((row) => measured(row.profile, key));
+    return values.length && values.every((v) => v != null)
+      ? values.reduce((sum, v) => sum + v, 0)
+      : null;
+  };
   return {
     matches: rows.reduce((sum, row) => sum + row.profile.matches, 0),
     minutes: rows.reduce((sum, row) => sum + row.profile.minutes, 0),
-    goals:
-      goals.length && goals.every((v) => v != null)
-        ? goals.reduce((sum, v) => sum + v, 0)
-        : null,
-    assists:
-      assists.length && assists.every((v) => v != null)
-        ? assists.reduce((sum, v) => sum + v, 0)
-        : null,
+    goals: sum("goals"),
+    assists: sum("assists"),
   };
 }
+
+const teamLabel = (row, lang) =>
+  row.kind === "selection"
+    ? localizeCountry(nationalTeamName(row.team, row.season), lang)
+    : row.team;
+const leaguesOf = (row) => [
+  ...new Set(row.profile.rows.map((m) => m.league).filter(Boolean)),
+];
 
 // At one position, take two successive blocks of complete games. Never
 // split goals across time windows by prorating a match that crosses 900 min.
@@ -90,15 +97,13 @@ function roleWindows(profile) {
   return null;
 }
 
-function SeasonComparison({ seasons, current }) {
+function SeasonComparison({ clubs, national, current }) {
   const { t, td, lang, locale } = useI18n();
   const [kind, pickKind] = useState("club");
   const [left, setLeft] = useState(null);
   const [right, setRight] = useState(null);
   const [byRole, setByRole] = useState(false);
   const everyFigure = useAccess("playerStats") === "open";
-  const clubs = seasons.filter((r) => r.kind === "club"),
-    national = seasons.filter((r) => r.kind === "selection");
   const rows =
     (kind === "selection" && national.length >= 2) || clubs.length < 2
       ? national
@@ -119,16 +124,12 @@ function SeasonComparison({ seasons, current }) {
   const profiles = split ? windows : [a.profile, b.profile];
   const fmt = (v, n = 0) =>
     Number.isFinite(v) ? formatLocalizedNumber(v, n, locale) : "—";
-  const teamLabel = (r) =>
-    r.kind === "selection"
-      ? localizeCountry(nationalTeamName(r.team, r.season), lang)
-      : r.team;
   const unassigned = (p) =>
     p.minutes - [...p.positions.values()].reduce((v, x) => v + x.minutes, 0);
   const options = (items) =>
     items.map((r) => ({
       value: r.key,
-      label: r.season + " · " + teamLabel(r),
+      label: r.season + " · " + teamLabel(r, lang),
     }));
   const position = (label) => localizePositionBucket(label, t);
   const metrics =
@@ -144,25 +145,22 @@ function SeasonComparison({ seasons, current }) {
         : ["passesAccurate", "chancesCreated", "tackles"],
       O: ["shots", "dribbles", "chancesCreated"],
     }[b.profile.role?.group] || [];
-  const volume = ([label, values]) => (
+  const line = (label, fn) => (
     <tr key={label}>
       <th scope="row">{label}</th>
-      {values.map((v, i) => (
-        <td key={i}>{v}</td>
+      {profiles.map((p, i) => (
+        <td key={i}>{fn(p)}</td>
       ))}
     </tr>
   );
-  const line = (label, fn) => volume([label, profiles.map(fn)]);
   const dates = (p) =>
     [p.rows.at(-1), p.rows[0]]
       .map((r) => r.date.slice(5, 10).split("-").reverse().join("/"))
       .join(" – ");
-  const head = () => (
+  const head = (label) => (
     <thead>
       <tr>
-        <th>
-          {split ? position(b.profile.role.label) : td("player.tab.evolution")}
-        </th>
+        <th>{label}</th>
         {profiles.map((p, i) => (
           <th key={i}>{split ? dates(p) : [a, b][i].season}</th>
         ))}
@@ -192,7 +190,7 @@ function SeasonComparison({ seasons, current }) {
               setByRole(false);
             }}
             items={[
-              ["club", "Club"],
+              ["club", td("club.leagueTable.club")],
               ["selection", td("player.bio.selection")],
             ]}
           />
@@ -231,7 +229,11 @@ function SeasonComparison({ seasons, current }) {
       <div className="ps-cols">
         <section>
           <table className="ps-table">
-            {head()}
+            {head(
+              split
+                ? position(b.profile.role.label)
+                : td("player.tab.evolution"),
+            )}
             <tbody>
               {line(td("player.tab.games"), (p) => fmt(p.matches))}
               {line(td("player.x.starts"), (p) =>
@@ -252,25 +254,16 @@ function SeasonComparison({ seasons, current }) {
         </section>
         <section>
           <table className="ps-table">
-            <thead>
-              <tr>
-                <th>{td("player.mode.per90Col")}</th>
-                {profiles.map((p, i) => (
-                  <th key={i}>{split ? dates(p) : [a, b][i].season}</th>
-                ))}
-              </tr>
-            </thead>
+            {head(td("player.mode.per90Col"))}
             <tbody>
               {[
                 ...(b.profile.role?.group === "G" ? [] : ["goals", "assists"]),
                 ...metrics,
               ].map((k) =>
                 line(localizeMetricLabel(k, t), (p) => {
-                  const m = seasonMetric(p, k, "per90");
-                  return m.minutes === p.minutes &&
-                    m.count === p.matches &&
-                    m.value != null
-                    ? fmt(m.value, 2) + (k === "passAccuracy" ? " %" : "")
+                  const value = measured(p, k, "per90");
+                  return value != null
+                    ? fmt(value, 2) + (k === "passAccuracy" ? " %" : "")
                     : "—";
                 }),
               )}
@@ -282,16 +275,7 @@ function SeasonComparison({ seasons, current }) {
         {split
           ? td("player.x.firstBlocks")
           : [a, b]
-              .map(
-                (r) =>
-                  teamLabel(r) +
-                  " · " +
-                  [
-                    ...new Set(
-                      r.profile.rows.map((m) => m.league).filter(Boolean),
-                    ),
-                  ].join(", "),
-              )
+              .map((r) => teamLabel(r, lang) + " · " + leaguesOf(r).join(", "))
               .join(" / ")}
       </p>
     </section>
@@ -299,17 +283,11 @@ function SeasonComparison({ seasons, current }) {
 }
 
 /** Career figures by season, club and national team. */
-export default function PlayerScoutCareer({
-  id,
-  record,
-  team,
-  season,
-  children,
-}) {
+export default function PlayerScoutCareer({ id, record, team, season }) {
   const f = useFootballData();
   const { t, td, lang, locale } = useI18n();
   const show = (value, decimals = 0) =>
-    value == null ? "—" : formatLocalizedNumber(value, decimals, locale);
+    formatLocalizedNumber(value, decimals, locale);
   const marketServed = servesMarketValues(f.manifest);
   const marketRead = useResource(
     playerMarketValuesKey(id),
@@ -394,10 +372,16 @@ export default function PlayerScoutCareer({
       "Sélection",
       td("player.bio.selection"),
       selections.length
-        ? td("player.career.selectionSummary", {
-            caps: show(selectionTotals.matches),
-            goals: show(selectionTotals.goals),
-          })
+        ? td(
+            pluralKey(
+              "player.career.selectionSummary",
+              selectionTotals.matches,
+            ),
+            {
+              caps: show(selectionTotals.matches),
+              goals: show(selectionTotals.goals),
+            },
+          )
         : "—",
     ],
   ];
@@ -439,7 +423,12 @@ export default function PlayerScoutCareer({
           }
         />
       </div>
-      <SeasonComparison key={id + season} seasons={seasons} current={season} />
+      <SeasonComparison
+        key={id + season}
+        clubs={clubs}
+        national={selections}
+        current={season}
+      />
       <section className={s.block}>
         <div className={s.sectionHead}>
           <div>
@@ -484,19 +473,15 @@ export default function PlayerScoutCareer({
                           <Term label="PD">{td("player.games.colAst")}</Term>
                         </th>
                         <th className={s.num}>
-                          <Term label="Note /10">{t("common.matchGrade")}</Term>
+                          <Term label="Note / match">
+                            {t("common.matchGrade")}
+                          </Term>
                         </th>
                       </tr>
                     </thead>
                     <tbody>
                       {seasons.map((row) => {
-                        const leagues = [
-                          ...new Set(
-                            row.profile.rows
-                              .map((item) => item.league)
-                              .filter(Boolean),
-                          ),
-                        ];
+                        const leagues = leaguesOf(row);
                         return (
                           <tr key={row.key}>
                             <th scope="row">{row.season}</th>
@@ -513,12 +498,7 @@ export default function PlayerScoutCareer({
                                     url={row.teamInfo?.imageUrl}
                                   />
                                 )}
-                                {row.kind === "selection"
-                                  ? localizeCountry(
-                                      nationalTeamName(row.team, row.season),
-                                      lang,
-                                    )
-                                  : row.team}
+                                {teamLabel(row, lang)}
                               </span>
                             </td>
                             <td>
@@ -529,42 +509,24 @@ export default function PlayerScoutCareer({
                               </div>
                             </td>
                             <td className={s.num}>
-                              {formatLocalizedNumber(
-                                row.profile.matches,
-                                0,
-                                locale,
-                              )}
+                              {show(row.profile.matches)}
                             </td>
                             <td className={s.num}>
                               {row.profile.knownStarts === row.profile.matches
-                                ? formatLocalizedNumber(
-                                    row.profile.starts,
-                                    0,
-                                    locale,
-                                  )
+                                ? show(row.profile.starts)
                                 : "—"}
                             </td>
                             <td className={s.num}>
-                              {formatLocalizedNumber(
-                                row.profile.minutes,
-                                0,
-                                locale,
-                              )}
+                              {show(row.profile.minutes)}
                             </td>
                             <td className={s.num}>
-                              {show(total(row.profile, "goals"))}
+                              {show(measured(row.profile, "goals"))}
                             </td>
                             <td className={s.num}>
-                              {show(total(row.profile, "assists"))}
+                              {show(measured(row.profile, "assists"))}
                             </td>
                             <td className={s.num}>
-                              {row.profile.grade == null
-                                ? "—"
-                                : formatLocalizedNumber(
-                                    matchGrade10(row.profile.grade),
-                                    1,
-                                    locale,
-                                  )}
+                              {show(matchGrade10(row.profile.grade), 1)}
                             </td>
                           </tr>
                         );
@@ -601,7 +563,6 @@ export default function PlayerScoutCareer({
         </AsyncState>
       </section>
       <PlayerInjuries id={id} />
-      {children}
     </div>
   );
 }

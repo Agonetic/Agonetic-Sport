@@ -2,6 +2,7 @@
 
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import Icon from "./Icon.jsx";
+import { closeOnBackdrop } from "../services/dialog-opener.js";
 
 // `bare`: the trigger joins a track its parent draws (the competition page's bar, § 82) instead of its own.
 // `display`: what the trigger shows when it differs from `text` (a shorter word on a phone); `text` stays its name.
@@ -100,17 +101,7 @@ export default function SettingsPicker({
             event.stopPropagation();
             close();
           }}
-          onClick={(event) => {
-            if (event.target !== event.currentTarget) return;
-            const box = event.currentTarget.getBoundingClientRect();
-            if (
-              event.clientX < box.left ||
-              event.clientX > box.right ||
-              event.clientY < box.top ||
-              event.clientY > box.bottom
-            )
-              close();
-          }}
+          onClick={closeOnBackdrop(close)}
         >
           <div className="home-settings-pane">{children(close)}</div>
         </dialog>

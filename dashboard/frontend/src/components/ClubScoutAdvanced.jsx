@@ -4,7 +4,7 @@
 import React, { useState } from "react";
 import { Segments } from "./UI.jsx";
 import { Gauge, PercentileBar } from "./PlayerScoutCharts.jsx";
-import { METRICS, PHASES } from "../services/club-scout.js";
+import { METRICS, PHASES, STYLE_AXES } from "../services/club-scout.js";
 import {
   Card,
   DetailPending,
@@ -114,6 +114,10 @@ export function Synthesis({ dossier }) {
   );
 }
 
+const WITH_BALL_AXES = STYLE_AXES.filter(({ key }) =>
+  ["possession", "fieldTilt", "directness", "crosses"].includes(key),
+);
+
 export function WithBall({ dossier }) {
   const { td } = useI18n();
   return (
@@ -174,31 +178,7 @@ export function WithBall({ dossier }) {
           term="Manière d’avoir le ballon"
           text={td("club.adv.withBallStyleText")}
         >
-          <StyleSpectrum
-            dossier={dossier}
-            axes={[
-              {
-                key: "possession",
-                low: td("club.axis.possession.low"),
-                high: td("club.axis.possession.high"),
-              },
-              {
-                key: "fieldTilt",
-                low: td("club.axis.fieldTilt.low"),
-                high: td("club.axis.fieldTilt.high"),
-              },
-              {
-                key: "directness",
-                low: td("club.axis.directness.low"),
-                high: td("club.axis.directness.high"),
-              },
-              {
-                key: "crosses",
-                low: td("club.axis.crosses.low"),
-                high: td("club.axis.crosses.high"),
-              },
-            ]}
-          />
+          <StyleSpectrum dossier={dossier} axes={WITH_BALL_AXES} />
         </Card>
         <Card
           className={c.grow}
@@ -263,9 +243,11 @@ export function WithoutBall({ dossier }) {
   );
 }
 
+const SET_PIECES = ["corner", "setPiece", "freeKick"];
+const setGoals = (side) =>
+  SET_PIECES.reduce((sum, key) => sum + side[key].goals, 0);
 // Unknown as soon as one category's xG is (a bucket with a shot without xG has none).
-const setXg = (side) =>
-  sumKnown(["corner", "setPiece", "freeKick"].map((k) => side[k].xg));
+const setXg = (side) => sumKnown(SET_PIECES.map((k) => side[k].xg));
 
 export function SetPieces({ dossier, detailState }) {
   const { td, locale } = useI18n();
@@ -291,14 +273,6 @@ export function SetPieces({ dossier, detailState }) {
     )?.name || td("club.squad.allCompsLower");
   const fast = p.for.fastBreak,
     fastAgainst = p.against.fastBreak;
-  const setFor = ["corner", "setPiece", "freeKick"].reduce(
-    (t, k) => t + p.for[k].goals,
-    0,
-  );
-  const setAgainst = ["corner", "setPiece", "freeKick"].reduce(
-    (t, k) => t + p.against[k].goals,
-    0,
-  );
   return (
     <Section>
       {p.matches > 0 && (
@@ -320,7 +294,7 @@ export function SetPieces({ dossier, detailState }) {
             ],
             [
               td("club.adv.setPieceGoalsNoPen"),
-              `${setFor} – ${setAgainst}`,
+              `${setGoals(p.for)} – ${setGoals(p.against)}`,
               td("club.adv.setPieceTypes"),
               undefined,
               "Buts sur CPA (hors penalty)",
@@ -403,7 +377,6 @@ export function SetPieces({ dossier, detailState }) {
   );
 }
 
-/** Up or down only for a known, non-zero total. */
 const toneOf = (value) =>
   Number.isFinite(value) ? (value >= 0 ? "up" : "down") : undefined;
 

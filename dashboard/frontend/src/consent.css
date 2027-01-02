@@ -155,15 +155,6 @@ html[data-consent="open"] .site-footer {
     translate: 0 14px;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .consent,
-  .consent[data-leaving] {
-    animation: none;
-  }
-  .consent-actions::before {
-    transition: none;
-  }
-}
 
 /* Phones: the width of the tab bar, just above it (or above the screen's edge where there is none). */
 @media (max-width: 640px) {

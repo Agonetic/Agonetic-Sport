@@ -27,19 +27,18 @@ const CUP_MATCHES = [
   [9013, 3, 2, "2025-09-10", "pending"],
   [9014, 4, 1, null, "ok"],
 ];
-// (player, match, team, minutes, level, goals, xg, shots, passes ok, passes, duels won, duels lost, position, starter): the level is
-// what the source once rated, kept for the rows' shape; the cup's matches have no Agonetic grade.
+// (player, match, team, minutes, goals, xg, shots, passes ok, passes, duels won, duels lost, position, starter)
 const CUP_STATS = [
   // Élie Durand plays the cup for another club and in midfield, then for his league club.
-  [101, 9011, 3, 90, 8.0, 1, 0.6, 3, 30, 40, 4, 2, 61, true],
-  [101, 9014, 1, 45, 6.4, 0, 0.1, 1, 9, 10, 0, 0, 91, false],
+  [101, 9011, 3, 90, 1, 0.6, 3, 30, 40, 4, 2, 61, true],
+  [101, 9014, 1, 45, 0, 0.1, 1, 9, 10, 0, 0, 91, false],
   // Marc Petit: a second match whose minutes are unknown.
-  [102, 9012, 2, null, null, null, null, null, null, null, null, null, 61, true],
+  [102, 9012, 2, null, null, null, null, null, null, null, null, 61, true],
   // Cristiano Test: as many cup minutes as striker as league minutes as attacking midfielder.
-  [104, 9012, 2, 90, 7.7, 2, 1.4, 5, 20, 26, 3, 3, 91, true],
-  [104, 9013, 2, 70, 6.1, 0, 0.3, 2, 11, 16, 1, 4, 91, true],
+  [104, 9012, 2, 90, 2, 1.4, 5, 20, 26, 3, 3, 91, true],
+  [104, 9013, 2, 70, 0, 0.3, 2, 11, 16, 1, 4, 91, true],
   // Zoé Coupe plays only the cup.
-  [105, 9011, 1, 90, "NaN", 0, 0.0, 0, 50, 55, 6, 1, 33, true],
+  [105, 9011, 1, 90, 0, 0.0, 0, 50, 55, 6, 1, 33, true],
 ];
 // Line-up entries without statistics: (player, match, team). 106 has no name and no public
 // id of the provider; the third match's statistics are not collected yet, so 107's minutes are unknown.
@@ -76,7 +75,7 @@ before(async () => {
     await x("INSERT INTO core.players(id,name) VALUES ($1,$2)", [id, name]);
     if (key) await x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('player','pitchapi',$1,$2)", [key, id]);
   }
-  for (const [player, match, team, minutes, , goals, xg, shots, ok, passes, won, lost, position, starter] of CUP_STATS) {
+  for (const [player, match, team, minutes, goals, xg, shots, ok, passes, won, lost, position, starter] of CUP_STATS) {
     await x(
       `INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played,goals,xg,total_shots,
          accurate_passes,accurate_passes_total,duels_won,duels_lost)
@@ -112,16 +111,24 @@ function same(actual, expected, path) {
   } else assert.equal(actual, expected, path);
 }
 
-/** The appearance read's answer to a request, as the route shapes it (without `power`). */
-async function fromAppearances(query) {
-  const params = new URL("https://api.test/api/read/players?depth=full&" + query).searchParams;
+/** Compare the route with the appearance statement, keeping the two dispatch paths distinct. */
+async function comparePlayers(query, { fromAppearances = false } = {}) {
+  const path = "/api/read/players?depth=full&" + query;
+  const params = new URL(path, "https://api.test").searchParams;
   const filters = parsePlayerRead(params);
   const editions = await resolveEditions(context.reader.read, filters.scope);
-  assert.ok(supportsPlayerRollup(filters), `${query}: the route would read the appearances`);
-  assert.match(playerRollupQuery(filters, params, editions).sql, /^\/\*vega:v2:players:rollup\*\//);
+  assert.equal(supportsPlayerRollup(filters), !fromAppearances, query);
+  const selected = playerRollupQuery(filters, params, editions, { fromAppearances });
+  assert.match(selected.sql, fromAppearances ? /^\/\*vega:v2:players:appearances\*\// : /^\/\*vega:v2:players:rollup\*\//);
   const { sql, values } = playerReadQuery(filters, params, editions);
   const [row] = await context.reader.read(sql, values);
-  return JSON.parse(JSON.stringify({ total: row.total, players: row.players.map(playerReadRecord), teams: row.teams }));
+  const expected = JSON.parse(JSON.stringify({ total: row.total, players: row.players.map(playerReadRecord), teams: row.teams }));
+  const { response, body } = await get(path);
+  assert.equal(response.status, 200, query);
+  assert.equal(body.pagination.total, expected.total, `${query}: total`);
+  same(body.data.players.map(({ power, ...player }) => player), expected.players, query);
+  assert.deepEqual(body.data.teams, expected.teams, `${query}: teams`);
+  return expected.players.length;
 }
 
 const SCOPES = ["leagues=all", `leagues=${LEAGUE}`, `leagues=${CUP}`, `leagues=${CUP},${LEAGUE}`];
@@ -153,12 +160,7 @@ test("the season's rows answer as the appearances do", { skip }, async () => {
   ];
   for (const [scope, request] of cases) {
     const query = `season=2025/2026&${scope}${request}`;
-    const expected = await fromAppearances(query);
-    const { response, body } = await get("/api/read/players?depth=full&" + query);
-    assert.equal(response.status, 200, query);
-    assert.equal(body.pagination.total, expected.total, `${query}: total`);
-    same(body.data.players.map(({ power, ...player }) => player), expected.players, query);
-    assert.deepEqual(body.data.teams, expected.teams, `${query}: teams`);
+    await comparePlayers(query);
   }
 });
 
@@ -178,43 +180,17 @@ const SHAPES = [
 test("a filtered request's rows, worked out from the appearances, answer as the statement on the appearances does", { skip }, async () => {
   // Orthogonal slice covering all 25 shapes, all 12 filters, and all 4 scopes without the 1,200-case Cartesian blow-up.
   const seen = new Set();
-  const cases = [];
-  const add = (scope, filter, shape) => {
-    const key = `${scope}|${filter}|${shape}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      cases.push([scope, filter, shape]);
-    }
-  };
+  const add = (scope, filter, shape) => seen.add(`season=2025/2026&${scope}${shape}${filter}`);
   for (const shape of SHAPES) add(SCOPES[0], FILTERS[0], shape);
   for (const filter of FILTERS) for (const shape of ["&minutes=0", "&sort=goals&basis=total"]) add(SCOPES[0], filter, shape);
   for (const scope of SCOPES)
     for (const filter of ["&venue=home", "&role=starter", "&from=2025-09-01"])
       for (const shape of ["&minutes=0", "&sort=goals&basis=total"]) add(scope, filter, shape);
 
-  let compared = 0,
-    found = 0;
-  for (const [scope, filter, shape] of cases) {
-    const query = `season=2025/2026&${scope}${shape}${filter}`;
-    const params = new URL("https://api.test/api/read/players?depth=full&" + query).searchParams;
-    const filters = parsePlayerRead(params);
-    const editions = await resolveEditions(context.reader.read, filters.scope);
-    assert.equal(supportsPlayerRollup(filters), false, query);
-    assert.match(playerRollupQuery(filters, params, editions, { fromAppearances: true }).sql, /^\/\*vega:v2:players:appearances\*\//);
-    const reference = playerReadQuery(filters, params, editions);
-    const [row] = await context.reader.read(reference.sql, reference.values);
-    const expected = JSON.parse(JSON.stringify({ total: row.total, players: row.players.map(playerReadRecord), teams: row.teams }));
-    const { response, body } = await get("/api/read/players?depth=full&" + query);
-    assert.equal(response.status, 200, query);
-    assert.equal(body.pagination.total, expected.total, `${query}: total`);
-    same(body.data.players.map(({ power, ...player }) => player), expected.players, query);
-    assert.deepEqual(body.data.teams, expected.teams, `${query}: teams`);
-    compared++;
-    found += expected.players.length;
-  }
+  let found = 0;
+  for (const query of seen) found += await comparePlayers(query, { fromAppearances: true });
   // The comparison is not of empty answers.
-  assert.equal(compared, cases.length);
-  assert.ok(found > compared, `${found} players over ${compared} requests`);
+  assert.ok(found > seen.size, `${found} players over ${seen.size} requests`);
 });
 
 // A whole selection keeps its page by rank (pageSql): the same players, in the same
@@ -454,7 +430,7 @@ test("single-pass main_role + lazy identity fallback: bidirectional EXCEPT ALL p
         posRowsScanned = 0,
         edRowsScanned = 0;
       const seqScans = [];
-      const walk = (node) => {
+      for (const node of nodes(plan)) {
         if (node["Node Type"] === "WindowAgg") maxWinLoops = Math.max(maxWinLoops, node["Actual Loops"] || 0);
         const rel = node["Relation Name"];
         const scanned = ((node["Actual Rows"] || 0) + (node["Rows Removed by Filter"] || 0)) * (node["Actual Loops"] || 0);
@@ -466,9 +442,7 @@ test("single-pass main_role + lazy identity fallback: bidirectional EXCEPT ALL p
           edRowsScanned += scanned;
           if (node["Node Type"] === "Seq Scan") seqScans.push(rel);
         }
-        for (const child of node.Plans || []) walk(child);
-      };
-      walk(plan);
+      }
       assert.ok(maxWinLoops <= 1, `${qs}: main_role WindowAgg must execute at most once (got loops=${maxWinLoops})`);
       assert.deepEqual(seqScans, [], `${qs}: rollup tables must use indexed season_id scans, not Seq Scan`);
       assert.ok(posRowsScanned < 100, `${qs}: player_list_positions scanned ${posRowsScanned} rows (must prune ${NOISE_ROWS} noise-season rows)`);

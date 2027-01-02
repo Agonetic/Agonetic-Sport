@@ -38,12 +38,10 @@ test("GH432-6: withWeeklyMatchdays partitions round-less MLS fixtures by Tuesday
   assert.equal(raw[0].key, "unknown", "raw matchdayGroups contract must remain unchanged");
 
   const weekly = withWeeklyMatchdays(withNextMatchday(raw));
-  assert.equal(weekly.length, 2, "must create 2 distinct weekly matchweeks instead of 'Journée non renseignée'");
   assert.deepEqual(weekly.map((g) => g.key), ["week:2026-02-17", "week:2026-02-24"]);
   assert.deepEqual(weekly.map((g) => g.label), ["Semaine du 17/02/2026", "Semaine du 24/02/2026"]);
   assert.deepEqual(weekly[0].matches.map((m) => m.id), ["m1", "m2", "m3"]);
   assert.deepEqual(weekly[1].matches.map((m) => m.id), ["m4", "m5"]);
-  assert.equal(weekly.some((g) => g.key === "unknown"), false);
 
   // Verify existing i18n localizes weekly labels & matchday summary cleanly in both FR and EN (no getDateFormatter ReferenceError!)
   assert.match(localizeRoundLabel(weekly[0].label, makeTd(frDetails), "fr-FR"), /^Semaine du 17/);
@@ -110,7 +108,6 @@ test("GH432-6: navRounds provides weekly navigation ribbon for round-less compet
     { id: "m3", date: "2026-12-06", time_utc: "2026-12-06T20:00:00Z", status: "not_started", round_name: null, home_team: { id: "t1", name: "A" }, away_team: { id: "t3", name: "C" } },
   ];
   const groups = navRounds({ matches: rows.map(navMatch), rounds: {} });
-  assert.equal(groups.length, 2, "MLS match nav must produce weekly groups instead of empty []");
   assert.deepEqual(groups.map((g) => g.key), ["week:2026-11-24", "week:2026-12-01"]);
   const pos = navPosition(groups, "m2");
   assert.equal(pos.group.key, "week:2026-12-01");

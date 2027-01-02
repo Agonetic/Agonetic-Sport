@@ -53,19 +53,15 @@ const replay = {
 
 test("V3: the score and the chances step at the goal, and end on the result", () => {
   assert.deepEqual(sceneAt(replay, 1).score, [0, 0]);
-  assert.deepEqual(sceneAt(replay, 1.9).score, [0, 0]);
-  assert.equal(sceneAt(replay, 1.9).home, 0.4, "nothing announces the goal");
-  assert.deepEqual(sceneAt(replay, 2).score, [1, 0]);
-  assert.equal(sceneAt(replay, 2).home, 0.7);
+  const before = sceneAt(replay, 1.9);
+  assert.deepEqual(before.score, [0, 0]);
+  assert.equal(before.home, 0.4, "nothing announces the goal");
+  const goal = sceneAt(replay, 2);
+  assert.deepEqual(goal.score, [1, 0]);
+  assert.equal(goal.home, 0.7);
   assert.ok(Math.abs(sceneAt(replay, 2.5).home - 0.71) < 1e-9);
-  assert.deepEqual(
-    [
-      sceneAt(replay, 99).home,
-      sceneAt(replay, 99).away,
-      sceneAt(replay, 99).over,
-    ],
-    [1, 0, true],
-  );
+  const end = sceneAt(replay, 99);
+  assert.deepEqual([end.home, end.away, end.over], [1, 0, true]);
   assert.equal(sceneAt(replay, -5).minute, 0);
 });
 
@@ -92,13 +88,11 @@ test("V1: a damaged file plays nothing", () => {
         null,
         {},
         { ...replay, points: [] },
-        {
-          ...replay,
-          points: [
-            [2, 0, 0],
-            [1, 0, 0],
-          ],
-        },
+        // Each total is inside the rounding tolerance, but one chance is out of bounds.
+        { ...replay, points: [[1.0001, 0, 0], ...points.slice(1)] },
+        { ...replay, points: [[0.4, -0.0001, 0.6], ...points.slice(1)] },
+        // Valid chances and outcome, but the minute-2 goal is past the last point.
+        { ...replay, points: [points[0], points.at(-1)] },
         { ...replay, home: null },
       ],
     },

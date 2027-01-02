@@ -136,6 +136,11 @@ const goto = async (page, route) => {
   await page.waitForLoadState("networkidle", { timeout: 30000 }).catch(() => {});
   await page.waitForTimeout(800);
 };
+const reload = async (page) => {
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForLoadState("networkidle", { timeout: 30000 }).catch(() => {});
+  await page.waitForTimeout(1000);
+};
 const visible = (page) => banner(page).isVisible().catch(() => false);
 const stored = (page) => page.evaluate((key) => { try { return JSON.parse(localStorage.getItem(key)); } catch { return "unreadable"; } }, KEY);
 const shot = (page, name) => page.screenshot({ path: path.join(out, `${name}.png`) }).catch(() => {});
@@ -247,9 +252,7 @@ try {
     const gone = !(await visible(page));
     const afterClick = measured.length;
     const value = await stored(page);
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForLoadState("networkidle", { timeout: 30000 }).catch(() => {});
-    await page.waitForTimeout(1000);
+    await reload(page);
     const goneAfterReload = !(await visible(page));
     check(
       "E2",
@@ -269,9 +272,7 @@ try {
     await page.waitForTimeout(1000);
     const gone = !(await visible(page));
     const value = await stored(page);
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForLoadState("networkidle", { timeout: 30000 }).catch(() => {});
-    await page.waitForTimeout(1000);
+    await reload(page);
     const goneAfterReload = !(await visible(page));
     await goto(page, "/clubs/");
     check(
@@ -291,33 +292,20 @@ try {
     await context.close();
   }
 
-  // E5 — unknown location.
-  {
-    const { context, page, measured } = await open({ geo: null, label: "E5" });
+  // E5–E7 — a visitor whose consent is required and has no current choice.
+  const expectBanner = async (label, expected, options) => {
+    const { context, page, measured } = await open({ ...options, label });
     await goto(page, "/clubs/");
     const shown = await visible(page);
-    check("E5", "banner, nothing measured", { shown, measured }, shown && measured.length === 0);
+    check(label, expected, { shown, measured }, shown && measured.length === 0);
     await context.close();
-  }
-
-  // E6 — an outermost region.
-  {
-    const { context, page, measured } = await open({ geo: RE, label: "E6" });
-    await goto(page, "/clubs/");
-    const shown = await visible(page);
-    check("E6", "banner for La Réunion (continent AF)", { shown, measured }, shown && measured.length === 0);
-    await context.close();
-  }
-
-  // E7 — an expired choice.
-  {
-    const old = { measurement: true, at: new Date(Date.now() - 200 * DAY).toISOString() };
-    const { context, page, measured } = await open({ geo: EU, stored: old, label: "E7" });
-    await goto(page, "/clubs/");
-    const shown = await visible(page);
-    check("E7", "an acceptance of 200 days ago: banner again, nothing measured", { shown, measured }, shown && measured.length === 0);
-    await context.close();
-  }
+  };
+  await expectBanner("E5", "banner, nothing measured", { geo: null });
+  await expectBanner("E6", "banner for La Réunion (continent AF)", { geo: RE });
+  await expectBanner("E7", "an acceptance of 200 days ago: banner again, nothing measured", {
+    geo: EU,
+    stored: { measurement: true, at: new Date(Date.now() - 200 * DAY).toISOString() },
+  });
 
   // E8 — reopening after a refusal, then accepting without a reload.
   {
@@ -358,9 +346,7 @@ try {
     await page.waitForTimeout(800);
     const value = await stored(page);
     const atRefusal = measured.length;
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForLoadState("networkidle", { timeout: 30000 }).catch(() => {});
-    await page.waitForTimeout(1000);
+    await reload(page);
     check(
       "E9",
       "measured before; after « Refuser » and a reload, no new measurement request",

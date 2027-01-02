@@ -98,18 +98,7 @@ def _ratio_aggregates(ratio, alias, *, prefix=""):
 
 
 def _tokens(expression):
-    out, word = [], ""
-    for ch in expression:
-        if ch.isalnum() or ch == "_":
-            word += ch
-        else:
-            if word:
-                out.append(word)
-                word = ""
-            out.append(ch)
-    if word:
-        out.append(word)
-    return out
+    return re.findall(r"\w+|\W", expression)
 
 
 def _player_sql():
@@ -228,8 +217,8 @@ _ENRICHED_COLS = frozenset({"possession_pct", "big_chances", "xg_open_play", "xg
 def _paired_aggregates():
     """The club indicators' paired supports (club_indicators.PAIRED, VI-23 B10): each part summed
     over the matches that know every input of the indicator, and the count of those matches.
-    Uses agg.team_match_stats_enriched for enriched Opta columns and prefers agg.match_zonal_ppda
-    for PPDA when Opta action coverage exists."""
+    The scoped team_match_stats_enriched and match_zonal_ppda CTEs supply enriched Opta columns
+    and the preferred PPDA inputs when Opta action coverage exists."""
     def _remap(expr):
         out = expr
         for col in _ENRICHED_COLS:
@@ -239,19 +228,12 @@ def _paired_aggregates():
 
     items = []
     for name, (parts, inputs) in PAIRED.items():
+        known = " AND ".join(f"{_remap(c)} IS NOT NULL" for c in inputs)
         if name == "ppda":
-            known = (
-                "((zp.def_actions_att60 > 0 AND zp.opp_passes_def60 IS NOT NULL) "
-                "OR (p.own_half_passes IS NOT NULL AND o.tackles IS NOT NULL AND o.interceptions IS NOT NULL AND o.fouls IS NOT NULL))"
-            )
-            num_expr = "CASE WHEN zp.def_actions_att60 > 0 AND zp.opp_passes_def60 IS NOT NULL THEN zp.opp_passes_def60 ELSE p.own_half_passes END"
-            den_expr = "CASE WHEN zp.def_actions_att60 > 0 AND zp.opp_passes_def60 IS NOT NULL THEN zp.def_actions_att60 ELSE o.tackles + o.interceptions + o.fouls END"
-            items.append(f"(sum(({num_expr})::double precision) FILTER (WHERE {known})) AS pair_ppda_num")
-            items.append(f"(sum(({den_expr})::double precision) FILTER (WHERE {known})) AS pair_ppda_den")
-            items.append(f"(count(*) FILTER (WHERE {known}))::integer AS pair_ppda_n")
-            continue
-        remapped_inputs = [_remap(c) for c in inputs]
-        known = " AND ".join(f"{c} IS NOT NULL" for c in remapped_inputs)
+            zonal = "zp.def_actions_att60 > 0 AND zp.opp_passes_def60 IS NOT NULL"
+            known = f"(({zonal}) OR ({known}))"
+            preferred = {"num": "zp.opp_passes_def60", "den": "zp.def_actions_att60"}
+            parts = [(part, f"CASE WHEN {zonal} THEN {preferred[part]} ELSE {expr} END") for part, expr in parts]
         for part, expr in parts:
             items.append(f"(sum(({_remap(expr)})::double precision) FILTER (WHERE {known})) AS pair_{name}_{part}")
         items.append(f"(count(*) FILTER (WHERE {known}))::integer AS pair_{name}_n")
@@ -348,13 +330,7 @@ match_zonal_ppda AS MATERIALIZED (
   SELECT zs.season_id, zs.match_id, zs.team_id,
     coalesce(po.passes_def60, 0)::double precision AS opp_passes_def60,
     coalesce(pt.def_att60, 0)::double precision AS def_actions_att60
-  FROM (
-    SELECT season_id, match_id, home_team_id AS team_id, away_team_id AS opp_id
-    FROM picked_matches WHERE home_team_id IS NOT NULL AND away_team_id IS NOT NULL
-    UNION ALL
-    SELECT season_id, match_id, away_team_id AS team_id, home_team_id AS opp_id
-    FROM picked_matches WHERE home_team_id IS NOT NULL AND away_team_id IS NOT NULL
-  ) zs
+  FROM (SELECT * FROM side WHERE opp_id IS NOT NULL) zs
   LEFT JOIN picked_action_teams pt ON pt.match_id = zs.match_id AND pt.team_id = zs.team_id
   LEFT JOIN picked_action_teams po ON po.match_id = zs.match_id AND po.team_id = zs.opp_id
   WHERE CASE WHEN zs.team_id = zs.opp_id THEN coalesce(pt.actions_n, 0)
@@ -747,8 +723,7 @@ def flush_deferred_rollups(
         """SELECT competition_season_id FROM ops.deferred_edition_rollups
            WHERE %s
               OR last_queued_at <= now() - make_interval(secs => %s)
-              OR first_queued_at <= now() - make_interval(secs => %s)
-           ORDER BY competition_season_id""",
+              OR first_queued_at <= now() - make_interval(secs => %s)""",
         (bool(force), float(quiet_seconds), float(max_age_seconds)),
     ).fetchall():
         due.add(cs)

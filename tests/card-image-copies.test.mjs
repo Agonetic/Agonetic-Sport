@@ -61,10 +61,8 @@ const image = async (format) => {
 };
 const redirect = (location, status = 307) => () => new Response(null, { status, headers: location == null ? {} : { location } });
 /** The API's /api/assets answers `answer()`; any other address answers a PNG. */
-const api = async (answer) => {
-  const png = await image("png");
-  return (url) => (url.startsWith(ASSETS) ? answer() : png());
-};
+const recordedAssets = (answer, png) =>
+  recording((url) => (url.startsWith(ASSETS) ? answer() : png()));
 
 test("C1 a provider's portrait or crest is read from its copy on the API's origin", async () => {
   for (const [source, copy, format] of [
@@ -149,6 +147,7 @@ test("C5 only a provider address's hash and extension reach the address read; Ag
 
 test("C6 an address whose name gives no copy is asked of the API once, then that copy alone is read", async () => {
   const copy = `${COPY}${UEFA_COPY_HASH}.png`;
+  const png = await image("png");
   for (const source of [
     UEFA,
     "https://upload.wikimedia.org/wikipedia/commons/a/a1/Crest.png",
@@ -158,7 +157,7 @@ test("C6 an address whose name gives no copy is asked of the API once, then that
     `https://cdn.pitchapi.dev/images/players/${RICE.toUpperCase()}.webp`,
     "https://cdn.pitchapi.dev/images/teams/a.png?w=64&url=https://evil.example/#frag",
   ]) {
-    const { calls, seen, fetcher } = recording(await api(redirect(copy)));
+    const { calls, seen, fetcher } = recordedAssets(redirect(copy), png);
     assert.match((await fetchCardImageDataUrl(source, { fetcher, env: { VEGA_API_EDGE_KEY: KEY } })) || "", /^data:image\/png;base64,/, source);
     const href = new URL(source).href;
     assert.deepEqual(calls, [{ url: `${ASSETS}${encodeURIComponent(href)}`, redirect: "manual" }, { url: copy, redirect: "error" }], source);
@@ -172,7 +171,7 @@ test("C6 an address whose name gives no copy is asked of the API once, then that
   // Any redirect status the API may answer with, and a Location relative to the address asked (RFC 9110); no key
   // configured, no header.
   for (const [status, location] of [[301, copy], [302, copy], [303, copy], [307, copy], [308, copy], [307, new URL(copy).pathname]]) {
-    const { calls, seen, fetcher } = recording(await api(redirect(location, status)));
+    const { calls, seen, fetcher } = recordedAssets(redirect(location, status), png);
     assert.ok(await fetchCardImageDataUrl(UEFA, { fetcher, env: {} }), `${status} ${location}`);
     assert.deepEqual(calls.at(-1), { url: copy, redirect: "error" }, `${status} ${location}`);
     assert.equal(calls.length, 2, `${status} ${location}`);
@@ -182,10 +181,10 @@ test("C6 an address whose name gives no copy is asked of the API once, then that
 
 test("C7 the API's answer is checked: anything but a redirect to a copy on the API's origin draws the initials", async () => {
   const copy = `${COPY}${UEFA_COPY_HASH}.png`;
-  const png = await raster("png");
+  const png = await image("png");
   for (const [name, answer] of [
     ["a source the API does not know (404)", () => new Response("Not Found", { status: 404, headers: { "content-type": "text/plain" } })],
-    ["an image instead of a redirect (200)", () => new Response(png, { headers: { "content-type": "image/png" } })],
+    ["an image instead of a redirect (200)", png],
     ["a redirect without a Location", redirect(null)],
     ["a redirect to another host", redirect(`https://evil.example/data/sources/v2/images/${UEFA_COPY_HASH}.png`)],
     ["a redirect to the provider", redirect(UEFA)],
@@ -200,7 +199,7 @@ test("C7 the API's answer is checked: anything but a redirect to a copy on the A
     ["a redirect to a hidden segment", redirect(`${API_ORIGIN}/data/sources/.v2/${UEFA_COPY_HASH}.png`)],
     ["a redirect to another port", redirect(copy.replace(".net/", ".net:8443/"))],
   ]) {
-    const { calls, fetcher } = recording((url) => (url.startsWith(ASSETS) ? answer() : new Response(png, { headers: { "content-type": "image/png" } })));
+    const { calls, fetcher } = recordedAssets(answer, png);
     assert.equal(await fetchCardImageDataUrl(UEFA, { fetcher }), null, name);
     assert.deepEqual(calls, [{ url: `${ASSETS}${encodeURIComponent(UEFA)}`, redirect: "manual" }], `${name}: nothing is read after it`);
   }

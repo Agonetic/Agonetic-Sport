@@ -3,6 +3,7 @@
  * Failure modes documented in docs/audits/2026-12-07/site-optimizations-lot5-failure-modes.md.
  */
 import assert from "node:assert/strict";
+import { reportPost } from "./support/report-post.mjs";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
@@ -257,26 +258,7 @@ test("OPT-5F: /api/vitals route enforces strict schema/size/rate limits and WebV
   assert.equal(route.GET, undefined, "/api/vitals must only accept POST");
   assert.equal(route.dynamic, "force-dynamic");
 
-  const post = (body, type = "application/json", extra = {}) =>
-    route.POST(
-      new Request("https://site.test/api/vitals", {
-        method: "POST",
-        headers: { "Content-Type": type, ...extra },
-        body,
-      }),
-    );
-
-  const capture = async (fn) => {
-    const lines = [];
-    const orig = console.info;
-    console.info = (...args) => lines.push(args.join(" "));
-    try {
-      const result = await fn();
-      return { result, lines };
-    } finally {
-      console.info = orig;
-    }
-  };
+  const { post, capture } = reportPost(route, "/api/vitals", "application/json", "info");
 
   route.__resetForTests?.();
   const validPayload = JSON.stringify({

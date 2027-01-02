@@ -79,6 +79,7 @@ export default function FantasyPlannerPane({
                   data-rank={cap.rank}
                 >
                   <Media
+                    kind="player"
                     name={cap.name}
                     url={cap.imageUrl}
                     className="fc-av fc-av--lg"
@@ -209,6 +210,7 @@ export default function FantasyPlannerPane({
                       <td>
                         <span className="fc-cell">
                           <Media
+                            kind="player"
                             name={row.name}
                             url={row.imageUrl}
                             className="fc-av"
@@ -334,7 +336,12 @@ export default function FantasyPlannerPane({
             <ul className="fc-list">
               {differentials.map((d) => (
                 <li key={d.playerId}>
-                  <Media name={d.name} url={d.imageUrl} className="fc-av" />
+                  <Media
+                    kind="player"
+                    name={d.name}
+                    url={d.imageUrl}
+                    className="fc-av"
+                  />
                   <span className="fc-who">
                     <b>
                       <Link

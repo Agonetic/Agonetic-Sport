@@ -13,7 +13,7 @@ import * as insights from "../dashboard/frontend/src/services/match-preview-insi
 import { absenceView } from "../dashboard/frontend/src/services/team-absences.js";
 import { scoreGrid } from "../dashboard/shared/inplay.js";
 import {
-  beforeMatch,
+  previousMeetings,
   clubSquad,
 } from "../dashboard/frontend/src/services/club-analysis.js";
 import { readFileSync } from "node:fs";
@@ -97,7 +97,7 @@ const load = tree({
   "services/resources.js": { useResource: () => ({ value: state.track }) },
   "services/match-alerts.js": { loadVerdictFeedback: empty },
   "services/club-analysis.js": {
-    beforeMatch,
+    previousMeetings,
     clubSquad,
     clubSummary: (_, id) => team(id),
   },
@@ -276,6 +276,50 @@ test("injury and suspension of one player leave room for the second absence", as
     ["Moved", "Stayed"],
   );
   assert.equal(stars[0].absence, view.byPlayer.get("moved"));
+  const verdictCard = await child(
+    page,
+    screen,
+    (el) => el.props.reading?.forecast === state.forecast,
+  );
+  assert.ok(
+    verdictCard.has(
+      (el) => el.props.children === "match.preview.caveatMissingStar_other",
+    ),
+  );
+});
+
+test("the player list names one hidden player without changing the expansion count", () => {
+  const KeyPlayers = tree({
+    "next/link": { default: children, __esModule: true },
+    "hooks/FootballContext.jsx": {
+      useFootballData: () => ({ href: () => "/" }),
+    },
+    "i18n/I18nProvider.jsx": { useI18n: () => defaultI18nContext },
+    "components/HomeCommon.jsx": { clubLabel: String },
+    "components/UI.jsx": {
+      Card: children,
+      Segments: empty,
+      PlayerAvatar: empty,
+      Grade: empty,
+    },
+  })("components/MatchKeyPlayers.jsx").default;
+  const render = (length) =>
+    renderToStaticMarkup(
+      React.createElement(KeyPlayers, {
+        match,
+        rows: Array.from({ length }, (_, i) => ({
+          id: String(i),
+          name: "Player " + i,
+          teamName: "North",
+          side: "home",
+          last5: [],
+        })),
+      }),
+    );
+  const one = render(7);
+  assert.match(one, />1 autre joueur</);
+  assert.match(one, /Déplier \(\+1\)/);
+  assert.match(render(8), />2 autres joueurs</);
 });
 
 async function verdict(t, forecast) {

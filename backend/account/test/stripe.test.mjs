@@ -1571,7 +1571,6 @@ test("M5: the confirmation carries the terms accepted, word for word; no other m
   assert.ok(text.includes("Conditions & vente*\n\n24 décembre\n\nEn bref\n\n- Fait\n\n1. Objet\n\nTexte /conditions-generales-de-vente/etats-unis <0>\n\n- Un lien\n\nPlus | 6,99\u00a0€\n\n2. Prix"), text);
   assert.ok(html.includes("<b>5. Droit</b>") && html.includes("etats-unis &lt;4&gt;"));
   assert.doesNotMatch(text + html, /Menu|Sommaire|Ailleurs|secret|<svg/);
-  assert.match(text, /En bref/, "the key points, in the reader's language when the contract is in another");
   const fr = await open();
   await fr.buy();
   assert.doesNotMatch(fr.sent[0].text, /En bref/);

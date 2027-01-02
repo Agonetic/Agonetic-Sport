@@ -199,7 +199,7 @@ export default function FantasyLeaguePane({
       key={`${p.externalId || p.name}-${idx}`}
       data-key={p.isCaptain ? "" : undefined}
     >
-      <Media name={p.name} url={p.imageUrl} className="fc-av" />
+      <Media kind="player" name={p.name} url={p.imageUrl} className="fc-av" />
       <span className="fc-who">
         <b>
           {p.playerId ? (

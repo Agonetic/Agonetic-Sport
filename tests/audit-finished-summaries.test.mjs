@@ -63,10 +63,9 @@ function assertFinished(profile, label, { matches = 3, minutes = 240, goals = 2,
   assert.ok(ids(profile.rows).every((m) => ["m1", "m2", "m10"].includes(m)), `${label}: ${ids(profile.rows)}`);
 }
 /** A fake API: the read above as one compact page (navigation-performance.test.mjs's shape). */
-function api(calls = []) {
+function api() {
   return async (path) => {
     const url = new URL(path, "https://site.test");
-    calls.push(url);
     assert.equal(url.pathname, "/api/read/player");
     // The page's total counts its distinct matches and fixtures (compact-reads.js).
     const data = read(), total = new Set([...data.matches, ...data.fixtures].map((row) => row.id)).size;
@@ -106,14 +105,13 @@ test("the current season's summary is finished-only; the read stays raw (§14.2)
 });
 
 test("a fresh season and its history count finished matches only (§14.2)", async () => {
-  const calls = [];
-  const loaded = await loadPlayerSeason(manifest, P, season, "all", null, { fetcher: api(calls) });
+  const loaded = await loadPlayerSeason(manifest, P, season, "all", null, { fetcher: api() });
   assertFinished(loaded.profile, "loadPlayerSeason");
   assert.equal(loaded.data.appearances.length, 12, "the raw read keeps every appearance");
-  const [fresh] = await loadPlayerHistory(manifest, P, { season, fetcher: api(calls) });
+  const [fresh] = await loadPlayerHistory(manifest, P, { season, fetcher: api() });
   assertFinished(fresh.profile, "loadPlayerHistory");
   assert.equal(fresh.data.appearances.length, 12);
-  const [league] = await loadPlayerHistory(manifest, P, { season, competition: LEAGUE, fetcher: api(calls) });
+  const [league] = await loadPlayerHistory(manifest, P, { season, competition: LEAGUE, fetcher: api() });
   assertFinished(league.profile, "a competition", { matches: 2, minutes: 170, goals: 2, assists: 1 });
 });
 

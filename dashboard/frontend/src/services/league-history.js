@@ -1,5 +1,6 @@
 // The archived seasons of the five big leagues (2010/11–2020/21) on the competition page: before PitchAPI's first
 // season, the base holds their results; GET /api/league-history serves one season (backend/api/src/routes/league-history.mjs).
+import { MONTHS } from "./calendar-format.js";
 import { useResource, json } from "./resources.js";
 
 export const HISTORY_LEAGUE_IDS = new Set([
@@ -39,21 +40,6 @@ export function useLeagueHistory(id, season) {
     isHistorySeason(id, season),
   );
 }
-
-const MONTHS = [
-  "janvier",
-  "février",
-  "mars",
-  "avril",
-  "mai",
-  "juin",
-  "juillet",
-  "août",
-  "septembre",
-  "octobre",
-  "novembre",
-  "décembre",
-];
 
 /** A matchday's label: « 1ʳᵉ journée », « 38ᵉ journée », or the month for a season the archive gives no round. */
 export function matchdayLabel(group) {

@@ -5,7 +5,7 @@
  */
 import { useSeasonRead } from "./season-read.js";
 
-/** What the card shows of each neighbour: who, where, and how close. */
+/** What the card shows of each neighbour: who and how close. */
 export function neighbourRows(answer) {
   return (answer?.similar || [])
     .filter((player) => player?.id && player.name)
@@ -14,16 +14,6 @@ export function neighbourRows(answer) {
       name: player.name,
       imageUrl: player.image_url || null,
       similarity: Number.isFinite(player.similarity) ? player.similarity : null,
-      // His Agonetic score beside the club: the neighbours are close in style, not in level.
-      context: [
-        player.team?.name,
-        player.position,
-        Number.isFinite(player.score)
-          ? `Indice ${Math.round(player.score)}`
-          : null,
-      ]
-        .filter(Boolean)
-        .join(" · "),
     }));
 }
 

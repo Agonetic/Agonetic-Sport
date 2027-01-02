@@ -3,16 +3,16 @@
 // page stays (it fell on its error screen).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { React, compile, renderToStaticMarkup, src } from "./support/render-component.mjs";
+import { React, compile, renderToStaticMarkup, serviceModules } from "./support/render-component.mjs";
 import { openPage } from "./support/drive-component.mjs";
 import { outcomeOf, shiftRates } from "../dashboard/frontend/src/services/analysis-models.js";
 
-const services = async (...files) => Object.fromEntries(await Promise.all(files.map(async (file) => [`../services/${file}.js`, await src(`services/${file}.js`)])));
+const services = await serviceModules("analysis-models", "club-analysis", "lineup-swaps", "match-tabs", "standings-zones");
 const player = (id) => ({ player_id: id, name: id, position_id: 6, pitch_x: 0.5, pitch_y: 0.5 });
 
 async function preview(home, overrides) {
   const { default: PreviewAnalysis } = await compile("components/PreviewAnalysis.jsx", {
-    ...(await services("analysis-models", "club-analysis", "lineup-swaps", "match-tabs", "standings-zones")),
+    ...services,
     "../services/forecasts.js": { useSeasonProjection: () => null },
     "../hooks/FootballContext.jsx": { useFootballData: () => ({ season: "2026/2027" }) },
     "../hooks/useForecastModel.js": () => ({ model: { home_slope: 0.6, away_slope: 0.6 }, elos: null, loading: false }),
@@ -45,6 +45,17 @@ test("the simulator holds when the chosen starter leaves the line-up", async (t)
   const left = simulator(screen);
   assert.deepEqual([left.title, left.pressed, left.changed], ["Pronostic", undefined, undefined]);
   assert.ok(Number(left.home) > Number(chosen.home), "the forecast is the published one again");
+});
+
+test("the pitch button names the visible reserve while keeping the starter's slot", async (t) => {
+  const { screen } = await mounted(t);
+  const name = () => screen.html().match(/data-player="Alpha"[^>]+aria-label="([^"]+)"/)[1];
+  assert.equal(name(), "Alpha, Home");
+  await screen.fire(el => el.props["data-out"] === "Alpha");
+  assert.equal(name(), "Delta, Home");
+  assert.equal(simulator(screen).pressed, "Alpha");
+  await React.act(() => screen.find(el => el.props.id === "preview-sim").props.tools.props.onClick());
+  assert.equal(name(), "Alpha, Home");
 });
 
 const model = { home_base: 0.26, away_base: 0.31, home_slope: 0.65, away_slope: 0.61 };

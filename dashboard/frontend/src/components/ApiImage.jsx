@@ -1,8 +1,7 @@
 "use client";
-import React, { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef } from "react";
 import useImageIntent from "../hooks/useImageIntent.js";
 import { apiUrl } from "../data-url.js";
-import { safeResolvedMedia } from "../services/resolved-media.js";
 import { acquirePublicImage } from "../services/public-api-fetch.js";
 
 /** Only public /api/assets images use this queue; local/external assets stay native. */
@@ -14,12 +13,11 @@ export default function ApiImage({
   priority = false,
   ...props
 }) {
-  const directUrl = src ? safeResolvedMedia(src) : "";
   const [visibilityRef, visible] = useImageIntent(
     src,
-    Boolean(src) && !directUrl && !priority,
+    Boolean(src) && !priority,
   );
-  const ready = priority || Boolean(directUrl) || visible;
+  const ready = priority || visible;
   const imageRef = useRef(null);
   const requestRef = useRef(null);
   const handlersRef = useRef({ onLoad, onError });
@@ -60,31 +58,9 @@ export default function ApiImage({
         if (current()) handlersRef.current.onError?.(error);
       });
   }, []);
-  useLayoutEffect(() => {
-    const node = imageRef.current;
-    if (!directUrl || !node) return;
-    const controller = new AbortController();
-    const request = {
-      node,
-      controller,
-      started: true,
-      settled: false,
-      release: null,
-    };
-    requestRef.current = request;
-    if (node.complete && node.naturalWidth) {
-      settle("onLoad", { currentTarget: node });
-    } else if (node.complete && node.currentSrc) {
-      settle("onError", { currentTarget: node });
-    }
-    return () => {
-      if (requestRef.current === request) requestRef.current = null;
-      controller.abort();
-    };
-  }, [directUrl, settle]);
   useEffect(() => {
     const node = imageRef.current;
-    if (!src || !ready || !node || directUrl) return;
+    if (!src || !ready || !node) return;
     const controller = new AbortController();
     const request = {
       node,
@@ -133,13 +109,12 @@ export default function ApiImage({
       controller.abort();
       request.release?.();
     };
-  }, [src, ready, directUrl]);
+  }, [src, ready]);
   return (
     <img
       {...props}
       key={src}
       ref={ref}
-      src={directUrl || undefined}
       loading={priority || visible ? "eager" : loading}
       fetchPriority={
         priority === "low" ? "low" : priority ? "high" : props.fetchPriority

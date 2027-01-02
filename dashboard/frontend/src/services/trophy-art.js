@@ -1,3 +1,5 @@
+import { normalizeHonour as normalize } from "../../../shared/fold-letters.js";
+
 // Images are deliberately matched to a specific trophy, not inferred from
 // a generic word such as "cup". See docs/TROPHY_IMAGE_CREDITS.md.
 const ART = {
@@ -40,14 +42,6 @@ const ART = {
   "french league cup": "coupe-ligue.webp",
   "french coupe de la ligue": "coupe-ligue.webp",
 };
-
-const normalize = (value) =>
-  String(value || "")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
 
 // The first year of a season identifies which trophy design was in use.
 function latestStart(years) {
@@ -98,9 +92,11 @@ export function trophyArtDimensions(src) {
 export function trophyArt(item) {
   const name = normalize(item?.title);
   const year = latestStart(item?.years) ?? item?.trophyYear ?? null;
+  const edition = (firstYear, current, previous = null) =>
+    year === null ? null : year >= firstYear ? current : previous;
   let file = ART[name];
   if (["coupe du monde", "fifa world cup"].includes(name))
-    file = year !== null && year >= 1974 ? "world-cup.webp" : null;
+    file = edition(1974, "world-cup.webp");
   if (
     [
       "euro",
@@ -109,25 +105,14 @@ export function trophyArt(item) {
       "uefa european championship",
     ].includes(name)
   )
-    file = year !== null && year >= 2008 ? "euro-modern.webp" : null;
+    file = edition(2008, "euro-modern.webp");
   // The recent illustration is documented from the 2022/23 season.
   if (["liga", "spanish la liga", "la liga"].includes(name))
-    file =
-      year === null ? null : year >= 2022 ? "liga-current.webp" : "liga.webp";
+    file = edition(2022, "liga-current.webp", "liga.webp");
   if (["ligue 1", "french ligue 1"].includes(name))
-    file =
-      year === null
-        ? null
-        : year >= 2024
-          ? "ligue1-2024.webp"
-          : "ligue1-classic.webp";
+    file = edition(2024, "ligue1-2024.webp", "ligue1-classic.webp");
   if (["coupe du monde des clubs", "fifa club world cup"].includes(name))
-    file =
-      year === null
-        ? null
-        : year >= 2025
-          ? "club-world-cup-2025.webp"
-          : "club-world-cup.webp";
-  if (["jeux olympiques"].includes(name) && year !== 2008) file = null;
+    file = edition(2025, "club-world-cup-2025.webp", "club-world-cup.webp");
+  if (name === "jeux olympiques" && year !== 2008) file = null;
   return file ? `/trophies/${file}` : null;
 }

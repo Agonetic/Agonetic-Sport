@@ -2,71 +2,56 @@
   {
     "key": "overview",
     "path": "/",
-    "title": "Vue d’ensemble",
-    "component": "OverviewPage"
+    "title": "Vue d’ensemble"
   },
   {
     "key": "competitions",
     "path": "/competitions/",
-    "title": "Compétitions",
-    "component": "CompetitionsPage"
+    "title": "Compétitions"
   },
   {
     "key": "archives",
     "path": "/archives/",
-    "title": "Archives",
-    "component": "ArchivesPage",
-    "navigation": false
+    "title": "Archives"
   },
   {
     "key": "clubs",
     "path": "/clubs/",
-    "title": "Clubs",
-    "component": "ClubsPage"
+    "title": "Clubs"
   },
   {
     "key": "nations",
     "path": "/nations/",
-    "title": "Nations",
-    "component": "NationsPage"
+    "title": "Nations"
   },
   {
     "key": "players",
     "path": "/joueurs/",
-    "title": "Joueurs",
-    "component": "PlayersPage"
+    "title": "Joueurs"
   },
   {
     "key": "power-ranking",
     "path": "/power-ranking/",
-    "title": "Power Ranking",
-    "component": "PowerRankingPage"
+    "title": "Power Ranking"
   },
   {
     "key": "matches",
     "path": "/matchs/",
-    "title": "Calendrier",
-    "component": "MatchesPage"
+    "title": "Calendrier"
   },
   {
     "key": "player-ranking",
     "path": "/classement-joueurs/",
-    "title": "Classement Ballon d’Or",
-    "component": "PlayerRankingPage",
-    "navigation": false
+    "title": "Classement Ballon d’Or"
   },
   {
     "key": "calendar",
     "path": "/calendrier/",
-    "title": "Calendrier",
-    "component": "MatchesPage",
-    "navigation": false
+    "title": "Calendrier"
   },
   {
     "key": "report",
     "path": "/rapport/",
-    "title": "Rapport",
-    "component": "ReportPage",
-    "navigation": false
+    "title": "Rapport"
   }
 ]

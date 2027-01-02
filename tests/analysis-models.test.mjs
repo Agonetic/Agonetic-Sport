@@ -228,7 +228,6 @@ test("a neutral preview gives no home advantage to either form or a substitution
   near(shifted[1], direct[1]);
 });
 
-// a leads b by one point with c far behind. b receives a, then each plays c.
 const side = (id) => ({ id: "t_" + id, name: id });
 const done = (id, h, a, sh, sa) => ({
   id,

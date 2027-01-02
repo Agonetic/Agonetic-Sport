@@ -1,7 +1,6 @@
 // The form needs both browser stores. Only the optional club list needs a football season.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { setImmediate } from "node:timers/promises";
 import { defaultI18nStub, React } from "./support/render-component.mjs";
 import { mount, tree } from "./support/render-tree.mjs";
 
@@ -72,11 +71,9 @@ async function visit(t, accounts = true) {
       query = window.location.searchParams;
       segment = selected;
       await page.render(h(Providers, null, h(child)));
-      await page.act(() => setImmediate());
     },
     async answer(response) {
       await page.act(() => pending.shift()(response));
-      await page.act(() => setImmediate());
     },
   };
 }
@@ -151,7 +148,6 @@ test("a stale linked squad waits for the season, even when the form opened first
   await page.go("/connexion", "connexion");
   const tick = async () => {
     await page.act(() => t.mock.timers.tick(2000));
-    await page.act(() => setImmediate());
   };
   await tick();
   assert.deepEqual(page.calls, [["GET", "/api/dashboard/manifest", null]]);

@@ -10,7 +10,8 @@
 //  CM-6 The browser's script asks only for what the HTML does not hold.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compile, React } from "./support/render-component.mjs";
+import { compile } from "./support/render-component.mjs";
+import { insightImports, matchImports } from "./support/match-hooks.mjs";
 import { prepareEntityBootstrap } from "../dashboard/frontend/src/server/entity-bootstrap.js";
 import { matchReadsAhead } from "../dashboard/frontend/src/server/match-reads-ahead.js";
 import { matchResourceKey } from "../dashboard/frontend/src/services/match-resources.js";
@@ -60,30 +61,20 @@ const refused = () => Promise.reject(new Error("Données indisponibles (HTTP 503
 /** What the page's own hooks ask, and the loader of each key. */
 async function hooks(answer, responses) {
   const loaders = {};
-  const stubs = {
-    react: { ...React, useMemo: (make) => make() },
-    "./resources.js": {
-      json: answer,
-      useResource(key, loader, enabled = true) {
-        if (enabled) loaders[key] = loader;
-        return responses?.[key.endsWith(":full") ? "full" : "plain"] ?? { loading: enabled };
-      },
+  const imports = await matchImports({
+    json: answer,
+    useResource(key, loader, enabled = true) {
+      if (enabled) loaders[key] = loader;
+      return responses?.[key.endsWith(":full") ? "full" : "plain"] ?? { loading: enabled };
     },
-  };
-  stubs["../hooks/useHalves.js"] = await compile("hooks/useHalves.js", {
-    react: stubs.react,
-    "../services/resources.js": stubs["./resources.js"],
-    "./useAccess.js": { useDepth: () => ({ open: true, depth: responses ? "full" : "" }) },
-  });
+  }, responses ? "full" : "");
   const from = async (file, ...others) => {
-    const own = { ...stubs };
-    for (const name of others) own[name] = await import(new URL(name, new URL("../dashboard/frontend/src/services/", import.meta.url)));
-    return compile(`services/${file}`, own);
+    return compile(`services/${file}`, await imports(...others));
   };
   const forecasts = await from("forecasts.js", "./public-half.js", "./fixtures.js", "../model.js", "../../../shared/inplay.js", "./chances.js", "./match-clock.js", "./match-page-reads.js", "./match-live.js");
   forecasts.useMatchForecast(MATCH.id);
-  (await from("match-preview-insights.js", "./resource-cache.js", "./public-half.js", "./club-analysis.js", "./match-preview.js", "./format.js", "./grades.js")).useMatchPreviewInsights(MATCH.id);
-  return { loaders, from, forecasts };
+  (await from("match-preview-insights.js", ...insightImports)).useMatchPreviewInsights(MATCH.id);
+  return { loaders, forecasts };
 }
 
 test("the selected forecast owns its loading and error state when either request fails", async () => {

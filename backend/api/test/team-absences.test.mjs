@@ -3,17 +3,14 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { quarantinePlayerLink } from "./transfermarkt-fixture.mjs";
-import pg from "pg";
+import { openOwner } from "./owner.mjs";
 import { get, skip } from "./context.mjs";
 
-let owner, team, empty, player;
+const team = "t_aaaaa1", empty = "t_aaaaa2", player = "p_aaaab1";
+let owner;
 before(async () => {
   if (skip) return;
-  owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-  team = (await owner.query("SELECT api.public_id('team', 1) AS id")).rows[0].id;
-  empty = (await owner.query("SELECT api.public_id('team', 2) AS id")).rows[0].id;
-  player = (await owner.query("SELECT api.public_id('player', 101) AS id")).rows[0].id;
+  owner = await openOwner();
 });
 after(() => owner?.end());
 

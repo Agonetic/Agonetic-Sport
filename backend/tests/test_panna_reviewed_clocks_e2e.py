@@ -96,6 +96,257 @@ class ReviewedClocks(unittest.TestCase):
                                    WHERE season_id=2025 AND match_id=%s AND minute=91 ORDER BY seq""", (mid,)).fetchall(),
                          [(p[OSWALD], "second_half"), (p[HRSTIC], "extra_time")])
 
+    def test_two_home_bookings_at_the_same_second_straddle_the_restart_in_a_goalless_match(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        match = ("4rlozovddw0wwy9plxamlx5as", "5eeu6qlcwbnbhxw4z5bzm4qqy", "alyavx3ad35bp1xuwmqk7sgev",
+                 2023, "2023-10-22", (0, 0, 0, 0, 0, 0, 5, 3))
+        carvalho, bastos = "9jrdwfop65q2b1tsq1391we6t", "as3m5m715h0bobc9gs5zn7zyt"
+        mid, _, _, people = self.stage(match, "Taca_de_Portugal", [
+            ("H", "yellow_card", 98, None, bastos), ("H", "yellow_card", 98, None, carvalho)], is_penalty=False)
+        self.verified_change(match, mid)
+        self.assertEqual(self.x("""SELECT player_id,period::text FROM core.match_events
+                                  WHERE season_id=2023 AND match_id=%s ORDER BY seq""", (mid,)).fetchall(),
+                         [(people[carvalho], "second_half"), (people[bastos], "extra_time")])
+        before = self.snapshot()
+        with TemporaryDirectory() as work:
+            path = Path(work) / "opta_events.parquet"
+            for actors in ((bastos, carvalho), (carvalho, bastos), (bastos,), (carvalho, carvalho)):
+                rows = [dict(match_id=match[0], competition="Taca_de_Portugal", season="2023-2024",
+                             team_id=match[1], event_type="yellow_card", minute=98, second=0, player_id=p,
+                             player_off_id="", player_on_id="") for p in actors]
+                pq.write_table(pa.Table.from_pylist(rows), path)
+                self.assertEqual(repair_opta_events(self.db, path, dry_run=True)["matches_needing_repair"], 0)
+                self.assertEqual(load_events(self.db, path)[1], 0)
+                self.assertEqual(self.snapshot()[:4], before[:4])
+
+    def test_a_booked_substitute_can_enter_in_added_time_before_an_earlier_clock_in_extra_time(self):
+        match = ("ej6q15cuorhdzdo0voair3pck", "a11y8du6wbyxi1mklfsgcinai", "bfwi3pjyg3whbn0tpsz19e8hq",
+                 2026, "2026-09-16", (1, 1, 0, 0, 1, 1, 2, 3))
+        pisani = "2lvlyvfvdoz7kyqtib6jm9btg"
+        mid, _, _, p = self.stage(match, "DBU_Pokalen", [
+            ("H", "substitution", 91, "extra_time", "first-off", "first-on"),
+            ("A", "substitution", 92, None, "dv0suyzy1i57u7x1l1rm94bv8", pisani),
+            ("H", "yellow_card", 92, "extra_time", "another-player"),
+            ("A", "yellow_card", 92, None, pisani),
+            ("A", "substitution", 93, None, "186mdd3akww1wyxdc9ouw6kno", "4qyfoq5fjiochtj89w426lm21"),
+            ("H", "goal", 106, "extra_time", "33onkygkk6d0blfojce1qgq38"),
+            ("A", "goal", 115, "extra_time", "9nafz0c0x2qvmo5ldm0djmcq1"),
+        ])
+        self.verified_change(match, mid)
+        result = self.x("""SELECT minute,period::text,player_id,related_player_id FROM core.match_events
+                            WHERE season_id=2026 AND match_id=%s ORDER BY seq""", (mid,)).fetchall()
+        self.assertEqual([z[:2] for z in result], [(92, "second_half"), (92, "second_half"),
+                                                   *((m, "extra_time") for m in (91, 92, 93, 106, 115))])
+        self.assertEqual((result[0][2], result[1][3]), (p[pisani], p[pisani]))
+
+    def test_the_opposing_bookings_in_stoppage_time_keep_their_seconds(self):
+        sample = ("3oa0cdnhppc3ed81hi322972s", "6xhqd6it53k2s5n7veo817ga4", "62od12kfpmvbst8xu69i3kvgd",
+                  2024, "2024-11-02", (1, 1, 1, 1, 1, 1, 5, 4))
+        mbeka, young = "c12zj3bk440btpusvn3ggzuok", "f0e4y2st9vc6xa9llg0zv8844"
+        mid, _, _, p = self.stage(sample, "FA_Cup", [
+            ("H", "goal", 52, "second_half", "yqdecjw3dq8zplqqc9d59mtx"),
+            ("A", "goal", 82, "second_half", "8gffq4qjhzqw1ug3hxcqjbcvd"),
+            ("H", "yellow_card", 92, "second_half", young),
+            ("A", "yellow_card", 92, None, mbeka),
+            ("H", "yellow_card", 94, None, "4hluwl02zz4eoq67tafz2neac"),
+        ])
+        self.verified_change(sample, mid)
+        # Two 90+3 bookings, at 92:05 and 92:50 in the actions.
+        self.assertEqual(self.x("""SELECT player_id,period::text FROM core.match_events
+                         WHERE season_id=2024 AND match_id=%s AND minute=92 ORDER BY seq""", (mid,)).fetchall(),
+                         [(p[mbeka], "second_half"), (p[young], "second_half")])
+        # A later re-seating should restore the order even when both labels survived.
+        from vega.panna.halves import seat_events
+
+        self.x("""UPDATE core.match_events SET seq=8 WHERE season_id=2024 AND match_id=%s AND player_id=%s""",
+               (mid, p[mbeka]))
+        seat_events(self.db, 2024, [mid])
+        self.assertEqual(self.x("""SELECT player_id FROM core.match_events WHERE season_id=2024
+                          AND match_id=%s AND minute>=90 ORDER BY seq""", (mid,)).fetchall(),
+                         [(p[mbeka],), (p[young],), (p["4hluwl02zz4eoq67tafz2neac"],)])
+
+    def final_with_a_second_restart(self):
+        sample = ("36w5vfytjjnqcrf7fi226z8yc", "c8ns6z3u8kxldv1zh1evu10rv", "f432akygffyamal3h6poig65t",
+                  2021, "2022-05-26", (2, 3, 1, 1, 2, 3, None, None))
+        akdag, parlak = "928xdui3h8vrae8qu21kwdlh", "7gfuzh6qete613zcz8aejk5p1"
+        mid, home, _, p = self.stage(sample, "Turkish_Cup", [
+            ("H", "goal", 32, "first_half", "cvxkczevfwq6fnw81dmv7qp5h"),
+            ("A", "goal", 59, "second_half", "bk52e15rs8wlktc6cw48ifqad"),
+            ("A", "goal", 94, "extra_time", "61407mvq9d2rmadrfcm2l4np"),
+            ("A", "yellow_card", 94, None, "9f29ixunvhlsc99t4et1u8j4l"),
+            ("H", "yellow_card", 108, "extra_time", akdag),
+            ("H", "goal", 106, "extra_time", parlak),
+            ("A", "goal", 112, "extra_time", "2afsdi32jpju13f91c6tr45p1"),
+        ], half=(1, 0), is_penalty=False)
+        # Akdağ at 105+4, then Parlak scores after play resumes.
+        for n, (actor, kind, minute, phase) in enumerate([(akdag, 17, 108, 3), (parlak, 16, 106, 4)], 1):
+            self.x("""INSERT INTO core.match_actions(season_id, match_id, ordinal, team_id, player_id,
+                      type_code, minute, period_code) VALUES (2021,%s,%s,%s,%s,%s,%s,%s)""",
+                   (mid, n, home, p[actor], kind, minute, phase))
+        self.verified_change(sample, mid)
+        return mid, home, p[akdag], p[parlak]
+
+    def test_replaying_the_second_restart_preserves_the_period_of_the_action(self):
+        from vega.panna.halves import seat_events
+
+        mid, _, _, _ = self.final_with_a_second_restart()
+        published = self.snapshot()
+        for dry in (True, False):
+            self.assertFalse(seat_events(self.db, 2021, [mid], dry_run=dry)[mid].changes)
+            self.assertEqual(self.snapshot(), published)
+
+    def test_a_partial_file_around_the_second_restart_cannot_reverse_the_events(self):
+        from vega.panna.halves import RawHalves, settle_opta_halves
+
+        mid, home, _, striker = self.final_with_a_second_restart()
+        # The provider can replace the action list before settling its periods.
+        self.x("DELETE FROM core.match_actions WHERE season_id=2021 AND match_id=%s AND type_code=17", (mid,))
+        published = self.snapshot()
+        raw = RawHalves(whole=False)
+        raw.add(16, 601, home, striker, 106, 4, 37)
+        for dry in (True, False):
+            replay = settle_opta_halves(self.db, {(2021, mid): raw}, dry_run=dry)
+            self.assertEqual((replay["matches"], replay["events"]), (0, 0))
+            self.assertEqual(self.snapshot(), published)
+
+    def test_a_lone_second_booking_cannot_jump_a_card_with_no_raw_clock(self):
+        from vega.panna.halves import RawHalves, seat_events, settle_opta_halves
+
+        sample = ("b4kdgqebrvi2t449m3ku7ih3o", "99xu9ofwhlbp0lg1j4eiplgrg", "ewsf6evtguu9j7k6js4tlgl89",
+                  2023, "2023-11-25", (0, 0, 0, 0, 0, 0, 6, 5))
+        batista, larrazabal = "4k2wic25asdlmuqr17e3s6nkl", "28d418ajrp2wn77h3nqwee295"
+        mid, _, away, p = self.stage(sample, "Taca_de_Portugal", [
+            ("H", "yellow_card", 96, None, "955yw97qoi7rsgbwqq5mm86sq"),
+            ("A", "yellow_card", 106, "extra_time", batista),
+            ("A", "yellow_card", 107, "extra_time", larrazabal),
+        ])
+        self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,player_id,type_code,minute,period_code)
+                  VALUES(2023,%s,1,%s,%s,17,106,3)""", (mid, away, p[larrazabal]))
+        self.verified_change(sample, mid)
+        published = self.snapshot()
+        seat_events(self.db, 2023, [mid])
+        self.assertEqual(self.snapshot(), published)
+        raw = RawHalves(whole=False)
+        raw.add(17, 347, away, p[larrazabal], 106, 3, 0)
+        self.assertEqual(settle_opta_halves(self.db, {(2023, mid): raw})["matches"], 0)
+        self.assertEqual(self.snapshot(), published)
+
+    def test_a_fresh_pair_of_raw_periods_still_overrides_a_stale_order(self):
+        from vega.panna.halves import RawHalves, settle_opta_halves
+
+        mid, home, booked, striker = self.final_with_a_second_restart()
+        raw = RawHalves()
+        raw.add(17, 701, home, booked, 108, 4, 4)
+        raw.add(16, 702, home, striker, 106, 4, 37)
+        settle_opta_halves(self.db, {(2021, mid): raw})
+        self.assertEqual(self.x("""SELECT minute FROM core.match_events WHERE season_id=2021
+                         AND match_id=%s AND minute IN (106,108) ORDER BY seq""", (mid,)).fetchall(),
+                         [(106,), (108,)])
+
+    def test_another_players_clock_cannot_reverse_a_published_restart(self):
+        from vega.panna.halves import RawHalves, settle_opta_halves
+
+        mid, home, booked, striker = self.final_with_a_second_restart()
+        away, = self.x("SELECT away_team_id FROM core.matches WHERE id=%s", (mid,)).fetchone()
+        published = self.snapshot()
+        for side, actor in [(home, striker), (away, booked), (home, None)]:
+            raw = RawHalves(whole=False)
+            raw.add(17, 701, side, actor, 108, 4, 4)
+            raw.add(16, 702, home, striker, 106, 4, 37)
+            self.assertEqual(settle_opta_halves(self.db, {(2021, mid): raw})["matches"], 0)
+            self.assertEqual(self.snapshot(), published)
+
+    def test_one_unrelated_action_cannot_break_an_interval_tie(self):
+        from vega.panna.halves import seat_events
+
+        mid, _, away, players = self.stage(ALTACH, "Austrian_Cup", self.austria_with_stoppages())
+        self.verified_change(ALTACH, mid)
+        self.x("""INSERT INTO core.match_actions(season_id, match_id, ordinal, team_id, player_id, type_code,
+                  minute, second, period_code) VALUES (2025,%s,1,%s,%s,16,105,49,4)""", (mid, away, players[HRSTIC]))
+        published = self.snapshot()
+        seat_events(self.db, 2025, [mid])
+        self.assertEqual(self.snapshot(), published)
+
+    def test_an_unidentified_restart_substitution_stays_after_the_first_period_winner(self):
+        from vega.panna.halves import seat_events
+
+        sample = ("5i1qr4u0b2tswypqbipfqgi6s", "xo0ez59u85buofcsowdvv6bx", "a4wlpee3xss8dpq53asz12plz",
+                  2023, "2023-11-18", (1, 2, 1, 1, 1, 2, None, None))
+        mid, _, away, _ = self.stage(sample, "Bulgarian_Cup", [
+            ("H", "goal", 58, "second_half", "17h0g1c9v3qo9gy0hwajvoq1h"),
+            ("A", "goal", 60, "second_half", None),
+            ("A", "yellow_card", 91, None, "7y230sh2afu3hesvbthul5o2c"),
+            ("H", "yellow_card", 91, None, "679sc2c9cm1jxjhdvdwvvz2i2"),
+            ("A", "substitution", 97, None, "e3xsrspideqsbd098pkvr0bqi", "daeywpyuycbdccd0hijiqxzx0"),
+            ("A", "goal", 107, "extra_time", None),
+            ("H", "substitution", 106, "extra_time", "3jyc4u0vditzqdroi7pzig6ei"),
+        ])
+        self.x("""INSERT INTO core.match_actions(season_id, match_id, ordinal, team_id, type_code,
+                  minute, period_code) VALUES (2023,%s,1,%s,16,107,3)""", (mid, away))
+        self.verified_change(sample, mid)
+        published = self.snapshot()
+        seat_events(self.db, 2023, [mid])
+        self.assertEqual(self.snapshot(), published)
+
+    def test_a_correction_cannot_cross_an_unidentified_event_which_keeps_its_slot(self):
+        from vega.panna.halves import RawHalves, settle_opta_halves
+
+        mid, home, booked, striker = self.final_with_a_second_restart()
+        self.x("""UPDATE core.match_events SET seq=seq*10,minute=CASE WHEN minute=106 THEN 107 ELSE minute END
+                   WHERE season_id=2021 AND match_id=%s""", (mid,))
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period)
+                  VALUES (2021,%s,55,%s,'substitution',106,'extra_time')""", (mid, home))
+        published = self.snapshot()
+        # Sorting by rank alone swaps both named players across the unknown change.
+        raw = RawHalves(whole=False)
+        raw.add(17, 801, home, booked, 108, 4)
+        raw.add(16, 802, home, striker, 107, 3)
+        self.assertEqual(settle_opta_halves(self.db, {(2021, mid): raw})["matches"], 0)
+        self.assertEqual(self.snapshot(), published)
+
+    def test_an_independent_late_swap_needs_the_right_substitution_roles(self):
+        from vega.panna.halves import RawHalves, settle_opta_halves
+
+        mid, home, off, on = self.final_with_a_second_restart()
+        away, scorer = self.x("""SELECT team_id,player_id FROM core.match_events
+                                 WHERE season_id=2021 AND match_id=%s AND minute=112""", (mid,)).fetchone()
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period,
+                         player_id,related_player_id) VALUES (2021,%s,8,%s,'substitution',110,'extra_time',%s,%s)""",
+               (mid, home, off, on))
+        published = self.snapshot()
+        for out_type, in_type in [(18, 18), (19, 18), (18, 19)]:
+            raw = RawHalves(whole=False)
+            raw.add(out_type, 901, home, off, 110, 4, 22)
+            raw.add(in_type, 902, home, on, 110, 4, 22)
+            raw.add(16, 903, away, scorer, 112, 4, 48)
+            result = settle_opta_halves(self.db, {(2021, mid): raw})
+            if (out_type, in_type) != (18, 19):
+                self.assertEqual(result["matches"], 0)
+                self.assertEqual(self.snapshot(), published)
+            else:
+                self.assertEqual(result["matches"], 1)
+                self.assertEqual(self.x("""SELECT minute FROM core.match_events WHERE season_id=2021
+                               AND match_id=%s AND minute>=105 ORDER BY seq""", (mid,)).fetchall(),
+                                 [(108,), (106,), (110,), (112,)])
+
+    def test_a_late_append_is_still_seated_among_the_other_events(self):
+        from vega.panna.halves import seat_events
+
+        mid, home, _, _ = self.final_with_a_second_restart()
+        for seq, minute in [(8, 101), (9, 110), (10, 107)]:
+            self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period)
+                      VALUES (2021,%s,%s,%s,'substitution',%s,'extra_time')""", (mid, seq, home, minute))
+        seat_events(self.db, 2021, [mid], inserted={mid: {8, 9, 10}})
+        self.assertEqual(self.x("""SELECT minute FROM core.match_events WHERE season_id=2021
+                         AND match_id=%s AND minute>100 ORDER BY seq""", (mid,)).fetchall(),
+                         [(101,), (108,), (106,), (107,), (110,), (112,)])
+        published = self.snapshot()
+        seat_events(self.db, 2021, [mid], appended=False)
+        self.assertEqual(self.snapshot(), published)
+
     def austria_with_stoppages(self):
         # 91:19, 91:24, then play resumes at 91:16. At the next break
         # 105:49 comes before the substitution recorded as 105:00.

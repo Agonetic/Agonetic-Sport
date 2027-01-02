@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Icon from "./Icon.jsx";
 import { useFootball, useFootballFilters } from "../hooks/FootballContext.jsx";
-import { recordPreselectionChange } from "../hooks/usePreselect.js";
 import { AdvancedPanel, AdvancedToggle } from "./AdvancedFilters.jsx";
 import {
   advancedChips,
   countAdvanced,
   EMPTY_ADVANCED,
 } from "../services/advanced-filters.js";
-import { CompetitionPicker, EUROPE_SCOPE } from "./CompetitionPicker.jsx";
+import {
+  CompetitionPicker,
+  EUROPE_SCOPE,
+  selectCompetition,
+} from "./CompetitionPicker.jsx";
 import SeasonSelect from "./SeasonSelect.jsx";
 import SelectPill from "./SelectPill.jsx";
 import { PLAYER_RANKINGS } from "../services/player-leaderboard.js";
@@ -179,20 +182,7 @@ export function Filters({
           : undefined
       }
       topEurope
-      onChange={(value) => {
-        const preset = value === "all" || value === EUROPE_SCOPE;
-        const focus = value === EUROPE_SCOPE ? "europe" : "all";
-        const league = preset ? "all" : value;
-        // A scope change can remount the view before its preselection effect observes the clear.
-        recordPreselectionChange("players", league);
-        if (
-          preset
-            ? f.focus !== focus
-            : !f.competitions.some((competition) => competition.id === value)
-        )
-          f.changeFocus(focus);
-        f.setFilters((v) => ({ ...v, league, leagues: [], match: "all" }));
-      }}
+      onChange={(value) => selectCompetition(f, "players", value)}
     />
   );
   const additionalFilters =

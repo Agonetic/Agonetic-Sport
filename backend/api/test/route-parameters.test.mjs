@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as http from "../src/http.mjs";
+import * as publication from "../src/publication.mjs";
 import { createCupRoute } from "../src/routes/cups.mjs";
+import { parseHomeRead } from "../src/routes/home.mjs";
+import { fixturePage } from "../src/routes/matches.mjs";
+import { createPartitionRoute } from "../src/routes/partition.mjs";
 import { createRankingRoute } from "../src/routes/rankings.mjs";
 import { createReferenceRoute } from "../src/routes/reference.mjs";
 import { createSupportRoute } from "../src/routes/support.mjs";
@@ -40,4 +44,25 @@ test("a season may be omitted on the standings, and a missing cup index kind sti
   });
   await assert.rejects(standings(null, "/api/standings", new URLSearchParams("competition=l_a1b2c3")), { status: 404 });
   assert.deepEqual(reads, [["l_a1b2c3", null]]);
+});
+
+test("count submitted entries before sorting and removing repeated identifiers", async () => {
+  const personal = (players) => parseHomeRead(new URLSearchParams({ season: "2026", personalPlayers: players.join(",") }), { personal: true });
+  const players = ["p_v1234567", ...Array(99).fill("p_a12345")];
+  assert.deepEqual(personal(players).personalPlayers, ["p_a12345", "p_v1234567"]);
+  assert.throws(() => personal([...players, players[0]]), { status: 400, message: "Favoris invalides." });
+  const read = async () => assert.fail("unexpected read");
+  const invalid = { status: 400, message: "Identifiants invalides." };
+  const query = new URLSearchParams({ team: Array(9).fill("t_v1234567").join(",") });
+  await assert.rejects(createPartitionRoute(read)(null, "/api/scouting/routes", query), invalid);
+  await assert.rejects(fixturePage(null, new URLSearchParams("seasons=2025,2026,2025"), read), invalid);
+});
+
+test("club and player directories use the last year of the season at the UTC rollover", () => {
+  const boundary = Date.UTC(2027, 0, 1);
+  for (const season of ["2026", "2025/2026"]) {
+    assert.equal(publication.seasonTtl(season, boundary - 1), 120);
+    assert.equal(publication.seasonTtl(season, boundary), 3600);
+  }
+  assert.equal(publication.seasonTtl("2026/2027", boundary), 120);
 });

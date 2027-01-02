@@ -54,7 +54,7 @@ import {
   versionGate,
   versionParam,
 } from "../publication.mjs";
-import { FORECAST_COLUMN, fixture, forecastOf, ratesOf } from "./matches.mjs";
+import { FORECAST_COLUMN, fixture, forecastOf, listParam, ratesOf } from "./matches.mjs";
 import { appearanceRecord } from "./performance.mjs";
 import { presentHome } from "../home-presentation.mjs";
 
@@ -173,12 +173,7 @@ export function parseHomeRead(params, { personal = false } = {}) {
   validateParams(params, ["season", "league", "leagues", "generation", "archive", ...(personal ? ["personalTeams", "personalPlayers"] : ["v"])]);
   const scope = parseReadScope(params);
   if (params.has("archive") && !["0", "1"].includes(params.get("archive"))) reject(400, "Période invalide.");
-  const identifiers = (key, prefix) => {
-    const raw = params.get(key),
-      ids = raw ? raw.split(",") : [];
-    if (ids.length > 100 || ids.some((id) => !IDENT(prefix).test(id))) reject(400, "Favoris invalides.");
-    return [...new Set(ids)].sort();
-  };
+  const identifiers = (key, prefix) => listParam(params, key, IDENT(prefix), 100, "Favoris invalides.");
   return {
     scope,
     archive: params.get("archive") === "1",

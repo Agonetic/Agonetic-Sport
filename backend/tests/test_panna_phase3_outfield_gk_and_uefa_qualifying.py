@@ -19,14 +19,13 @@ import pyarrow.parquet as pq
 from vega import calculator, forecast, level, power
 from vega.panna import ingest, reconcile
 
+if __package__:
+    from .test_pannadata_native_e2e import _write_parquet
+else:
+    from test_pannadata_native_e2e import _write_parquet
+
 
 TEST_DSN = os.environ.get("VEGA_V2_PANNADATA_E2E_DSN") or os.environ.get("VEGA_V2_TEST_DSN")
-
-
-def _write_parquet(directory: Path, name: str, data: dict) -> Path:
-    path = directory / name
-    pq.write_table(pa.table(data), path)
-    return path
 
 
 class TestOutfieldGkAndUefaQualifyingPure(unittest.TestCase):
@@ -36,12 +35,12 @@ class TestOutfieldGkAndUefaQualifyingPure(unittest.TestCase):
         from unittest.mock import patch
 
         with tempfile.TemporaryDirectory() as tmp:
+            counts = pa.array([1, 1, 3, None, None])
             path = _write_parquet(Path(tmp), "stats.parquet", {
                 "match_id": ["unknown", "a", "b", "a", "a"], "team_id": ["team"] * 5,
                 "player_id": ["first", "first", "first", "alias", "first"],
                 "minsPlayed": [10, 10, 30, 20, 0], "touches": [1, 1, 3, 2, None],
-                "successfulFinalThirdEntries": [1, 1, 3, None, None],
-                "progressiveCarries": [1, 1, 3, None, None],
+                "successfulFinalThirdEntries": counts, "progressiveCarries": counts,
             })
             for size in (1, 3, 5):
                 with self.subTest(batch_size=size), patch.object(ingest, "BATCH_SIZE", size):

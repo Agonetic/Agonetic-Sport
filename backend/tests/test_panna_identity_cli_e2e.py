@@ -536,7 +536,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         self.assertEqual(p_payload["reviews"][0]["candidate_details"][0]["birth_date"], "1999-05-10")
 
         # 2) --mode resolve-item --dry-run MUST NOT mutate DB
-        rc_dr, out_dr, err_dr = self._run_cli([
+        link = [
             "--mode", "resolve-item",
             "--review-id", str(r_team_link),
             "--action", "link",
@@ -545,8 +545,8 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             "--record-historical-name",
             "--valid-from", "2020-04-22",
             "--valid-to", "2025-06-30",
-            "--dry-run",
-        ])
+        ]
+        rc_dr, out_dr, err_dr = self._run_cli([*link, "--dry-run"])
         self.assertEqual(rc_dr, 0, err_dr)
         dr = json.loads(out_dr)
         self.assertTrue(dr["dry_run"])
@@ -561,17 +561,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         )
 
         # 3) Live --mode resolve-item (link via merged loser + retire old key + record historical name)
-        rc_lk, out_lk, err_lk = self._run_cli([
-            "--mode", "resolve-item",
-            "--review-id", str(r_team_link),
-            "--action", "link",
-            "--target-id", str(t_loser),
-            "--retire-old-key",
-            "--record-historical-name",
-            "--valid-from", "2020-04-22",
-            "--valid-to", "2025-06-30",
-            "--resolved-by", "hugo",
-        ])
+        rc_lk, out_lk, err_lk = self._run_cli([*link, "--resolved-by", "hugo"])
         self.assertEqual(rc_lk, 0, err_lk)
         lk = json.loads(out_lk)
         self.assertEqual(lk["status"], "ok")
@@ -688,17 +678,19 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         )
 
         # 1) --dry-run performs zero writes
-        rc_dr, out_dr, err_dr = self._run_cli([
+        rename = [
             "--mode", "entity-alias",
             "--entity-type", "team", "--target-id", str(t_lok),
             "--rename-to", "KSC Lokeren",
             "--valid-to", "2025-06-30",
+        ]
+        providers = [
             "--set-provider-id", "wikidata:Q95183770",
             "--replace-wrong-key", "wikidata:Q221940",
             "--reset-wikidata",
             "--add-old-id", "opta:opta_lok_old_id",
-            "--dry-run",
-        ])
+        ]
+        rc_dr, out_dr, err_dr = self._run_cli([*rename, *providers, "--dry-run"])
         self.assertEqual(rc_dr, 0, err_dr)
         self.assertTrue(json.loads(out_dr)["dry_run"])
         self.assertEqual(self.db.execute("SELECT name, founded_year FROM core.teams WHERE id=%s", (t_lok,)).fetchone(), ("KSC Lokeren-Temse", 1923))
@@ -717,16 +709,10 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
 
         # 3) Live apply: rename + archive former name as historical + replace wrong Wikidata QID + reset wikidata + add retired Opta old_id
         rc_ok, out_ok, err_ok = self._run_cli([
-            "--mode", "entity-alias",
-            "--entity-type", "team", "--target-id", str(t_lok),
-            "--rename-to", "KSC Lokeren",
-            "--valid-to", "2025-06-30",
+            *rename,
             "--add-name", "Sporting Lokeren Temse",
             "--name-kind", "alias",
-            "--set-provider-id", "wikidata:Q95183770",
-            "--replace-wrong-key", "wikidata:Q221940",
-            "--reset-wikidata",
-            "--add-old-id", "opta:opta_lok_old_id",
+            *providers,
         ])
         self.assertEqual(rc_ok, 0, err_ok)
         res = json.loads(out_ok)
@@ -1072,13 +1058,13 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         )
 
         # R2-P1-1: Production Command #4 mixed repeatable --add-name + --name-kind historical/alias with dates!
-        rc_dr, out_dr, err_dr = self._run_cli([
+        aliases = [
             "--mode", "entity-alias", "--entity-type", "team", "--target-id", str(t_van),
             "--add-name", "Van Büyükşehir Belediyespor", "--name-kind", "historical",
             "--valid-from", "2014-07-01", "--valid-to", "2019-06-30",
             "--add-name", "Vanspor FK", "--name-kind", "alias",
-            "--dry-run",
-        ])
+        ]
+        rc_dr, out_dr, err_dr = self._run_cli([*aliases, "--dry-run"])
         self.assertEqual(rc_dr, 0, msg=err_dr)
         pl_dr = json.loads(out_dr)
         self.assertEqual(len(pl_dr["names_added"]), 2)
@@ -1092,12 +1078,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         })
 
         # Apply live via CLI!
-        rc_ap, out_ap, err_ap = self._run_cli([
-            "--mode", "entity-alias", "--entity-type", "team", "--target-id", str(t_van),
-            "--add-name", "Van Büyükşehir Belediyespor", "--name-kind", "historical",
-            "--valid-from", "2014-07-01", "--valid-to", "2019-06-30",
-            "--add-name", "Vanspor FK", "--name-kind", "alias",
-        ])
+        rc_ap, out_ap, err_ap = self._run_cli(aliases)
         self.assertEqual(rc_ap, 0, msg=err_ap)
         names_db = {
             r[0]: (r[1], r[2], r[3], r[4])
@@ -1559,11 +1540,11 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             unhijack_team(self.db, canon_id=t_canon, dup_id=t_other_pa)
 
         teams_before = self.db.execute("SELECT count(*) FROM core.teams").fetchone()[0]
-        rc_dr, out_dr, err_dr = self._run_cli([
+        unhijack = [
             "--mode", "unhijack-team",
             "--canon-id", str(t_canon), "--dup-id", str(t_dup),
-            "--dry-run",
-        ])
+        ]
+        rc_dr, out_dr, err_dr = self._run_cli([*unhijack, "--dry-run"])
         self.assertEqual(rc_dr, 0, msg=err_dr)
         pl_dr = json.loads(out_dr)
         self.assertTrue(pl_dr["dry_run"])
@@ -1577,11 +1558,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.teams").fetchone()[0], teams_before)
 
         # 2) Live apply via CLI with separate calc connection (just like Fargate vega_collect + vega_calc!)
-        rc_ap, out_ap, err_ap = self._run_cli([
-            "--mode", "unhijack-team",
-            "--canon-id", str(t_canon), "--dup-id", str(t_dup),
-            "--calc-database-url", DSN,
-        ])
+        rc_ap, out_ap, err_ap = self._run_cli([*unhijack, "--calc-database-url", DSN])
         self.assertEqual(rc_ap, 0, msg=err_ap)
         pl_ap = json.loads(out_ap)
         self.assertEqual(pl_ap["status"], "ok")
@@ -1653,10 +1630,7 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         )
 
         # 3) Second run on already-merged dup_id MUST fail closed!
-        rc_again, _, _ = self._run_cli([
-            "--mode", "unhijack-team",
-            "--canon-id", str(t_canon), "--dup-id", str(t_dup),
-        ])
+        rc_again, _, _ = self._run_cli(unhijack)
         self.assertEqual(rc_again, 1)
 
         # 4) Verify role-separated prod execution: vega_collect on main conn + vega_calc on calc_conn (Schaffhausen pattern, no FBref)

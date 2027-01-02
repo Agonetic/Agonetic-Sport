@@ -259,6 +259,20 @@ class Lot3StaticAndCacheTest(unittest.TestCase):
         reep.clear_reep_index_cache()
 
 
+def seed_player(db, name, okey, pitch_key, tm_key, dob, country, wd_key=None):
+    pid = db.execute(
+        "INSERT INTO core.players(name, birth_date, country_code) VALUES (%s, %s, %s) RETURNING id",
+        (name, dob, country),
+    ).fetchone()[0]
+    for prov, key in (("opta", okey), ("pitchapi", pitch_key), ("transfermarkt", tm_key), ("wikidata", wd_key)):
+        if key:
+            db.execute(
+                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('player',%s,%s,%s,true)",
+                (prov, key, pid),
+            )
+    return pid
+
+
 @unittest.skipUnless(
     DSN and psycopg is not None and pa is not None,
     "Set VEGA_V2_PANNADATA_E2E_DSN with psycopg+pyarrow installed to run Lot 3 PG 18.3 E2E",
@@ -300,17 +314,7 @@ class Lot3ReepPostgresE2ETest(unittest.TestCase):
         self.db.execute("SELECT core.ensure_season_partitions(2025)")
 
     def _mk_player(self, name, *, okey=None, pitch_key=None, tm_key=None, wd_key=None, dob=date(1998, 5, 10), country="FRA"):
-        pid = self.db.execute(
-            "INSERT INTO core.players(name, birth_date, country_code) VALUES (%s, %s, %s) RETURNING id",
-            (name, dob, country),
-        ).fetchone()[0]
-        for prov, key in (("opta", okey), ("pitchapi", pitch_key), ("transfermarkt", tm_key), ("wikidata", wd_key)):
-            if key:
-                self.db.execute(
-                    "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('player',%s,%s,%s,true)",
-                    (prov, key, pid),
-                )
-        return pid
+        return seed_player(self.db, name, okey, pitch_key, tm_key, dob, country, wd_key)
 
     def test_pn99_stub_merge_ledger_f08_exclusion_and_entity_circularity_dissent_gender_guards(self):
         """PN-99: merge_reep_zero_fact_stubs writes ops.reep_links (excluded by F08 audit), and blocks entity-quarantine, PN-57 circularity, multi-anchor dissent, and gender mismatch."""

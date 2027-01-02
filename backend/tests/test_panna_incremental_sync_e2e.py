@@ -13,7 +13,6 @@ Verifies that nightly `panna-sync` (`VEGA_PANNA_RECENT_DAYS=60`):
 """
 
 from datetime import date, timedelta
-import hashlib
 import os
 from pathlib import Path
 import sys
@@ -25,37 +24,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-try:
-    import psycopg
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-except ImportError:
-    psycopg = None
-    pa = None
-    pq = None
-
 from template_base import fresh
+from test_pannadata_native_e2e import _asset_entry, _write_parquet, pa, pq, psycopg
 
 DSN = os.environ.get("VEGA_V2_PANNADATA_E2E_DSN")
 
 
-def _write_parquet(directory: Path, name: str, columns: dict) -> Path:
-    path = directory / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(pa.table(columns), path)
-    return path
-
-
 def _asset(path: Path, *, updated_at: str) -> dict:
-    return {
-        "release_tag": "opta-latest",
-        "name": path.name,
-        "size": path.stat().st_size,
-        "updated_at": updated_at,
-        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-        "path": str(path),
-        "url": f"file://{path}",
-    }
+    return _asset_entry("opta-latest", path, updated_at=updated_at)
 
 
 def _season_str(d: date) -> str:
@@ -321,6 +297,16 @@ def _build_catalog(
     ]
 
 
+def native_sample(root: Path) -> dict:
+    sample = _build_catalog(
+        root / "sample", include_missing_data=True, updated_attendance=46000, v2_values=False,
+        dates_by_match={k: date(2025, 11, 25 + i) for i, k in enumerate(
+            ("m_hist_loaded", "m_hist_missing", "m_hist_updated", "m_recent"))},
+        updated_at="2025-11-28T00:00:00Z",
+    )
+    return {a["name"]: a for a in sample}
+
+
 @unittest.skipUnless(
     DSN and psycopg is not None and pa is not None and pq is not None,
     "Set VEGA_V2_PANNADATA_E2E_DSN with psycopg+pyarrow installed to run PG 18 incremental Panna E2E",
@@ -421,7 +407,7 @@ class PannaIncrementalSyncE2ETest(unittest.TestCase):
                 self.assertIsNone(row, f"m_hist_missing should start empty in core.{tbl}")
 
             # Run 2 (nightly incremental sync, recent_days=60):
-            # All Parquet SHA-256s change AND every match has v2_values=True.
+            # Only the player file keeps its digest. Every match gets the revised values.
             cat2 = _build_catalog(
                 root / "run2",
                 dates_by_match=dates_by_match,
@@ -442,7 +428,7 @@ class PannaIncrementalSyncE2ETest(unittest.TestCase):
                 if table != "match_actions":
                     self.assertEqual(historical[table], prior, table)
 
-            # 2) m_hist_missing MUST be loaded across all 7 tables despite being 190 days old!
+            # 2) Load the missing historical match across all eight tables.
             expected_v2 = {
                 "lineup_players": 11,
                 "opta_lineup_details": 85,

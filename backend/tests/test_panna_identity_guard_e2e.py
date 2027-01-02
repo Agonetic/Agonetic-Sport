@@ -36,15 +36,27 @@ from vega.panna.identity_guard import baseline_report, require_preserved
 DSN = os.getenv("VEGA_V2_PANNADATA_E2E_DSN")
 
 
+def panna_database(case, dsn):
+    if not is_disposable_local_dsn(dsn, exact=("vega_v2_pannadata_e2e",), prefixes=("vega_v2_reep_",)):
+        raise RuntimeError("local disposable database required")
+    db = fresh(dsn)
+    case.addCleanup(db.close)
+    return db
+
+
+def collector(case, dsn):
+    if not is_disposable_local_dsn(dsn):
+        raise RuntimeError("local disposable database required")
+    db = fresh(dsn)
+    case.addCleanup(db.close)
+    db.execute("SET ROLE vega_collect")
+    return db, db.execute
+
+
 @unittest.skipUnless(DSN, "local PostgreSQL 18 required")
 class Preservation(unittest.TestCase):
     def setUp(self):
-        if not is_disposable_local_dsn(DSN):
-            raise RuntimeError("local disposable database required")
-        self.db = fresh(DSN)
-        self.addCleanup(self.db.close)
-        self.x = self.db.execute
-        self.x("SET ROLE vega_collect")
+        self.db, self.x = collector(self, DSN)
         self.x("""
             INSERT INTO core.players(id,name) VALUES (71001,'First'), (71002,'Second'), (71003,'Other');
             INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current) VALUES

@@ -12,9 +12,11 @@ from unittest.mock import patch
 
 if __package__:
     from .cli_signals import run_cli
+    from .template_blocks import worker_block as _resource_block
     from .worker_samples import LockConnection, SeasonConnection, idle_client, readiness
 else:
     from cli_signals import run_cli
+    from template_blocks import worker_block as _resource_block
     from worker_samples import LockConnection, SeasonConnection, idle_client, readiness
 
 from vega import forecast, rounds, schedule, worker as worker_mod
@@ -22,12 +24,6 @@ from vega.store import Store
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKER_YAML = ROOT / "infra/aws/worker.yaml"
-
-
-def _resource_block(text: str, name: str) -> str:
-    m = re.search(rf"\n  {name}:\n((?:    [^\n]*\n|\n)+)", text)
-    assert m, f"Resource {name} missing from worker.yaml"
-    return m.group(1)
 
 
 class ScheduleModuleTest(unittest.TestCase):

@@ -9,7 +9,6 @@ Run against a disposable local PostgreSQL 18 database:
 """
 
 from datetime import date, timedelta
-import hashlib
 import os
 from pathlib import Path
 import sys
@@ -21,43 +20,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-try:
-    import psycopg
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-except ImportError:
-    psycopg = None
-    pa = None
-    pq = None
+from test_reep_bridge_e2e import (
+    _asset_entry, _file_sha256 as _file_sha256, _write_parquet as _write_asset, pa, pq, psycopg,
+)
 
 DSN = os.environ.get("VEGA_V2_PANNADATA_E2E_DSN")
 
 
 def _write_parquet(directory: Path, name: str, columns: dict, schema=None) -> Path:
-    path = directory / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if schema is not None:
-        table = pa.table(columns, schema=schema)
-    else:
-        table = pa.table(columns)
-    pq.write_table(table, path)
-    return path
-
-
-def _file_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _asset_entry(tag: str, path: Path, updated_at: str = "2026-11-28T14:20:00Z") -> dict:
-    return {
-        "release_tag": tag,
-        "name": path.name,
-        "size": path.stat().st_size,
-        "updated_at": updated_at,
-        "sha256": _file_sha256(path),
-        "path": str(path),
-        "url": f"file://{path}",
-    }
+    return _write_asset(directory, name, columns, schema=schema)
 
 
 def _build_fixture_catalog(root: Path) -> list[dict]:
@@ -66,6 +37,10 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
     opta_dir = root / "opta-latest"
     fbref_dir = root / "fbref-latest"
     understat_dir = root / "understat-latest"
+
+    def add_opta(name, columns, *, schema=None):
+        path = _write_parquet(opta_dir, name, columns, schema=schema)
+        assets.append(_asset_entry("opta-latest", path))
 
     # --- A. opta_fixtures.parquet (27 columns) ---
     # Matches:
@@ -77,7 +52,7 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
     # 6. m_opta_new_clubs: two brand-new Opta-only clubs in Ligue 1 2025-2026 -> auto-created (PN-13, PN-17)
     # 7. m_opta_ambig: involves ambiguous club "Rangers" with no prior schedule proof & 2 candidates -> quarantined (PN-14)
     # 8. m_opta_self: corrupted self-match where home_team_id == away_team_id -> quarantined (PN-15)
-    fixtures = _write_parquet(opta_dir, "opta_fixtures.parquet", {
+    add_opta("opta_fixtures.parquet", {
         "match_id": [
             "opta_m_psg_roma",
             "opta_m_ars_che",
@@ -187,10 +162,9 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
         "attendance": [47926.0, 60260.0, 0.0, 14000.0, 5000.0, 12500.0, float("nan"), 47000.0],
         "match_officials_json": [None, None, None, None, None, None, None, None],
     })
-    assets.append(_asset_entry("opta-latest", fixtures))
 
     # --- A. opta_players.parquet (14 columns) ---
-    players = _write_parquet(opta_dir, "opta_players.parquet", {
+    add_opta("opta_players.parquet", {
         "player_id": ["opta_p_dembele", "opta_p_dybala", "opta_p_saka", "opta_p_new_fr", "opta_p_dob_match"],
         "player_name": ["Ousmane Dembele", "Paulo Dybala", "Bukayo Saka", "Lucas Nouveau", "Vitinha Ferreira"],
         "first_name": ["Ousmane", "Paulo", "Bukayo", "Lucas", "Vitor"],
@@ -206,10 +180,9 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
         "last_match_date": ["2025-11-27"] * 5,
         "built_at": ["2026-11-28T14:18:30Z"] * 5,
     })
-    assets.append(_asset_entry("opta-latest", players))
 
     # --- A. squads.parquet (7 columns) ---
-    squads = _write_parquet(opta_dir, "squads.parquet", {
+    add_opta("squads.parquet", {
         "player_id": ["opta_p_dembele", "opta_p_new_fr"],
         "team": ["Paris Saint-Germain", "FC Annecy"],
         "team_id": ["opta_t_psg", "opta_t_annecy"],
@@ -218,10 +191,9 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
         "season": ["2025-2026", "2025-2026"],
         "build_id": ["b1", "b1"],
     })
-    assets.append(_asset_entry("opta-latest", squads))
 
     # --- B. opta_lineups.parquet (25 columns) ---
-    lineups = _write_parquet(opta_dir, "opta_lineups.parquet", {
+    add_opta("opta_lineups.parquet", {
         "match_id": ["opta_m_psg_roma", "opta_m_psg_roma", "opta_m_ars_che", "opta_m_new_clubs", "opta_m_old_2020"],
         "match_date": ["2025-11-25", "2025-11-25", "2025-11-26", "2025-11-27", "2021-05-01"],
         "player_id": ["opta_p_dembele", "opta_p_dybala", "opta_p_saka", "opta_p_new_fr", "opta_p_dembele"],
@@ -248,10 +220,9 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
         "team_kit_json": [None] * 5,
         "team_official_json": ['{"name":"Luis Enrique"}', '{"name":"Claudio Ranieri"}', '{"name":"Mikel Arteta"}', None, None],
     })
-    assets.append(_asset_entry("opta-latest", lineups))
 
     # --- B. opta_events.parquet (16 columns) ---
-    events = _write_parquet(opta_dir, "opta_events.parquet", {
+    add_opta("opta_events.parquet", {
         "match_id": ["opta_m_psg_roma", "opta_m_psg_roma", "opta_m_ars_che"],
         "event_type": ["goal", "yellow card", "goal"],
         "minute": [23.0, 61.0, 15.0],
@@ -269,10 +240,9 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
         "season": ["2025-2026", "2025-2026", "2025-2026"],
         "sub_reason": [None, None, None],
     })
-    assets.append(_asset_entry("opta-latest", events))
 
     # --- B. opta_shot_events.parquet (24 columns) ---
-    shot_events = _write_parquet(opta_dir, "opta_shot_events.parquet", {
+    add_opta("opta_shot_events.parquet", {
         "match_id": ["opta_m_psg_roma", "opta_m_psg_roma", "opta_m_ars_che"],
         "event_id": [1001, 1002, 2001],
         "player_id": ["opta_p_dembele", "opta_p_dybala", "opta_p_saka"],
@@ -298,10 +268,9 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
         "is_blocked": [False, False, False],
         "thin_feed": [False, False, False],
     })
-    assets.append(_asset_entry("opta-latest", shot_events))
 
     # --- B. opta_shots.parquet (29 columns) ---
-    shots_agg = _write_parquet(opta_dir, "opta_shots.parquet", {
+    add_opta("opta_shots.parquet", {
         "match_id": ["opta_m_psg_roma", "opta_m_ars_che"],
         "player_id": ["opta_p_dembele", "opta_p_saka"],
         "player_name": ["Ousmane Dembele", "Bukayo Saka"],
@@ -332,10 +301,9 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
         "competition": ["UCL", "EPL"],
         "season": ["2025-2026", "2025-2026"],
     })
-    assets.append(_asset_entry("opta-latest", shots_agg))
 
     # --- B. opta_player_stats.parquet (core + extra Opta columns) ---
-    player_stats = _write_parquet(opta_dir, "opta_player_stats.parquet", {
+    add_opta("opta_player_stats.parquet", {
         "match_id": ["opta_m_psg_roma", "opta_m_psg_roma", "opta_m_ars_che", "opta_m_new_clubs"],
         "match_date": ["2025-11-25", "2025-11-25", "2025-11-26", "2025-11-27"],
         "match_description": ["PSG vs Roma", "PSG vs Roma", "Arsenal vs Chelsea", "Annecy vs Dunkerque"],
@@ -378,10 +346,9 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
         "short_first_name": ["O.", "P.", "B.", "L."],
         "short_last_name": ["Dembele", "Dybala", "Saka", "Nouveau"],
     })
-    assets.append(_asset_entry("opta-latest", player_stats))
 
     # --- B. opta_xmetrics_bymatch.parquet ---
-    xmetrics = _write_parquet(opta_dir, "opta_xmetrics_bymatch.parquet", {
+    add_opta("opta_xmetrics_bymatch.parquet", {
         "player_id": ["opta_p_dembele", "opta_p_saka"],
         "team_id": ["opta_t_psg", "opta_t_ars"],
         "match_id": ["opta_m_psg_roma", "opta_m_ars_che"],
@@ -404,10 +371,9 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
         "chain_xg": [1.12, 0.94],
         "aerial_woe": [0.05, -0.02],
     })
-    assets.append(_asset_entry("opta-latest", xmetrics))
 
     # --- C. events_UCL.parquet (int64) & events_EPL.parquet (double integer cols + NaN, PN-22) ---
-    events_ucl = _write_parquet(opta_dir, "events_UCL.parquet", {
+    add_opta("events_UCL.parquet", {
         "match_id": ["opta_m_psg_roma", "opta_m_psg_roma", "opta_m_old_2020"],
         "event_id": [1001, 1002, 9999],
         "type_id": [1, 16, 1],
@@ -426,7 +392,6 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
         "competition": ["UCL", "UCL", "UCL"],
         "season": ["2025-2026", "2025-2026", "2020-2021"],
     })
-    assets.append(_asset_entry("opta-latest", events_ucl))
 
     events_epl_schema = pa.schema([
         ("match_id", pa.string()),
@@ -447,7 +412,7 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
         ("competition", pa.string()),
         ("season", pa.string()),
     ])
-    events_epl = _write_parquet(opta_dir, "events_EPL.parquet", {
+    add_opta("events_EPL.parquet", {
         "match_id": ["opta_m_ars_che"],
         "event_id": [2001.0],
         "type_id": [16.0],
@@ -466,7 +431,6 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
         "competition": ["EPL"],
         "season": ["2025-2026"],
     }, schema=events_epl_schema)
-    assets.append(_asset_entry("opta-latest", events_epl))
 
     # --- D. fbref-latest (frozen 2021-2026) ---
     fb_meta = _write_parquet(fbref_dir, "metadata.parquet", {
@@ -628,30 +592,57 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
     return assets
 
 
-@unittest.skipUnless(
-    DSN and psycopg and pa,
-    "set VEGA_V2_PANNADATA_E2E_DSN to a disposable local PostgreSQL 18 database with psycopg + pyarrow",
-)
-class PannaDataNativeE2ETest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        from template_base import fresh, is_disposable_local_dsn
+class PannaFixture:
+    """Check the target once. Clone only on a case's first seed or a repeated subtest."""
+    schemas = ("api", "ops", "agg", "core")
 
-        if not is_disposable_local_dsn(DSN):
+    @classmethod
+    def _use_database(cls, dsn):
+        from template_base import is_disposable_local_dsn
+
+        if not is_disposable_local_dsn(dsn):
             raise RuntimeError("Disposable local test database required")
-        cls.db = fresh(DSN)
+        cls.dsn = dsn
+        cls.db = None
 
     @classmethod
     def tearDownClass(cls):
-        if hasattr(cls, "db"):
-            cls.db.execute("RESET ROLE")
-            cls.db.execute("DROP SCHEMA IF EXISTS api, ops, agg, core CASCADE")
-            cls.db.close()
+        if cls.db is not None and not cls.db.closed:
+            try:
+                cls.db.execute("RESET ROLE")
+                for schemas in cls.schemas:
+                    cls.db.execute(f"DROP SCHEMA IF EXISTS {schemas} CASCADE")
+            finally:
+                cls.db.close()
 
     def _reset_data(self):
         from template_base import fresh
 
-        type(self).db = fresh(DSN, self.db)
+        type(self).db = fresh(self.dsn, self.db)
+
+def _seed_xg_model(self) -> int:
+    from vega import xg
+
+    return self.db.execute(
+        """INSERT INTO agg.xg_models(version, shots, goals, penalty, intercept, angle, distance, distance_sq,
+             angle_distance, header, other_body, from_corner, set_piece, fast_break, free_kick, throw_in,
+             individual_play, header_distance)
+           VALUES (%s, 25000, 2500, 0.7788, -1.2, 1.1, -0.12, 0.0, 0.0, -0.35, -0.2, 0.0, 0.0, 0.1, -0.2, 0.0, 0.0, 0.0)
+           RETURNING id""",
+        (xg.MODEL_VERSION,),
+    ).fetchone()[0]
+
+
+@unittest.skipUnless(
+    DSN and psycopg and pa,
+    "set VEGA_V2_PANNADATA_E2E_DSN to a disposable local PostgreSQL 18 database with psycopg + pyarrow",
+)
+class PannaDataNativeE2ETest(PannaFixture, unittest.TestCase):
+    schemas = ("api, ops, agg, core",)
+
+    @classmethod
+    def setUpClass(cls):
+        cls._use_database(DSN)
 
     def _seed_pitchapi_world(self):
         """Seed PitchAPI competitions, teams, players, matches, and two homonymous Rangers clubs."""
@@ -1282,8 +1273,10 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                 # 3) Brand-new Top-10 Euro D1-D3 youth club (Arsenal U21) in FA_Cup -> auto-created (never merged into Arsenal)
                 # 4) Future WSL club (Arsenal in WSL) -> never merged into men's Arsenal, auto-created distinct club
                 # 5) Future ambiguous D6 club in Coupe_de_France with 2 non-D3 candidates -> auto-ignored
-                self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('US Village', 'FRA') RETURNING id").fetchone()[0]
-                self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('US Village FC', 'FRA') RETURNING id").fetchone()[0]
+                villages = self.db.execute(
+                    "INSERT INTO core.teams(name, country_code) VALUES ('US Village', 'FRA'), ('US Village FC', 'FRA')"
+                )
+                self.assertEqual(villages.rowcount, 2)
                 future_fixtures = [
                     {"competition": "FA_Cup", "match_date": date(2026, 1, 10), "home_score": 0, "away_score": 4,
                      "home_team_id": "opta_t_future_d7", "away_team_id": "opta_t_ars",
@@ -2892,27 +2885,14 @@ class PannaDataNativeE2ETest(unittest.TestCase):
 
         self._reset_data()
         seed = self._seed_pitchapi_world()
-        with self.db.transaction():
-            self.db.execute(
-                """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-                   VALUES ('team','pitchapi','t_psg_pa',%s,true), ('team','pitchapi','t_ars_pa',%s,true),
-                          ('competition','pitchapi','l_l1_pa_test',%s,true)
-                   ON CONFLICT DO NOTHING""",
-                (seed["t_psg"], seed["t_ars"], self.db.execute("SELECT competition_id FROM core.competition_seasons WHERE id=%s", (seed["ed_epl"],)).fetchone()[0]),
-            )
-            self.db.execute("UPDATE core.competition_seasons SET native_label='2025/2026' WHERE id=%s", (seed["ed_epl"],))
+
+        from vega.normalize import NormalizedFamily
 
         # 1) Store.save_matches: same-batch duplicate PitchAPI keys collapse to ONE row; alias never overwrites!
-        class _Batch:
-            unknown_paths = ()
-            references = ()
-            def __init__(self, rows):
-                self.rows = rows
-
         store = Store(self.db)
         self.db.execute("SET ROLE vega_collect")
         try:
-            b1 = _Batch({
+            b1 = NormalizedFamily(rows={
                 "core.matches": [
                     {"id": "m_dup_b", "match_date": date(2026, 5, 23), "status": "not_started", "home_team_id": "t_psg001", "away_team_id": "t_ars001"},
                     {"id": "m_dup_a", "match_date": date(2026, 5, 23), "status": "not_started", "home_team_id": "t_psg001", "away_team_id": "t_ars001"},
@@ -2934,7 +2914,7 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                 (canon_m, False),
             )
             # Cross-batch new key on ±1d unplayed attaches as alias without inserting a 2nd row, and alias cannot overwrite date!
-            b2 = _Batch({
+            b2 = NormalizedFamily(rows={
                 "core.matches": [
                     {"id": "m_dup_c", "match_date": date(2026, 5, 24), "status": "not_started", "home_team_id": "t_psg001", "away_team_id": "t_ars001"},
                 ]
@@ -2944,7 +2924,7 @@ class PannaDataNativeE2ETest(unittest.TestCase):
             self.assertEqual(self.db.execute("SELECT match_date FROM core.matches WHERE id=%s", (canon_m,)).fetchone()[0], date(2026, 5, 23))
 
             # Legitimate second meeting 150 days apart (Apertura/Clausura) MUST remain a separate match!
-            b3 = _Batch({
+            b3 = NormalizedFamily(rows={
                 "core.matches": [
                     {"id": "m_clausura", "match_date": date(2026, 10, 20), "status": "not_started", "home_team_id": "t_psg001", "away_team_id": "t_ars001"},
                 ]
@@ -3023,7 +3003,7 @@ class PannaDataNativeE2ETest(unittest.TestCase):
         from vega.panna.reconcile import reconcile_matches, repair_duplicate_entities
 
         self._reset_data()
-        seed = self._seed_pitchapi_world()
+        self._seed_pitchapi_world()
         with self.db.transaction():
             self.db.execute("INSERT INTO core.seasons(id, label) VALUES (2026, '2026/2027') ON CONFLICT DO NOTHING")
             self.db.execute("INSERT INTO core.countries(code, name_fr) VALUES ('NED', 'Pays-Bas') ON CONFLICT DO NOTHING")

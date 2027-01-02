@@ -49,16 +49,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-try:
-    import psycopg
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-except ImportError:
-    psycopg = None
-    pa = None
-    pq = None
-
 import test_pannadata_native_e2e as _native_mod
+from test_pannadata_native_e2e import pa, pq, psycopg
 
 
 def _write_parquet(path: Path, columns: dict[str, list]):
@@ -68,45 +60,14 @@ def _write_parquet(path: Path, columns: dict[str, list]):
 DSN = os.environ.get("VEGA_V2_PANNADATA_E2E_DSN")
 
 
-class _FakeHTTPResponse:
-    def __init__(self, payload: bytes):
-        self._buf = io.BytesIO(payload)
-
-    def read(self, n: int = -1) -> bytes:
-        return self._buf.read(n)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return False
-
-
 @unittest.skipUnless(
     DSN and psycopg is not None and pa is not None and pq is not None,
     "Set VEGA_V2_PANNADATA_E2E_DSN with psycopg+pyarrow installed to run Track B Phase 3 PG 18.3 E2E",
 )
-class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
+class PannaPhase3AndTrack3E2ETest(_native_mod.PannaFixture, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from template_base import fresh, is_disposable_local_dsn
-
-        if not is_disposable_local_dsn(DSN):
-            raise RuntimeError("Disposable local test database required")
-        cls.db = fresh(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        if hasattr(cls, "db"):
-            cls.db.execute("RESET ROLE")
-            for sch in ("api", "ops", "agg", "core"):
-                cls.db.execute(f"DROP SCHEMA IF EXISTS {sch} CASCADE")
-            cls.db.close()
-
-    def _reset_data(self):
-        from template_base import fresh
-
-        type(self).db = fresh(DSN, self.db)
+        cls._use_database(DSN)
 
     def _seed_pitchapi_world(self):
         seed = _native_mod.PannaDataNativeE2ETest._seed_pitchapi_world(self)
@@ -120,17 +81,7 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
         seed["m_psg_om"] = seed["m_psg_roma"]
         return seed
 
-    def _seed_xg_model(self) -> int:
-        from vega import xg
-
-        return self.db.execute(
-            """INSERT INTO agg.xg_models(version, shots, goals, penalty, intercept, angle, distance, distance_sq,
-                 angle_distance, header, other_body, from_corner, set_piece, fast_break, free_kick, throw_in,
-                 individual_play, header_distance)
-               VALUES (%s, 25000, 2500, 0.7788, -1.2, 1.1, -0.12, 0.0, 0.0, -0.35, -0.2, 0.0, 0.0, 0.1, -0.2, 0.0, 0.0, 0.0)
-               RETURNING id""",
-            (xg.MODEL_VERSION,),
-        ).fetchone()[0]
+    _seed_xg_model = _native_mod._seed_xg_model
 
     def _empty_lu(self) -> dict[str, list]:
         return {
@@ -423,11 +374,10 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
         self.db.execute("UPDATE core.matches SET source = 'opta' WHERE id = %s", (m_unp,))
         self.db.execute("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'summary','opta') ON CONFLICT (match_id,family) DO UPDATE SET provider='opta'", (m_unp,))
         store = Store(self.db)
-        comp_key = self.db.execute("SELECT provider_key FROM core.provider_ids WHERE entity_type='competition' AND provider='pitchapi' AND entity_id=%s", (seed["c_ligue1"],)).fetchone()[0]
         h_key = self.db.execute("SELECT provider_key FROM core.provider_ids WHERE entity_type='team' AND provider='pitchapi' AND entity_id=%s", (t_h,)).fetchone()[0]
         a_key = self.db.execute("SELECT provider_key FROM core.provider_ids WHERE entity_type='team' AND provider='pitchapi' AND entity_id=%s", (t_a,)).fetchone()[0]
 
-        def _pa_batch(key, day, status, hs=None, as_=None, het=None, aet=None, hpen=None, apen=None):
+        def _pa_batch(key, day, status, hs=None, as_=None, het=None, aet=None):
             d = {
                 "id": key,
                 "match_date": day,
@@ -441,9 +391,6 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
             if het is not None:
                 d["home_score_et"] = het
                 d["away_score_et"] = aet
-            if hpen is not None:
-                d["home_penalty_score"] = hpen
-                d["away_penalty_score"] = apen
             return NormalizedFamily(rows={"core.matches": [d]}, coverage="ok")
 
         # Reschedule while not_started, then advance not_started -> in_play -> finished!
@@ -605,19 +552,19 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             sc = Path(td)
             bad_size_asset = {"release_tag": "opta-latest", "name": "test.parquet", "url": "https://example.test/test.parquet", "size": len(payload) + 10, "sha256": good_sha}
-            with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(payload)):
+            with patch("urllib.request.urlopen", return_value=io.BytesIO(payload)):
                 with self.assertRaises(panna_sync.PannaIntegrityError):
                     panna_sync._materialize_ephemeral(bad_size_asset, sc)
             self.assertEqual(list(sc.iterdir()), [], ".part file must be unlinked on size mismatch")
 
             bad_sha_asset = {"release_tag": "opta-latest", "name": "test.parquet", "url": "https://example.test/test.parquet", "size": len(payload), "sha256": "0" * 64}
-            with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(payload)):
+            with patch("urllib.request.urlopen", return_value=io.BytesIO(payload)):
                 with self.assertRaises(panna_sync.PannaIntegrityError):
                     panna_sync._materialize_ephemeral(bad_sha_asset, sc)
             self.assertEqual(list(sc.iterdir()), [], ".part file must be unlinked on sha256 mismatch")
 
             good_asset = {"release_tag": "opta-latest", "name": "test.parquet", "url": "https://example.test/test.parquet", "size": len(payload), "sha256": good_sha}
-            with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(payload)):
+            with patch("urllib.request.urlopen", return_value=io.BytesIO(payload)):
                 out = panna_sync._materialize_ephemeral(good_asset, sc)
             self.assertEqual(len(out), 4)
             self.assertEqual(out[1], True)
@@ -704,7 +651,6 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
             reconcile._record_fixture_agg_pending_tx(self.db, "deadlock_sim", pairs=[(m_dup, m_keep, 2025)], canon_recent=[], eds=[seed["cs_ligue1"]])
 
         fail_once = [True]
-        real_exec = self.db.execute
 
         class _FlakyAggConn:
             def __getattr__(self, name):
@@ -718,10 +664,7 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
                 if fail_once[0] and "DELETE FROM" in qstr and "shot_xg" in qstr:
                     fail_once[0] = False
                     raise psycopg.errors.DeadlockDetected("simulated 40P01 in _drain_fixture_agg_pending")
-                return real_exec(query, params) if params is not None else real_exec(query)
-
-            def transaction(self):
-                return self._inner.transaction()
+                return self._inner.execute(query, params)
 
         drain_summary = {"agg_rows_deleted": 0, "status": "ok"}
         drained = reconcile._drain_fixture_agg_pending(self.db, _FlakyAggConn(self.db), drain_summary)

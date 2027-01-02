@@ -4,29 +4,8 @@
  * (store-client.mjs) and signs the Agonetic pass. Never cached, never behind the read API's gate.
  * Failure modes: FAILURE_MODES.md, sections 8 (H1 to H16), 9 and 13.
  *
- * Routes, all requiring a valid Neon session in X-Vega-Session but the preflight:
- *   POST   /account/session            the account ensured, its level and a fresh pass
- *   POST   /account/match              { match }: the one a free account opens this week; the session's answer, its new pass
- *   GET    /account/preferences        { contract, revision }: the document as sent, or nulls
- *   PUT    /account/preferences        stores the body's document; { revision }; optional If-Match or If-None-Match: *
- *   GET    /account/export             everything the AWS side holds about the account
- *   GET    /account/billing            the plan, its subscription, and whether one can be bought or managed
- *   POST   /account/billing            the same, read again at Stripe first
- *   POST   /account/checkout           { plan, interval } -> { url, hasTrial } of the payment page (section 13)
- *   POST   /account/portal             { url } of the customer portal; { plan, interval }: on that change
- *   POST   /account/withdrawal         the 14 days: refunds and stops (section 14)
- *   GET    /account/assistant          the share of its assistant's week used (section 18)
- *   GET    /account/conversations      its conversations with the assistant, the last one used first (section 19)
- *   POST   /account/conversations/open    { id } -> { id, title, updatedAt, turns }
- *   POST   /account/conversations/delete  { id }
- *   GET    /account/alerts             { level, max, alerts }: what it asked Agon to watch (section 22)
- *   POST   /account/alerts/delete      { id }
- *   GET    /account/keys               the personal keys of the MCP server, never their text, and the applications let in
- *   POST   /account/keys               { name } -> { key, ... }: its text, given this once
- *   POST   /account/keys/revoke        { id }
- *   POST   /account/apps               { clientId, name, host } -> { isNew }: an application let in on /autoriser (section 20)
- *   POST   /account/apps/remove        { clientId }: closed to it from its next request
- *   DELETE /account                    AWS rows, then the Neon user
+ * ROUTES lists the methods that require a Neon session in X-Vega-Session. Preflight requests need no session.
+ * WITH_BODY and SHAPES describe request bodies. See sections 13–15 for billing and mail, 18–20 and 22 for the assistant and apps.
  * Without a session, signed by their sender instead: POST /account/stripe (section 14), POST /account/auth-mail (section 15).
  */
 import { createKeyring, MATCH_ID, passTimes, signPass } from "./pass.mjs";

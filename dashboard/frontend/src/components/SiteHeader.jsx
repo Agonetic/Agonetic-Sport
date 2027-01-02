@@ -12,7 +12,11 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { usePhoneTab } from "../hooks/usePhoneTab.js";
 import { useSecondaryNavTakeover } from "../hooks/useSecondaryNavTakeover.js";
 import { TAB_ROOTS } from "../services/tab-memory.js";
-import { pageIdentity, useBackLink } from "../services/back-navigation.js";
+import {
+  isPlainClick,
+  pageIdentity,
+  useBackLink,
+} from "../services/back-navigation.js";
 
 const PHONE = "(max-width: 640px)";
 /* The distinct pages of the site this document has shown, in order (for browsers without the Navigation API).
@@ -256,15 +260,15 @@ function useSearchRoom(header) {
     }
     // The track's own place, without its slide (read while it moves: the box and the transform of the same moment).
     const box = nav.getBoundingClientRect();
+    const transform = getComputedStyle(nav).transform;
     const moved = new DOMMatrixReadOnly(
-      getComputedStyle(nav).transform === "none"
-        ? undefined
-        : getComputedStyle(nav).transform,
+      transform === "none" ? undefined : transform,
     ).m41;
     const left = box.left - moved,
       right = box.right - moved;
     const end = search.getBoundingClientRect().right;
-    const most = Math.max(0, left - (brand.getBoundingClientRect().right + 16));
+    const brandEnd = brand.getBoundingClientRect().right + 16;
+    const most = Math.max(0, left - brandEnd);
     const need = right + GAP + FIELD - end;
     let next;
     if (need <= most)
@@ -276,13 +280,7 @@ function useSearchRoom(header) {
       else
         next = {
           shift: most,
-          width: Math.max(
-            width,
-            Math.min(
-              FIELD_MIN,
-              end - (brand.getBoundingClientRect().right + 16),
-            ),
-          ),
+          width: Math.max(width, Math.min(FIELD_MIN, end - brandEnd)),
           compact,
         };
     }
@@ -354,15 +352,7 @@ export default function SiteHeader({ path, href }) {
     .join(" ");
 
   function pulseBrand(event) {
-    if (
-      event.defaultPrevented ||
-      event.button !== 0 ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey
-    )
-      return;
+    if (!isPlainClick(event)) return;
     const mark = event.currentTarget.querySelector(".brand-mark");
     if (
       !mark?.animate ||

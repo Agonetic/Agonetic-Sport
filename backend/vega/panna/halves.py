@@ -6,6 +6,7 @@ which, in `period_id`; without one, `settle` gives the halves that are certain a
 """
 
 from collections import Counter, defaultdict
+from itertools import groupby
 from pathlib import Path
 from typing import NamedTuple
 
@@ -339,7 +340,7 @@ class RawHalves:
         if minute >= 89:
             if self.late_actions is None:
                 self.late_actions = []
-            self.late_actions.append((kind, team, player, minute, period_code, second))
+            self.late_actions.append((type_code, team, player, minute, period_code, second))
         if player is not None:
             self.actors.add((kind, player))
             self.actions[(kind, "player", player, minute)].add(period_code)
@@ -1013,15 +1014,46 @@ def _events(conn, sid, mids, *, added_time=None) -> dict[int, list[Event]]:
 
 def _confirms_order(raw, event, team, code):
     """Both the side and the actual participants must support a new order across the restart."""
-    actors = {p for p in (event.player, event.related) if p is not None}
-    if not raw or code not in (3, 4) or not actors or event.kind == "substitution" and len(actors) != 2:
+    if not raw or code not in (3, 4) or event.player is None or team is None:
         return False
-    matches = [(who, side, period) for kind, side, who, m, period, _ in raw.late_actions or ()
-               if kind == EVENTS.get(event.kind) and who in actors and m in (event.minute, event.minute - 1)]
-    return Counter(matches) == Counter((actor, team, code) for actor in actors)
+    if event.kind == "substitution":
+        if event.related in (None, event.player):
+            return False
+        expected = {event.player: 18, event.related: 19}
+    else:
+        expected = {event.player: 16 if event.kind == "goal" else 17}
+    matches = [(who, side, period, kind) for kind, side, who, m, period, _ in raw.late_actions or ()
+               if ACTIONS[kind] == EVENTS.get(event.kind) and who in expected and m in (event.minute, event.minute - 1)]
+    return Counter(matches) == Counter((actor, team, code, kind) for actor, kind in expected.items())
 
 
-def _seat(events: list[Event], settled: Settled, codes=None, appended: bool = True, *, seats=None, raw=None, facts=None) -> list[tuple[Event, Event]]:
+def _restart_order(late, events, seats, inserted, place, raw, codes, facts):
+    """Keep 105+3 before 106 unless fresh actions prove which events crossed the restart."""
+    def direct(i):
+        return bool(codes) and _confirms_order(raw, events[i], events[i].scorer(facts), codes[i])
+
+    def sequence(i):
+        return seats.get(events[i].seq, events[i].seq)
+
+    # An unconfirmed event is a boundary even if a swap would leave its own index unchanged.
+    new = {i for i in late if events[i].seq in inserted and events[i].seq not in seats}
+    prior = sorted((i for i in late if i not in new), key=sequence)
+    result = []
+    for known, indices in groupby(prior, key=direct):
+        result.extend(sorted(indices, key=place) if known else indices)
+    # Insert from the right: a 107th-minute arrival goes after 106, even
+    # when the first period ended at 108. A gap in seq is not a new event.
+    for i in late:
+        if i in new:
+            pos = len(result)
+            while pos and place(result[pos-1]) > place(i):
+                pos -= 1
+            result.insert(pos, i)
+    return result
+
+
+def _seat(events: list[Event], settled: Settled, codes=None, appended: bool = True, *,
+          seats=None, raw=None, facts=None, inserted=()) -> list[tuple[Event, Event]]:
     """The events of one match that change half, side or seat, in the order of play (PN-127). `codes`: their raw period
     codes. Without `appended` events, extra time keeps its stored order: its two periods share one name (PN-146)."""
     def place(i):
@@ -1032,16 +1064,11 @@ def _seat(events: list[Event], settled: Settled, codes=None, appended: bool = Tr
 
     order = sorted(range(len(events)), key=place)
     if appended and seats is not None:
-        # A reviewed timeline has already crossed the 105-minute restart.
-        # The minute alone cannot place 105+3 relative to 106. Check every
-        # displaced participant before letting a partial file reverse them.
         slots = [j for j, i in enumerate(order) if events[i].period == settled.halves[i] == "extra_time"
                  and (events[i].minute or 0) >= 105]
-        proposed = [order[j] for j in slots]
-        prior = sorted(proposed, key=lambda i: seats.get(events[i].seq, events[i].seq))
-        if any(not codes or not _confirms_order(raw, events[i], events[i].scorer(facts), codes[i])
-               for i, old in zip(proposed, prior) if i != old):
-            for j, i in zip(slots, prior):
+        if len(slots) > 1:
+            late = _restart_order([order[j] for j in slots], events, seats, inserted, place, raw, codes, facts)
+            for j, i in zip(slots, late, strict=True):
                 order[j] = i
     out = []
     for seat, i in zip(events, order):
@@ -1053,14 +1080,14 @@ def _seat(events: list[Event], settled: Settled, codes=None, appended: bool = Tr
     return out
 
 
-def _reviewed_seats(stored, settled, extra, *, codes=None, appended=True, seats=None, raw=None, facts=None):
+def _reviewed_seats(stored, settled, extra, *, codes=None, appended=True, seats=None, raw=None, facts=None, inserted=()):
     """Keep an ambiguous period when still compatible with the reviewed duration."""
     # Restore a compatible known half before sorting so added time stays ahead
     # of extra time. An absent period is no evidence against a known half.
     for i, event in enumerate(stored):
         if settled.halves[i] is None and (event.period != "extra_time" or extra):
             settled.halves[i] = event.period
-    return _seat(stored, settled, codes, appended=appended, seats=seats, raw=raw, facts=facts)
+    return _seat(stored, settled, codes, appended=appended, seats=seats, raw=raw, facts=facts, inserted=inserted)
 
 
 def _write_events(conn, sid, matches: dict[int, list[tuple[Event, Event]]]) -> None:
@@ -1085,7 +1112,7 @@ def _write_events(conn, sid, matches: dict[int, list[tuple[Event, Event]]]) -> N
              [new.own for *_x, new in writes], sid))
 
 
-def seat_events(conn, sid: int, mids, *, facts=None, appended: bool = True, only_own_goals: bool = False,
+def seat_events(conn, sid: int, mids, *, facts=None, appended: bool = True, inserted=None, only_own_goals: bool = False,
                 dry_run: bool = False, reviewed_phases: bool = False) -> dict[int, Match]:
     """Put the events of Opta-owned matches in the order of play and credit their own goals, after a repair added some at
     the end (PN-137) or, without `appended`, once their shots or figures may name own goals (PN-144, PN-147).
@@ -1130,10 +1157,11 @@ def seat_events(conn, sid: int, mids, *, facts=None, appended: bool = True, only
         if settled is None:
             out[mid] = Match([], "unproven")
             continue
+        additions = inserted.get(mid, ()) if inserted else ()
         if mid in confirmed:
-            changes = _reviewed_seats(stored, settled, extra, seats=seats.get(mid), appended=appended)
+            changes = _reviewed_seats(stored, settled, extra, seats=seats.get(mid), appended=appended, inserted=additions)
         else:
-            changes = _seat(stored, settled, seats=seats.get(mid), appended=appended)
+            changes = _seat(stored, settled, seats=seats.get(mid), appended=appended, inserted=additions)
         if only_own_goals and not any((old.team, old.own) != (new.team, new.own) for old, new in changes):
             changes = []
         out[mid] = Match(changes, settled.proof)

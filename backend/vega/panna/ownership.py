@@ -4580,7 +4580,7 @@ def _apply_joint_opta_parquet_tx(
                 [(j_sid, j_mid, r[2], seq, *r[3:10]) for seq, r in zip(free_seqs, resolved_evs)],
                 known_events, retained_events,
             )
-            seat_events(cur, j_sid, [j_mid])
+            seat_events(cur, j_sid, [j_mid], inserted={j_mid: set(free_seqs)})
 
         # 3. core.shots: replace ONLY rows with player_id IN {c_pid, d_pid}
         if jp["needs_sh"]:

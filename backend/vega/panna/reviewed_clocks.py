@@ -188,7 +188,7 @@ def _named_cards(conn, sid, games):
 def _raw_order_agrees(raw, lookup, row, partner, stamp):
     """Compare like actors and both minute conventions, including the break at 105."""
     for kind, team, player, minute, code, sec in raw.late_actions or ():
-        if kind != halves.EVENTS[row.kind] or minute not in (row.minute, row.minute - 1):
+        if halves.ACTIONS[kind] != halves.EVENTS[row.kind] or minute not in (row.minute, row.minute - 1):
             continue
         if player is not None and player not in (row.player, partner):
             continue

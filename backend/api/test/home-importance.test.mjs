@@ -42,6 +42,9 @@
 //     answer (window.start, window.end) for the site's columns.
 // L5  a stale page is served after a publication → `generation` that is not the publication's is a 409.
 // L6  the table: the top six of the country's highest-level league (api.standing_rows), null when there is none.
+// L7  a league's kind decides (30 Dec 2026: England's table was the Women's Super League's) → the level does. PitchAPI's
+//     leagues have no kind, the import's have one, and a written kind only rules a cup out. A women's league's level is on
+//     a scale of its own, above many a men's first division: its table stands for a country only without a men's league.
 // B7  the site merges home-local's matches into « À l'affiche » (24 Nov: the country inside the existing cards) and must
 //     keep them to the billboard's days, but the read does not say which days those are (an empty billboard says
 //     nothing) → `billboardWindow` {start, end}: the Paris days used, next to `billboard`, as home-local's `window`;
@@ -62,13 +65,27 @@ const home = "/api/read/home?season=2025/2026&leagues=all";
 const local = (query) => `/api/read/home-local?season=2025/2026&${query}`;
 const id = (n) => "m_v" + String(n).padStart(7, "0");
 const league = (n) => "l_v" + String(n).padStart(7, "0");
-// Competitions: (id, name, country, kind, PitchAPI key or null, league level or null).
+const club = (n) => "t_v" + String(n).padStart(7, "0");
+// Competitions: (id, name, country, kind, PitchAPI key or null, league level or null, the level's universe: men's by default).
 const COMPETITIONS = [
   [980001, "Champions League", "UEFA", "cup", "l_0bfbkO", null],
   [980002, "Ligue 2", "FRA", null, null, 1500],
   [980003, "Série A", "BRA", "league", null, null],
   [980004, "World Cup", "WORLD", "international", "l_1XLtP0", null],
+  // L7: England as production holds it.
+  [980005, "Premier League", "ENG", null, null, 1816],
+  [980006, "Women's Super League", "ENG", "league", null, 1530, "women"],
+  [980007, "FA Cup", "ENG", "cup", null, null],
+  // A first division without a kind: a cup and a women's league have a higher level, a second division has its kind written.
+  [980008, "First Division", "USA", null, null, 1459],
+  [980009, "NWSL", "USA", "league", null, 1530, "women"],
+  [980010, "National Cup", "USA", "cup", null, 1900],
+  [980011, "Second Division", "USA", "league", null, 1300],
+  // A women's league, and no other.
+  [980012, "Damallsvenskan", "SWE", "league", null, 1530, "women"],
 ];
+// Their clubs: two each, their standings and the August match that puts the edition among the season's (outside every window).
+const L7 = COMPETITIONS.slice(4).map(([edition], n) => ({ edition, clubs: [980070 + 2 * n, 980071 + 2 * n] }));
 // Teams: (id, name, Elo of the season or null, edition it plays in or null, national).
 const CROWD = Array.from({ length: 18 }, (_, k) => [980030 + k, `Crowd ${String(k).padStart(2, "0")}`, 1400 + 10 * k, 980002, false]);
 const TEAMS = [
@@ -77,6 +94,7 @@ const TEAMS = [
   [980021, "Brasil Um", null, 980003, false], [980022, "Brasil Dois", null, 980003, false],
   [980060, "Nationland", 1800, 980004, true], [980061, "Otherland", 1700, 980004, true],
   ...CROWD,
+  ...L7.flatMap(({ edition, clubs }) => clubs.map((tid) => [tid, `Club ${tid}`, null, edition, false])),
 ];
 // The seed's Ligue 1 clubs, given fixed Elos so the expected values are exact.
 const SEED_ELO = [[1, 1700], [2, 1650], [3, 1550], [4, 1500]];
@@ -105,6 +123,7 @@ const MATCHES = [
   [980021, 980004, 980060, 980061, "2025-09-09T18:00:00Z", "2025-09-09", "not_started", null, ["Group A", "group"], true],
   // I2: two Ligue 2 clubs without an Elo, in a cup without a level.
   [980022, 980001, 980011, 980012, "2025-09-09T17:00:00Z", "2025-09-09", "not_started"],
+  ...L7.map(({ edition, clubs }, n) => [980030 + n, edition, ...clubs, "2025-08-16T14:00:00Z", "2025-08-16", "finished", [1, 0]]),
 ];
 // Expected importances (rounded to 2 decimals), from the formula above:
 const W = {
@@ -135,12 +154,12 @@ before(async () => {
   const run = (await x("INSERT INTO agg.power_runs(kind,method_version,status,elo_home_advantage,finished_at) VALUES ('elo','seed-importance','published',60,now()) RETURNING id")).rows[0].id;
   // A competition's country is a foreign key: the seed has France only.
   await x("INSERT INTO core.countries(code) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING", [COMPETITIONS.map((c) => c[2])]);
-  for (const [cid, name, country, kind, key, level] of COMPETITIONS) {
+  for (const [cid, name, country, kind, key, level, universe = "men"] of COMPETITIONS) {
     await x("INSERT INTO core.competitions(id,name,country_code,kind) VALUES ($1,$2,$3,$4)", [cid, name, country, kind]);
     if (key) await x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('competition','pitchapi',$1,$2)", [key, cid]);
     await x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label,is_current) VALUES ($1,$1,2025,'2025/2026',true)", [cid]);
     if (level !== null)
-      await x("INSERT INTO agg.league_levels(competition_id,entry_level,level,teams,links,linked,run_id) VALUES ($1,$2,$2,20,10,true,$3)", [cid, level, run]);
+      await x("INSERT INTO agg.league_levels(competition_id,entry_level,level,teams,links,linked,run_id,universe) VALUES ($1,$2,$2,20,10,true,$3,$4)", [cid, level, run, universe]);
   }
   // L6: Ligue 1 is France's highest league (1700 > 1500).
   await x(
@@ -170,6 +189,9 @@ before(async () => {
       [mid, edition, status, roundId, h, a, score?.[0] ?? null, score?.[1] ?? null, day, kickoff, neutral ?? null],
     );
   }
+  for (const { edition, clubs } of L7)
+    for (const [n, tid] of clubs.entries())
+      await x("INSERT INTO agg.standings(competition_season_id,team_id,position,played,won,drawn,lost,goals_for,goals_against,points) VALUES ($1,$2,$3,1,$4,0,$5,$4,$5,$6)", [edition, tid, n + 1, 1 - n, n, 3 - 3 * n]);
   // The editions' counts (api.editions lists an edition with matches).
   await x("SELECT ops.refresh_editions()");
 });
@@ -326,6 +348,24 @@ test("home-local: Brazil, a league without level, and an unknown country", { ski
   const etag = response.headers.get("etag");
   assert.ok(etag);
   assert.equal((await get(local("country=ZZZ"), { "if-none-match": etag })).response.status, 304);
+});
+
+test("home-local: the table is the highest league's, its kind written or not, a women's league only without a men's", { skip }, async () => {
+  // L7. What the country lists (the highest level first, a cup without one last), and the table: its league and its clubs.
+  const corner = async (country) => {
+    const { competitions, table } = (await get(local("country=" + country))).body.data;
+    return { listed: competitions.map((c) => [c.name, c.level]), table: [table.leagueId, table.name, table.rows.map((r) => [r.id, r.points])] };
+  };
+  const top = (edition, name) => {
+    const [first, second] = L7.find((l) => l.edition === edition).clubs;
+    return [league(edition), name, [[club(first), 3], [club(second), 0]]];
+  };
+  assert.deepEqual(await corner("ENG"), {
+    listed: [["Premier League", 1816], ["Women's Super League", 1530], ["FA Cup", null]],
+    table: top(980005, "Premier League"),
+  });
+  assert.deepEqual((await corner("USA")).table, top(980008, "First Division"));
+  assert.deepEqual((await corner("SWE")).table, top(980012, "Damallsvenskan"));
 });
 
 test("home-local: generation", { skip }, async () => {

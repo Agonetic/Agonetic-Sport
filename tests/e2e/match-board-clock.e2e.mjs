@@ -12,7 +12,23 @@ const [
   id = "m_2ATpSk",
 ] = process.argv;
 
+const misplaced = [];
 await onScreens(root, out, async ({ page, open, name }) => {
+  // Capture the first layout, before ResizeObserver can hide a misplaced playhead.
+  await page.addInitScript(() => {
+    const mounted = new MutationObserver(() => {
+      const input = document.querySelector(
+        'input[type="range"][aria-label="Minute"]',
+      );
+      const track = input?.parentElement;
+      if (!track?.clientWidth || input.value !== input.max) return;
+      const marker = input.previousElementSibling.getBoundingClientRect();
+      window.firstMinuteGap =
+        track.getBoundingClientRect().right - marker.right;
+      mounted.disconnect();
+    });
+    mounted.observe(document, { childList: true, subtree: true });
+  });
   await page.route("**/*", (request) =>
     new URL(request.request().url()).origin === new URL(root).origin
       ? request.continue()
@@ -23,6 +39,8 @@ await onScreens(root, out, async ({ page, open, name }) => {
   const end = page.getByText("Fin du match", { exact: true });
   await slider.waitFor();
   await end.waitFor();
+  const gap = await page.evaluate(() => window.firstMinuteGap);
+  if (!(gap >= 0 && gap <= 8)) misplaced.push({ name, gap });
   const score = () => slider.getAttribute("aria-valuetext");
   const final = await score();
   await slider.press("Home");
@@ -37,3 +55,8 @@ await onScreens(root, out, async ({ page, open, name }) => {
     name,
   );
 });
+assert.deepEqual(
+  misplaced,
+  [],
+  "First full-time marker off the end of its track",
+);

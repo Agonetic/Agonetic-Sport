@@ -2,18 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import * as publications from "../dashboard/frontend/src/services/publication-change.js";
-import { compileSource } from "./support/compile.mjs";
-
-const root = fileURLToPath(new URL("../", import.meta.url));
-const requireLocal = createRequire(path.join(root, "dashboard/package.json"));
-const React = requireLocal("react");
-const { renderToStaticMarkup } = requireLocal("react-dom/server");
-const SERVICES = path.join(root, "dashboard/frontend/src/services");
-const COMPONENTS = path.join(root, "dashboard/frontend/src/components");
+import { React, renderToStaticMarkup, root } from "./support/render-component.mjs";
+import { tree } from "./support/render-tree.mjs";
+import { shotListFor } from "./support/club-scout.mjs";
 
 const SEASON = "2026/2027";
 const GENERATION = "30209090";
@@ -67,24 +59,7 @@ function statList(n) {
   ];
 }
 
-function shotList(id, home, away, [hs, as]) {
-  const shot = (teamId, k, goal) => ({
-    id: `${id}:${teamId}:${k}`,
-    teamId,
-    minute: 5 + k * 7,
-    isGoal: goal,
-    isOwnGoal: false,
-    situation: k % 3 ? "regular_play" : "set_piece",
-    xg: 0.08 + (k % 4) / 20,
-    x: 82 + (k % 10),
-    y: 30 + (k % 20),
-    isOnTarget: goal || k % 2 === 0,
-  });
-  return [
-    ...Array.from({ length: 8 }, (_, k) => shot(home, k, k < hs)),
-    ...Array.from({ length: 6 }, (_, k) => shot(away, k, k < as)),
-  ];
-}
+const shotList = shotListFor({ homeShots: 8, baseXg: 0.08, baseX: 82 });
 
 function squadRows(matchId, clubId, leagueId, day) {
   return Array.from({ length: 14 }, (_, k) => {
@@ -251,42 +226,19 @@ function loadClubScoutEnv({ apiFetch, context, hooks }) {
     wasPublicApiThrottle: () => false,
   };
   const stubs = {
-    "club-scout.js": {
+    "services/club-scout.js": {
       react: ReactWithEffects,
       "../hooks/FootballContext.jsx": { useFootball: () => context },
       "./publication-change.js": publications,
       "../data-url.js": { apiUrl: (p) => p },
       "./public-api-fetch.js": network,
     },
-    "compact-reads.js": {
+    "services/compact-reads.js": {
       "../data-url.js": { apiUrl: (p) => p },
       "./public-api-fetch.js": network,
     },
   };
-  const cache = new Map();
-  const load = (file) => {
-    if (cache.has(file)) return cache.get(file).exports;
-    const mod = { exports: {} };
-    cache.set(file, mod);
-    const code = compileSource(fs.readFileSync(file, "utf8"), file);
-    const own = stubs[path.basename(file)] || {};
-    vm.runInThisContext(
-      "(function(require,module,exports,process){" + code + "\n})",
-      { filename: file },
-    )(
-      (name) => {
-        if (name in own) return own[name];
-        if (name === "react") return React;
-        if (!name.startsWith(".")) return requireLocal(name);
-        return load(path.resolve(path.dirname(file), name));
-      },
-      mod,
-      mod.exports,
-      process,
-    );
-    return mod.exports;
-  };
-  return load(path.join(SERVICES, "club-scout.js"));
+  return tree({}, { from: stubs })("services/club-scout.js");
 }
 
 async function resolveHook(fn, maxTicks = 500) {
@@ -462,15 +414,11 @@ test("club base dossier (detail: false) reuses SSR summary with 0 /api/read/club
 
 test("useEuropeLevels falls back to /api/clubs/europe when europeLoad has not started or fails", async () => {
   const requests = [];
-  let failSummary = false;
   const apiFetch = async (url) => {
     const u = new URL(url, "https://api.test");
     requests.push(u.pathname);
     if (u.pathname === "/api/clubs/europe/summary") {
-      if (failSummary) return Response.json({ error: { message: "boom" } }, { status: 503 });
-      return Response.json({
-        data: { season: SEASON, builtAt: "2026-12-16T00:00:00Z", leagues: [], uefa: [], clubs: [], levels: { [CLUB]: 1700 } },
-      });
+      return Response.json({ error: { message: "boom" } }, { status: 503 });
     }
     if (u.pathname === "/api/clubs/europe") {
       return Response.json({
@@ -489,13 +437,12 @@ test("useEuropeLevels falls back to /api/clubs/europe when europeLoad has not st
 
   // Failing in-flight europeLoad -> useEuropeLevels still recovers via /api/clubs/europe!
   requests.length = 0;
-  failSummary = true;
   const scoutB = loadClubScoutEnv({ apiFetch, context: { manifest: MANIFEST, season: SEASON } });
   renderToStaticMarkup(React.createElement(() => { scoutB.useEuropePool(true); return null; }));
   const levelsB = await resolveHook(() => scoutB.useEuropeLevels(true));
   assert.equal(levelsB.status, "ready");
   assert.equal(levelsB.value.levels.get(CLUB), 1700);
-  assert.ok(requests.includes("/api/clubs/europe"));
+  assert.deepEqual(requests, ["/api/clubs/europe/summary", "/api/clubs/europe"]);
 });
 
 // The levels' read names no publication (docs/FAILURE_MODES_SITE_SPEED.md, SL-3): named, it was refused once a newer one
@@ -665,9 +612,6 @@ test("every trophy WebP asset in public/trophies has exact intrinsic dimensions 
 });
 
 test("PlayerLevelStatus returns null while loading (zero CLS above player hero) and keeps error/outside messages", () => {
-  const file = path.join(COMPONENTS, "PlayerRanking.jsx");
-  const code = compileSource(fs.readFileSync(file, "utf8"), file);
-  const mod = { exports: {} };
   const stubs = {
     react: React,
     "../hooks/FootballContext.jsx": { useFootballData: () => ({ href: () => "#" }) },
@@ -689,12 +633,7 @@ test("PlayerLevelStatus returns null while loading (zero CLS above player hero) 
     "../i18n/details-client.js": { formatLocalizedNumber: String, localizePeerGroup: () => "" },
     "./PlayerRanking.module.css": { __esModule: true, default: { summary: "summary" } },
   };
-  vm.runInThisContext("(function(require,module,exports){" + code + "\n})", { filename: file })(
-    (name) => stubs[name] ?? requireLocal(name),
-    mod,
-    mod.exports,
-  );
-  const { PlayerLevelStatus, PlayerLevelGroup } = mod.exports;
+  const { PlayerLevelStatus, PlayerLevelGroup } = tree(stubs)("components/PlayerRanking.jsx");
 
   // Loading state must not insert a banner above the hero (prevents CLS).
   assert.equal(
@@ -747,34 +686,18 @@ test("PlayerLevelStatus returns null while loading (zero CLS above player hero) 
 });
 
 test("PlayerHonours renders explicit width and height attributes on every trophy image", () => {
-  const file = path.join(COMPONENTS, "PlayerHonours.jsx");
-  const code = compileSource(fs.readFileSync(file, "utf8"), file);
-  const trophyArtMod = { exports: {} };
-  const trophyCode = compileSource(fs.readFileSync(path.join(SERVICES, "trophy-art.js"), "utf8"), path.join(SERVICES, "trophy-art.js"));
-  vm.runInThisContext("(function(require,module,exports){" + trophyCode + "\n})")(
-    requireLocal,
-    trophyArtMod,
-    trophyArtMod.exports,
-  );
-  const mod = { exports: {} };
   const stubs = {
     react: React,
     "./UI.jsx": { Skeleton: () => null },
     "../services/resources.js": { useResource: () => ({ value: null, loading: false }) },
     "../services/player-honours.js": { playerHonoursResource: () => ["k", () => null] },
-    "../services/trophy-art.js": trophyArtMod.exports,
     "./Icon.jsx": { __esModule: true, default: () => null },
     "../i18n/I18nProvider.jsx": { useI18n: () => ({ td: (k) => k }) },
     "../i18n/engine.js": { pluralKey: (k) => k },
     "../i18n/details-client.js": { localizeHonourGroup: (g) => g },
     "./PlayerHonours.module.css": { __esModule: true, default: { head: "head", heading: "heading", title: "title", count: "count", list: "list", art: "art", artFallback: "fb", what: "what" } },
   };
-  vm.runInThisContext("(function(require,module,exports){" + code + "\n})", { filename: file })(
-    (name) => stubs[name] ?? requireLocal(name),
-    mod,
-    mod.exports,
-  );
-  const PlayerHonours = mod.exports.default;
+  const { default: PlayerHonours } = tree(stubs)("components/PlayerHonours.jsx");
   const html = renderToStaticMarkup(
     React.createElement(PlayerHonours, {
       name: "Lamine Yamal",

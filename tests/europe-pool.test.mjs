@@ -2,48 +2,17 @@
 // (/api/clubs/europe/summary), level = power-ranking Elo.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import { buildEuropePoolFromSummary, summarizeEuropeMatches } from "../dashboard/shared/europe-pool.js";
-import { compileSource } from "./support/compile.mjs";
-
-const root = fileURLToPath(new URL("../", import.meta.url)),
-  requireLocal = createRequire(path.join(root, "dashboard/package.json")),
-  React = requireLocal("react");
+import { clubScout, playedMatches } from "./support/club-scout.mjs";
 
 /** The pool as the club page reads it: the API's summary, then the site's cohorts. */
 const poolOf = (head, matches) => buildEuropePoolFromSummary(summarizeEuropeMatches({ ...head, matches }));
 
 /** club-scout.js with its real helpers; React, the football context and the fetch helpers stubbed. */
 function loadClubScout() {
-  const stubs = {
-    react: React,
-    "../hooks/FootballContext.jsx": { useFootball: () => null },
-    "../data-url.js": { apiUrl: (p) => p },
+  return clubScout({
     "./public-api-fetch.js": { publicApiFetch: async (url) => assert.fail(`no read expected: ${url}`) },
-  };
-  const cache = new Map();
-  const load = (file) => {
-    if (cache.has(file)) return cache.get(file).exports;
-    const mod = { exports: {} };
-    cache.set(file, mod);
-    const code = compileSource(fs.readFileSync(file, "utf8"), file);
-    vm.runInThisContext("(function(require,module,exports,process){" + code + "\n})", { filename: file })(
-      (name) => {
-        if (name in stubs && (file.endsWith("club-scout.js") || name === "react")) return stubs[name];
-        if (!name.startsWith(".")) return requireLocal(name);
-        return load(path.resolve(path.dirname(file), name));
-      },
-      mod,
-      mod.exports,
-      process,
-    );
-    return mod.exports;
-  };
-  return load(path.join(root, "dashboard/frontend/src/services/club-scout.js"));
+  });
 }
 
 const LIGUE_1 = { id: "l_3FJFUl", name: "Ligue 1", country: "FRA" };
@@ -61,19 +30,7 @@ const POOL = {
   // Every club ranked in the season: the pool's and a club outside it.
   levels: { t_aaaaa1: 1640, t_aaaaa2: 1500, t_aaaaa3: 1380, t_outsid: 1520 },
 };
-const match = (id, leagueId, home, away, hs, as, day) => ({
-  id, leagueId, date: day, timeUtc: "19:00", status: "finished",
-  home: { id: home, name: home, imageUrl: null, score: hs },
-  away: { id: away, name: away, imageUrl: null, score: as },
-  coverage: { teamStatsReliable: true },
-  stats: [{ key: "expected_goals", home: 1.4, away: 0.8 }, { key: "total_shots", home: 14, away: 9 }],
-});
-const MATCHES = [
-  match("m_aaaaa1", LIGUE_1.id, "t_aaaaa1", "t_aaaaa2", 2, 0, "2025-08-16"),
-  match("m_aaaaa2", LIGUE_1.id, "t_aaaaa2", "t_aaaaa3", 1, 1, "2025-08-23"),
-  match("m_aaaaa3", LIGUE_1.id, "t_aaaaa3", "t_aaaaa1", 0, 3, "2025-08-30"),
-  match("m_aaaaa4", "l_0bfbkO", "t_aaaaa1", "t_outsid", 1, 0, "2025-09-17"),
-];
+const MATCHES = playedMatches(LIGUE_1.id, "l_0bfbkO", Array(4).fill([1.4, 0.8]));
 
 test("a club's level is its Elo, for pool clubs and the others", () => {
   const scout = loadClubScout();

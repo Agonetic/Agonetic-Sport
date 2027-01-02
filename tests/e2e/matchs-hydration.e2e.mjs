@@ -34,34 +34,19 @@
 //   PLAYWRIGHT_CORE=<playwright-core> node tests/e2e/matchs-hydration.e2e.mjs <base url> <evidence dir>
 // It writes evidence.json (setup, inputs, expected, actual, console) and screenshots; exit code 1 when a
 // check fails. A development server cannot show this defect: it renders every request with its query.
-import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
-import { existsSync, readdirSync } from "node:fs";
+import { playwright } from "./support/playwright.mjs";
 import os from "node:os";
 import path from "node:path";
+import { recordChecks } from "./support/served-document.mjs";
 
 const [base = "http://127.0.0.1:3000", out = path.join(os.tmpdir(), "matchs-hydration-e2e")] = process.argv.slice(2);
 await mkdir(out, { recursive: true });
 
-function playwright() {
-  const roots = [
-    process.env.PLAYWRIGHT_CORE,
-    ...(() => {
-      const npx = path.join(os.homedir(), ".npm/_npx");
-      return existsSync(npx) ? readdirSync(npx).map((d) => path.join(npx, d, "node_modules/playwright-core")) : [];
-    })(),
-  ].filter((p) => p && existsSync(path.join(p, "package.json")));
-  if (!roots.length) throw new Error("playwright-core not found: set PLAYWRIGHT_CORE");
-  return createRequire(import.meta.url)(roots[0]);
-}
-
 const results = [];
 const consoleLog = [];
 const inputs = {};
-const check = (id, expected, actual, pass) => {
-  results.push({ id, expected, actual, pass: Boolean(pass) });
-  console.log(`${pass ? "PASS" : "FAIL"} ${id} — ${expected}\n      ${JSON.stringify(actual).slice(0, 900)}`);
-};
+const check = recordChecks(results);
 const skipClock = (id, actual) => {
   const reason = "the served HTML had no match to come";
   inputs[id.toLowerCase()] = `skipped: ${reason}`;
@@ -74,7 +59,7 @@ const upcomingAt = (html, row) => html.upcoming.some(
 const DAY_MS = 86400000;
 const shiftDay = (day, n) => new Date(Date.parse(`${day}T12:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 
-const { chromium } = playwright();
+const { chromium } = playwright(import.meta.url);
 const browser = await chromium.launch();
 
 async function newPage(name, { width = 1280, height = 900, clock = null, liveOff = false } = {}) {
@@ -181,10 +166,6 @@ try {
     const target = drawn.week.find((d) => d && d !== drawn.current);
     let after = null;
     if (target) {
-      const loads = [];
-      page.on("framenavigated", (frame) => {
-        if (frame === page.mainFrame()) loads.push(frame.url());
-      });
       const marker = await page.evaluate(() => (window.__sameDocument = Math.random()));
       await page.locator(`.calendar-day[href*="day=${target}"]`).first().click();
       await page.waitForFunction((d) => document.querySelector('.calendar-day[aria-current="date"]')?.href.includes(`day=${d}`), target, { timeout: 15000 }).catch(() => {});

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { playerViewports } from "./support/layout-review.mjs";
 const { chromium, webkit } = createRequire(import.meta.url)(
   process.env.PLAYWRIGHT_CORE || "playwright-core",
 );
@@ -14,18 +15,9 @@ const browser = await (
 ).launch();
 const runs = [];
 try {
-  for (const width of (process.env.WIDTHS || "320,375,390,430,1440")
-    .split(",")
-    .map(Number)) {
-    const mobile = width < 700;
-    const height = { 320: 568, 375: 667, 390: 844, 430: 932 }[width] || 940;
-    const p = await browser.newPage({
-      locale: "fr",
-      colorScheme: "dark",
-      viewport: { width, height },
-      isMobile: mobile,
-      hasTouch: mobile,
-    });
+  for (const options of playerViewports()) {
+    const { viewport: { width, height }, isMobile: mobile } = options;
+    const p = await browser.newPage(options);
     const errors = [];
     // WebKit refreshes the slim SSR manifest after first paint. Hold the
     // real response until a filter has changed to reproduce accidental

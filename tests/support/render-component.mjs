@@ -48,35 +48,24 @@ export const defaultI18nStub = Object.freeze({
   I18nProvider: ({ children }) => children,
 });
 
-/** Resolves any `../i18n/*` or `./i18n/*` import for isolated Babel render tests. */
+const i18nModules = new Map([
+  ["I18nProvider.jsx", defaultI18nStub],
+  ["config.js", i18nConfig],
+  ["engine.js", i18nEngine],
+  ["countries.js", i18nCountries],
+  ["domain.js", i18nDomain],
+  ["cards-server.js", i18nCardsServer],
+  ["legal-server.js", i18nLegalServer],
+  ["details-client.js", i18nDetailsClient],
+  ["formatters.js", i18nFormatters],
+  ["glossary-client.js", glossaryClientStub],
+]);
+
+/** Only the two supported relative paths to an i18n module. */
 export function resolveI18nStub(name) {
-  if (name === "../i18n/I18nProvider.jsx" || name === "./i18n/I18nProvider.jsx") {
-    return defaultI18nStub;
-  }
-  if (name === "../i18n/config.js" || name === "./i18n/config.js") {
-    return i18nConfig;
-  }
-  if (name === "../i18n/engine.js" || name === "./i18n/engine.js") {
-    return i18nEngine;
-  }
-  if (name === "../i18n/countries.js" || name === "./i18n/countries.js") {
-    return i18nCountries;
-  }
-  if (name === "../i18n/domain.js" || name === "./i18n/domain.js") {
-    return i18nDomain;
-  }
-  if (name === "../i18n/cards-server.js" || name === "./i18n/cards-server.js") {
-    return i18nCardsServer;
-  }
-  if (name === "../i18n/legal-server.js" || name === "./i18n/legal-server.js") {
-    return i18nLegalServer;
-  }
-  if (name === "../i18n/details-client.js" || name === "./i18n/details-client.js") {
-    return i18nDetailsClient;
-  }
-  if (name === "../i18n/formatters.js" || name === "./i18n/formatters.js") {
-    return i18nFormatters;
-  }
+  const file = typeof name === "string" && /^\.\.?\/i18n\/([^/]+)$/.exec(name)?.[1];
+  if (file === "details-fr.js") return { __esModule: true, default: detailsFr };
+  if (i18nModules.has(file)) return i18nModules.get(file);
   if (name === "../brand-config.js" || name === "./brand-config.js") {
     return brandConfig;
   }
@@ -90,17 +79,21 @@ export function resolveI18nStub(name) {
   if (name === "../components/Apart.jsx" || name === "./Apart.jsx") {
     return { __esModule: true, default: ({ fallback, children }) => React.createElement(React.Suspense, { fallback }, children) };
   }
-  if (name === "../i18n/details-fr.js" || name === "./i18n/details-fr.js") {
-    return { __esModule: true, default: detailsFr };
-  }
-  if (name === "../i18n/glossary-client.js" || name === "./i18n/glossary-client.js") {
-    return glossaryClientStub;
-  }
   return null;
 }
 
 const children = ({ children }) => children ?? null,
   nothing = () => null;
+/** Only for tests isolating tab transitions. Unnamed modules are inert, except for translations. */
+export { nothing };
+export const stub = (own = {}) =>
+  new Proxy({ __esModule: true, default: nothing, ...own }, { get: (all, key) => all[key] ?? nothing });
+export const others = (named) =>
+  new Proxy({ react: React, ...named }, {
+    has: (all, name) => name in all || !/\/i18n\//.test(name),
+    get: (all, name) => all[name] ?? stub(),
+  });
+
 /** The plans with the paywall off: every block open, no lock drawn (hooks/useAccess.js, components/PlanGate.jsx). */
 export function resolvePlanStub(name) {
   if (/(^|\/)useAccess\.js$/.test(name))

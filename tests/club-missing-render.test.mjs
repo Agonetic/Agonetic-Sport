@@ -3,49 +3,19 @@
 // boundary. The reference day is today (UTC): the answer's own is its oldest read, up to weeks back.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
 import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import { resolveI18nStub } from "./support/render-component.mjs";
-import { compileSource } from "./support/compile.mjs";
+import { evaluateSource, root } from "./support/compile.mjs";
+import { React, renderToStaticMarkup as html, resolveI18nStub } from "./support/render-component.mjs";
+import { css } from "./support/render-tree.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const requireLocal = createRequire(path.join(root, "dashboard/package.json"));
-const React = requireLocal("react"),
-  { renderToStaticMarkup } = requireLocal("react-dom/server");
 const e = React.createElement;
-// A CSS module: every class name is its key (Babel's interop reads `default`, not `__esModule`).
-const css = new Proxy({}, { get: (_, key) => (key === "__esModule" ? false : key === "default" ? css : String(key)) });
-
-async function load(file, stubs) {
-  const filename = path.join(root, "dashboard/frontend/src/components", file);
-  const code = compileSource(await fs.readFile(filename, "utf8"), filename);
-  const mod = { exports: {} };
-  vm.runInThisContext("(function(require,module,exports){" + code + "\n})", { filename })(
-    (name) => {
-      if (name.endsWith(".css")) return css;
-      if (name in stubs) return stubs[name];
-      const i18n = resolveI18nStub(name);
-      if (i18n) return i18n;
-      throw Error(`unexpected import ${name} in ${file}`);
-    },
-    mod,
-    mod.exports,
-  );
-  return mod.exports;
-}
-
-const html = (element) => renderToStaticMarkup(element);
-
 const absences = await import("../dashboard/frontend/src/services/team-absences.js");
 const reasons = await import("../dashboard/frontend/src/services/absence-reasons.js");
 // The dates, distances and scale the card draws.
 const { localizeAbsenceDate, localizeAbsenceScale, localizeReturnDistance } = await import(
   "../dashboard/frontend/src/i18n/details-client.js"
 );
-const board = await load("Absences.jsx", {
+const imports = {
   react: React,
   "next/link": { __esModule: true, default: ({ href, children, prefetch, ...props }) => e("a", { href, ...props }, children) },
   "../hooks/FootballContext.jsx": {
@@ -55,6 +25,13 @@ const board = await load("Absences.jsx", {
   "./PlayerScoutCharts.jsx": { chartTokens: "" },
   "../services/team-absences.js": absences,
   "../services/absence-reasons.js": reasons,
+};
+const board = evaluateSource(path.join(root, "dashboard/frontend/src/components/Absences.jsx"), (name) => {
+  if (name.endsWith(".css")) return css;
+  if (name in imports) return imports[name];
+  const i18n = resolveI18nStub(name);
+  if (i18n) return i18n;
+  throw Error(`unexpected import ${name} in Absences.jsx`);
 });
 const player = (id, name) => ({ id, name, imageUrl: null, role: "winger" });
 const injury = (id, name, start, expectedReturn, extra = {}) => ({

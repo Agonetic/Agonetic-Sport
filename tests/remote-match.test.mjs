@@ -1,4 +1,5 @@
 import test from "node:test";
+import { pendingFetch } from "./support/pending-fetch.mjs";
 import assert from "node:assert/strict";
 import { loadRemoteMatch } from "../dashboard/frontend/src/services/remote-match.js";
 import { FootballDataClient } from "../dashboard/frontend/src/services/football-client.js";
@@ -18,18 +19,6 @@ const clientForDetails = (configured = true, manifest) => {
   return client;
 };
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
-function pendingFetch(t) {
-  const requests = [];
-  t.mock.method(globalThis, "fetch", (url, { signal } = {}) => {
-    return new Promise((resolve, reject) => {
-      requests.push({ url: String(url), signal, resolve, reject });
-      signal?.addEventListener("abort", () => reject(signal.reason), {
-        once: true,
-      });
-    });
-  });
-  return requests;
-}
 
 test("a match without a summary is read on its own route", async () => {
   let route = "";

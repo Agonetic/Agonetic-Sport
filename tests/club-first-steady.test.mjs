@@ -3,26 +3,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { compile, React, src } from "./support/render-component.mjs";
+import { compile, nothing, others, React, src, stub } from "./support/render-component.mjs";
 import { mount } from "./support/render-tree.mjs";
 import * as supported from "../dashboard/frontend/src/services/club-supported.js";
 
 process.env.NODE_ENV = "development";
 const h = React.createElement;
-const nothing = () => null;
-
-const stub = (own = {}) =>
-  new Proxy({ __esModule: true, default: nothing, ...own }, { get: (all, key) => all[key] ?? nothing });
-/** Every import a test does not name: a component that draws nothing, a hook that knows nothing. */
-const others = (named) =>
-  new Proxy(
-    { react: React, ...named },
-    {
-      has: (all, name) => name in all || !/\/i18n\//.test(name),
-      get: (all, name) =>
-all[name] ?? stub(),
-    },
-  );
 
 const LEAGUE = { id: "l_3FJFUl", name: "Ligue 1" };
 const club = {

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { competitionHighlights, highlightKickoff, recentResultCapacity } from "../dashboard/frontend/src/services/competition-highlights.js";
+import { competitionHighlights, highlightKickoff, recentResultCapacity, recentResultRoom, upcomingLimitFor } from "../dashboard/frontend/src/services/competition-highlights.js";
 
 const team = (name) => ({ id: name, name });
 const fixture = (id, status, date, time, home = "Paris", away = "Lille", scores = [null, null]) => ({
@@ -42,8 +42,7 @@ test("result capacity adapts to the standings and available room", () => {
   assert.equal(recentResultCapacity({ standingsHeight: 1000, upcomingHeight: 400, headerHeight: 50, rowHeight: 0 }), 5);
 });
 
-test("the next matches beside the table are worked out from the sizes, whatever was shown before", async () => {
-  const { upcomingLimitFor, recentResultRoom } = await import("../dashboard/frontend/src/services/competition-highlights.js");
+test("the next matches beside the table are worked out from the sizes, whatever was shown before", () => {
   // Ligue 1, 27 Nov 2026: table 874, level 252 + gap 12, next card 289 with two rows of 101.5, header 44, result 89.5.
   const sizes = { standingsHeight: 874, upcomingHeight: 289 + 264, headerHeight: 44, rowHeight: 89.5, gap: 12 };
   assert.equal(recentResultRoom(sizes), 2);

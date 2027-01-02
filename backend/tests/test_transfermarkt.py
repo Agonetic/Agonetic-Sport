@@ -732,7 +732,6 @@ class ReaderTest(unittest.TestCase):
             fresh_r2 = _reader(self.db, FakeApi(), clock=lambda: now)
             k2, u2 = fresh_r2.next_units()
             self.assertEqual(k2, "profile")
-            self.assertIn("999999", [k for k, _p in u2])
             self.assertEqual(u2[0][0], "999999")
 
             # Also verify non-starved fairness slice (starved_only=False) puts unread '999999' ahead of 105 already-read profiles!

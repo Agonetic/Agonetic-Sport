@@ -247,9 +247,59 @@ class ReviewedOwnGoals(unittest.TestCase):
         path = self.file(POLAND, goals[::-1])
         for reader in (load_events, repair_opta_events):
             with self.subTest(reader=reader.__name__), self.db.transaction(force_rollback=True):
+                # Force a replacement even for readers that compare only the ordered rows.
+                self.x("""UPDATE core.match_events SET seq=seq+10,period=CASE WHEN minute<>21 THEN period END
+                          WHERE season_id=2025 AND match_id=%s""", (mid,))
+                reader(self.db, path)
+                self.assertEqual(self.x("""SELECT seq,minute,period::text,is_penalty,is_own_goal FROM core.match_events
+                                        WHERE season_id=2025 AND match_id=%s ORDER BY seq""", (mid,)).fetchall(),
+                                 [(seq, minute, half, minute == 41, minute == 112)
+                                  for seq, (_, _, minute, _, half) in enumerate(goals, 1)])
                 before = self.state()
                 reader(self.db, path)
                 self.assertEqual(self.state(), before)
+
+    def test_a_player_replay_without_the_full_signed_evidence_keeps_the_credit(self):
+        from vega.panna.ownership import _replay_opta_match_facts_from_parquets, _apply_joint_opta_parquet_tx
+
+        mid = self.seed(POLAND, credited=True)
+        self.x("UPDATE core.match_events SET is_penalty=true WHERE season_id=2025 AND match_id=%s AND minute=41", (mid,))
+        path = self.file(POLAND, POLAND["goals"])
+        before = self.state()
+        for dry in (True, False):
+            with self.subTest(replay="whole", dry=dry), self.db.transaction(force_rollback=True):
+                result = _replay_opta_match_facts_from_parquets(
+                    self.db, [(2025, mid, POLAND["match"])], replay_actions=False, replay_events=True,
+                    opta_events_path=path, allow_remote=False, dry_run=dry)
+                self.assertNotIn(mid, result["replayed_events_mids"])
+                self.assertEqual(self.state(), before)
+        first, second = [g[1] for g in POLAND["goals"][:2]]
+        clubs = {k: self.ids[k] for k in POLAND["clubs"]}
+        plan = dict(mode="opta_parquet", needs_ma=False, needs_ev=True, needs_sh=False, pq_ev=[
+            (minute, sec, POLAND["clubs"][1], "goal", minute, None, key, None, False, False, None)
+            for _, key, minute, sec, _ in POLAND["goals"][:2]])
+        with self.subTest(replay="two players"), self.db.transaction(), self.db.cursor() as cur:
+            touched = _apply_joint_opta_parquet_tx(cur, [(2025, mid, plan)], self.ids[first], self.ids[second],
+                                                   self.ids[first], first, [second], clubs, is_po_vs_po=True)
+            self.assertEqual(touched, [])
+            self.assertEqual(self.state(), before)
+
+    def test_manual_penalty_on_another_goal_is_never_overwritten(self):
+        import test_panna_reviewed_results_e2e as fixture
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        mid = self.seed(POLAND, credited=True)
+        path = self.file(POLAND, POLAND["goals"])
+        self.x("UPDATE core.match_events SET is_penalty=true WHERE season_id=2025 AND match_id=%s AND minute=67", (mid,))
+        before = self.state()
+        for reader in (load_events, repair_opta_events):
+            with self.subTest(reader=reader.__name__), self.db.transaction(force_rollback=True):
+                reader(self.db, path)
+                self.assertEqual(self.state(), before)
+        result = fixture.ReviewedResults.command(self, "--dry-run", "--provider-key", POLAND["match"],
+                                                 mode="repair-reviewed-event-periods")
+        self.assertIn(POLAND["match"], result["held"])
+        self.assertEqual(self.state(), before)
 
     def test_a_conflicting_scoring_shot_prevents_an_inferred_penalty(self):
         import test_panna_reviewed_results_e2e as fixture
@@ -265,6 +315,164 @@ class ReviewedOwnGoals(unittest.TestCase):
         self.assertEqual(plan["matches"], 0)
         self.assertIn(POLAND["match"], plan["held"])
         self.assertEqual(self.state(), before)
+
+    def test_clock_and_fixture_conflicts_block_the_write_and_both_file_readers(self):
+        from vega.panna.ingest import load_events, repair_opta_events
+        from vega.panna.reviewed_clocks import repair
+
+        mid = self.seed(POLAND, credited=True)
+        path = self.file(POLAND, POLAND["goals"])
+        taker = self.ids["bhkhtg8t4nguiqfkr5un61rrp"]
+        club = self.ids[POLAND["clubs"][1]]
+        shot = """INSERT INTO core.shots(season_id,match_id,shot_no,team_id,player_id,minute,second,period,
+                                          situation,outcome) VALUES(2025,%s,1,%s,%s,41,%s,%s,'penalty','goal')"""
+        for name, sql, args in (
+            ("added", "UPDATE core.match_events SET minute_added=1 WHERE season_id=2025 AND match_id=%s AND minute=41", (mid,)),
+            ("shot half", shot, (mid, club, taker, 0, "second_half")),
+            ("shot player", shot, (mid, club, self.ids[POLAND["goals"][0][1]], 0, "first_half")),
+            ("unlinked shot", shot, (mid, club, None, 0, "first_half")),
+            ("action", """INSERT INTO core.match_actions(season_id,match_id,ordinal,type_code,period_code,
+                          minute,team_id,player_id) VALUES(2025,%s,1,16,2,41,%s,%s)""", (mid, club, taker)),
+            ("date", "UPDATE core.matches SET date_unverified=true WHERE id=%s", (mid,)),
+            ("inferred duration", "UPDATE core.matches SET computed_extra_time=ARRAY[4,4]::smallint[] WHERE id=%s", (mid,)),
+            ("redirect", "INSERT INTO core.match_redirects(old_match_id,match_id) VALUES(5002,%s)", (mid,)),
+            ("printed score", """UPDATE core.match_events SET score_home=0,score_away=2
+                                 WHERE season_id=2025 AND match_id=%s AND minute=41""", (mid,)),
+        ):
+            with self.subTest(case=name), self.db.transaction(force_rollback=True):
+                self.x(sql, args)
+                before = self.state()
+                for reader in (load_events, repair_opta_events):
+                    with self.subTest(reader=reader.__name__), self.db.transaction(force_rollback=True):
+                        reader(self.db, path)
+                        self.assertEqual(self.state(), before)
+            # The command starts its own repeatable-read transaction.
+            with self.subTest(preview=name):
+                self.x(sql, args)
+                try:
+                    check = repair(self.db, dry_run=True, at_most=None, plan_sha256=None, key=POLAND["match"])
+                    self.assertIn(POLAND["match"], check["held"])
+                finally:
+                    self.x("DELETE FROM core.shots WHERE season_id=2025 AND match_id=%s", (mid,))
+                    self.x("DELETE FROM core.match_actions WHERE season_id=2025 AND match_id=%s", (mid,))
+                    self.x("DELETE FROM core.match_redirects WHERE match_id=%s", (mid,))
+                    self.x("UPDATE core.matches SET computed_extra_time=NULL,date_unverified=false WHERE id=%s", (mid,))
+                    self.x("""UPDATE core.match_events SET score_home=NULL,score_away=NULL,minute_added=NULL
+                              WHERE season_id=2025 AND match_id=%s""", (mid,))
+
+    def test_an_old_preview_cannot_approve_a_revised_report(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        import test_panna_reviewed_results_e2e as fixture
+        from vega.panna import reviewed_own_goals, reviewed_clocks
+
+        self.seed(POLAND, credited=True)
+        key = POLAND["match"]
+        preview = fixture.ReviewedResults.command(self, "--dry-run", "--provider-key", key,
+                                                  mode="repair-reviewed-event-periods")
+        before = self.state()
+        for change in ("source", "second"):
+            edited = deepcopy(POLAND)
+            if change == "source":
+                edited["sources"].pop()
+            else:
+                edited["goals"][1][3] = edited["scored_penalties"][0][3] = 17
+            with self.subTest(changed=change), patch.dict(reviewed_own_goals.reports(), {key: edited}):
+                reviewed_clocks.sheets.cache_clear()
+                try:
+                    replacement = reviewed_clocks.repair(self.db, dry_run=True, at_most=None, plan_sha256=None, key=key)
+                    self.assertEqual(replacement["matches"], 1)
+                    self.assertNotEqual(replacement["plan"], preview["plan"])
+                    result = reviewed_clocks.repair(self.db, dry_run=False, at_most=1,
+                                                    plan_sha256=preview["plan"], key=key)
+                    self.assertEqual(result["status"], "changed")
+                    self.assertEqual(self.state(), before)
+                finally:
+                    reviewed_clocks.sheets.cache_clear()
+
+    def test_conversions_stay_with_their_scorer_through_reordering_and_reload(self):
+        import test_panna_reviewed_results_e2e as fixture
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        # Two goals at 94 on opposite sides of the restart, two ordinary goals
+        # by a penalty taker, three conversions in a game already holding one.
+        cases = {
+            "9wdwm6ivgtfytepjvxp19vtw4": [("away", 94)],
+            "c81lpouknoms8eph8wrh8795g": [("away", 50), ("home", 62)],
+            "2zmiqwihip6m7t6tuftzxqql0": [("away", 35), ("home", 90), ("home", 96)],
+        }
+        mode = "repair-reviewed-event-periods"
+        for key, conversions in cases.items():
+            r = next(r for r in REPORTS if r["match"] == key)
+            mid = self.seed(r, credited=True)
+            sid = int(r["season"][:4])
+            ordered = sorted(r["goals"], key=lambda g: (g[4] == "extra_time", g[2]))
+            expected = [(n, self.ids[actor], minute, phase, (side, minute) in conversions, g[:4] == r["own"])
+                        for n, g in enumerate(ordered, 1) for side, actor, minute, _, phase in [g]]
+            query = """SELECT seq,player_id,minute,period::text,is_penalty,is_own_goal FROM core.match_events
+                       WHERE season_id=%s AND match_id=%s ORDER BY seq"""
+            if len(conversions) == 3:
+                self.x("""UPDATE core.match_events SET is_penalty=true WHERE season_id=%s AND match_id=%s
+                          AND minute=35""", (sid, mid))
+            # Move a second-half penalty ahead of the first goal.
+            self.x("""UPDATE core.match_events SET seq=seq+10 WHERE season_id=%s AND match_id=%s""", (sid, mid))
+            self.x("""UPDATE core.match_events SET seq=1 WHERE season_id=%s AND match_id=%s
+                      AND player_id=%s AND minute=%s""",
+                   (sid, mid, self.ids[next(g[1] for g in r["goals"] if (g[0], g[2]) == conversions[-1])],
+                    conversions[-1][1]))
+            path = self.file(r, r["goals"][::-1])
+            for reader in (load_events, repair_opta_events):
+                with self.subTest(key=key, reader=reader.__name__), self.db.transaction(force_rollback=True):
+                    reader(self.db, path)
+                    self.assertEqual(self.x(query, (sid, mid)).fetchall(), expected)
+            with self.subTest(key=key, reader="clock repair"):
+                args = ("--provider-key", key)
+                initial = self.state()
+                proposal = fixture.ReviewedResults.command(self, "--dry-run", *args, mode=mode)
+                self.assertEqual(self.state(), initial)
+                self.assertEqual((proposal["matches"], proposal["held"]), (1, {}))
+                seats = [v[0] for v in self.x(query, (sid, mid)).fetchall()]
+                done = fixture.ReviewedResults.command(self, "--at-most", "1", "--plan-sha256",
+                                                       proposal["plan"], *args, mode=mode)
+                self.assertEqual(done["updated"], 1)
+                self.assertEqual(self.x(query, (sid, mid)).fetchall(), [(s, *v[1:]) for s, v in zip(seats, expected)])
+                self.assertFalse(any(done["phases"].values()))
+                self.assertEqual(fixture.ReviewedResults.command(self, "--dry-run", *args, mode=mode)["matches"], 0)
+
+    def test_a_reviewed_first_load_still_accepts_all_the_goals(self):
+        from vega.panna.ingest import load_events
+
+        mid = self.seed(POLAND)
+        self.x("DELETE FROM core.match_events WHERE season_id=2025 AND match_id=%s", (mid,))
+        path = self.file(POLAND, POLAND["goals"])
+        load_events(self.db, path)
+        self.assertEqual(self.x("""SELECT minute,is_own_goal,is_penalty FROM core.match_events
+                                 WHERE season_id=2025 AND match_id=%s ORDER BY seq""", (mid,)).fetchall(),
+                         [(minute, minute == 112, minute == 41) for _, _, minute, _, _ in POLAND["goals"]])
+
+    def test_a_mark_added_during_repair_holds_the_replacement(self):
+        from unittest.mock import patch
+        import psycopg
+        from vega.panna import ingest
+
+        mid = self.seed(POLAND, credited=True)
+        path = self.file(POLAND, POLAND["goals"])
+        original = ingest.facts_of
+        updated = []
+
+        def intervene(conn, mids, *, lock=False):
+            if lock and not updated:
+                with psycopg.connect(DSN, autocommit=True) as reviewer:
+                    reviewer.execute("""UPDATE core.match_events SET is_penalty=true
+                                        WHERE season_id=2025 AND match_id=%s AND minute=67""", (mid,))
+                updated.append(self.state())
+            return original(conn, mids, lock=lock)
+
+        with patch.object(ingest, "facts_of", intervene):
+            repair = ingest.repair_opta_events(self.db, path)
+        self.assertEqual(len(updated), 1)
+        self.assertEqual(repair["matches_repaired"], 0)
+        self.assertEqual(self.state(), updated[0])
 
     def test_a_new_dispute_between_planning_and_repair_blocks_the_credit(self):
         from unittest.mock import patch

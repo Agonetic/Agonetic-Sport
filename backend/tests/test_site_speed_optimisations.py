@@ -7,13 +7,12 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from template_base import fresh  # noqa: E402
+from template_base import FreshAggregate, aggregate_test_dsn  # noqa: E402
 from prerequisites import required  # noqa: E402
 
 try:
@@ -24,24 +23,9 @@ except ImportError:
 DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN") or os.environ.get("VEGA_V2_TEST_DSN")
 
 
-def _local_allowed(dsn):
-    if not dsn:
-        return False
-    u = urlparse(dsn)
-    return u.hostname in ("127.0.0.1", "localhost", "::1") and u.path.startswith("/vega_v2_")
-
-
-@required(psycopg is not None and _local_allowed(DSN), "requires local disposable PostgreSQL 18 DSN and psycopg")
-class SiteSpeedOptimisationsTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.db = fresh(DSN)
-        cls.x = cls.db.execute
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS api, ops, agg, core CASCADE")
-        cls.db.close()
+@required(psycopg is not None and aggregate_test_dsn(DSN), "requires local disposable PostgreSQL 18 DSN and psycopg")
+class SiteSpeedOptimisationsTest(FreshAggregate, unittest.TestCase):
+    dsn = DSN
 
     def test_SITE_SPEED_1_partial_indexes_and_season_finished_matches_view(self):
         indexes = {
@@ -72,16 +56,16 @@ class SiteSpeedOptimisationsTest(unittest.TestCase):
             """, (tbl,)).fetchone()[0]
             self.assertGreaterEqual(cnt, 2, f"agg.{tbl} must carry archive removal guard triggers")
 
-        # Direct INSERT into core.matches marks edition dirty; ops.refresh_editions() drains dirty and populates precomputed tables.
-        self.x("INSERT INTO core.seasons(id, label) VALUES (2025, '2025/2026') ON CONFLICT DO NOTHING")
-        self.x("INSERT INTO core.countries(code) VALUES ('FRA') ON CONFLICT DO NOTHING")
-        self.x("INSERT INTO core.competitions(id, name, country_code, kind) VALUES (8801, 'Speed League', 'FRA', 'league') ON CONFLICT DO NOTHING")
-        self.x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('competition', 'pitchapi', 'l_3FJFUl', 8801) ON CONFLICT DO NOTHING")
-        self.x("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current) VALUES (8801, 8801, 2025, '2025/2026', true) ON CONFLICT DO NOTHING")
-        self.x("INSERT INTO core.teams(id, name, country_code) VALUES (8811, 'Speed Alpha', 'FRA'), (8812, 'Speed Beta', 'FRA') ON CONFLICT DO NOTHING")
-        self.x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team', 'pitchapi', 't_spd001', 8811), ('team', 'pitchapi', 't_spd002', 8812) ON CONFLICT DO NOTHING")
-        self.x("DELETE FROM ops.dirty_editions WHERE competition_season_id = 8801")
-        try:
+        with self.db.transaction(force_rollback=True):
+            # Direct INSERT into core.matches marks edition dirty; ops.refresh_editions() drains dirty and populates precomputed tables.
+            self.x("INSERT INTO core.seasons(id, label) VALUES (2025, '2025/2026') ON CONFLICT DO NOTHING")
+            self.x("INSERT INTO core.countries(code) VALUES ('FRA') ON CONFLICT DO NOTHING")
+            self.x("INSERT INTO core.competitions(id, name, country_code, kind) VALUES (8801, 'Speed League', 'FRA', 'league') ON CONFLICT DO NOTHING")
+            self.x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('competition', 'pitchapi', 'l_3FJFUl', 8801) ON CONFLICT DO NOTHING")
+            self.x("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current) VALUES (8801, 8801, 2025, '2025/2026', true) ON CONFLICT DO NOTHING")
+            self.x("INSERT INTO core.teams(id, name, country_code) VALUES (8811, 'Speed Alpha', 'FRA'), (8812, 'Speed Beta', 'FRA') ON CONFLICT DO NOTHING")
+            self.x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team', 'pitchapi', 't_spd001', 8811), ('team', 'pitchapi', 't_spd002', 8812) ON CONFLICT DO NOTHING")
+            self.x("DELETE FROM ops.dirty_editions WHERE competition_season_id = 8801")
             self.x("""
                 INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, home_score, away_score, match_date, kickoff_at)
                 VALUES (880101, 8801, 2025, 'pitchapi', 'finished', 8811, 8812, 3, 1, DATE '2026-10-01', TIMESTAMPTZ '2026-10-01T19:00:00Z')
@@ -109,13 +93,11 @@ class SiteSpeedOptimisationsTest(unittest.TestCase):
                 ("t_spd001", 1, 1, 1, 1, 0),
                 ("t_spd002", 1, 1, 0, 0, 1),
             ])
-        finally:
+
             self.x("DELETE FROM core.matches WHERE id = 880101")
             self.x("SELECT ops.refresh_editions(ARRAY[8801])")
-            self.x("DELETE FROM core.competition_seasons WHERE id = 8801")
-            self.x("DELETE FROM core.provider_ids WHERE entity_id IN (8801, 8811, 8812)")
-            self.x("DELETE FROM core.competitions WHERE id = 8801")
-            self.x("DELETE FROM core.teams WHERE id IN (8811, 8812)")
+            self.assertEqual(self.x("SELECT team_id FROM api.edition_table_form WHERE competition_season_id = 8801").fetchall(), [])
+            self.assertEqual(self.x("SELECT team_id FROM api.club_season_directory WHERE competition_season_id = 8801").fetchall(), [])
 
 
 if __name__ == "__main__":

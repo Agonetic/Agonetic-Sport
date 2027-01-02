@@ -44,5 +44,4 @@ export function holdExplicitPublication(generation) {
   };
 }
 
-export const isExplicitPublication = (generation) =>
-  Boolean(generation) && explicit.has(generation);
+export const isExplicitPublication = (generation) => explicit.has(generation);

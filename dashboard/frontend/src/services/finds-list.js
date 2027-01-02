@@ -64,9 +64,8 @@ const measures = (role) => [
 export const EXAMPLE = { role: "M", kind: "keeper", most: 900 };
 export function exampleOf(players) {
   const { role, kind, most } = EXAMPLE;
-  const [best] = rate(eligible(players), PROFILES[role][kind], role).filter(
-    (row) => row.minutes <= most,
-  );
+  const samples = eligible(players).filter((player) => player.minutes <= most);
+  const [best] = rate(samples, PROFILES[role][kind], role);
   return (
     best && {
       role,

@@ -230,7 +230,7 @@ export function syncSquadToResearchLists(
   const provider = FANTASY_BY_ID[providerId];
   if (!provider) return base;
   const listId = fantasyListId(providerId);
-  const entries = squad ? buildWatchlistEntries(squad, season) : [];
+  const entries = buildWatchlistEntries(squad, season);
 
   // A fantasy list can be active when a club or match is bookmarked.
   // Move those saves to the ordinary list shown on the clubs and matches pages.
@@ -255,7 +255,7 @@ export function syncSquadToResearchLists(
   }
 
   let nextLists;
-  if (!squad || entries.length === 0) {
+  if (!entries.length) {
     nextLists = base.lists.filter((list) => list.id !== listId);
   } else {
     const listObj = {
@@ -268,12 +268,7 @@ export function syncSquadToResearchLists(
       ? base.lists.map((list) => (list.id === listId ? listObj : list))
       : [...base.lists, listObj];
   }
-  if (!nextLists.length)
-    nextLists = [{ id: "main", name: "Ma sélection", entries: [] }];
-  const activeList = nextLists.some((l) => l.id === base.activeList)
-    ? base.activeList
-    : nextLists[0].id;
-  return cleanResearch({ ...base, lists: nextLists, activeList });
+  return cleanResearch({ ...base, lists: nextLists });
 }
 
 /**

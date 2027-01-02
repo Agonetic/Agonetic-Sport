@@ -17,7 +17,6 @@ import io
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 import unittest
@@ -67,9 +66,6 @@ class CompetitionLogoAndEditionContractE2ETest(DropSchemas, unittest.TestCase):
                 (sid, f"{sid}/{sid + 1}"),
             )
             x("SELECT core.ensure_season_partitions(%s)", (sid,))
-
-        self.pack_dir = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.pack_dir, True)
 
     def test_lg04_reconcile_attaches_iceland_ireland_uae_without_duplicates(self):
         from vega.panna.reconcile import reconcile_competitions
@@ -208,16 +204,10 @@ class CompetitionLogoAndEditionContractE2ETest(DropSchemas, unittest.TestCase):
             ("swe", "wc_family", "wc_1998", "wc_2022", "wc_2026", "euro_2020", "euro_2024"), start=1
         )}
 
-        def comp_rec(provider, key, cid, name, cc, img_name, **extra):
+        def image_fields(img_name, extra):
             b = imgs[img_name]
             h = sha(b)
             return {
-                "entity_type": "competition",
-                "canonical_id_at_snapshot": cid,
-                "canonical_name": name,
-                "country_code": cc,
-                "resolve_using": {"provider": provider, "key": key},
-                "selection": "fill_only_if_still_missing",
                 "image_url": f"https://upload.wikimedia.org/wikipedia/en/test/{img_name}.png",
                 "bytes": len(b),
                 "sha256": h,
@@ -232,9 +222,18 @@ class CompetitionLogoAndEditionContractE2ETest(DropSchemas, unittest.TestCase):
                 **extra,
             }
 
+        def comp_rec(provider, key, cid, name, cc, img_name, **extra):
+            return {
+                "entity_type": "competition",
+                "canonical_id_at_snapshot": cid,
+                "canonical_name": name,
+                "country_code": cc,
+                "resolve_using": {"provider": provider, "key": key},
+                "selection": "fill_only_if_still_missing",
+                **image_fields(img_name, extra),
+            }
+
         def ed_rec(provider, key, cid, cs_id, season_id, season_label, native_label, kind, src_key, img_name, **extra):
-            b = imgs[img_name]
-            h = sha(b)
             return {
                 "entity_type": "competition_edition",
                 "asset_role": "edition_emblem",
@@ -256,18 +255,7 @@ class CompetitionLogoAndEditionContractE2ETest(DropSchemas, unittest.TestCase):
                     "native_label_at_snapshot": native_label,
                     "source_edition_key": src_key,
                 },
-                "image_url": f"https://upload.wikimedia.org/wikipedia/en/test/{img_name}.png",
-                "bytes": len(b),
-                "sha256": h,
-                "format": "png",
-                "source": "Wikimedia",
-                "source_page": f"https://en.wikipedia.org/wiki/{img_name}",
-                "reported_license": None,
-                "reported_author": "Official",
-                "origin_sha256": h,
-                "display_sha256": h,
-                "display_format": "png",
-                **extra,
+                **image_fields(img_name, extra),
             }
 
         records = [
@@ -308,12 +296,12 @@ class CompetitionLogoAndEditionContractE2ETest(DropSchemas, unittest.TestCase):
             ),
         ]
         files = {sha(body): body for body in imgs.values()}
-        manifest, digest = write_pack(self.pack_dir, records, files, attribution=None)
+        pack_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        manifest, digest = write_pack(pack_dir, records, files, attribution=None)
 
-        store = {}
         report = artwork.run(
-            self.db, manifest, self.pack_dir, digest, apply=True,
-            put=lambda k, b, t: store.setdefault(k, (b, t)) and False,
+            self.db, manifest, pack_dir, digest, apply=True,
+            put=lambda k, b, t: False,
         )
         self.assertTrue(report["complete"])
         self.assertEqual(report["counts"], {"linked": len(records)})

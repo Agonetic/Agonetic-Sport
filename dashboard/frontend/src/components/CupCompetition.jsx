@@ -2,6 +2,7 @@
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import Icon from "./Icon.jsx";
+import { regulationNote } from "../services/regulation-score.js";
 import {
   Card,
   Media,
@@ -264,6 +265,15 @@ function CupMatch({ match, nationalTeams, season, highlight, hrefForMatch }) {
     nationalTeams ? localizeCountry(nationalTeamLabel(name), lang) : name;
   const href = match.id && hrefForMatch ? hrefForMatch(match.id) : null;
   const Row = href ? Link : "div";
+  const notes = (match.notes || []).map((n) => localizeCupNote(n, td));
+  if (match.status === "finished" && !match.awarded) {
+    const regulation = regulationNote(
+      match.score,
+      match.periods?.et,
+      match.periods?.ft,
+    );
+    if (regulation) notes.push(regulation);
+  }
   // International Results' scorers, only when the list is complete (§57).
   const scorers = scorerLines(match.scorers, td);
   return (
@@ -305,10 +315,8 @@ function CupMatch({ match, nationalTeams, season, highlight, hrefForMatch }) {
           {badge(match.away, match.awayImage)}
           <span>{label(match.away)}</span>
         </span>
-        {match.notes?.length > 0 && (
-          <span className="cup-match-notes">
-            {match.notes.map((n) => localizeCupNote(n, td)).join(" · ")}
-          </span>
+        {notes.length > 0 && (
+          <span className="cup-match-notes">{notes.join(" · ")}</span>
         )}
         {scorers && (
           <span

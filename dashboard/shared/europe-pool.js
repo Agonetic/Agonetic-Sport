@@ -570,9 +570,6 @@ export function rankCohort(clubs, { perMatch = false } = {}) {
 
 function summarizeRows(rows, { includeMetrics = true } = {}) {
   const rec = recordOf(rows);
-  const xptsTotal = rows
-    .filter((x) => finite(x.xpts))
-    .reduce((t, x) => t + x.xpts, 0);
   const paired = pairedFields(rows);
   return {
     played: rec.matches,
@@ -583,7 +580,7 @@ function summarizeRows(rows, { includeMetrics = true } = {}) {
     ga: rec.ga,
     points: rec.points,
     cleanSheetsCount: rows.filter((row) => row.ga === 0).length,
-    xptsTotal,
+    xptsTotal: paired.pairedExpectedPoints ?? 0,
     ...paired,
     ...(includeMetrics
       ? {

@@ -618,7 +618,7 @@ export function PlayerScoutTiles({ data, vega, season, profile, onTab }) {
         {onTab && (
           <button
             type="button"
-            className={s.railLink}
+            className={`${s.railLink} phone-hit`}
             onClick={() => onTab("evolution")}
           >
             {td("player.tile.injuryHistoryLink")}

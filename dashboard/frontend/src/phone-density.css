@@ -196,8 +196,6 @@
     height: 36px;
   }
 
-  /* ---------- The players' table, as a list: the player and the chosen metric ---------- */
-
   /* ---------- The match's scoreboard: full-bleed grand header with subtle team tint + 1-row KPIs (GH #457) ---------- */
   :root main.workspace .match-scoreboard {
     margin: 0 calc(-1 * var(--page-gutter));

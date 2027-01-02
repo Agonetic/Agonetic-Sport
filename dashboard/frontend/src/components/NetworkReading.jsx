@@ -6,16 +6,13 @@ import { clubLabel } from "./HomeCommon.jsx";
 import { Media } from "./UI.jsx";
 import Icon from "./Icon.jsx";
 
-const percent = (value, total) =>
-  total ? `${number((100 * value) / total, 1)} %` : "—";
-
 function Share({ label, count, total, paired = false }) {
   const part = total ? (100 * count) / total : 0;
   return (
     <div className={paired ? "pn-share pn-pair-share" : "pn-share"}>
       <div>
         <span>{label}</span>
-        <b>{percent(count, total)}</b>
+        <b>{total ? number(part, 1) + " %" : "—"}</b>
       </div>
       <div className="pn-meter">
         <i style={{ width: `${part}%` }} />

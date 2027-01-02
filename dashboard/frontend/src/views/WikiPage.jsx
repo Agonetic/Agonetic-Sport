@@ -13,12 +13,7 @@ import { buildWikiData, wikiCopy } from "../i18n/wiki-server.js";
 import { BRAND_NAME, SITE_URL } from "../brand-config.js";
 import { shareMetadata } from "../server/share-metadata.js";
 import { safeJsonLd } from "../server/seo.js";
-
-function interpolate(template, vars = {}) {
-  return String(template || "").replace(/\{([a-zA-Z0-9_]+)\}/g, (_, key) =>
-    vars[key] == null ? "" : String(vars[key]),
-  );
-}
+import { interpolate } from "../services/wiki-search.js";
 
 /** Localized metadata for /wiki with canonical pointing to the public address. */
 export function wikiMetadata(lang = DEFAULT_LANGUAGE) {

@@ -161,11 +161,6 @@ html[data-theme="dark"] {
     transform: scale(2.667);
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .home-tick-live[data-tone="live"] .home-tick-dot {
-    animation: none;
-  }
-}
 .home-tick-team {
   display: flex;
   align-items: center;

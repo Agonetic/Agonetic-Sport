@@ -94,16 +94,24 @@ function Score({ match, f }) {
   );
 }
 export const DISCIPLINE_COLUMNS = [
-  ["yellow", "yellow", "Cartons jaunes"],
-  ["secondYellow", "double", "Deuxièmes jaunes"],
-  ["directRed", "red", "Rouges directs"],
+  ["yellow", "yellow"],
+  ["secondYellow", "double"],
+  ["directRed", "red"],
 ];
-export const CardHeading = ({ color, text }) => (
-  <span className={styles.cardHeading} title={text}>
-    <i className={styles[color]} aria-hidden="true" />
-    <span className="sr-only">{text}</span>
-  </span>
-);
+export function CardHeadings() {
+  const { td } = useI18n();
+  return DISCIPLINE_COLUMNS.map(([key, color]) => {
+    const text = td(`player.compMatches.${key}`);
+    return (
+      <th key={key} scope="col">
+        <span className={styles.cardHeading} title={text}>
+          <i className={styles[color]} aria-hidden="true" />
+          <span className="sr-only">{text}</span>
+        </span>
+      </th>
+    );
+  });
+}
 export default function PlayerCompetitionMatches({
   groups = [],
   matches = [],
@@ -212,14 +220,7 @@ export default function PlayerCompetitionMatches({
                     <th scope="col">
                       <Term label="Min.">{td("player.games.colMin")}</Term>
                     </th>
-                    {DISCIPLINE_COLUMNS.map(([key, color]) => (
-                      <th scope="col" key={key}>
-                        <CardHeading
-                          color={color}
-                          text={td(`player.compMatches.${key}`)}
-                        />
-                      </th>
-                    ))}
+                    <CardHeadings />
                     {view === "detailed" && (
                       <>
                         <th scope="col">

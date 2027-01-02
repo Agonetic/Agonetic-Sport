@@ -105,6 +105,11 @@ test("when the site has no map, the browser requires all five leagues and retrie
     "components/HomeCommon.jsx": { clubLabel: String },
     "components/analysis-kit.jsx": {
       Block: show, Findings: () => null, Chart: ({ label }) => label, Crest: () => null,
+      GapBar: ({ gap, position }) => {
+        assert.ok(Number.isFinite(gap));
+        assert.equal(position, 50);
+        return null;
+      },
       percent: String, signed: String, toneOf: String, scale: () => () => 50,
     },
     "components/ToolView.jsx": { ...shared, ToolFailed: ({ onRetry }) => onRetry === reader.retry && "retry" },

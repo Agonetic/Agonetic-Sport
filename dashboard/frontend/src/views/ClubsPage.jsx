@@ -193,12 +193,11 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
   // Apply homeCountry preselection synchronously before the first /api/read/clubs fetch
   // whenever manifest countries already confirm the visitor's country is in scope, unless
   // the visitor deliberately cleared preselection earlier in this session.
-  const initialCountry = (() => {
+  const [country, setCountry] = useState(() => {
     if (isPreselectCleared("clubs")) return "all";
     const candidate = clubsCountry(f.preferences?.homeCountry);
     return candidate && manifestCountries.has(candidate) ? candidate : "all";
-  })();
-  const [country, setCountry] = useState(initialCountry);
+  });
   const clubLeague = params.get("clubLeague") || "",
     clubLeagueName = params.get("clubLeagueName") || "",
     clubSeason = params.get("clubSeason") || "",
@@ -559,9 +558,7 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
                 value={f.season}
                 seasons={f.manifest.seasons.map(({ id }) => id)}
                 onChange={(season) => {
-                  setQuery("");
-                  setCountry("all");
-                  setCompetitionId("all");
+                  resetFilters();
                   f.changeSeason(season);
                 }}
               />

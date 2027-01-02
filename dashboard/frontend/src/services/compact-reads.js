@@ -1,4 +1,4 @@
-import { compactGeneration } from "./season-version.js";
+import { compactGeneration, mergeSeasonPages } from "./season-version.js";
 import { publicApiFetch, wasPublicApiThrottle } from "./public-api-fetch.js";
 import {
   isExplicitPublication,
@@ -516,18 +516,6 @@ async function readSelectionPages(
 }
 
 export function mergeActorPages(result, manifest, season) {
-  const names = [
-    "matches",
-    "fixtures",
-    "appearances",
-    "teams",
-    "competitions",
-    "metrics",
-  ];
-  const playerScores = Object.assign(
-    {},
-    ...result.pages.map((page) => page?.playerScores || {}),
-  );
   return {
     meta: {
       storage: manifest.storage,
@@ -536,18 +524,6 @@ export function mergeActorPages(result, manifest, season) {
       ...result.meta,
       complete: true,
     },
-    ...(Object.keys(playerScores).length ? { playerScores } : {}),
-    ...Object.fromEntries(
-      names.map((name) => [
-        name,
-        [
-          ...new Map(
-            result.pages
-              .flatMap((page) => page[name] || [])
-              .map((row) => [row.id || row.key, row]),
-          ).values(),
-        ],
-      ]),
-    ),
+    ...mergeSeasonPages(result.pages),
   };
 }

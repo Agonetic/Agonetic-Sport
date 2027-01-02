@@ -56,7 +56,6 @@ export function deservedMatches(rows) {
       ? [
           {
             id: row.match.id,
-            date: row.match.date,
             home: row.side === "home",
             opponent: row.opponent,
             gf: row.gf,

@@ -34,6 +34,7 @@ import {
   Chart,
   Crest,
   Findings,
+  GapBar,
   percent,
   scale,
   signed,
@@ -359,16 +360,7 @@ function AtlasTool({ read }) {
               >
                 <Crest team={c.club} />
                 <strong className="an-cut">{clubLabel(c.club.name)}</strong>
-                <span className="an-axis" aria-hidden="true">
-                  <u style={{ left: "50%" }} />
-                  <i
-                    data-down={gap < 0}
-                    style={{
-                      left: `${Math.min(50, x(gap))}%`,
-                      width: `${Math.abs(x(gap) - 50)}%`,
-                    }}
-                  />
-                </span>
+                <GapBar gap={gap} position={x(gap)} />
                 <small>
                   {signed(c.due, 2)} → {signed(c.level, 2)}
                 </small>

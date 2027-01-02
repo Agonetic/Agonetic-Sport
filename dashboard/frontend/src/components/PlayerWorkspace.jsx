@@ -186,13 +186,9 @@ export default function PlayerWorkspace({
         {resource?.loading ? (
           <Skeleton
             data-page-loading=""
-            kind={view === "table" ? "table" : "block"}
-            lines={view === "table" ? 10 : 4}
-            label={
-              view === "table"
-                ? t("players.loadingPlayers")
-                : t("players.loadingCohort")
-            }
+            kind="table"
+            lines={10}
+            label={t("players.loadingPlayers")}
           />
         ) : resource?.error ? (
           <div role="alert">

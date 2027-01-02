@@ -1811,21 +1811,15 @@ def role_of(formation, pos, top):
         return "full_back"
     if row == 5:
         return "full_back" if place in (1, 9) else "defensive_midfielder"
+    if row in (6, 7, 8) and wide:
+        return "full_back" if back_three else "winger"
     if row in (6, 7):
-        if wide:
-            return "full_back" if back_three else "winger"
-        if row == 7:
-            return "central_midfielder"
-        return "central_midfielder" if place in (3, 7) else "defensive_midfielder"
+        return "central_midfielder" if row == 7 or place in (3, 7) else "defensive_midfielder"
     if row == 8:
-        if wide:
-            return "full_back" if back_three else "winger"
         # Behind a single holding midfielder the row is the midfield itself.
         return "central_midfielder" if len(lines) >= 3 and lines[1] == 1 else "winger"
     if row == 9:
-        if wide:
-            return "winger"
-        return "centre_forward" if (top or pos) // 10 == 9 else "winger"
+        return "centre_forward" if not wide and (top or pos) // 10 == 9 else "winger"
     if row in (10, 11):
         if wide:
             return "winger"
@@ -2548,7 +2542,6 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     level_cells = reading["cells"] if reading else {}
     level_components = reading.get("components") if reading else {}
     # The race: the individual part is cumulative VOR of the year's measured award matches alone (no predictive shrinkage).
-    award_people, award_race_rows = {}, ({}, [], {})
     if award_failed is None:
         try:
             award_people = {} if partial or not level_rows else award.people_of(

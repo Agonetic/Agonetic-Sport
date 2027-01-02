@@ -80,6 +80,13 @@ export function textOf(texts, key) {
   return texts?.[key] ?? texts?.[`${key}`.replace(/_(few|many)$/, "_other")];
 }
 
+/** Replace only supplied values, leaving missing placeholders as written. */
+export function interpolate(text, vars) {
+  return text.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, name) =>
+    vars[name] == null ? match : String(vars[name]),
+  );
+}
+
 /** Normalizes a language tag ("pt-BR", "FR", "ru_RU") to one of the 8 supported codes, or null. */
 export function normalizeLanguage(value) {
   if (typeof value !== "string") return null;

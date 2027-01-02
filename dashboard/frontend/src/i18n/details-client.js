@@ -6,7 +6,7 @@ import {
   withoutResult,
   zonedDay,
 } from "../services/fixtures.js";
-import { DEFAULT_LANGUAGE, normalizeLanguage } from "./config.js";
+import { DEFAULT_LANGUAGE, interpolate, normalizeLanguage } from "./config.js";
 import { formatOrdinal, pluralKey } from "./engine.js";
 import { localizeCountry } from "./countries.js";
 import { localizeMetricLabel, localizePositionBucket } from "./domain.js";
@@ -56,11 +56,7 @@ export async function loadDetails(lang) {
 export function translateDetail(details, key, vars) {
   const raw = details?.[key] ?? detailsFr[key] ?? key;
   if (!vars || typeof raw !== "string") return raw;
-  return raw.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, name) =>
-    vars[name] === undefined || vars[name] === null
-      ? match
-      : String(vars[name]),
-  );
+  return interpolate(raw, vars);
 }
 
 // Lookup maps from canonical French service labels to t() or td() keys.

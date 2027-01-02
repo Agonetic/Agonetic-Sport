@@ -92,6 +92,49 @@ class ReviewedClocks(unittest.TestCase):
                                    WHERE season_id=2025 AND match_id=%s AND minute=91 ORDER BY seq""", (mid,)).fetchall(),
                          [(p[OSWALD], "second_half"), (p[HRSTIC], "extra_time")])
 
+    def test_partial_raw_file_cannot_reopen_a_published_equaliser_or_move_its_shot(self):
+        from vega.panna.halves import RawHalves, settle_opta_halves
+
+        mid, _, away, players = self.austria()
+        self.x("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,minute,second,period,player_id,
+                                         outcome,provider_shot_key)
+                  VALUES(2025,%s,%s,1,91,16,'extra_time',%s,'goal','903')""", (mid, away, players[HRSTIC]))
+        self.verified_change(ALTACH, mid)
+        published = self.snapshot()
+        for periods in ((3,), (2,), (2, 3)):
+            raw = RawHalves(whole=False)
+            for n, phase in enumerate(periods):
+                raw.add(16, 903 + n, away, players[HRSTIC], 91, phase, 16)
+            for dry in (True, False):
+                replay = settle_opta_halves(self.db, {(2025, mid): raw}, dry_run=dry)
+                self.assertEqual((replay["matches"], replay["events"], replay["shots"]), (0, 0, 0), (periods, dry))
+                self.assertEqual(self.snapshot(), published)
+
+    def test_partial_raw_file_cannot_move_a_signed_card_across_the_restart(self):
+        from vega.panna.halves import RawHalves, settle_opta_halves
+
+        mid, _, away, players = self.turkey()
+        self.verified_change(KAYSERI, mid)
+        published = self.snapshot()
+        raw = RawHalves(whole=False)
+        raw.add(17, 904, away, players["5zhvnot1afrxvggql6frt0uay"], 94, 2, 49)
+        replay = settle_opta_halves(self.db, {(2023, mid): raw})
+        self.assertEqual(replay["matches"], 0)
+        self.assertEqual(self.snapshot(), published)
+
+    def test_partial_raw_goal_outside_the_review_must_respect_all_three_scorelines(self):
+        from vega.panna.halves import RawHalves, settle_opta_halves
+
+        mid, home, _, players = self.austria()
+        self.verified_change(ALTACH, mid)
+        published = self.snapshot()
+        for phase in (2, 1, 3):
+            raw = RawHalves(whole=False)
+            raw.add(16, 906, home, players["agw53wr2bkgz3exewmmpw9hqs"], 79, phase, 10)
+            replay = settle_opta_halves(self.db, {(2025, mid): raw}, dry_run=True)
+            self.assertEqual(replay["matches"], 0, phase)
+            self.assertEqual(self.snapshot(), published)
+
     def test_one_card_before_the_restart_and_one_after_for_the_same_team_and_minute(self):
         mid, _, _, p = self.turkey()
         self.verified_change(KAYSERI, mid)
@@ -129,10 +172,34 @@ class ReviewedClocks(unittest.TestCase):
                                 minute=m, second=seconds[m, int(actor == expected[-1][0])]))
         with TemporaryDirectory() as work:
             path = Path(work) / "opta_events.parquet"
-            for other in (entries, entries[1:], [dict(entries[0], second=30), *entries[1:]]):
+            for other in (entries, entries[1:], entries[:-1], [dict(entries[0], second=30), *entries[1:]]):
                 pq.write_table(pa.Table.from_pylist(other), path)
                 load_events(self.db, path)
                 self.assertEqual(first_three(), expected)
+                self.assertEqual(self.read(mid), KAYSERI[-1])
+                self.assertEqual(self.x("""SELECT count(*) FROM core.match_events
+                                        WHERE season_id=2023 AND match_id=%s""", (mid,)).fetchone(), (7,))
+
+    def test_partial_file_with_all_reviewed_actors_cannot_remove_an_unrelated_goal(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from vega.panna.ingest import load_events
+
+        mid, *_ = self.turkey()
+        self.x("""UPDATE core.match_events SET period=CASE WHEN seq=2 THEN 'second_half'::core.period
+                        ELSE 'extra_time'::core.period END WHERE season_id=2023 AND match_id=%s AND minute=94""", (mid,))
+        rows = [dict(match_id=KAYSERI[0], team_id=KAYSERI[2], competition="Turkish_Cup", season="2023-2024",
+                     event_type=k, player_id=p, player_off_id=off, player_on_id=on, minute=m, second=s)
+                for k, p, off, on, m, s in (
+                    ("yellow_card", "88fptdemj3y7tt3psoxft5fdg", "", "", 94, 38),
+                    ("substitution", "", "6af78a1u2vcrve2orrermsa8l", "8hjwol3qxtjnrckapvfnzzb6y", 90, 0),
+                    ("yellow_card", "5zhvnot1afrxvggql6frt0uay", "", "", 94, 49))]
+        initial = self.snapshot()
+        with TemporaryDirectory() as work:
+            path = Path(work) / "opta_events.parquet"
+            pq.write_table(pa.Table.from_pylist(rows), path)
+            load_events(self.db, path)
+        self.assertEqual(self.snapshot(), initial)
 
     def test_failed_scope_and_unrelated_actors_are_unchanged(self):
         mid, _, _, p = self.turkey()
@@ -186,6 +253,30 @@ class ReviewedClocks(unittest.TestCase):
         self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,type_code,period_code,minute,team_id,player_id)
                   VALUES(2025,%s,1,16,2,91,%s,%s)""", (mid, away, p[HRSTIC]))
         self.assertEqual(self.preview()["matches"], 0)
+        # A conflicting second action does not remove the earlier contradiction.
+        self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,type_code,period_code,minute,team_id,player_id)
+                  VALUES(2025,%s,2,16,3,91,%s,%s)""", (mid, away, p[HRSTIC]))
+        self.assertEqual(self.preview()["matches"], 0)
+        self.x("""UPDATE core.match_actions SET player_id=%s WHERE season_id=2025 AND match_id=%s AND ordinal=1""",
+               (p[OSWALD], mid))
+        self.assertEqual(self.preview()["matches"], 1)
+
+    def test_conflicting_substitution_partner_is_not_lost_when_the_outgoing_player_matches(self):
+        mid, _, away, p = self.turkey()
+        self.x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,type_code,period_code,minute,team_id,player_id)
+                  VALUES(2023,%s,1,18,3,90,%s,%s),(2023,%s,2,19,2,90,%s,%s)""",
+               (mid, away, p["6af78a1u2vcrve2orrermsa8l"], mid, away, p["8hjwol3qxtjnrckapvfnzzb6y"]))
+        self.assertEqual(self.preview(KAYSERI)["matches"], 0)
+
+    def test_goal_with_a_conflicting_shot_holds_the_whole_match(self):
+        mid, _, away, p = self.austria()
+        self.x("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,minute,second,period,player_id,outcome)
+                  VALUES(2025,%s,%s,1,91,16,'second_half',%s,'goal')""", (mid, away, p[HRSTIC]))
+        initial = self.snapshot()
+        self.assertEqual(self.preview()["matches"], 0)
+        self.assertEqual(self.snapshot(), initial)
+        self.x("""UPDATE core.shots SET period='extra_time' WHERE season_id=2025 AND match_id=%s""", (mid,))
+        self.verified_change(ALTACH, mid)
 
     def test_scottish_cup_complete_own_goal_sheet_requires_the_exact_edition(self):
         mid, home, _, p = self.stage(TROON, "Scottish_Cup", [

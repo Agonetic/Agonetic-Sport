@@ -5,14 +5,14 @@ import { isNumber } from "../services/format.js";
 import { statPercentage, statValue } from "../services/match-data.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeMatchStatLabel } from "../i18n/details-client.js";
-/** Two-team comparison rows shared by the match overview and its context. */
-const SHARE_KEYS = new Set(["BallPossesion"]);
+
 function matchTerm({ key, label }) {
   if (key === "player_throws") return "Remises en touche";
   if (key === "shots_inside_box") return "Tirs du match dans la surface";
   return key?.startsWith("physical_metrics_") ? "Suivi de la période" : label;
 }
 
+/** Two-team comparison rows shared by the match overview and its context. */
 export function StatRow({ match, stat: s }) {
   const { t, td } = useI18n();
   const home = s.home ?? s.homeValue,
@@ -24,7 +24,7 @@ export function StatRow({ match, stat: s }) {
     home >= 0 &&
     away >= 0 &&
     home + away > 0;
-  const share = SHARE_KEYS.has(s.key),
+  const share = s.key === "BallPossesion",
     max = Math.max(home, away),
     better = s.lowerIsBetter ? (a, b) => a < b : (a, b) => a > b,
     lead = !valid
@@ -34,20 +34,21 @@ export function StatRow({ match, stat: s }) {
         : better(away, home)
           ? "away"
           : "both";
-  const value = (side) => (
-    <dd
-      className={`stat-value ${side}${lead === side || lead === "both" ? " is-lead" : ""}`}
-      aria-label={`${match[side].name} : ${statValue(s, side)}${statPercentage(s, side) ? ` (${statPercentage(s, side)})` : ""}`}
-    >
-      {side === "away" && statPercentage(s, side) && (
-        <small>{statPercentage(s, side)}</small>
-      )}
-      {statValue(s, side)}
-      {side === "home" && statPercentage(s, side) && (
-        <small>{statPercentage(s, side)}</small>
-      )}
-    </dd>
-  );
+  const value = (side) => {
+    const text = statValue(s, side);
+    const percent = statPercentage(s, side);
+    const detail = percent && <small>{percent}</small>;
+    return (
+      <dd
+        className={`stat-value ${side}${lead === side || lead === "both" ? " is-lead" : ""}`}
+        aria-label={`${match[side].name} : ${text}${percent ? ` (${percent})` : ""}`}
+      >
+        {side === "away" && detail}
+        {text}
+        {side === "home" && detail}
+      </dd>
+    );
+  };
   return (
     <div className={`stat-row${share ? " is-share" : ""}`}>
       <dt>

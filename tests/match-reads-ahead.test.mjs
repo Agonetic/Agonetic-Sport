@@ -54,7 +54,7 @@ test("U1 the addresses are those of the page's own reads", async () => {
     const hooks = async (file, ...others) => {
       const stubs = { react: { ...React, useMemo: (make) => make() }, "./resources.js": { json, useResource } };
       stubs["../hooks/useHalves.js"] = await compile("hooks/useHalves.js", { react: stubs.react, "../services/resources.js": stubs["./resources.js"] });
-      for (const name of others)
+      for (const name of ["./resource-cache.js", ...others])
         stubs[name] = await import(new URL(name, new URL("../dashboard/frontend/src/services/", import.meta.url)));
       return compile(`services/${file}`, stubs);
     };
@@ -64,7 +64,7 @@ test("U1 the addresses are those of the page's own reads", async () => {
     );
     forecasts.useMatchForecast(MATCH.id);
     const insights = await hooks(
-      "match-preview-insights.js", "./resource-cache.js", "./public-half.js", "./club-analysis.js", "./match-preview.js", "./format.js", "./grades.js",
+      "match-preview-insights.js", "./public-half.js", "./club-analysis.js", "./match-preview.js", "./format.js", "./grades.js",
     );
     insights.useMatchPreviewInsights(MATCH.id);
     await headToHeadFixtures(MATCH.home.id, MATCH.away.id).catch(() => {});

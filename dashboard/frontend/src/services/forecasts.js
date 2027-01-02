@@ -4,6 +4,7 @@
  */
 import { withoutResult } from "./fixtures.js";
 import { useResource, json } from "./resources.js";
+import { nullOn404 } from "./resource-cache.js";
 import { useHalves } from "../hooks/useHalves.js";
 import { publicForecast, publicProjection } from "./public-half.js";
 import { seasonLabel } from "../model.js";
@@ -29,11 +30,6 @@ import {
 } from "./match-live.js";
 import { useEffect, useReducer } from "react";
 
-const none = (error) =>
-  error?.status === 404 || /\bHTTP 404\b/.test(error?.message || "")
-    ? null
-    : Promise.reject(error);
-
 /** Canonical /api/forecasts/season URL with the site's season ("YYYY/YYYY"), or null if ineligible. */
 export function seasonProjectionUrl(competitionId, season) {
   const normalized = seasonLabel(season);
@@ -52,7 +48,9 @@ export function seasonProjectionResource(competitionId, season, depth = "") {
     `season-projection:${competitionId || "none"}:${normalized || "none"}${depth && ":" + depth}`,
     ({ signal } = {}) =>
       url
-        ? json(depth ? `${url}&depth=${depth}` : url, { signal }).catch(none)
+        ? json(depth ? `${url}&depth=${depth}` : url, { signal }).catch(
+            nullOn404,
+          )
         : Promise.resolve(null),
   ];
 }
@@ -89,7 +87,7 @@ export function useMatchForecast(matchId, enabled = true) {
           "/api/forecasts/match?" +
             new URLSearchParams({ match: matchId, ...(depth && { depth }) }),
           { signal },
-        ).catch(none),
+        ).catch(nullOn404),
     ],
     publicForecast,
     on,
@@ -520,7 +518,7 @@ export const winProbabilityResource = (matchId) => [
   ({ signal } = {}) =>
     json("/api/forecasts/live?" + new URLSearchParams({ match: matchId }), {
       signal,
-    }).catch(none),
+    }).catch(nullOn404),
 ];
 
 /** Whether the live model knows a match well enough for « Banc de touche »: goal rates, and ninety minutes. */
@@ -647,7 +645,7 @@ export function useMatchOdds(match, enabled = isUpcomingForOdds(match)) {
     ({ signal } = {}) =>
       json("/api/forecasts/odds?" + new URLSearchParams({ match: matchId }), {
         signal,
-      }).catch(none),
+      }).catch(nullOn404),
     on,
   );
   const odds = on && !resource.error ? resource.value : null;

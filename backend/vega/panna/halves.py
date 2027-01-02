@@ -283,7 +283,7 @@ class RawHalves:
     """The periods of one match's raw shots, goals, cards and substitutions."""
 
     __slots__ = ("shots", "actions", "actors", "extra", "kick_keys", "unlinked_kicks", "linked_kick_sources",
-                 "kick_clubs", "unlinked_clocks")
+                 "kick_clubs", "unlinked_clocks", "late_actions")
 
     def __init__(self, whole: bool = True):
         self.shots: dict[str, tuple | None] = {}
@@ -293,6 +293,7 @@ class RawHalves:
         self.kick_clubs: dict[str, str] = {}
         self.unlinked_clocks: dict[str, clocks.Clock] = {}
         self.actions: dict[tuple, set[int | None]] = defaultdict(set)
+        self.late_actions = None
         self.actors: set[tuple] = set()
         self.extra = False if whole else None  # extra time played; unknown when the match has no raw action
 
@@ -333,6 +334,12 @@ class RawHalves:
                                else (team, player, minute, type_code, period_code, x, y, second))
         if kind == "shot" or minute is None:
             return
+        # The period sets below lose the second and the link between team
+        # and actor. Keep these for checking disputed restart sequences.
+        if minute >= 89:
+            if self.late_actions is None:
+                self.late_actions = []
+            self.late_actions.append((kind, team, player, minute, period_code, second))
         if player is not None:
             self.actors.add((kind, player))
             self.actions[(kind, "player", player, minute)].add(period_code)
@@ -1004,13 +1011,14 @@ def _events(conn, sid, mids, *, added_time=None) -> dict[int, list[Event]]:
     return out
 
 
-def _seat(events: list[Event], settled: Settled, codes=None, appended: bool = True) -> list[tuple[Event, Event]]:
+def _seat(events: list[Event], settled: Settled, codes=None, appended: bool = True, *, seats=None) -> list[tuple[Event, Event]]:
     """The events of one match that change half, side or seat, in the order of play (PN-127). `codes`: their raw period
     codes. Without `appended` events, extra time keeps its stored order: its two periods share one name (PN-146)."""
     def place(i):
         event, half, code = events[i], settled.halves[i], codes[i] if codes else None
         rank = event_rank(half, event.minute, appended and (code == 4 if code in (3, 4) else (event.minute or 0) >= 106))
-        return rank, -1 if event.minute is None or (rank == 3 and not appended) else event.minute, event.seq
+        seq = seats.get(event.seq, event.seq) if seats else event.seq
+        return rank, -1 if event.minute is None or (rank == 3 and not appended) else event.minute, seq
 
     out = []
     for seat, i in zip(events, sorted(range(len(events)), key=place)):

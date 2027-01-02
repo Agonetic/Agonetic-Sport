@@ -157,7 +157,17 @@
       ["goal","away","epnkff9nsysx1eyh90muhmvl6",null,91,16,"extra_time"],
       ["goal","away","1tupfmmjenvfp42z2by3d520a",null,91,19,"second_half"]
     ],
-    "sources": ["https://www.oefb.at/cup/News/Cup-AF-2025-26-28102025/","https://www.matchendirect.fr/live-score/kapfenberg-altach_c34o03chg38kw0p0soe4vb0gk.html"]
+    "ties": [
+      [
+        ["goal","away","1tupfmmjenvfp42z2by3d520a",null,91,19,"second_half"],
+        ["yellow_card","away","7949n798ht6wt5lhr1syc7tg5",null,91,24,"second_half"]
+      ],
+      [
+        ["goal","away","epnkff9nsysx1eyh90muhmvl6",null,105,49,"extra_time"],
+        ["substitution","away","1tupfmmjenvfp42z2by3d520a","69lu5sbyjmj3efxcabkgx83ro",105,0,"extra_time"]
+      ]
+    ],
+    "sources": ["https://www.oefb.at/cup/News/Cup-AF-2025-26-28102025/","https://www.matchendirect.fr/live-score/kapfenberg-altach_c34o03chg38kw0p0soe4vb0gk.html","https://www.oefb.at/cup/Spiel/Spielbericht/3968659/?KSV-1919-vs-SCR-Altach="]
   },
   {
     "match": "2046dvxqx2w75gc1xoav249as",
@@ -465,6 +475,14 @@
     "competition": "UEL",
     "half": [0,0],
     "result": ["2-2","1-1","2-2","3-4"],
+    "staff_bookings": [["home",97,0,"second_half"]],
+    "ties": [
+      [
+        ["second_yellow","home","2oelg4qzc5due7w9ue0af26l1",null,97,0,"second_half"],
+        ["yellow_card","away","15ni7spv3mcasa31bietl6ndh",null,97,0,"second_half"],
+        ["yellow_card","home",null,null,97,0,"second_half"]
+      ]
+    ],
     "clocks": [
       ["substitution","away","15ni7spv3mcasa31bietl6ndh","ed0umfmx88ne7bmz3e71qvyzt",91,0,"extra_time"],
       ["yellow_card","home","earki4hdejtjz2fmlmt2z60ut",null,92,0,"second_half"],
@@ -473,7 +491,7 @@
       ["yellow_card","away","15ni7spv3mcasa31bietl6ndh",null,97,0,"second_half"],
       ["goal","away","1lyrbno1lr5gz5bvh97p8jfqi",null,101,0,"extra_time"]
     ],
-    "sources": ["https://sport.aktuality.sk/futbal/clanok/futbal-dnes-online-sk-slovan-bratislava-olympiakos-fc-live-nazivo-europska-liga-uefa-2023042705520117675","https://sportnet.sme.sk/spravy/slovan-bratislava-olympiakos-pireus-odveta-dnes-europska-liga-2022-2023/","https://insights.betfred.com/football/match/international/11-08-2022/slovan-bratislava-v-olympiacos/","https://sport.aktuality.sk/futbal/clanok/rozhodca-na-slovensko-portugalsko-slovan-nema-dobre-spomienky-2023090513125653668"]
+    "sources": ["https://sport.aktuality.sk/futbal/clanok/futbal-dnes-online-sk-slovan-bratislava-olympiakos-fc-live-nazivo-europska-liga-uefa-2023042705520117675","https://sportnet.sme.sk/spravy/slovan-bratislava-olympiakos-pireus-odveta-dnes-europska-liga-2022-2023/","https://insights.betfred.com/football/match/international/11-08-2022/slovan-bratislava-v-olympiacos/","https://sport.aktuality.sk/futbal/clanok/rozhodca-na-slovensko-portugalsko-slovan-nema-dobre-spomienky-2023090513125653668","https://www.skslovan.com/clanok9912-Disciplinovani_vzadu_odvazni_vpredu.htm","https://www.sport-fm.gr/events/stoiximan/21971809","https://www.sportinglife.com/football/live/155399/slovan-bratislava-vs-olympiakos/commentary"]
   },
   {
     "match": "c9zftix1vbyg6c1woof93tr84",

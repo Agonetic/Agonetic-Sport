@@ -244,7 +244,6 @@ class MlObservationsPgTest(unittest.TestCase):
                ORDER BY team_id, source_revision""",
             (sid, mid),
         ).fetchall()
-        self.assertEqual(len(obs_rows), 4)
         self.assertEqual([r[1] for r in obs_rows], [1, 2, 1, 2])
         self.assertEqual([r[2] for r in obs_rows], ["unconfirmed", "confirmed", "unconfirmed", "confirmed"])
         self.assertTrue(all(r[3] == 11 and r[4] == 1 for r in obs_rows))

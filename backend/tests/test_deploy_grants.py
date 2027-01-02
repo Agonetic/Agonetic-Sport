@@ -106,8 +106,8 @@ def stack_arn(name, region=REGION):
     return f"arn:aws:cloudformation:{region}:{ACCOUNT}:stack/{name}/0aa0a000-0000-0000-0000-000000000000"
 
 
-def parameter(name, region=REGION):
-    return f"arn:aws:ssm:{region}:{ACCOUNT}:parameter{name}"
+def parameter(name):
+    return f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter{name}"
 
 
 CFN_ROLE = f"arn:aws:iam::{ACCOUNT}:role/vega-v2-cloudformation"

@@ -66,18 +66,17 @@ class DfbPeriodsReplay(snapshots.SnapshotDatabase):
         self.x("TRUNCATE ops.dfb_period_observations") if self.x("SELECT to_regclass('ops.dfb_period_observations')").fetchone()[0] else None
 
     @contextmanager
-    def serving_raw(self, year, rows, series="dfb"):
+    def serving_raw(self, year, rows):
         path = self.tmp / "openliga.json"
         path.write_text(json.dumps(rows, ensure_ascii=False))
         preload = snapshots.ROOT / "tests/fake_openligadb_fetch.mjs"
         with patch.dict(os.environ, {"NODE_OPTIONS": f"--import={preload.as_uri()}",
-                                    "VEGA_TEST_OPENLIGA_URL": f"{URL}{series}/{year}", "VEGA_TEST_OPENLIGA": str(path)}):
+                                    "VEGA_TEST_OPENLIGA_URL": f"{URL}dfb/{year}", "VEGA_TEST_OPENLIGA": str(path)}):
             yield
 
-    def refresh(self, year, rows, day=0, *, series="dfb"):
-        label = "germany-cup" if series == "dfb" else "nations-league"
-        scope = f"openligadb:{label}:{edition(year)}"
-        with self.serving_raw(year, rows, series), patch.object(cups, "scopes", lambda now: {scope: timedelta(seconds=1)}):
+    def refresh(self, year, rows, day=0):
+        scope = f"openligadb:germany-cup:{edition(year)}"
+        with self.serving_raw(year, rows), patch.object(cups, "scopes", lambda now: {scope: timedelta(seconds=1)}):
             self.x("SET ROLE vega_collect")
             try:
                 return sources.run_due(self.db, None, NOW + timedelta(days=day), names={"openligadb"})[("openligadb", scope)]

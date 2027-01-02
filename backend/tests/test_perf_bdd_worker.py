@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from prerequisites import required  # noqa: E402
 from cli_signals import run_cli  # noqa: E402
 from template_base import fresh  # noqa: E402
+from sql_recorder import SqlRecorder  # noqa: E402
 
 try:
     import psycopg
@@ -268,18 +269,9 @@ class PerfBddWorkerDbTests(unittest.TestCase):
         try:
             self.assertFalse(elo_due(self.db))
             # Second call with unchanged watermark must NOT run the full NOT EXISTS anti-join against core.matches.
-            sqls = []
-            real = self.db
-
-            class Spy:
-                def __getattr__(self, name):
-                    return getattr(real, name)
-
-                def execute(self, query, params=None, **kwargs):
-                    sqls.append(str(query))
-                    return real.execute(query, params, **kwargs)
-
-            self.assertFalse(elo_due(Spy()))
+            recorded = SqlRecorder(self.db)
+            self.assertFalse(elo_due(recorded))
+            sqls = recorded.queries
             self.assertFalse(
                 any("agg.team_elo e WHERE NOT EXISTS" in q for q in sqls),
                 f"idle elo_due should skip full anti-join when watermark is unchanged; ran: {sqls}",
@@ -359,21 +351,9 @@ class PerfBddWorkerDbTests(unittest.TestCase):
         self.x("INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id) VALUES ('player_season', 9511, 9511, 9511)")
         try:
             deferred = {}
-            sqls = []
-            real = self.db
-
-            class Spy:
-                def __getattr__(self, name):
-                    return getattr(real, name)
-
-                def transaction(self):
-                    return real.transaction()
-
-                def execute(self, query, params=None, **kwargs):
-                    sqls.append(str(query))
-                    return real.execute(query, params, **kwargs)
-
-            done = calculator.process_dirty(Spy(), deferred_rollups=deferred, now=100.0)
+            recorded = SqlRecorder(self.db)
+            done = calculator.process_dirty(recorded, deferred_rollups=deferred, now=100.0)
+            sqls = recorded.queries
             self.assertEqual(done, 1)
             self.assertIn(9511, deferred, "edition rollup should be queued in deferred_rollups")
             self.assertFalse(any("refresh_player_list" in q for q in sqls), "incremental pass must defer refresh_player_list")

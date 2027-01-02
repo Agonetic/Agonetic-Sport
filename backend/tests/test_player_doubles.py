@@ -15,11 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 import test_club_doubles as clubs  # noqa: E402
+from player_fixture import PlayerFixture  # noqa: E402
 
 TODAY = date.today()
 
 
-class Base(clubs.Base):
+class Base(PlayerFixture, clubs.Base):
     """Amiens in its league, told by PitchAPI, and in the cup, told by Opta."""
 
     def setUp(self):
@@ -31,16 +32,6 @@ class Base(clubs.Base):
         self.stays, self.gone = self.player("Ilan Daf", "pitchapi"), self.player("I. Daf", "opta")
         self.plays(self.told, self.stays, 20)
         self.plays(self.tie, self.gone, 20)
-
-    def player(self, name, provider, born=None):
-        found = self.one("INSERT INTO core.players(name, birth_date) VALUES (%s, %s) RETURNING id", name, born)
-        self.key("player", provider, found)
-        return found
-
-    def plays(self, match, player, shirt, club=None, minutes=90):
-        season = self.one("SELECT season_id FROM core.matches WHERE id = %s", match)
-        self.x("INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number) VALUES (%s, %s, %s, %s, true, %s)", season, match, club or self.home, player, shirt)
-        self.x("INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals, touches) VALUES (%s, %s, %s, %s, %s, 1, 40)", season, match, club or self.home, player, minutes)
 
     def settle(self, dry_run=False, **options):
         from vega.panna.player_doubles import settle_player_doubles

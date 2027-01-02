@@ -70,8 +70,8 @@ cat "$d/$n.out"; cat "$d/$n.err" >&2; exit "$(cat "$d/$n.code")"
         return [" ".join(c.split()[:2]) for c in self.calls]
 
 
-def answer(text, code=0, err=""):
-    return code, text + "\n" if text else "", err
+def answer(text):
+    return 0, text + "\n" if text else "", ""
 
 
 STATUS = "cloudformation describe-stacks"

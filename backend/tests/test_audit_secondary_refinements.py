@@ -1,5 +1,4 @@
 """Strict TDD tests for #429 / VI-221 (Audit secondary refinements: §4.3, §4.12, §4.17, §4.18)."""
-from datetime import date, datetime, timedelta, timezone
 from math import sqrt
 import os
 from pathlib import Path

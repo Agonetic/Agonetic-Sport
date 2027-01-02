@@ -7,21 +7,29 @@ const { chromium } = createRequire(import.meta.url)(
   process.env.PLAYWRIGHT_CORE || "playwright-core",
 );
 const home = process.argv[2];
+const external = (url) =>
+  url.origin !== new URL(home).origin &&
+  url.pathname.startsWith("/data/sources/");
 const browser = await chromium.launch({
   executablePath: process.env.CHROME_PATH,
 });
 after(() => browser.close());
 
 for (const width of [390, 1350]) {
-  test(`the score and its colours need no second connection for the two marks at ${width}px`, async (t) => {
+  test(`the score and its colours survive an unavailable image host at ${width}px`, async (t) => {
     const page = await browser.newPage({ viewport: { width, height: 844 } });
     t.after(() => page.close());
-    await page.route("https://**/data/sources/**", (route) => {
+    await page.route(external, (route) => {
       return route.abort();
     });
     await page.goto(home, { waitUntil: "domcontentloaded" });
     const marks = page.locator(".home-motw .score-marks img");
     await marks.nth(1).waitFor();
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll(".score-marks img")].every(
+        (i) => i.naturalWidth && i.currentSrc === i.src,
+      ),
+    );
     const served = await marks.evaluateAll((images) =>
       images.map((i) => i.src),
     );
@@ -50,7 +58,7 @@ for (const width of [390, 1350]) {
 }
 
 test("an unavailable local copy retries the original source for the team and its large mark", async (t) => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   t.after(() => page.close());
   const blocked = new Set();
   await page.route("**/api/crest/**", (route) => {
@@ -100,7 +108,14 @@ for (const width of [390, 1350]) {
         (tags, files) =>
           tags
             .filter((tag) => files.includes(tag.src.split("/").pop()))
-            .map((tag) => tag.src),
+            .map(
+              (tag) =>
+                tag.currentSrc ||
+                (tag.previousElementSibling?.matches("source") &&
+                matchMedia(tag.previousElementSibling.media).matches
+                  ? tag.previousElementSibling.srcset
+                  : tag.src),
+            ),
         files,
       );
     assert.ok(
@@ -152,4 +167,106 @@ test("ready score marks supply their own pixels without constructing another ima
       samples.some((s) => s.url === url && s.attached),
       "sample the visible mark",
     );
+});
+
+for (const initial of [390, 1350]) {
+  test(`a resize from ${initial}px reuses the loaded crests without relying on the other host`, async (t) => {
+    const page = await browser.newPage({
+      viewport: { width: initial, height: 844 },
+    });
+    t.after(() => page.close());
+    await page.goto(home, { waitUntil: "networkidle" });
+    const validate = async (mobile) => {
+      await page.waitForFunction(
+        (mobile) => {
+          const images = [
+            ...document.querySelectorAll(
+              ".score-marks img,.home-score-team img",
+            ),
+          ];
+          return (
+            images.length === 4 &&
+            images.every(
+              (i) =>
+                i.complete &&
+                i.naturalWidth &&
+                (new URL(i.currentSrc).origin === location.origin) === mobile,
+            )
+          );
+        },
+        mobile,
+        { timeout: 5000 },
+      );
+    };
+    const mobile = initial === 390;
+    await validate(mobile);
+    const other = mobile ? 1350 : 390;
+    await page.setViewportSize({ width: other, height: 844 });
+    await page.evaluate(
+      () =>
+        new Promise((r) =>
+          requestAnimationFrame(() => requestAnimationFrame(r)),
+        ),
+    );
+    await validate(mobile);
+    await page.setViewportSize({ width: initial, height: 844 });
+    await validate(mobile);
+    const fresh = await browser.newPage({
+      viewport: { width: initial, height: 844 },
+    });
+    t.after(() => fresh.close());
+    const blocked = new Set();
+    await fresh.route(mobile ? external : "**/api/crest/**", (route) => {
+      blocked.add(route.request().url());
+      return route.abort();
+    });
+    await fresh.goto(home, { waitUntil: "networkidle" });
+    await fresh.setViewportSize({ width: other, height: 844 });
+    await fresh.waitForFunction(
+      () =>
+        [
+          ...document.querySelectorAll(".score-marks img,.home-score-team img"),
+        ].every((i) => i.complete && i.naturalWidth),
+      undefined,
+      { timeout: 5000 },
+    );
+    const marks = await fresh
+      .locator(".score-marks img")
+      .evaluateAll((nodes) => nodes.map((i) => i.currentSrc));
+    assert.equal(marks.length, 2);
+    for (const src of marks) {
+      assert.equal(new URL(src).origin === new URL(home).origin, mobile);
+      assert.ok(
+        ![...blocked].some((blockedSrc) =>
+          blockedSrc.endsWith(src.split("/").pop()),
+        ),
+      );
+    }
+  });
+}
+
+test("an unresponsive image server cannot block the two emblems or their colours", async (t) => {
+  const page = await browser.newPage({
+    viewport: { width: 1350, height: 940 },
+  });
+  t.after(() => page.close());
+  await page.route(external, () => {});
+  await page.goto(home, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(
+    () => {
+      const imgs = [
+        ...document.querySelectorAll(".score-marks img,.home-score-team img"),
+      ];
+      return (
+        imgs.length === 4 &&
+        imgs.every(
+          (i) =>
+            i.naturalWidth && new URL(i.currentSrc).origin === location.origin,
+        ) &&
+        document.querySelector(".home-motw")?.style.getPropertyValue("--home")
+      );
+    },
+    undefined,
+    { timeout: 6500 },
+  );
 });

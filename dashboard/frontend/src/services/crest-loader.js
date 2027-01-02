@@ -153,21 +153,49 @@ export async function loadCrestColours(
   );
   if (marks?.length) {
     const ready = Array.from(marks).find(
-      (img) => img.complete && img.naturalWidth && img.currentSrc === img.src,
+      (img) =>
+        img.complete &&
+        img.naturalWidth &&
+        (img.currentSrc === img.src || img.currentSrc === target.direct),
     );
-    const sampled = ready
-      ? extractCanvasColours(
-          ready,
-          ready.naturalWidth,
-          ready.naturalHeight,
-          documentImpl,
-        )
-      : await loadImageColours(target.fallback, {
-          crossOrigin: "anonymous",
-          ImageImpl,
-          documentImpl,
-        });
-    if (sampled.ok) return sampled.colours;
+    const mark = ready || marks[0];
+    const source = mark.previousElementSibling;
+    const wide =
+      source?.srcset === target.direct &&
+      globalThis.matchMedia?.(source.media).matches;
+    if (!ready) {
+      // Wait for the image already loading instead of requesting it twice.
+      let timer;
+      try {
+        await Promise.race([
+          mark.decode(),
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, 2200);
+          }),
+        ]);
+      } catch {
+        // The image may already have been replaced by the retry.
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    if (mark.complete && mark.naturalWidth) {
+      const sampled = extractCanvasColours(
+        mark,
+        mark.naturalWidth,
+        mark.naturalHeight,
+        documentImpl,
+      );
+      if (sampled.ok) return sampled.colours;
+    }
+    if (wide) {
+      const other = await loadImageColours(target.fallback, {
+        crossOrigin: "anonymous",
+        ImageImpl,
+        documentImpl,
+      });
+      return other.ok ? other.colours : [];
+    }
   }
 
   const direct = await loadImageColours(target.direct, {

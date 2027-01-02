@@ -48,13 +48,17 @@ function ImageAfterCode({ children, className, size }) {
 
 // Every occurrence of a featured club, including the strip and charts,
 // must reuse the mark's request, even when the feed uses a provider URL.
+const WIDE_SCORE = "(min-width: 980px)";
 const ScoreCopies = React.createContext(null);
 export function ScoreCrests({ match, children }) {
   const home = match?.home?.imageUrl;
   const away = match?.away?.imageUrl;
+  // Keep the opening choice after hydration. The copies are identical,
+  // so resizing should never discard a successful download.
+  const [wide] = useState(() => globalThis.matchMedia?.(WIDE_SCORE).matches);
   const copies = React.useMemo(
-    () => [directMediaCopy(home), directMediaCopy(away)],
-    [home, away],
+    () => ({ wide, urls: [directMediaCopy(home), directMediaCopy(away)] }),
+    [home, away, wide],
   );
   return <ScoreCopies.Provider value={copies}>{children}</ScoreCopies.Provider>;
 }
@@ -172,8 +176,12 @@ function MediaSource({
   const source = failed ? fallbackUrl : url;
   const copy = directMediaCopy(source);
   const scores = React.useContext(ScoreCopies);
-  const sampleColours = copy && scores?.includes(copy);
-  const local = sampleColours && !missed;
+  const sampleColours = copy && scores?.urls.includes(copy);
+  // Share the document connection for the phone's largest image. On
+  // wide screens the player is largest, so keep the two crests off the
+  // connection that delivers the styles.
+  const responsive = sampleColours && !missed;
+  const local = responsive || (sampleColours && missed === "wide");
   const direct = local ? "/api/crest" + new URL(copy).pathname : copy;
   const src = mediaImageSource(
     url,
@@ -184,8 +192,19 @@ function MediaSource({
   );
   // Only the matching viewport needs a head start. Let native lazy loading
   // (or the API's visibility observer on failure) handle the actual image.
-  const media = priority?.media;
-  const eager = media ? false : priority;
+  const paired = responsive && src === direct;
+  const wideMedia =
+    paired && hydrated ? (scores.wide ? "all" : "not all") : WIDE_SCORE;
+  const media =
+    priority?.media ||
+    (paired &&
+      priority === true &&
+      (hydrated
+        ? scores.wide
+          ? "not all"
+          : "all"
+        : "not all and " + WIDE_SCORE));
+  const eager = priority?.media ? false : priority;
   return (
     <span
       className={`${className} ${mediaStyles.media}${!initials && (!src || loaded !== src) ? " " + mediaStyles.empty : ""}${later && !hydrated ? " " + mediaStyles.later : ""}`}
@@ -212,6 +231,8 @@ function MediaSource({
       {src ? (
         <MediaImage
           direct={src === direct}
+          wideSrc={paired ? copy : undefined}
+          wideMedia={wideMedia}
           crossOrigin={
             sampleColours && src === direct ? "anonymous" : undefined
           }
@@ -240,7 +261,8 @@ function MediaSource({
           referrerPolicy="no-referrer"
           onLoad={() => setLoaded(src)}
           onError={() => {
-            if (src === direct) setMissed(local ? "local" : "copy");
+            if (paired) setMissed(scores.wide ? "wide" : "local");
+            else if (src === direct) setMissed("copy");
             else if (!failed && src === safeImageUrl(url)) {
               setFailed(true);
               setMissed("");
@@ -248,6 +270,17 @@ function MediaSource({
           }}
         />
       ) : null}
+      {paired && media && (
+        <link
+          rel="preload"
+          as="image"
+          href={copy}
+          media={wideMedia}
+          fetchPriority="high"
+          crossOrigin="anonymous"
+          referrerPolicy="no-referrer"
+        />
+      )}
       {media && src && src === direct && (
         <link
           rel="preload"
@@ -262,8 +295,15 @@ function MediaSource({
     </span>
   );
 }
-function MediaImage({ direct, dimension, priority = false, ...props }) {
-  return direct ? (
+function MediaImage({
+  direct,
+  dimension,
+  priority = false,
+  wideSrc,
+  wideMedia,
+  ...props
+}) {
+  const image = direct ? (
     <DirectMediaImage
       key={props.src}
       {...props}
@@ -273,7 +313,45 @@ function MediaImage({ direct, dimension, priority = false, ...props }) {
   ) : (
     <ApiImage {...props} priority={priority} />
   );
+  return wideSrc ? (
+    <ScorePicture
+      copy={wideSrc}
+      media={wideMedia}
+      eager={priority}
+      onMiss={props.onError}
+    >
+      {image}
+    </ScorePicture>
+  ) : (
+    image
+  );
 }
+
+// A stalled host never fires an error. Only the eagerly requested images
+// have a deadline; an off-screen badge may legitimately be waiting.
+function ScorePicture({ copy, media, eager, onMiss, children }) {
+  const ref = useRef(null);
+  const miss = useRef(onMiss);
+  useEffect(() => {
+    miss.current = onMiss;
+  }, [onMiss]);
+  useEffect(() => {
+    if (!eager) return;
+    const mark = ref.current?.querySelector("img");
+    if (!mark || (mark.complete && mark.naturalWidth)) return;
+    const timer = setTimeout(() => {
+      if (!mark.naturalWidth) miss.current();
+    }, 2200);
+    return () => clearTimeout(timer);
+  }, [copy, eager]);
+  return (
+    <picture style={{ display: "contents" }} ref={ref}>
+      <source media={media} srcSet={copy} />
+      {children}
+    </picture>
+  );
+}
+
 /** `fold`: on a phone the card shows closed, its heading alone (PhoneFold). */
 export function Card({
   title,

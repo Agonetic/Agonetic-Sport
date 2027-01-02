@@ -11,6 +11,7 @@ import { formatOrdinal, pluralKey } from "./engine.js";
 import { localizeCountry } from "./countries.js";
 import { localizeMetricLabel, localizePositionBucket } from "./domain.js";
 import { matchGrade10, matchGradeForDisplay } from "../services/grades.js";
+import { formatNumber } from "../model.js";
 import { SITE_HOST } from "../brand-config.js";
 import { reportImages, reportMatchTitle } from "../services/reports.js";
 import detailsFr from "./details-fr.js";
@@ -162,6 +163,12 @@ export function localizeMatchStatLabel(raw, t, td) {
   if (MATCH_STAT_TD_KEYS[raw] && td) return td(MATCH_STAT_TD_KEYS[raw]);
   return raw;
 }
+
+export const localizePassCount = (count, td) =>
+  `${formatNumber(count)} ${td(pluralKey("match.passUnit", count))}`;
+
+export const localizeActionCount = (count, td) =>
+  `${formatNumber(count)} ${td(pluralKey("player.matchSec.action", count))}`;
 
 const MATCH_GROUP_T_KEYS = Object.freeze({
   Possession: "home.statPossession",
@@ -440,6 +447,7 @@ export function localizeLiveStatus(status, t, td) {
     "Tirs au but": td("match.shootoutTitle"),
     "En direct": t("common.live"),
   };
+  const clock = clockMap[status.clock] || status.clock;
   let label = labelMap[status.label] || status.label;
   if (/^En direct · /.test(status.label) && !labelMap[status.label]) {
     label = td("match.live.liveClock", {
@@ -449,13 +457,13 @@ export function localizeLiveStatus(status, t, td) {
     label = `${t("calendar.suspended")} · ${status.label.replace(/^Interrompu · /, "")}`;
   } else if (/^Fil en pause · /.test(status.label) && !labelMap[status.label]) {
     label = td("match.live.feedPausedClock", {
-      clock: status.label.replace(/^Fil en pause · /, ""),
+      clock: clock || status.label.replace(/^Fil en pause · /, ""),
     });
   }
   return {
     ...status,
     label,
-    clock: clockMap[status.clock] || status.clock,
+    clock,
     period: status.period ? localizePeriodLabel(status.period, t, td) : null,
   };
 }

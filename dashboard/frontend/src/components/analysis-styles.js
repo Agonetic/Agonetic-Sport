@@ -12,7 +12,7 @@ export const analysisStyles = `
 .an button{font:inherit;color:inherit}
 .an :is(button,a,[role=slider]):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .an .crest,.an .face{width:22px;height:22px;flex:none;object-fit:contain}
-.an .face{width:28px;height:28px;border-radius:50%;overflow:hidden;background:var(--an-tint)}
+.an .face{width:28px;height:28px;border:0;border-radius:50%;overflow:hidden;background:var(--an-tint)}
 .an :is(.crest,.face) img{width:100%;height:100%;padding:0;object-fit:contain}
 .an .face img{object-fit:cover;object-position:top}
 .an-views{display:flex;justify-content:center;gap:24px;margin-bottom:-4px;border-bottom:1px solid var(--an-line)}

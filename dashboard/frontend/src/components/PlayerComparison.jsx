@@ -8,6 +8,7 @@ import {
   finishedAppearances,
 } from "../services/season-player.js";
 import { matchContext } from "../services/duel-impact.js";
+import { radarAxis } from "../services/radar-axis.js";
 import { playerDirectoryScope } from "../services/player-directory.js";
 import { EMPTY_ADVANCED } from "../services/advanced-filters.js";
 import {
@@ -412,7 +413,7 @@ export function ComparisonRadar({
     <figure className={c.radar} data-comparison-radar="">
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        role="img"
+        role="group"
         aria-label={td("player.cmp.radarAria")}
       >
         {[25, 50, 75, 100].map((k) => (
@@ -456,19 +457,8 @@ export function ComparisonRadar({
             <g
               key={key}
               className={`${c.axis} ${on ? c.axisOn : ""}`}
-              tabIndex={0}
-              role="button"
-              aria-pressed={on}
+              {...radarAxis(key, on, onActive)}
               aria-label={`${fullLabel} : ${samples.map((sample, n) => `${sample.name} ${centiles[n][key] ?? "—"}`).join(", ")}`}
-              data-radar-axis={key}
-              // As the « i » (Hint.jsx): a finger's tap would open it before its click, which then closed it.
-              onPointerEnter={(event) =>
-                event.pointerType === "mouse" && onActive(key)
-              }
-              onFocus={(event) =>
-                event.currentTarget.matches(":focus-visible") && onActive(key)
-              }
-              onClick={() => onActive(on ? null : key)}
             >
               <text x={x} y={y + 4} textAnchor="middle">
                 {shortLabel}

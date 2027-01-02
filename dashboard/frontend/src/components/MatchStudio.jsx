@@ -187,7 +187,6 @@ export function ActivityMap({ heat, activity, match, images, onPlayer }) {
                       kind="player"
                       name={p.name}
                       url={images.get(p.id)}
-                      className="player-avatar"
                       size={26}
                     />
                     <span>{p.name}</span>
@@ -396,7 +395,6 @@ export function ImpactPlot({ points, match, images, onPlayer }) {
               url={images.get(p.id)}
               kind="player"
               size={46}
-              className="player-avatar"
             />
             <span>
               <b>{p.name}</b>
@@ -462,7 +460,6 @@ export function ImpactPlot({ points, match, images, onPlayer }) {
                 kind="player"
                 name={q.name}
                 url={images.get(q.id)}
-                className="player-avatar"
                 size={26}
               />
               <span>{q.name}</span>

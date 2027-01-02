@@ -61,6 +61,7 @@ import { number } from "../services/format.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 import {
+  localizeActionCount,
   localizeMatchGroupTitle,
   localizeMatchStatLabel,
 } from "../i18n/details-client.js";
@@ -322,16 +323,13 @@ function Territory({ map, grid }) {
           {td("match.oppositionHalf")} <b>{number(100 * share)} %</b>
         </span>
         <span>
-          {number(high)} / {td("match.actionsCount", { count: number(total) })}
+          {number(high)} / {localizeActionCount(total, td)}
         </span>
       </div>
       {high > 0 && (
         <div className="ma-lanes">
           {["left", "centre", "right"].map((key, i) => (
-            <span
-              key={key}
-              title={td("match.actionsCount", { count: number(lanes[i]) })}
-            >
+            <span key={key} title={localizeActionCount(lanes[i], td)}>
               {td(`match.preview.matchupLaneShortLabel.${key}`)}
               <b>{[shares.home, shares.draw, shares.away][i]}</b>
               <i style={{ width: `${(100 * lanes[i]) / high}%` }} />
@@ -427,7 +425,7 @@ function Zones({ match, heat, review }) {
                     { value: "team", label: td("match.wholeTeam") },
                     ...options.map((p) => ({
                       value: p.player.id,
-                      label: `${p.player.name} · ${td("match.actionsCount", { count: p.actions })}`,
+                      label: `${p.player.name} · ${localizeActionCount(p.actions, td)}`,
                     })),
                   ]}
                   onChange={(val) => setChoice((c) => ({ ...c, [side]: val }))}

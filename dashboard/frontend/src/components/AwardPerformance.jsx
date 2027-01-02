@@ -144,7 +144,6 @@ function Recent({ games }) {
               {game.opponent && (
                 <Media
                   kind="club"
-                  className="crest"
                   name={game.opponent.name}
                   url={game.opponent.imageUrl}
                 />

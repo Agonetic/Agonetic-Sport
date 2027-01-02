@@ -414,7 +414,7 @@ export default {
   "fantasyClub.criteria.fvSaves": "Bônus defesas GK",
   "fantasyClub.criteria.carGoal": "G (+8,0)",
   "fantasyClub.criteria.carAssist": "A (+5,0)",
-  "fantasyClub.criteria.carFD": "FD Finaliz. defendida (+1,2)",
+  "fantasyClub.criteria.carFD": "FD Finaliz. no alvo (+1,2)",
   "fantasyClub.criteria.carDS": "DS Desarme (+1,2)",
   "fantasyClub.criteria.carDE": "DE Defesa (+1,0)",
   "fantasyClub.criteria.carFSFC": "FS (+0,5) / FC (-0,3)",

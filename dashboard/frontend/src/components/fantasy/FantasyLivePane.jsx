@@ -82,7 +82,7 @@ export default function FantasyLivePane({
 
     return (
       <li key={`${p.externalId || p.name}-${idx}`} data-state={rowState}>
-        <Media name={p.name} url={img} className="fc-av" />
+        <Media kind="player" name={p.name} url={img} className="fc-av" />
         <span className="fc-who">
           <b>
             {pid ? (

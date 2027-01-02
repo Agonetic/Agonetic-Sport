@@ -26,10 +26,15 @@ function tierKey(pct) {
   return "veryRight";
 }
 
-function formatDelta(val) {
-  if (!isNumber(val)) return null;
-  const sign = val > 0 ? "+" : val < 0 ? "−" : "±";
-  return `${sign}${number(Math.abs(val), 1)}`;
+function Delta({ value, lowerIsBetter = false }) {
+  if (!isNumber(value) || value === 0) return null;
+  const better = lowerIsBetter ? value < 0 : value > 0;
+  return (
+    <span className={`${s.delta} ${better ? s.dg : s.db}`}>
+      {better ? "▲" : "▼"} {value > 0 ? "+" : "−"}
+      {number(Math.abs(value), 1)}
+    </span>
+  );
 }
 
 /** Left card: 8-axis Style profiles + Season Face-à-face toggle. */
@@ -283,39 +288,23 @@ export function SimilarSidesCard({ match, similarSides }) {
                     </span>
                   </td>
                 </tr>
-                {grp.rows.map((r) => {
-                  const df = formatDelta(r.xgForDelta);
-                  const da = formatDelta(r.xgAgainstDelta);
-                  return (
-                    <tr key={`${grp.key}:${r.trait}`}>
-                      <td>{td(`match.preview.trait.${r.trait}`)}</td>
-                      <td>{r.matches}</td>
-                      <td>
-                        {isNumber(r.xgFor) ? number(r.xgFor, 1) : "—"}
-                        {df && (
-                          <span
-                            className={`${s.delta} ${r.xgForDelta >= 0 ? s.dg : s.db}`}
-                          >
-                            {r.xgForDelta >= 0 ? "▲" : "▼"} {df}
-                          </span>
-                        )}
-                      </td>
-                      <td>
-                        {isNumber(r.xgAgainst) ? number(r.xgAgainst, 1) : "—"}
-                        {da && (
-                          <span
-                            className={`${s.delta} ${r.xgAgainstDelta <= 0 ? s.dg : s.db}`}
-                          >
-                            {r.xgAgainstDelta <= 0 ? "▲" : "▼"} {da}
-                          </span>
-                        )}
-                      </td>
-                      <td>
-                        <b>{isNumber(r.ppg) ? number(r.ppg, 1) : "—"}</b>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {grp.rows.map((r) => (
+                  <tr key={`${grp.key}:${r.trait}`}>
+                    <td>{td(`match.preview.trait.${r.trait}`)}</td>
+                    <td>{r.matches}</td>
+                    <td>
+                      {isNumber(r.xgFor) ? number(r.xgFor, 1) : "—"}
+                      <Delta value={r.xgForDelta} />
+                    </td>
+                    <td>
+                      {isNumber(r.xgAgainst) ? number(r.xgAgainst, 1) : "—"}
+                      <Delta value={r.xgAgainstDelta} lowerIsBetter />
+                    </td>
+                    <td>
+                      <b>{isNumber(r.ppg) ? number(r.ppg, 1) : "—"}</b>
+                    </td>
+                  </tr>
+                ))}
               </React.Fragment>
             ))}
           </tbody>

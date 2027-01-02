@@ -243,15 +243,15 @@ export function MetricPicker({ label, value, onChange, includeMeta = false }) {
   const all = [
     ...(includeMeta
       ? [
-          ["score", { label: t("players.colVegaScore") }],
-          ["matches", { label: t("ranking.matches") }],
-          ["minutes", { label: t("research.avgMinutes") }],
+          ["score", t("players.colVegaScore")],
+          ["matches", t("ranking.matches")],
+          ["minutes", t("research.avgMinutes")],
         ]
       : []),
-    ...Object.entries(SCOUT_METRICS).map(([key, def]) => [
-      key,
-      { ...def, label: localizeMetricLabel(key, t, def.label) },
-    ]),
+    ...Object.entries(SCOUT_METRICS).map(([key, def]) => {
+      const name = localizeMetricLabel(key, t, def.label);
+      return [key, def.unit ? `${name} (${def.unit})` : name];
+    }),
   ];
   return (
     <>
@@ -262,7 +262,7 @@ export function MetricPicker({ label, value, onChange, includeMeta = false }) {
       {open && (
         <Modal title={resolvedLabel} onClose={() => setOpen(false)}>
           <div className="research-checklist">
-            {all.map(([key, definition]) => (
+            {all.map(([key, name]) => (
               <label key={key}>
                 <input
                   type="checkbox"
@@ -279,7 +279,7 @@ export function MetricPicker({ label, value, onChange, includeMeta = false }) {
                     )
                   }
                 />
-                {definition.label}
+                {name}
                 {!isOpenColumn(key, everyFigure) && (
                   <LockMark feature="playerStats" />
                 )}

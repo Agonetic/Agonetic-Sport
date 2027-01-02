@@ -5,27 +5,18 @@ import { matchGrade10 } from "../services/grades.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { t as translateActive } from "../i18n/engine.js";
 
-const PERIOD_KEYS = {
-  All: "metrics.period.All",
-  FirstHalf: "metrics.period.FirstHalf",
-  SecondHalf: "metrics.period.SecondHalf",
-  ExtraFirstHalf: "metrics.period.ExtraFirstHalf",
-  ExtraSecondHalf: "metrics.period.ExtraSecondHalf",
-};
-const PERIOD_SHORT_KEYS = {
-  All: "metrics.periodShort.All",
-  FirstHalf: "metrics.periodShort.FirstHalf",
-  SecondHalf: "metrics.periodShort.SecondHalf",
-  ExtraFirstHalf: "metrics.periodShort.ExtraFirstHalf",
-  ExtraSecondHalf: "metrics.periodShort.ExtraSecondHalf",
-};
+const PERIODS = new Set([
+  "All",
+  "FirstHalf",
+  "SecondHalf",
+  "ExtraFirstHalf",
+  "ExtraSecondHalf",
+]);
 
 export const periodLabel = (period, t = translateActive) =>
-  PERIOD_KEYS[period] ? t(PERIOD_KEYS[period]) : period;
+  PERIODS.has(period) ? t(`metrics.period.${period}`) : period;
 export const periodShort = (period, t = translateActive) =>
-  PERIOD_SHORT_KEYS[period]
-    ? t(PERIOD_SHORT_KEYS[period])
-    : periodLabel(period, t);
+  PERIODS.has(period) ? t(`metrics.periodShort.${period}`) : period;
 
 const GROUP_KEYS = {
   top_stats: "metrics.group.top_stats",
@@ -128,15 +119,32 @@ const DETAIL_ROWS = [
   ["duels", "Was fouled", "was_fouled"],
 ];
 
+// Only the keeper layout emits these keys (match-families.mjs). Both
+// layouts can have just one group when some statistics are missing.
+const KEEPER_KEYS = new Set([
+  "saves",
+  "player_throws",
+  "punches",
+  "keeper_high_claim",
+  "expected_goals_on_target_faced",
+  "keeper_diving_save",
+  "goals_conceded",
+  "goals_prevented",
+  "keeper_sweeper",
+  "saves_inside_box",
+  "saved_penalties",
+]);
+
 function withMissingRows(groups) {
-  const stats = groups.flatMap((group) => Object.values(group.stats || {}));
-  // The keeper layout has different shot and duel measures.
-  if (stats.some(({ key }) => key === "saves" || key === "goals_conceded"))
-    return groups;
+  const keys = new Set(
+    groups.flatMap((group) =>
+      Object.values(group.stats || {}).map((item) => item.key),
+    ),
+  );
+  for (const key of keys) if (KEEPER_KEYS.has(key)) return groups;
   const byGroup = new Map(
     groups.map((group) => [group.key, { ...group, stats: { ...group.stats } }]),
   );
-  const keys = new Set(stats.map(({ key }) => key));
   for (const [groupKey, label, key] of DETAIL_ROWS) {
     if (keys.has(key)) continue;
     if (!byGroup.has(groupKey))
@@ -146,10 +154,15 @@ function withMissingRows(groups) {
   return [...byGroup.values()];
 }
 
-export default function PlayerMetrics({ row, showMissing = false }) {
+export default function PlayerMetrics({
+  row,
+  showMissing = false,
+  positionId,
+}) {
   const { t } = useI18n();
   if (!row?.stats?.length) return <Empty>{t("metrics.empty")}</Empty>;
-  const groups = showMissing ? withMissingRows(row.stats) : row.stats;
+  const groups =
+    showMissing && positionId !== 11 ? withMissingRows(row.stats) : row.stats;
   return (
     <div className="source-metric-groups">
       {groups.map((group, index) => {

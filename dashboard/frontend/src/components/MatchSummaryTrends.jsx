@@ -2,6 +2,7 @@
 import React, { useMemo, useState } from "react";
 import useMatchSection from "../hooks/useMatchSection.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { localizeActionCount } from "../i18n/details-client.js";
 import { momentumPanels } from "../services/match-momentum.js";
 import { shareTriplet } from "../services/forecasts.js";
 import { teamXgBeside } from "../services/match-summary.js";
@@ -40,10 +41,7 @@ export function Activity({ match, cells }) {
       : cells[current];
   const describe = (c) =>
     sides
-      .map(
-        (side) =>
-          `${match[side].name} ${td("match.actionsCount", { count: c[side] })}`,
-      )
+      .map((side) => `${match[side].name} ${localizeActionCount(c[side], td)}`)
       .join(" · ");
   return (
     <section className="ms-control">

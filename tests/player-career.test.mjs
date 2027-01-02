@@ -6,6 +6,8 @@ import {
   renderToStaticMarkup,
 } from "./support/render-component.mjs";
 import { tree } from "./support/render-tree.mjs";
+import { loadServerDetails } from "../dashboard/frontend/src/i18n/details-server.js";
+import { translateDetail } from "../dashboard/frontend/src/i18n/details-client.js";
 
 import { playerTeamSeasons } from "../dashboard/frontend/src/services/player-team-seasons.js";
 import { playerCareerGroups } from "../dashboard/frontend/src/services/player-career.js";
@@ -133,7 +135,7 @@ test("one player match across seasons belongs to one group and prefers a played 
   assert.equal(groups.clubs[0].profile.matches, 1);
 });
 
-function careerKpis(history, record) {
+function careerPage(history, record, overrides = {}) {
   const hidden = () => null;
   const load = tree({
     "i18n/I18nProvider.jsx": defaultI18nStub,
@@ -150,9 +152,10 @@ function careerKpis(history, record) {
     "components/SelectPill.jsx": hidden,
     "components/PlayerMarketValueCard.jsx": hidden,
     "components/UI.jsx": { AsyncState: hidden, Segments: hidden },
+    ...overrides,
   });
   const Career = load("components/PlayerScoutCareer.jsx").default;
-  const html = renderToStaticMarkup(
+  return renderToStaticMarkup(
     React.createElement(Career, {
       id,
       record,
@@ -160,8 +163,55 @@ function careerKpis(history, record) {
       team: { id: "club", name: "Club A" },
     }),
   );
+}
+
+function careerKpis(history, record) {
+  const html = careerPage(history, record);
   return [...html.matchAll(/<strong[^>]*>([^<]*)<\/strong>/g)].map((m) => m[1]);
 }
+
+test("career totals and per-90 cells distinguish zero from an incomplete pair of matches", () => {
+  const value = [
+    entry("2025/2026", [row("a", "club", "l_0ErfuF", { goals: 0, assists: 1, league: "Liga", gradeZ: 0 })]),
+    entry("2026/2027", [
+      row("b", "club", "l_0ErfuF", { goals: 1, assists: 0, league: "Liga" }),
+      row("c", "club", "l_0ErfuF", { goals: null, assists: 0, league: "Liga" }),
+      row("d", "unknown", "other", { goals: 4, assists: 2 }),
+    ]),
+  ];
+  const html = careerPage({ value }, null, {
+    "components/UI.jsx": { AsyncState: ({ children }) => children(), Segments: () => null, Media: () => null },
+  });
+  assert.equal((html.match(/<th>2025\/2026<\/th><th>2026\/2027<\/th>/g) ?? []).length, 2);
+  assert.match(html, /<td>0,00<\/td><td>—<\/td>/);
+  assert.match(html, /Club A · Liga \/ Club A · Liga/);
+  assert.match(html, /unknown<\/span>/);
+  assert.match(html, /<td class="num">5,0<\/td>/);
+  const [, totals] = html.split('<tr class="totalRow">');
+  assert.deepEqual([...totals.matchAll(/<td class="num">([^<]+)<\/td>/g)].map(m => m[1]), ["3", "270", "—", "1"]);
+});
+
+test("the club choice beside national appearances uses the current language", async () => {
+  const details = await loadServerDetails("pt");
+  const value = ["2025/2026", "2026/2027"].map((season, i) => entry(season, [
+    row("club" + i, "club", "l_0ErfuF"),
+    row("nation" + i, "spain", "l_1XLtP0"),
+  ]));
+  let options;
+  careerPage({ value }, null, {
+    "i18n/I18nProvider.jsx": { useI18n: () => ({
+      ...defaultI18nStub.useI18n(), td: (key, vars) => translateDetail(details, key, vars),
+    }) },
+    "components/UI.jsx": {
+      AsyncState: () => null,
+      Segments: ({ items }) => {
+        if (items[0][0] === "club") options = items;
+        return null;
+      },
+    },
+  });
+  assert.equal(options[0][1], "Clube");
+});
 
 test("a failed history read leaves totals unknown and does not erase the confirmed club", () => {
   const record = { contract_until: "2031-06-30", contract_team: "Club A" };

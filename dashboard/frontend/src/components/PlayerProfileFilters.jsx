@@ -29,6 +29,8 @@ export default function PlayerProfileFilters({
   const { td, locale } = useI18n();
   const fmtDate = (value) => (value ? formatShortIsoDate(value, locale) : "…");
   const [open, setOpen] = useState(false);
+  const locked = useAccess("playerStats") !== "open";
+  const editable = period && !locked;
   const [left, setLeft] = useState(0);
   const barRef = useRef(null),
     buttonRef = useRef(null),
@@ -45,6 +47,10 @@ export default function PlayerProfileFilters({
     }));
   useEffect(() => {
     if (!open) return;
+    if (!editable) {
+      setOpen(false);
+      return;
+    }
     const close = (event) => {
       if (
         !panelRef.current?.contains(event.target) &&
@@ -64,7 +70,7 @@ export default function PlayerProfileFilters({
       document.removeEventListener("pointerdown", close);
       document.removeEventListener("keydown", escape);
     };
-  }, [open]);
+  }, [open, editable]);
   const toggle = () => {
     // The panel opens under the button, kept inside the bar.
     const bar = barRef.current?.getBoundingClientRect(),
@@ -73,7 +79,6 @@ export default function PlayerProfileFilters({
       setLeft(Math.max(0, Math.min(button.left - bar.left, bar.width - 300)));
     setOpen((value) => !value);
   };
-  const locked = useAccess("playerStats") !== "open";
   if (!period && !after) return null;
   const seasons = (f.manifest?.seasons || []).map((season) => season.id);
   // § 87: the bar on the title's line is one track of the home (Saison · Période · Compétitions · Comparer à). A
@@ -118,7 +123,7 @@ export default function PlayerProfileFilters({
             <b>{td("player.filter.fullSeason")}</b>
           </PlanPill>
         )}
-        {period && !locked && (
+        {editable && (
           <button
             ref={buttonRef}
             type="button"
@@ -141,7 +146,7 @@ export default function PlayerProfileFilters({
         )}
         {after}
       </div>
-      {period && open && (
+      {editable && open && (
         <div
           id={panelId}
           ref={panelRef}

@@ -6,7 +6,7 @@
  * pairedActualPoints, …, pairedXgDeltaPerMatch) and `coverage` (matches behind each indicator).
  * Match rows can supply missing pairs. Only the service can say how many matches support a season mean.
  */
-const finite = (value) => typeof value === "number" && Number.isFinite(value);
+const finite = Number.isFinite;
 const add = (rows, get) => rows.reduce((total, row) => total + get(row), 0);
 
 /** Points and xPts of the matches whose xPts is known; null without any. */
